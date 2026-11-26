@@ -8,16 +8,20 @@ import { reportWindowPhase } from '@/lib/window-phase'
  */
 
 import * as React from 'react'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { LeftSidebar } from './LeftSidebar'
 import { RightSidePanel } from './RightSidePanel'
 import { MainArea } from '@/components/tabs/MainArea'
+import { BrowserGuestHost } from '@/components/browser/BrowserGuestHost'
+import { installBrowserDownloadNotifications } from '@/components/browser/browser-download-notifications'
+import { rightWorkspaceFocusAtom } from '@/lib/right-workspace'
 import { TabBar } from '@/components/tabs/TabBar'
 import { WindowControlsTemplateProvider } from '@/components/WindowControlsTemplate'
 import { AppShellProvider, type AppShellContextType } from '@/contexts/AppShellContext'
 import { appModeAtom } from '@/atoms/app-mode'
 import { agentSidePanelOpenAtom, agentSidePanelWidthAtom, currentAgentSessionIdAtom, agentWorkspacesAtom, currentAgentWorkspaceIdAtom, agentDiffPanelTabAtom } from '@/atoms/agent-atoms'
-import { panelVisibilityAtom } from '@/atoms/panel-layout-atoms'
+import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
+import { CONVERSATION_MIN_WIDTH } from '@/lib/panel-layout'
 import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { leftSidebarWidthAtom } from '@/atoms/sidebar-atoms'
@@ -28,7 +32,10 @@ import { usePanelAutoLayout } from '@/hooks/usePanelAutoLayout'
 import { cn } from '@/lib/utils'
 
 const MIN_RIGHT_PANEL_WIDTH = 300
-const MAX_RIGHT_PANEL_WIDTH = 560
+/** 宽屏下允许把右栏拖到的绝对上限（仍会再按主区最小宽收窄）。 */
+const MAX_RIGHT_PANEL_WIDE_WIDTH = 1200
+/** 窗口左右留白合计（6px × 2）+ 分隔线，避免面板贴边。 */
+const WINDOW_EDGE_BUDGET = 16
 
 // 左侧栏拖拽范围按「列表宽」计算（外壳总宽 = 54 常驻 rail + 列表宽）。
 // 下限 230 为原有列表宽度，下限以上可按需拖宽；上限 360 避免把主区挤成单栏。
@@ -51,10 +58,17 @@ export interface AppShellProps {
 }
 
 export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
+  React.useEffect(installBrowserDownloadNotifications, [])
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => { reportWindowPhase('app-ready') })
     return () => cancelAnimationFrame(frame)
   }, [])
+  const store = useStore()
+  const clearRightFocusOutsidePage = (event: React.SyntheticEvent): void => {
+    const target = event.target
+    if (!(target instanceof Element) || target.closest('webview, [data-workspace-page]')) return
+    if (store.get(rightWorkspaceFocusAtom)) store.set(rightWorkspaceFocusAtom, null)
+  }
   const appMode = useAtomValue(appModeAtom)
   const currentSessionId = useAtomValue(currentAgentSessionIdAtom)
   const interfaceVariant = useAtomValue(interfaceVariantAtom)
@@ -106,51 +120,6 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
     } catch { /* ignore */ }
   }, [])
 
-  // 右侧面板可拖拽宽度
-  const [rightPanelWidth, setRightPanelWidth] = useAtom(agentSidePanelWidthAtom)
-  const dragging = React.useRef(false)
-  const rightPanelMinimumWidth = MIN_RIGHT_PANEL_WIDTH
-  const clampCurrentRightPanelWidth = React.useCallback(
-    (width: number) => Math.max(rightPanelMinimumWidth, Math.min(MAX_RIGHT_PANEL_WIDTH, width)),
-    [rightPanelMinimumWidth],
-  )
-  const clampedRightPanelWidth = clampCurrentRightPanelWidth(rightPanelWidth)
-
-  React.useEffect(() => {
-    if (clampedRightPanelWidth !== rightPanelWidth) {
-      setRightPanelWidth(clampedRightPanelWidth)
-    }
-  }, [clampedRightPanelWidth, rightPanelWidth, setRightPanelWidth])
-
-  const handleMouseDown = React.useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    dragging.current = true
-    const startX = e.clientX
-    const startWidth = clampedRightPanelWidth
-    let rafId = 0
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!dragging.current) return
-      if (rafId) return
-      rafId = requestAnimationFrame(() => {
-        rafId = 0
-        const delta = startX - ev.clientX
-        const newWidth = clampCurrentRightPanelWidth(startWidth + delta)
-        setRightPanelWidth(newWidth)
-      })
-    }
-
-    const onMouseUp = () => {
-      dragging.current = false
-      if (rafId) cancelAnimationFrame(rafId)
-      document.removeEventListener('mousemove', onMouseMove)
-      document.removeEventListener('mouseup', onMouseUp)
-    }
-
-    document.addEventListener('mousemove', onMouseMove)
-    document.addEventListener('mouseup', onMouseUp)
-  }, [clampCurrentRightPanelWidth, clampedRightPanelWidth, setRightPanelWidth])
-
   // 左侧边栏可拖拽宽度
   const [leftSidebarWidth, setLeftSidebarWidth] = useAtom(leftSidebarWidthAtom)
   const [sidebarCollapsed, setSidebarCollapsed] = useAtom(sidebarCollapsedAtom)
@@ -179,6 +148,66 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
       }
     }
   }, [])
+
+  // 右侧面板可拖拽宽度：上限随窗口放宽，允许把预览拖到「主区只剩最小对话宽」的位置。
+  const [rightPanelWidth, setRightPanelWidth] = useAtom(agentSidePanelWidthAtom)
+  const dragging = React.useRef(false)
+  const rightPanelMinimumWidth = MIN_RIGHT_PANEL_WIDTH
+  const windowWidth = useAtomValue(windowWidthAtom)
+  const availableForRightPanel = windowWidth
+    - (sidebarCollapsed ? LEFT_SIDEBAR_COLLAPSED_WIDTH : LEFT_SIDEBAR_RAIL_WIDTH + clampedLeftSidebarWidth)
+    - CONVERSATION_MIN_WIDTH
+    - WINDOW_EDGE_BUDGET
+  // 下限保证面板本身可用；上限让主区至少保留一个最小对话宽。
+  const maxRightPanelWidth = Math.max(
+    MIN_RIGHT_PANEL_WIDTH,
+    Math.min(MAX_RIGHT_PANEL_WIDE_WIDTH, availableForRightPanel),
+  )
+  const clampCurrentRightPanelWidth = React.useCallback(
+    (width: number) => Math.max(rightPanelMinimumWidth, Math.min(maxRightPanelWidth, width)),
+    [rightPanelMinimumWidth, maxRightPanelWidth],
+  )
+  const clampedRightPanelWidth = clampCurrentRightPanelWidth(rightPanelWidth)
+
+  React.useEffect(() => {
+    if (clampedRightPanelWidth !== rightPanelWidth) {
+      setRightPanelWidth(clampedRightPanelWidth)
+    }
+  }, [clampedRightPanelWidth, rightPanelWidth, setRightPanelWidth])
+
+  const [resizingRightPanel, setResizingRightPanel] = React.useState(false)
+  const handleMouseDown = React.useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    dragging.current = true
+    setResizingRightPanel(true)
+    const startX = e.clientX
+    const startWidth = clampedRightPanelWidth
+    let rafId = 0
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if (!dragging.current) return
+      if (rafId) return
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        const delta = startX - ev.clientX
+        const newWidth = clampCurrentRightPanelWidth(startWidth + delta)
+        setRightPanelWidth(newWidth)
+      })
+    }
+
+    const onMouseUp = () => {
+      dragging.current = false
+      setResizingRightPanel(false)
+      if (rafId) cancelAnimationFrame(rafId)
+      document.removeEventListener('mousemove', onMouseMove)
+      document.removeEventListener('mouseup', onMouseUp)
+      window.removeEventListener('blur', onMouseUp)
+    }
+
+    document.addEventListener('mousemove', onMouseMove)
+    document.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('blur', onMouseUp)
+  }, [clampCurrentRightPanelWidth, clampedRightPanelWidth, setRightPanelWidth])
 
   const handleLeftSidebarMouseDown = React.useCallback((e: React.MouseEvent) => {
     if (leftDragReleaseTimer.current) return
@@ -411,11 +440,11 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
         )}
       />
 
-      <div className="shell-bg h-screen w-screen flex overflow-clip bg-surface-shell">
+      <div className="shell-bg h-screen w-screen flex overflow-clip bg-surface-shell" onFocusCapture={clearRightFocusOutsidePage} onPointerDownCapture={clearRightFocusOutsidePage}>
         {/* 左侧边栏：可折叠，可拖拽调整宽度 */}
         <div
           className={cn(
-            isClassic ? 'p-2 pr-0' : '',
+            isClassic ? 'p-1.5 pr-0' : '',
             // 收起 rail 必须压过其右侧的分隔线；冷启动直接恢复收起状态时，
             // 分隔线处于更高层会裁掉 rail 最右侧，造成整列图标视觉上向左偏移。
             sidebarCollapsed ? 'relative z-[62] flex-none crt-sidebar' : 'relative z-[70] flex-none crt-sidebar',
@@ -445,35 +474,39 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
           />
         </div>
 
-        {/* 中间容器 */}
-        <div className="main-area-glass-host flex-1 min-w-0 p-2 relative z-[60]">
-          <MainArea />
-        </div>
-
-        {showRightPanel && (
-          <div
-            data-profer-navigation-region="right-panel"
-            className={cn(
-              // 上下边距始终保留，避免收起瞬间面板从上下各扩展 8px；仅切换右侧
-              // 横向 padding，并让 SidePanel 自身负责宽度过渡，保持收起方向纯水平。
-              filePanelVisible
-                ? 'relative z-[70] flex items-stretch crt-sidebar py-2 pr-2 pl-0'
-                : 'relative z-[60] flex items-stretch crt-sidebar py-2 pr-0 pl-0'
-            )}
-          >
-            <RightSidePanel width={clampedRightPanelWidth} />
-            {/* 透明命中区收窄为 6px，仅落在现有中缝中心，不参与布局也不产生额外留白。 */}
-            {filePanelVisible && (
-              <div
-                className="titlebar-no-drag absolute -left-[7px] top-0 bottom-0 z-[80] w-1.5 cursor-col-resize pointer-events-auto"
-                onMouseDown={handleMouseDown}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="调整右侧文件面板宽度"
-              />
+        {/* 工作台：主区与右栏合并进同一张卡片，中间只由右栏的 1px 左边线隔开。 */}
+        <div className="main-area-glass-host flex flex-1 min-w-0 p-1.5 relative z-[60]">
+          <div className="flex h-full min-w-0 flex-1 overflow-hidden rounded-2xl bg-content-area shadow-xl dark:shadow-sm">
+            <MainArea />
+            {showRightPanel && (
+              <div className="crt-sidebar relative flex shrink-0 items-stretch">
+                <RightSidePanel width={clampedRightPanelWidth} />
+              </div>
             )}
           </div>
+        </div>
+
+        {/* 右栏分隔拖拽带：必须画在 webview 之上。webview 是独立层且比工作台卡片更高，
+            若把命中区放在卡片里，网页显示时分隔线内侧的一半会被页面吃掉，拖不动。
+            fixed 偏移按窗口右缘推算：右栏左缘 = 窗口宽 − 6px 留白 − 面板宽。 */}
+        {showRightPanel && filePanelVisible && (
+          <div
+            className="titlebar-no-drag fixed top-0 bottom-0 z-[90] w-3 cursor-col-resize"
+            style={{ right: clampedRightPanelWidth }}
+            onMouseDown={handleMouseDown}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整右侧文件面板宽度"
+          />
         )}
+
+        {/* 拖拽遮罩：向右拖会把指针带进 webview，鼠标事件将转给 guest，宿主页收不到 mousemove
+            导致拖动中途停住；盖一层透明层让整段拖动都留在宿主文档里。 */}
+        {resizingRightPanel && (
+          <div className="fixed inset-0 z-[200] cursor-col-resize" aria-hidden="true" />
+        )}
+
+        <BrowserGuestHost zIndex={71} />
       </div>
     </AppShellProvider>
     </WindowControlsTemplateProvider>

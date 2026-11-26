@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useAtomValue, useStore } from 'jotai'
 import { activeTabIdAtom, tabsAtom } from '@/atoms/tab-atoms'
+import { browserModalSelector, focusedRightWorkTabAtom, getBrowserShortcutTab, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
 import { activeViewAtom } from '@/atoms/active-view'
 import { settingsOpenAtom } from '@/atoms/settings-tab'
 import { searchDialogOpenAtom } from '@/atoms/search-atoms'
@@ -12,6 +13,8 @@ export function BrowserShortcutBridge(): null {
   const store = useStore()
   const activeTabId = useAtomValue(activeTabIdAtom)
   const tabs = useAtomValue(tabsAtom)
+  const rightFocus = useAtomValue(focusedRightWorkTabAtom)
+  const uncovered = useAtomValue(workSurfacesUncoveredAtom)
   const view = useAtomValue(activeViewAtom)
   const settings = useAtomValue(settingsOpenAtom)
   const search = useAtomValue(searchDialogOpenAtom)
@@ -26,9 +29,9 @@ export function BrowserShortcutBridge(): null {
     const publish = (): void => {
       scheduled = false
       if (!active) return
-      const tab = store.get(tabsAtom).find(item => item.id === store.get(activeTabIdAtom))
-      const modal = document.querySelector('[aria-modal="true"][data-state="open"], [role="dialog"][aria-modal="true"]')
-      const enabled = store.get(activeViewAtom) === 'conversations' && !store.get(settingsOpenAtom) && !store.get(searchDialogOpenAtom) && !modal
+      const tab = getBrowserShortcutTab(store)
+      const modal = document.querySelector(browserModalSelector)
+      const enabled = store.get(workSurfacesUncoveredAtom) && !modal
       const target = enabled && tab?.type === 'browser' && tab.browserTabId ? { sessionId: tab.sessionId, tabId: tab.browserTabId } : undefined
       const context: BrowserShortcutContext = { scopeId: scopeId.current, revision: ++revision.current,
         ...(target ? { target } : {}), bindings: enabled ? getRegisteredShortcutBindings() : [] }
@@ -41,9 +44,9 @@ export function BrowserShortcutBridge(): null {
       const context = contextRef.current
       if (!context || context.scopeId !== event.scopeId || context.revision !== event.revision
         || context.target?.sessionId !== event.sessionId || context.target.tabId !== event.tabId) return
-      const tab = store.get(tabsAtom).find(item => item.id === store.get(activeTabIdAtom))
+      const tab = getBrowserShortcutTab(store)
       if (tab?.type !== 'browser' || tab.sessionId !== event.sessionId || tab.browserTabId !== event.tabId
-        || store.get(activeViewAtom) !== 'conversations' || store.get(settingsOpenAtom) || store.get(searchDialogOpenAtom)) return
+        || document.querySelector(browserModalSelector)) return
       invokeRegisteredShortcut(event.shortcutId)
     })
     const observer = new MutationObserver(schedule)
@@ -53,6 +56,6 @@ export function BrowserShortcutBridge(): null {
       active = false; observer.disconnect(); unsubscribe(); unsubscribeShortcut()
       api.setBrowserShortcutContext({ scopeId: scopeId.current, revision: ++revision.current, bindings: [] })
     }
-  }, [store, activeTabId, tabs, view, settings, search])
+  }, [store, activeTabId, tabs, view, settings, search, rightFocus, uncovered])
   return null
 }

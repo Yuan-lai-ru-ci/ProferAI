@@ -968,7 +968,7 @@ async function bootstrap(): Promise<void> {
   // ─── 第一梯队：必须在窗口显示前完成的关键路径 ───
 
   // Electron 不会自动提供文本右键菜单；先注册监听，确保主窗口和后续子窗口都能使用。
-  installTextContextMenus()
+  installTextContextMenus((contents, params, owner) => browserController.buildLinkSaveMenuItem(contents, params, owner))
 
   // 初始化 Profer 版本号（供 User-Agent 等全局标识使用）
   setProferVersion(app.getVersion())

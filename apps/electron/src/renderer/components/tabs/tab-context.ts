@@ -18,6 +18,7 @@ export function selectContextTabs(
   agentSessions: readonly AgentSessionMeta[],
   scratchPadOriginTabId: string | null = null,
 ): TabItem[] {
+  tabs = tabs.filter(tab => tab.workSurface !== 'right')
   const active = tabs.find((tab) => tab.id === activeTabId) ?? null
   // 恢复或关闭期间活动 ID 可能暂时失效；缺少上下文时不能放出所有后台会话。
   if (!active) return ensureScratchPadTab(tabs.filter((tab) => tab.type === 'scratch'))

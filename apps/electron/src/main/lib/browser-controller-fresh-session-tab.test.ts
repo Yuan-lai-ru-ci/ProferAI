@@ -21,7 +21,8 @@ import { BrowserController } from './browser-controller'
  */
 interface FakeTab {
   tabId: string
-  state: { trace: unknown[] }
+  openedByAgent: boolean
+  state: { trace: unknown[]; visible: boolean }
 }
 
 function harness() {
@@ -51,7 +52,6 @@ function harness() {
     emit: () => void
     assertRiskDisclaimerAcknowledged: () => void
     markUserBrowserContext: () => void
-    reclaimExcessAgentTabs: () => number
     loadUrl: () => Promise<void>
     updateNavigationState: () => void
     runTabOperation: (
@@ -66,17 +66,16 @@ function harness() {
   }
   internals.sessions = new Map([[fresh.sessionId, fresh]])
   internals.emit = () => { emitCount += 1 }
-  // 风险告知与回收策略与本用例无关，换成替身，避免为它们伪造整份设置/标签状态
+  // 风险告知与本用例无关，换成替身，避免为它们伪造整份设置/标签状态
   internals.assertRiskDisclaimerAcknowledged = () => undefined
   internals.markUserBrowserContext = () => undefined
-  internals.reclaimExcessAgentTabs = () => 0
   internals.loadUrl = async () => undefined
   internals.updateNavigationState = () => undefined
   internals.runTabOperation = async (_session, _tab, _signal, operation) => operation(new AbortController().signal)
   internals.createTab = (session, _isLocalPreview, claimAsAgent) => {
     if (emitCount > 0) emittedBeforeFirstTab = true
     counter += 1
-    const tab: FakeTab = { tabId: `tab-${counter}`, state: { trace: [] } }
+    const tab: FakeTab = { tabId: `tab-${counter}`, openedByAgent: claimAsAgent ?? false, state: { trace: [], visible: false } }
     session.tabs.set(tab.tabId, tab)
     if (!session.activeTabId) session.activeTabId = tab.tabId
     if (claimAsAgent) session.agentTabId = tab.tabId
@@ -122,4 +121,23 @@ test('已有标签的会话：新建标签是在原有之上加一个，不会�
   await h.controller.createDisplayTab('session-1')
 
   expect(h.tabIds()).toEqual(['tab-1', 'tab-2'])
+})
+
+
+test('超过旧的 20 页阈值仍保留所有后台页；隐藏和切会话只改变可见性/前台归属', async () => {
+  const h = harness()
+  await h.controller.createDisplayTab('session-1')
+  for (let i = 0; i < 21; i++) await h.controller.createNewTab('session-1')
+  const previous = new Map(h.fresh.tabs)
+  const earliestAgent = previous.get('tab-2')!
+  expect(earliestAgent.openedByAgent).toBe(true)
+  earliestAgent.state.visible = true
+  h.controller.setForegroundSession('session-1')
+  h.controller.hide('session-1')
+  h.controller.setForegroundSession('session-2')
+  await h.controller.createDisplayTab('session-1')
+  h.controller.setForegroundSession('session-1')
+  expect(h.fresh.tabs.size).toBe(23)
+  expect(earliestAgent.state.visible).toBe(false)
+  for (const [id, tab] of previous) expect(h.fresh.tabs.get(id)).toBe(tab)
 })

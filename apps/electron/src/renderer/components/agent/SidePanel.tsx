@@ -35,10 +35,9 @@ import { interfaceVariantAtom } from '@/atoms/theme'
 import { panelVisibilityAtom } from '@/atoms/panel-layout-atoms'
 import { FileBrowser, FileDropZone, FileTypeIcon, FileSearchBar, computeRevealAncestors, isPathUnderRoot, computeTreeRowLayout, AncestorGuides, STICKY_ROW_BASE_CLASS, canBeSticky } from '@/components/file-browser'
 import { CoreSystemFilesPanel } from '@/components/file-browser/CoreSystemFilesPanel'
-import { DiffPanelTabBar } from '@/components/diff/DiffPanelTabBar'
 import { DiffChangesList } from '@/components/diff/DiffChangesList'
+import { resolveSidePanelTab } from '@/lib/side-panel-tab'
 import {
-  agentSidePanelOpenAtom,
   workspaceFilesVersionAtom,
   seenFilesVersionAtom,
   currentAgentWorkspaceIdAtom,
@@ -101,6 +100,8 @@ interface SidePanelProps {
   activeTab: AgentSidePanelTab
   onTabChange: (tab: AgentSidePanelTab) => void
   width?: number
+  workspaceTabs?: React.ReactNode
+  workspacePage?: React.ReactNode
 }
 
 const filePanelActionButtonClass = 'h-6 w-6 flex-shrink-0 rounded-md text-muted-foreground/75 hover:bg-accent/70 hover:text-foreground [&_svg]:size-3.5'
@@ -111,7 +112,7 @@ export function SidePanel(props: SidePanelProps): React.ReactElement {
   return <CoreSidePanel key={`${target.currentId}:${target.generation}:${props.sessionId}`} {...props} />
 }
 
-function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width = 280 }: SidePanelProps): React.ReactElement {
+function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width = 280, workspaceTabs, workspacePage }: SidePanelProps): React.ReactElement {
   const interfaceVariant = useAtomValue(interfaceVariantAtom)
   const sessions = useAtomValue(agentSessionsAtom)
   const target = useAtomValue(coreTargetsAtom)
@@ -189,11 +190,8 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
   // 非本机内核没有本机 git 信息，“文件改动”Tab 不展示；若历史状态停在它上面，回落到会话文件。
   // 非本机内核没有本机 git 信息（无“文件改动”）；本机内核没有“系统文件”。
   // 历史状态落在不可见的 Tab 上时回落到会话文件。
-  const visibleTab: AgentSidePanelTab = isRemoteCore
-    ? (activeTab === 'changes' ? 'session' : activeTab)
-    : (activeTab === 'system' ? 'session' : activeTab)
+  const visibleTab: AgentSidePanelTab = resolveSidePanelTab(activeTab, isRemoteCore)
   const isOpen = useAtomValue(panelVisibilityAtom).filePanel
-  const setAgentPanelOpen = useSetAtom(agentSidePanelOpenAtom)
   // 懒挂载：首次展开时才渲染面板内容（避免启动即渲染右侧面板），收起后保活不重挂载
   const [everOpened, setEverOpened] = React.useState(isOpen)
   React.useEffect(() => {
@@ -670,7 +668,9 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
     <div
       data-profer-navigation-region="right-panel"
       className={cn(
-        'relative z-0 h-full flex-shrink-0 overflow-hidden titlebar-drag-region bg-content-area rounded-2xl shadow-xl dark:shadow-md',
+        // 与主区共用同一张工作台卡片：自身不再上背景/圆角/阴影，只留一条左边线作分隔。
+        'relative z-0 h-full flex-shrink-0 overflow-hidden titlebar-drag-region',
+        isOpen && 'border-l border-[hsl(var(--surface-border))]',
         shouldAnimate && 'transition-[width] duration-300 sidebar-collapse-ease',
         isOpen ? '' : '!w-0',
       )}
@@ -692,15 +692,11 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
           shouldAnimate && 'transition-[opacity,visibility] duration-300 sidebar-collapse-ease',
           isOpen ? 'opacity-100 visible' : 'opacity-0 pointer-events-none invisible',
         )}
+        ref={element => { if (element) element.inert = !isOpen }}
         >
-          <DiffPanelTabBar
-            activeTab={visibleTab}
-            onTabChange={onTabChange}
-            onClose={() => setAgentPanelOpen(false)}
-            hideChanges={isRemoteCore}
-            showSystemFiles={isRemoteCore}
-          />
-
+          {workspaceTabs}
+          {workspacePage}
+          <div hidden={!!workspacePage} className={cn('min-h-0 flex-1 flex-col', !workspacePage && 'flex')}>
           {visibleTab === 'changes' ? (
             effectiveSessionPath ? (
               <DiffChangesList
@@ -931,6 +927,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
               </div>
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

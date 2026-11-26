@@ -36,6 +36,8 @@ import {
   unviewedCompletedSessionIdsAtom,
 } from '@/atoms/agent-atoms'
 import { manualReadConfirmEnabledAtom } from '@/atoms/agent-unread-settings'
+import { forgetRightWorkTabs } from '@/lib/right-workspace'
+import { confirmBrowserTabClose } from '@/lib/browser-tab-close'
 import { shouldAutoClearUnreadOnView } from '@/lib/agent-unread-gate'
 import { useSyncActiveTabSideEffects } from '@/hooks/useSyncActiveTabSideEffects'
 
@@ -156,6 +158,7 @@ export function useCloseTab(): UseCloseTabReturn {
       void window.electronAPI.closePluginView(removed.pluginId, removed.pluginPageId, removed.pluginScope === 'session' ? { kind: 'tab', sessionId: removed.sessionId } : { kind: 'tab' }).catch(() => undefined)
     }
     const activeTabId = store.get(activeTabIdAtom)
+    forgetRightWorkTabs(store, previousTabs.filter(tab => tab.workSurface === 'right' && !nextTabs.some(item => item.id === tab.id)).map(tab => tab.id))
     store.set(tabsAtom, nextTabs)
     store.set(activeTabIdAtom, nextActiveTabId)
     store.set(tabMruAtom, nextMru)
@@ -185,8 +188,7 @@ export function useCloseTab(): UseCloseTabReturn {
       // 不乐观隐藏 guest。失败页仍可见、可重试；不同请求的旧返回值绝不能覆盖推送的新状态。
       await Promise.all(pages.map(async page => {
         try {
-          if (!page.browserTabId) throw new Error('网页缺少标签 ID。')
-          await window.electronAPI.closeAgentBrowserTab({ sessionId: page.sessionId, tabId: page.browserTabId })
+          await confirmBrowserTabClose(page, input => window.electronAPI.closeAgentBrowserTab(input))
           closedPageIds.add(page.id)
         } catch (error) {
           toast.error(`未能关闭网页：${page.title}`, { description: error instanceof Error ? error.message : String(error) })

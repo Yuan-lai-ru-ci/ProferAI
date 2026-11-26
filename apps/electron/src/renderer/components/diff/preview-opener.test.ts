@@ -12,6 +12,10 @@ import { tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { previewFilesByTabAtom } from '@/atoms/preview-atoms'
 import { agentSessionPathMapAtom } from '@/atoms/agent-atoms'
 import { openFilePreviewTab } from './preview-opener'
+import { appModeAtom } from '@/atoms/app-mode'
+import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
+import { rightWorkspaceSelectionAtom } from '@/lib/right-workspace'
 
 /** preview-opener 的 store 形参类型取自 React useStore，测试里用 vanilla store 桥接 */
 type OpenerStore = Parameters<typeof openFilePreviewTab>[0]
@@ -94,4 +98,49 @@ test('相对父级路径先折叠再落 Tab：路径不再带 /../，同一文�
   const absoluteTabId = openFilePreviewTab(openerStore, 's1', file('C:/ws/5714/合并_20261027_时间轴.txt'))
   expect(absoluteTabId).toBe(relativeTabId)
   expect(store.get(tabsAtom).filter((t) => t.type === 'preview')).toHaveLength(1)
+})
+
+test('普通预览默认放右栏，后台更新不选中页面', () => {
+  const { store, openerStore } = setup('tab')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 1600)
+  store.set(activeTabIdAtom, 's1')
+  const a = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
+  const b = openFilePreviewTab(openerStore, 's1', file('/w/b.ts'), { activate: false })
+  expect(store.get(tabsAtom).find(tab => tab.id === a)?.workSurface).toBe('right')
+  expect(store.get(tabsAtom).find(tab => tab.id === b)?.workSurface).toBe('right')
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(a)
+  expect(store.get(activeTabIdAtom)).toBe('s1')
+})
+
+test('窄窗主动打开退回主区，不伪造右栏可见；正式预览也只在主区', () => {
+  const { store, openerStore } = setup('tab')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 600)
+  store.set(panelVisibilityAtom, { filePanel: false })
+  const a = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
+  expect(store.get(tabsAtom).find(tab => tab.id === a)?.workSurface).toBe('main')
+  expect(store.get(panelVisibilityAtom).filePanel).toBe(false)
+  expect(store.get(activeTabIdAtom)).toBe(a)
+  store.set(windowWidthAtom, 1600)
+  const pptx = openFilePreviewTab(openerStore, 's1', { filePath: '/w/deck.pptx', previewRequestId: 'r1', previewRevision: 'v1' })
+  expect(store.get(tabsAtom).find(tab => tab.id === pptx)?.workSurface).toBe('main')
+  expect(store.get(activeTabIdAtom)).toBe(pptx)
+})
+
+test('同一文件的正式预览移到主区，后台文件更新不能替换回执身份', () => {
+  const { store, openerStore } = setup('tab')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 1600)
+  const tabId = openFilePreviewTab(openerStore, 's1', file('/w/deck.pptx'))
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(tabId)
+  expect(openFilePreviewTab(openerStore, 's1', { filePath: '/w/deck.pptx', previewOnly: true, previewRequestId: 'r1', previewRevision: 'v1' })).toBe(tabId)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+  expect(store.get(activeTabIdAtom)).toBe(tabId)
+  openFilePreviewTab(openerStore, 's1', file('/w/deck.pptx'), { activate: false })
+  expect(store.get(previewFilesByTabAtom).get(tabId)?.previewRevision).toBe('v1')
+  expect(store.get(tabsAtom).filter(tab => tab.id === tabId)).toHaveLength(1)
 })

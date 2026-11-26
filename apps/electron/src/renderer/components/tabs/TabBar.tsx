@@ -14,7 +14,7 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { PluginTopBarEntries } from '@/components/plugins/PluginEntries'
 import { resolvePluginPageSurfaceVisibility } from '@profer/plugin-api'
 import { installedPluginsAtom } from '@/atoms/plugin-system'
-import { Globe2, PanelRight, Ungroup, Volume2 } from "lucide-react";
+import { PanelRight, Ungroup, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   tabsAtom,
@@ -46,9 +46,10 @@ import {
 } from "@/atoms/agent-atoms";
 import { chatTopBarHostAtom } from '@/atoms/chat-topbar-atoms'
 import { browserStateMapAtom } from "@/atoms/browser-atoms";
+import { previewFilesByTabAtom } from "@/atoms/preview-atoms";
 import { appModeAtom } from "@/atoms/app-mode";
 import { openFilePanel } from "@/hooks/usePanelAutoLayout";
-import { captureBrowserOpenIntent, openBrowserTabManually } from "@/lib/browser-tab";
+import { changeWorkSurface, showRightWorkTab } from '@/lib/right-workspace';
 import {
   findTabGroup,
   groupTabIds,
@@ -63,7 +64,7 @@ import {
   tabGroupDragAtom,
   type TabGroupSide,
 } from "@/atoms/tab-group-atoms";
-import { panelVisibilityAtom } from "@/atoms/panel-layout-atoms";
+import { panelVisibilityAtom, layoutScopeActiveAtom } from "@/atoms/panel-layout-atoms";
 import { automationFormAtom } from "@/atoms/automation-atoms";
 import { Button } from "@profer/ui/primitives/button";
 import {
@@ -238,6 +239,14 @@ export function TabBar(): React.ReactElement {
       if (tab.type === "agent" || tab.type === "preview") {
         const session = agentSessions.find((s) => s.id === tab.sessionId);
         if (!isAgentWorkspaceIdVisible(session?.workspaceId, agentWorkspaces)) return;
+      }
+
+      if (tab.workSurface === 'right') {
+        if (showRightWorkTab(store, tab)) {
+          if (tab.browserTabId) void window.electronAPI.selectAgentBrowserTab({ sessionId: tab.sessionId, tabId: tab.browserTabId }).catch(() => undefined);
+          return;
+        }
+        if (!changeWorkSurface(store, tab.id, 'main')) return;
       }
 
       // 原生 WebContentsView 位于 renderer DOM 之上，不能等 React 重渲染后再隐藏：
@@ -620,6 +629,7 @@ function TabBarInner({
 }): React.ReactElement {
   const agentSessions = useAtomValue(agentSessionsAtom);
   const allTabs = useAtomValue(tabsAtom);
+  const previewFiles = useAtomValue(previewFilesByTabAtom);
   const browserStateMap = useAtomValue(browserStateMapAtom);
   const audioSources = React.useMemo(() => selectBackgroundAudioSources(allTabs, tabs, browserStateMap),
     [allTabs, tabs, browserStateMap]);
@@ -682,25 +692,8 @@ function TabBarInner({
   const filePanelVisible = visibility.filePanel;
   // 文件栏开关跨会话保留；草稿/Chat 等非 Agent 标签不会实际渲染右侧栏，
   // 不能因此让 TabBar 隐藏窗口控制按钮或预留不存在的侧栏空间。
-  const rightSidePanelIsVisible =
-    filePanelVisible && activeTab?.type === "agent";
-  const showOpenPanelButton = !filePanelVisible && activeAgentSessionId !== null;
-  const filePanelForcedHidden = isPanelOpen && !filePanelVisible;
-  // 受管浏览器入口：仅当当前标签是 Agent 会话时展示。主进程按会话隔离浏览器。
-  // 每页一个浏览器 Tab 后「浏览器 Tab」是一组页：首个页 Tab 用于入口聚焦，
-  // 「正在展示」指激活的本来就是该会话的浏览器页 Tab。
-  const activeBrowserTab = activeAgentSessionId
-    ? tabs.find((t) => t.type === "browser" && t.sessionId === activeAgentSessionId) ?? null
-    : null;
-  const activeIsSessionBrowserPage = activeTab?.type === "browser" && activeTab.sessionId === activeAgentSessionId;
-  // 浏览器页 Tab 正在展示时收起入口；存在但未激活时高亮提示「浏览器还在后台运行」
-  const showBrowserButton = Boolean(
-    activeAgentSessionId && !activeIsSessionBrowserPage,
-  );
-  const browserBackgroundActive = Boolean(
-    activeAgentSessionId && !activeIsSessionBrowserPage &&
-      (activeBrowserTab || browserStateMap.get(activeAgentSessionId)?.tabs.length),
-  );
+  const rightSidePanelIsVisible = useAtomValue(layoutScopeActiveAtom) && filePanelVisible && !!activeAgentSessionId;
+  // 受管浏览器页面：顶栏「+」新建一页，已打开页的切换放在右栏内容标签里。
   // MainArea 的右边界会随着右侧文件面板提前结束；
   // 这种情况下窗口控制按钮已经不在当前 TabBar 内，工具组应贴近 MainArea 右缘。
   const hasRightSideContent = rightSidePanelIsVisible;
@@ -716,45 +709,8 @@ function TabBarInner({
     } else {
       // A=false 手动收起 → 点击打开意图；窗口不足时仅不可见并 toast，A 保持 true
       openFilePanel();
-      // 文件面板只渲染在 Agent 会话 Tab 旁（预览/浏览器 Tab 下不可见）；
-      // 从工作 Tab 打开时同时切回宿主会话 Tab，否则「意图已开但看不到」像没反应。
-      if (activeTab && activeTab.type !== "agent") {
-        const ownerTab = tabs.find(
-          (tab) => tab.type === "agent" && tab.sessionId === activeAgentSessionId,
-        );
-        if (ownerTab) onActivate(ownerTab.id);
-      }
     }
-  }, [activeAgentSessionId, isPanelOpen, setSidePanelOpen, activeTab, tabs, onActivate]);
-
-  const openBrowser = React.useCallback(async () => {
-    if (!activeAgentSessionId) return;
-    const open = (window.electronAPI as Partial<typeof window.electronAPI>)
-      .openAgentBrowser;
-    if (typeof open !== "function") return;
-    // 用户明确点击打开时，即使主进程刚热重启、前台所有权状态已丢失，也先同步声明当前会话。
-    // 不能只依赖 MainArea 的会话切换 effect：当前 sessionId 未变化时它不会再次执行。
-    const setForeground = (
-      window.electronAPI as Partial<typeof window.electronAPI>
-    ).setAgentBrowserForeground;
-    if (typeof setForeground === "function")
-      setForeground(activeAgentSessionId);
-    const intent = captureBrowserOpenIntent(activeAgentSessionId);
-    const state = await open(activeAgentSessionId);
-    // 显式点击入口才激活网页，普通状态推送只登记页签。
-    openBrowserTabManually(activeAgentSessionId, state, undefined, intent);
-  }, [activeAgentSessionId]);
-
-  // 浏览器图标在浏览器 Tab 未展示时出现：存在后台浏览器 Tab → 点击聚焦；不存在 → 打开。
-  const toggleBrowser = React.useCallback(() => {
-    if (!activeAgentSessionId) return;
-    if (activeBrowserTab) {
-      // 已有页 Tab：走统一激活路径（handleActivate 内含主进程激活页同步）
-      onActivate(activeBrowserTab.id);
-    } else {
-      void openBrowser();
-    }
-  }, [activeAgentSessionId, activeBrowserTab, openBrowser, onActivate]);
+  }, [activeAgentSessionId, isPanelOpen, setSidePanelOpen]);
 
   // ===== 组合 tab =====
   // 唯一创建入口是手势：把标签向下拖出标签栏，在主区左右投放区选位置。
@@ -818,24 +774,13 @@ function TabBarInner({
       element: <BackgroundAudioButton sources={audioSources} onActivate={onActivate} />,
     },
     {
-      id: "managed-browser",
-      // 工具优先于标签：浏览器分栏压窄会话区时仍保留完整入口，标签区自行滚动压缩。
-      visible: showBrowserButton,
-      label: "打开受管浏览器",
-      tooltip: "打开受管浏览器",
-      icon: <Globe2 className="size-3.5" />,
-      onClick: toggleBrowser,
-      // 浏览器 Tab 存在但未激活：高亮提示浏览器还在后台
-      highlighted: browserBackgroundActive,
-    },
-    {
       id: "file-panel",
-      visible: showOpenPanelButton,
+      // 面板可见时不占位：展开/收起入口和新建浏览器页都在右栏自己的标签带右端。
+      visible: activeAgentSessionId !== null && !filePanelVisible,
       label: "打开文件面板",
       tooltip: `打开文件面板 (${navigator.platform.includes("Mac") ? "⌘⇧B" : "Ctrl+Shift+B"})`,
       icon: <PanelRight className="size-3.5" />,
       onClick: togglePanel,
-      highlighted: filePanelForcedHidden,
       badge: hasFileChanges ? (
         <span className="absolute right-1 top-1 size-[6px] rounded-full bg-primary ring-2 ring-[hsl(var(--control-surface))]" />
       ) : undefined,
@@ -1556,6 +1501,15 @@ function TabBarInner({
                 onOpenInNewWindow={
                   isMovableSessionTab(tab) && !findTabGroup(tabGroups, tab.id)
                     ? () => onMoveToNewWindow(tab.id)
+                    : undefined
+                }
+                onMoveToRight={
+                  // 顶栏只列主区工作页；正式回执预览必须留在主区，编辑中的预览由 changeWorkSurface 拦截。
+                  (tab.type === "preview" || tab.type === "browser") &&
+                  !(tab.type === "preview" && previewFiles.get(tab.id)?.previewRequestId)
+                    ? () => {
+                        if (!showRightWorkTab(store, tab)) toast.info("当前无法移到右栏，请检查窗口宽度或是否仍在编辑");
+                      }
                     : undefined
                 }
                 onCloseOthers={() => closeInScope(tab.id, "others")}

@@ -1,5 +1,5 @@
-import { app, BrowserWindow, session as electronSession, clipboard as electronClipboard, shell, type Session, type WebContents } from 'electron'
-import type { BrowserGuestClaim, BrowserGuestRequest, BrowserGuestVisibility, BrowserActionResult, BrowserDownloadBlockedEvent, BrowserExecutionSource, BrowserExtractInput, BrowserExtractResult, BrowserOperationStatus, BrowserScrollInput, BrowserScrollResult, BrowserTraceAction, BrowserTraceItem, BrowserTranslateResult, BrowserViewState, BrowserTabListResult, BrowserTabState } from '@profer/shared'
+import { app, BrowserWindow, session as electronSession, clipboard as electronClipboard, dialog, shell, type Session, type WebContents } from 'electron'
+import type { BrowserGuestClaim, BrowserGuestRequest, BrowserGuestVisibility, BrowserActionResult, BrowserDownloadEvent, BrowserExecutionSource, BrowserExtractInput, BrowserExtractResult, BrowserOperationStatus, BrowserScrollInput, BrowserScrollResult, BrowserTraceAction, BrowserTraceItem, BrowserTranslateResult, BrowserViewState, BrowserTabListResult, BrowserTabState } from '@profer/shared'
 import {
   AGENT_IPC_CHANNELS,
   BROWSER_LOCAL_FILE_OPEN_DEFAULT_URL,
@@ -11,7 +11,9 @@ import {
 } from '@profer/shared'
 import { assertSafeBrowserDestination, assertSafeBrowserSubresourceDestination, assertSafeBrowserUrl } from './browser-policy'
 import { installDistrustedCertificateGuard } from './browser-certificate-policy'
-import { basename, extname } from 'node:path'
+import { basename, extname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createSingleUseLinkSave, isSelfContainedDownload, MAX_DOWNLOAD_BYTES, parseBrowserDownloadLink, suggestedBrowserDownloadName } from './browser-download'
 import { createAuthorizedPreviewUrl, createViewerPreviewUrl, isAuthorizedPreviewProtocol, viewerPreviewThemeSignature, type ViewerPreviewTheme } from './browser-preview-service'
 import { resolveAppThemeIsDark } from './app-theme-service'
 import { handleProferFileRequest } from './local-file-protocol'
@@ -40,8 +42,6 @@ import {
 } from './browser-translate'
 
 const MAX_TRACE_ITEMS = 30
-/** 总数超限时只回收 Agent 创建且未在使用的标签，绝不自动关闭用户标签。 */
-const MAX_BROWSER_TABS = 20
 const MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
 const ACTION_HIGHLIGHT_DURATION_MS = 900
 const MAX_BROWSER_SCRIPT_RESULT_CHARS = 64_000
@@ -98,8 +98,6 @@ type BrowserTabRecord = {
   localPreviewBaseDir: string | null
   /** 仅表示来源：由 Agent 创建的标签始终保留标识，不随当前工作标签切换而丢失。 */
   openedByAgent: boolean
-  /** 用于在超限时优先回收最久未使用的 Agent 标签。 */
-  lastActivityAt: number
   /** 最近一次已通过策略的主框架导航目标；错误页不应污染地址栏和 Agent 状态。 */
   lastRequestedUrl: string | null
   /** guest/renderer 丢失后，仅在重建绑定时恢复最后一个已校验页面。 */
@@ -243,6 +241,11 @@ function describeBrowserScriptException(response: CdpResponse): string {
 export class BrowserController {
   private owner: BrowserWindow | null = null
   private foregroundSessionId: string | null = null
+  private readonly linkSaves = new Map<WebContents, AbortController>()
+  /** 已受理、尚未进入保存对话框的下载；只阻止同页并发，不放宽菜单可用性。 */
+  private readonly downloadStarting = new WeakSet<WebContents>()
+  private linkSavePrompt: AbortController | null = null
+  private readonly blockedDownloadNoticeAt = new WeakMap<WebContents, number>()
   /** 正在执行 Agent 指令的页面；其派生 popup 不获得用户展示权。 */
   private readonly agentOperatingTabs = new Map<string, number>()
   private readonly sessions = new Map<string, BrowserSessionRecord>()
@@ -368,6 +371,7 @@ export class BrowserController {
   }
 
   private resetGuestHost(deferGuestClose = false): void {
+    for (const save of this.linkSaves.values()) save.abort()
     this.guestHostGeneration += 1
     this.shortcutContext = null
     for (const binding of this.guestManager?.listBindings() ?? []) {
@@ -590,7 +594,6 @@ export class BrowserController {
   }
 
   private trace(browserSession: BrowserSessionRecord, tab: BrowserTabRecord, action: BrowserTraceAction, summary: string, status: BrowserOperationStatus = 'verified'): void {
-    tab.lastActivityAt = Date.now()
     let domain: string | null = null
     try { domain = new URL(tab.state.url).host || null } catch { /* 新建标签页或本地预览 */ }
     const item: BrowserTraceItem = {
@@ -832,22 +835,174 @@ export class BrowserController {
         .then(() => callback({ cancel: false }))
         .catch(() => callback({ cancel: true }))
     })
-    browserSession.on('will-download', (event, item, webContents) => {
-      // 安全边界：受管浏览器不向本地任意路径落盘。但用户点了下载链接不能无声无息，
-      // 推送脱敏事件给面板，让用户知道被拦截，并可选择在系统浏览器打开。
+    this.installDownloadBlock(browserSession)
+  }
+
+  private installDownloadBlock(browserSession: Session): void {
+    browserSession.on('will-download', (event, item, contents) => {
+      // 链接信息必须在 cancel() 之前取出：取消后 DownloadItem 的字段随时可能被清空。
+      const url = (typeof item.getURL === 'function' && item.getURL())
+        || (Array.isArray(item.getURLChain?.()) ? item.getURLChain().find(Boolean) ?? '' : '')
+      const fileName = typeof item.getFilename === 'function' ? item.getFilename() : ''
+      if (!contents || contents.isDestroyed()) {
+        event.preventDefault()
+        item.cancel()
+        return
+      }
+      const entry = this.findTabEntryByWebContentsId(contents.id)
+      const record = entry && this.sessions.get(entry.sessionId)
+      // 不允许的来源（后台页、Agent 操作的页、非当前前台会话）静默拦截，不给提示。
+      if (!entry || !record || !this.owner || !this.canOfferLinkSave(record, entry.tab, contents, this.owner)) {
+        event.preventDefault()
+        item.cancel()
+        return
+      }
+      const pageUrl = contents.getURL()
+      // 用户正在看的页面可以直接下载：先取消 Chromium 的落盘，再走受策略约束的独立 GET
+      //（保存对话框 + DNS/私网校验 + 大小/超时上限），下载状态仍由主进程上报。
+      if (parseBrowserDownloadLink(url) && parseBrowserDownloadLink(pageUrl)) {
+        event.preventDefault()
+        item.cancel()
+        this.startUserLinkSave(this.owner, record, entry.tab, contents, url, pageUrl, suggestedBrowserDownloadName(url, fileName))
+        return
+      }
+      // 页面脚本生成的文件（blob:/data:）没有可复用的网络地址，改由 Chromium 自己的保存对话框落盘；
+      // 内容本来就来自页面内存，不存在独立 GET 的 SSRF/重定向问题。
+      if (isSelfContainedDownload(url) && parseBrowserDownloadLink(pageUrl)) {
+        this.trackChromiumDownload(item, entry.sessionId, entry.tab.tabId)
+        return
+      }
       event.preventDefault()
       item.cancel()
-      const sessionId = this.findTabEntryByWebContentsId(webContents?.id)?.sessionId
-        ?? [...this.sessions.keys()][0]
-      const url = (typeof item.getURL?.() === 'string' && item.getURL()) || (Array.isArray(item.getURLChain?.()) && item.getURLChain().find(Boolean)) || ''
-      if (!sessionId || !this.owner || this.owner.isDestroyed()) return
-      const payload: BrowserDownloadBlockedEvent = {
-        sessionId,
-        fileName: item.getFilename() || '未知文件',
-        url,
-      }
-      this.owner.webContents.send(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_BLOCKED, payload)
+      const now = Date.now()
+      if (now - (this.blockedDownloadNoticeAt.get(contents) ?? 0) < 4_000) return
+      this.blockedDownloadNoticeAt.set(contents, now)
+      console.warn('[受管浏览器] 已阻止下载：链接不可直接获取', { url, pageUrl })
+      this.sendDownloadEvent({ sessionId: entry.sessionId, tabId: entry.tab.tabId, id: randomUUID(), status: 'blocked' })
     })
+  }
+
+  /** 交给 Chromium 落盘的下载（blob:/data:）：只跟踪状态，不接管字节流。 */
+  private trackChromiumDownload(item: Electron.DownloadItem, sessionId: string, tabId: string): void {
+    const source = { sessionId, tabId, id: randomUUID() }
+    if (item.getTotalBytes() > MAX_DOWNLOAD_BYTES) {
+      item.cancel()
+      this.sendDownloadEvent({ ...source, status: 'failed', reason: 'too-large' })
+      return
+    }
+    this.sendDownloadEvent({ ...source, status: 'started' })
+    item.on('updated', () => {
+      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) item.cancel()
+    })
+    // 对话框取消、落盘失败也要收敛状态，避免 loading toast 一直挂着。
+    item.once('done', (_event, state) => {
+      if (state === 'completed') this.sendDownloadEvent({ ...source, status: 'saved', path: item.getSavePath() })
+      else if (state === 'cancelled') this.sendDownloadEvent({ ...source, status: 'cancelled' })
+      else this.sendDownloadEvent({ ...source, status: 'failed', reason: 'save' })
+    })
+  }
+
+  private sendDownloadEvent(event: BrowserDownloadEvent): void {
+    if (!this.owner || this.owner.isDestroyed() || this.owner.webContents.isDestroyed()) return
+    this.owner.webContents.send(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_STATUS, event)
+  }
+
+  private canOfferLinkSave(browserSession: BrowserSessionRecord, tab: BrowserTabRecord, contents: WebContents, owner: BrowserWindow | null): boolean {
+    if (!owner || owner !== this.owner || owner.isDestroyed() || !owner.isVisible() || !tab.state.visible || tab.isLocalPreview
+      || this.foregroundSessionId !== browserSession.sessionId || this.sessions.get(browserSession.sessionId) !== browserSession
+      || browserSession.tabs.get(tab.tabId) !== tab || tab.contents !== contents || contents.isDestroyed()
+      || this.agentOperatingTabs.has(`${browserSession.sessionId}:${tab.tabId}`) || tab.interactions?.snapshot().dialog) return false
+    const binding = this.guestManager?.getBinding(contents.id)
+    return binding?.guest === contents && binding.sessionId === browserSession.sessionId && binding.tabId === tab.tabId
+  }
+
+  private async chooseLinkSavePath(owner: BrowserWindow, host: string, fileName: string): Promise<string | null> {
+    const selection = await dialog.showSaveDialog(owner, {
+      title: '链接另存为',
+      message: `下载来源：${host}`,
+      defaultPath: join(app.getPath('downloads'), fileName),
+      buttonLabel: '保存文件',
+      properties: ['createDirectory', 'showOverwriteConfirmation', 'dontAddToRecent'],
+    })
+    return selection.canceled ? null : selection.filePath
+  }
+
+  /**
+   * 用户可见页面发起的一次保存/下载：一律弹保存对话框，再由主进程独立 GET 落盘。
+   * Chromium DownloadItem 只作为「用户点了下载」的信号，不提供落盘授权。
+   */
+  private startUserLinkSave(
+    owner: BrowserWindow,
+    browserSession: BrowserSessionRecord,
+    tab: BrowserTabRecord,
+    contents: WebContents,
+    url: string,
+    pageUrl: string,
+    proposedName: string,
+  ): void {
+    const target = parseBrowserDownloadLink(url)
+    if (!target || !parseBrowserDownloadLink(pageUrl) || this.linkSavePrompt || this.linkSaves.has(contents) || this.downloadStarting.has(contents)) return
+    const binding = this.guestManager?.getBinding(contents.id)
+    if (!binding) return
+    const generation = tab.generation
+    const frame = contents.mainFrame
+    const source = { sessionId: browserSession.sessionId, tabId: tab.tabId, id: randomUUID() }
+    const controller = new AbortController()
+    const isAlive = (): boolean => this.owner === owner && !owner.isDestroyed() && !contents.isDestroyed()
+      && this.sessions.get(browserSession.sessionId) === browserSession
+      && browserSession.tabs.get(tab.tabId) === tab && tab.contents === contents
+      && this.guestManager?.getBinding(contents.id) === binding
+    const save = createSingleUseLinkSave({
+      url: target.href, pageUrl, signal: controller.signal,
+      isAlive,
+      isCurrent: () => isAlive() && this.canOfferLinkSave(browserSession, tab, contents, owner)
+        && contents.mainFrame === frame && contents.getURL() === pageUrl && tab.generation === generation,
+      canBegin: () => owner.isFocused() && !this.linkSavePrompt && !this.linkSaves.has(contents),
+      choosePath: async () => {
+        this.linkSaves.set(contents, controller)
+        this.linkSavePrompt = controller
+        try {
+          return await this.chooseLinkSavePath(owner, target.host, proposedName)
+        } finally {
+          if (this.linkSavePrompt === controller) this.linkSavePrompt = null
+        }
+      },
+      validate: async (candidate, sourcePage) => {
+        // Session.fetch carries no guest origin in onBeforeRequest. Keep its private-network
+        // restriction, and also apply navigation's DNS/scheme/credential checks before sending.
+        await assertSafeBrowserSubresourceDestination(candidate, sourcePage)
+        await assertSafeBrowserDestination(candidate)
+      },
+      fetch: (requestUrl, init) => browserSession.browserSession.fetch(requestUrl, init),
+      start: () => this.sendDownloadEvent({ ...source, status: 'started' }),
+    })
+    this.downloadStarting.add(contents)
+    void save().then((result) => {
+      if (result && this.owner === owner) this.sendDownloadEvent({ ...source, ...result })
+    }).catch((error: unknown) => {
+      console.warn('[受管浏览器] 无法发送下载状态:', error)
+    }).finally(() => {
+      this.downloadStarting.delete(contents)
+      if (this.linkSaves.get(contents) === controller) this.linkSaves.delete(contents)
+    })
+  }
+
+  /** Used only by the native context menu; never exposed as an IPC command or Agent tool. */
+  buildLinkSaveMenuItem(contents: WebContents, params: Electron.ContextMenuParams, owner: BrowserWindow | null): Electron.MenuItemConstructorOptions | undefined {
+    if (!owner || owner.isDestroyed() || !owner.isFocused() || contents.isDestroyed() || params.menuSourceType === 'none'
+      || !params.frame || params.frame !== contents.mainFrame || this.linkSavePrompt || this.linkSaves.has(contents)) return
+    const binding = this.guestManager?.getBinding(contents.id)
+    const browserSession = binding && this.sessions.get(binding.sessionId)
+    const tab = binding && browserSession?.tabs.get(binding.tabId)
+    if (!browserSession || !tab || !this.canOfferLinkSave(browserSession, tab, contents, owner)) return
+    const target = parseBrowserDownloadLink(params.linkURL)
+    const pageUrl = contents.getURL()
+    if (!target || params.pageURL !== pageUrl || !parseBrowserDownloadLink(pageUrl)) return
+    const proposedName = suggestedBrowserDownloadName(target.href, params.suggestedFilename)
+    return {
+      label: '链接另存为…',
+      click: () => this.startUserLinkSave(owner, browserSession, tab, contents, target.href, pageUrl, proposedName),
+    }
   }
 
   private installPreviewProtocol(browserSession: Session): void {
@@ -903,7 +1058,6 @@ export class BrowserController {
       localPreviewThemeSignature: null,
       localPreviewBaseDir: null,
       openedByAgent: claimAsAgent,
-      lastActivityAt: Date.now(),
       lastRequestedUrl: null,
       restoreOnGuestAttach: false,
       zoomFactor: 1,
@@ -1126,9 +1280,10 @@ export class BrowserController {
       this.emit(browserSession)
     })
     contents.on('page-title-updated', () => { if (isCurrentGuest()) this.updateNavigationState(browserSession, tab) })
-    contents.on('did-navigate', () => { if (!isCurrentGuest()) return; tab.state.loadError = null; this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
-    contents.on('did-navigate-in-page', () => { if (!isCurrentGuest()) return; this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
+    contents.on('did-navigate', () => { if (!isCurrentGuest()) return; this.linkSaves.get(contents)?.abort(); tab.state.loadError = null; this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
+    contents.on('did-navigate-in-page', () => { if (!isCurrentGuest()) return; this.linkSaves.get(contents)?.abort(); this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
     contents.on('render-process-gone', () => {
+      this.linkSaves.get(contents)?.abort()
       if (tab.contents !== contents || browserSession.tabs.get(tab.tabId) !== tab) return
       dialogScripts?.dispose()
       dialogEndpoint?.dispose()
@@ -1146,6 +1301,7 @@ export class BrowserController {
       this.emit(browserSession)
     })
     contents.on('destroyed', () => {
+      this.linkSaves.get(contents)?.abort()
       dialogScripts?.dispose()
       dialogEndpoint?.dispose()
       interactions.dispose()
@@ -1337,7 +1493,6 @@ export class BrowserController {
   }
 
   private activateDisplayTab(browserSession: BrowserSessionRecord, tab: BrowserTabRecord): void {
-    tab.lastActivityAt = Date.now()
     browserSession.activeTabId = tab.tabId
     browserSession.tabMru = promoteMru(browserSession.tabMru, tab.tabId)
     tab.contents?.setZoomFactor(tab.zoomFactor)
@@ -1355,6 +1510,7 @@ export class BrowserController {
       tab.contents = contents
       throw error
     }
+    if (contents) this.linkSaves.get(contents)?.abort()
     browserSession.tabs.delete(tab.tabId)
     tab.dialogScripts?.dispose()
     tab.dialogEndpoint?.dispose()
@@ -1391,24 +1547,6 @@ export class BrowserController {
     if (browserSession.activeTabId) browserSession.tabMru = promoteMru(browserSession.tabMru, browserSession.activeTabId)
   }
 
-  /**
-   * 达到上限时回收最久未使用的 Agent 标签。用户创建的标签、当前前台标签和 Agent 当前工作标签
-   * 一律保留；若没有安全候选，宁可暂时超过限制也不擅自关闭用户内容。
-   */
-  private reclaimExcessAgentTabs(browserSession: BrowserSessionRecord, protectedTabId?: string): number {
-    const candidates = [...browserSession.tabs.values()]
-      .filter((tab) => tab.openedByAgent && tab.tabId !== browserSession.activeTabId && tab.tabId !== browserSession.agentTabId && tab.tabId !== protectedTabId && !tab.state.visible)
-      .sort((left, right) => left.lastActivityAt - right.lastActivityAt)
-    let reclaimed = 0
-    while (browserSession.tabs.size > MAX_BROWSER_TABS && candidates.length > 0) {
-      const tab = candidates.shift()
-      if (!tab || !browserSession.tabs.has(tab.tabId)) continue
-      this.disposeTab(browserSession, tab)
-      reclaimed += 1
-    }
-    return reclaimed
-  }
-
   /** Agent 新建后台工作 tab。显示目标只由用户操作或显式跟随策略决定。 */
   async createNewTab(sessionId: string, url?: string): Promise<BrowserActionResult> {
     // 自己下面就会 createTab，不能让 getOrCreateSession 再补一个空标签
@@ -1416,10 +1554,7 @@ export class BrowserController {
     this.assertRiskDisclaimerAcknowledged()
     const tab = this.createTab(browserSession, false, true)
     browserSession.agentTabId = tab.tabId
-    const reclaimed = this.reclaimExcessAgentTabs(browserSession)
-    this.trace(browserSession, tab, 'tab', reclaimed > 0
-      ? `Agent 新建后台工作标签；已回收 ${reclaimed} 个最久未使用的 Agent 标签`
-      : `Agent 新建后台工作标签 ${tab.tabId}`)
+    this.trace(browserSession, tab, 'tab', `Agent 新建后台工作标签 ${tab.tabId}`)
     if (url?.trim()) return this.navigate(sessionId, url, tab.tabId)
     return this.buildActionResult(browserSession, tab)
   }
@@ -1432,8 +1567,6 @@ export class BrowserController {
     this.markUserBrowserContext(browserSession)
     const tab = this.createTab(browserSession)
     this.activateDisplayTab(browserSession, tab)
-    const reclaimed = this.reclaimExcessAgentTabs(browserSession)
-    if (reclaimed > 0) this.trace(browserSession, tab, 'tab', `标签超过 ${MAX_BROWSER_TABS} 个上限，已回收 ${reclaimed} 个最久未使用的 Agent 标签`)
     // 创建/激活完成后广播最新状态；冷会话原先只有调用方拿到返回值，BrowserPanel 不会同步到新 tab。
     this.emit(browserSession)
     if (url?.trim()) return this.navigateDisplay(sessionId, url)
@@ -1456,7 +1589,6 @@ export class BrowserController {
     this.assertRiskDisclaimerAcknowledged()
     const tab = this.getAgentTab(browserSession, tabId)
     browserSession.agentTabId = tab.tabId
-    tab.lastActivityAt = Date.now()
     this.trace(browserSession, tab, 'tab', `Agent 切换后台工作标签 ${tab.tabId}`)
     return this.buildActionResult(browserSession, tab)
   }
@@ -1542,8 +1674,6 @@ export class BrowserController {
     } else {
       browserSession.agentTabId = tab.tabId
     }
-    const reclaimed = this.reclaimExcessAgentTabs(browserSession)
-    if (reclaimed > 0) this.trace(browserSession, tab, 'tab', `已回收 ${reclaimed} 个最久未使用的 Agent 标签以保持最多 ${MAX_BROWSER_TABS} 个标签`)
     const operationSignal = display ? undefined : signal ?? browserSession.agentAbortController.signal
     return this.runTabOperation(browserSession, tab, operationSignal, async (operationSignal) => {
       tab.isLocalPreview = true
@@ -1664,7 +1794,6 @@ export class BrowserController {
     const tab = this.createTab(browserSession, false, !shouldDisplay)
     browserSession.agentTabId = previousAgentTabId
     if (shouldDisplay) this.activateDisplayTab(browserSession, tab)
-    this.reclaimExcessAgentTabs(browserSession, tab.tabId)
     tab.lastRequestedUrl = safeUrl
     const host = new URL(safeUrl).host
     try {

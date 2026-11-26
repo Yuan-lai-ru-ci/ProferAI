@@ -73,7 +73,6 @@ import {
 import { appModeAtom } from '@/atoms/app-mode'
 import { installAgentActivityObserver } from '@/lib/agent-activity-observer'
 import { tabsAtom, activeTabIdAtom, activeSessionIdAtom, openTab, updateTabTitle, reconcileAgentTabTitles } from '@/atoms/tab-atoms'
-import { planFollowWorkTab, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { openFilePreviewTab } from '@/components/diff/preview-opener'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
 import { agentDiffUnseenChangesAtom, agentDiffUnseenFilesAtom, agentDiffPanelTabAtom, agentSidePanelOpenAtom } from '@/atoms/agent-atoms'
@@ -797,28 +796,19 @@ export function installGlobalAgentListeners(
     const setAutoPreviewFile = (sid: string, targetPath: string, openSurface: boolean) => {
       const seq = (autoPreviewSeq.get(sid) ?? 0) + 1
       autoPreviewSeq.set(sid, seq)
+      const origin = store.get(coreTargetsAtom)
       return buildAutoPreviewFile(sid, targetPath)
         .then((previewFile) => {
-          if (autoPreviewSeq.get(sid) !== seq) return null
+          const current = store.get(coreTargetsAtom)
+          if (!effectActive || current.currentId !== origin.currentId || current.generation !== origin.generation || autoPreviewSeq.get(sid) !== seq) return null
           store.set(previewFileMapAtom, (prev) => {
             const m = new Map(prev)
             m.set(sid, previewFile)
             return m
           })
           if (openSurface) {
-            // Tab 化：后台开/更新该文件的预览 Tab，并让用户当前布局「跟随最新文件」
-            // （对话左 + 预览右；用户自定义布局不打扰，焦点始终留在对话）。
-            // 独立会话窗口没有 TabContent，不自动开预览 Tab；文件仍会进入预览映射供内联展示。
-            if (standaloneSessionId) return previewFile
-            const tabId = openFilePreviewTab(store, sid, previewFile, { activate: false })
-            const next = planFollowWorkTab({
-              groups: store.get(tabGroupsAtom),
-              tabs: store.get(tabsAtom),
-              agentTabId: sid,
-              workTabId: tabId,
-              activeTabId: store.get(activeTabIdAtom),
-            })
-            if (next) store.set(tabGroupsAtom, next)
+            // 普通自动预览只登记，不展开、不选择，也不覆盖用户的分屏。
+            if (!standaloneSessionId) openFilePreviewTab(store, sid, previewFile, { activate: false })
           }
           return previewFile
         })
@@ -977,8 +967,13 @@ export function installGlobalAgentListeners(
             const previewPath = proferEvent.filePath
             const sequence = (autoPreviewSeq.get(sessionId) ?? 0) + 1
             autoPreviewSeq.set(sessionId, sequence)
+            const target = store.get(coreTargetsAtom)
+            const currentPreviewCore = () => {
+              const current = store.get(coreTargetsAtom)
+              return effectActive && current.currentId === target.currentId && current.generation === target.generation
+            }
             buildAutoPreviewFile(sessionId, previewPath).then((previewFile) => {
-              if (!effectActive) return
+              if (!currentPreviewCore()) return
               if (!previewFile || autoPreviewSeq.get(sessionId) !== sequence) {
                 void window.electronAPI.reportAgentFilePreview({
                   requestId: proferEvent.requestId,
@@ -1016,7 +1011,7 @@ export function installGlobalAgentListeners(
               }
               openFilePreviewTab(store, sessionId, nextFile)
             }).catch((error: unknown) => {
-              if (!effectActive) return
+              if (!currentPreviewCore()) return
               void window.electronAPI.reportAgentFilePreview({
                 requestId: proferEvent.requestId,
                 sessionId,

@@ -102,8 +102,8 @@ export const GROUP_MAX_RATIO = 0.75
 // ===== 纯函数 =====
 
 /** 是否可以参与组合 */
-export function isGroupEligibleTab(tab: { type: string } | null | undefined): boolean {
-  return !!tab && GROUP_ELIGIBLE_TAB_TYPES.includes(tab.type)
+export function isGroupEligibleTab(tab: { type: string; workSurface?: 'main' | 'right' } | null | undefined): boolean {
+  return !!tab && tab.workSurface !== 'right' && GROUP_ELIGIBLE_TAB_TYPES.includes(tab.type)
 }
 
 /** 非空成员 id 列表（左、右顺序） */
