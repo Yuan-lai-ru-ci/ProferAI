@@ -1,3 +1,4 @@
+import { useAgentHistoryContext } from './agent-history-context'
 /**
  * AgentMessages — Agent 消息列表
  *
@@ -671,8 +672,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     const live = liveMessages ?? []
     const stampStableKey = (message: SDKMessage): SDKMessage => {
       const key = getSDKMessageStableKey(message)
-      ;(message as Record<string, unknown>)._proferStableKey = key
-      return message
+      return { ...message, _proferStableKey: key } as SDKMessage
     }
     const keyOf = (message: SDKMessage): string =>
       (message as Record<string, unknown>)._proferStableKey as string
@@ -713,13 +713,14 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
   // 被外部化的消息在用户点击「加载全文」后会被换成完整版（见 resolvedBlobMessagesAtom）。
   // 覆盖只放在这一层：下游的 turn 分组、工具结果查找、任务映射都会自动看到完整内容，
   // 不需要任何组件知道「外部化」这件事存在。
+  const historyContext = useAgentHistoryContext()
   const resolvedBlobMessagesBySession = useAtomValue(resolvedBlobMessagesAtom)
   const resolvedBlobMessages = resolvedBlobMessagesBySession.get(sessionId)
   const allSDKMessages = React.useMemo(
     () => resolvedBlobMessages
-      ? applyResolvedBlobMessages(allSDKMessagesMerged, resolvedBlobMessages)
+      ? applyResolvedBlobMessages(allSDKMessagesMerged, resolvedBlobMessages, historyContext?.policy ?? 'unavailable')
       : allSDKMessagesMerged,
-    [allSDKMessagesMerged, resolvedBlobMessages],
+    [allSDKMessagesMerged, resolvedBlobMessages, historyContext?.policy],
   )
   // 分组前先归一化：分页 prepend / 实时副本 / 外置覆盖三处拼接都可能让数组乱序或重复，
   // 而分组只看顺序——乱序会让同一轮被拆成两个模型头像（且头图时间是中间某个时刻）。

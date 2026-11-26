@@ -19,7 +19,7 @@ import { applyAuthoritativeSessionPermission } from '@/lib/agent-session-permiss
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import type { AgentEffort, AgentPreset, PresetReference, ProferPermissionMode } from '@profer/shared'
 import { cn } from '@/lib/utils'
-import { referenceForSelectablePreset, selectableAgentPresets, selectablePresetMatchesReference } from './preset-selector-utils'
+import { referenceForSelectablePreset, resolveSelectableSessionPreset, selectableAgentPresets, selectablePresetKey, selectablePresetMatchesReference } from './preset-selector-utils'
 import { useSessionSettingMutation } from '@/lib/use-session-setting-mutation'
 import { listComposerPresets, rebindComposerPreset } from '@/domains/composer/composer-api'
 
@@ -70,7 +70,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   const [internalOpen, setInternalOpen] = React.useState(false)
   const [switchingReference, setSwitchingReference] = React.useState<PresetReference | null>(null)
   const isOpen = open ?? internalOpen
-  const { pending, mutate } = useSessionSettingMutation()
+  const { mutate } = useSessionSettingMutation()
   // 记住上次选择的「极简」紧凑显示偏好（localStorage 惰性初始化）
   const [compactMode, setCompactMode] = React.useState<boolean>(readStoredCompactMode)
   const toggleCompactMode = React.useCallback((on: boolean) => {
@@ -80,33 +80,46 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   // 与 Skills 相同的刷新信号：技能页增删改/导入预设后，这里立即重拉最新列表
   const capabilitiesVersion = useAtomValue(workspaceCapabilitiesVersionAtom)
 
+  const context = React.useMemo(() => ({ sessionId, workspaceSlug, targetId: coreTarget.currentId, generation: coreTarget.generation }),
+    [sessionId, workspaceSlug, coreTarget.currentId, coreTarget.generation])
+  const contextRef = React.useRef<typeof context | null>(context)
+  contextRef.current = context
+  const isCurrentContext = React.useCallback(() => {
+    const target = store.get(coreTargetsAtom)
+    return contextRef.current === context && target.currentId === context.targetId && target.generation === context.generation
+  }, [context, store])
   React.useEffect(() => {
-    let active = true
-    const target = coreTarget
-    const isCurrent = (): boolean => {
-      const current = store.get(coreTargetsAtom)
-      return active && current.currentId === target.currentId && current.generation === target.generation
+    contextRef.current = context
+    return () => { if (contextRef.current === context) contextRef.current = null }
+  }, [context])
+  const [loadError, setLoadError] = React.useState(false)
+  const loadSequenceRef = React.useRef(0)
+  const loadPresets = React.useCallback(async () => {
+    const sequence = ++loadSequenceRef.current
+    const cacheKey = coreScopedPresetCacheKey(workspaceSlug, coreTarget)
+    setLoadError(false)
+    setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
+    try {
+      const list = await listComposerPresets(workspaceSlug)
+      if (!isCurrentContext() || sequence !== loadSequenceRef.current) return
+      setPresets(list)
+      setLoadedPresetCaches(previous => new Set(previous).add(cacheKey))
+    } catch (error) {
+      if (!isCurrentContext() || sequence !== loadSequenceRef.current) return
+      setLoadError(true)
+      setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
+      console.error('[PresetSelector] 加载工作区预设失败:', error)
     }
-    void listComposerPresets(workspaceSlug)
-      .then((list) => {
-        if (!isCurrent()) return
-        setPresets(list)
-        setLoadedPresetCaches((prev) => new Set(prev).add(coreScopedPresetCacheKey(workspaceSlug, coreTarget)))
-      })
-      .catch((error) => { if (isCurrent()) console.error('[PresetSelector] 加载工作区预设失败:', error) })
-    return () => { active = false }
-  }, [workspaceSlug, capabilitiesVersion, coreTarget, store, setPresets, setLoadedPresetCaches])
+  }, [workspaceSlug, coreTarget.currentId, coreTarget.generation, isCurrentContext, setPresets, setLoadedPresetCaches])
+  React.useEffect(() => { void loadPresets() }, [capabilitiesVersion, loadPresets])
 
-  // Manager 返回当前工作区可见预设；明确停用项不能出现在菜单中（含元预设）。
-  const availablePresets = React.useMemo(
-    () => selectableAgentPresets(presets),
-    [presets],
-  )
-  const current = persistedPresetReference
-    ? availablePresets.find((preset) => selectablePresetMatchesReference(preset, persistedPresetReference))
-    : availablePresets.find((preset) => preset.id === persistedPresetId)
+  // 用原始目录识别裸 ID 歧义，再由统一解析排除停用/invalid-base。
+  const availablePresets = React.useMemo(() => selectableAgentPresets(presets), [presets])
   const presetsLoaded = loadedPresetCaches.has(coreScopedPresetCacheKey(workspaceSlug, coreTarget))
-  const presetRequired = presetsLoaded && availablePresets.length > 0 && !current
+  const current = presetsLoaded && !loadError
+    ? resolveSelectableSessionPreset(presets, persistedPresetId, persistedPresetReference, workspaceSlug)
+    : undefined
+  const presetRequired = presetsLoaded && !current
   const [showPresetRequired, setShowPresetRequired] = React.useState(false)
   React.useEffect(() => {
     if (!presetRequired) {
@@ -123,32 +136,36 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   }, [onOpenChange])
 
   const selectPreset = React.useCallback(async (preset: AgentPreset) => {
-    if (switchingReference) return
+    if (switchingReference || !presetsLoaded || loadError || !isCurrentContext()) return
     const reference = referenceForSelectablePreset(preset, workspaceSlug)
-    if (selectablePresetMatchesReference(preset, persistedPresetReference) || (!persistedPresetReference && preset.id === persistedPresetId)) {
+    if (preset === current) {
       closeMenu()
       return
     }
     setSwitchingReference(reference)
     try {
       await mutate({
-      execute: () => rebindComposerPreset(sessionId, reference, persistedRevision),
-      applyAuthoritative: (updated) => {
-        applyAuthoritativeSessionPermission(store, updated)
-        closeMenu()
-        requestAnimationFrame(() => document.querySelector<HTMLElement>('.ProseMirror')?.focus())
-        toast.success(`已切换到「${preset.name}」`, { description: '将在下一轮消息中生效' })
-      },
-      rollback: () => {},
-      onError: (error) => {
-        console.error('[PresetSelector] 切换预设失败:', error)
-        toast.error('切换预设失败', { description: error instanceof Error ? error.message : '请刷新预设列表后重试' })
-      },
+        execute: () => rebindComposerPreset(sessionId, reference, persistedRevision),
+        applyAuthoritative: (updated) => {
+          if (!isCurrentContext() || updated.id !== sessionId) return
+          if (!applyAuthoritativeSessionPermission(store, updated)) return
+          closeMenu()
+          requestAnimationFrame(() => { if (isCurrentContext()) document.querySelector<HTMLElement>('.ProseMirror')?.focus() })
+          toast.success(`已切换到「${preset.name}」`, { description: '将在下一轮消息中生效' })
+        },
+        rollback: () => {},
+        onError: (error) => {
+          if (!isCurrentContext()) return
+          console.error('[PresetSelector] 切换预设失败:', error)
+          toast.error('切换预设失败', { description: error instanceof Error ? error.message : '请刷新预设列表后重试' })
+        },
       })
     } finally {
-      setSwitchingReference(null)
+      if (isCurrentContext()) setSwitchingReference(null)
     }
-  }, [closeMenu, mutate, persistedPresetId, persistedPresetReference, persistedRevision, sessionId, store, switchingReference, workspaceSlug])
+  }, [closeMenu, current, isCurrentContext, loadError, mutate, persistedRevision, presetsLoaded, sessionId, store, switchingReference, workspaceSlug])
+  React.useEffect(() => { setSwitchingReference(null) }, [context])
+  const statusLabel = loadError ? '加载失败' : !presetsLoaded ? '加载中' : current?.name ?? '未知'
 
   return (
     <AgentComposerToolPopover
@@ -157,23 +174,15 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
           setInternalOpen(nextOpen)
           onOpenChange?.(nextOpen)
           // 打开时刷新，保证技能页导入/编辑后的最新预设可见
-          if (nextOpen) {
-            const target = store.get(coreTargetsAtom)
-            void listComposerPresets(workspaceSlug)
-              .then(list => {
-                const current = store.get(coreTargetsAtom)
-                if (current.currentId === target.currentId && current.generation === target.generation) setPresets(list)
-              })
-              .catch((error) => console.error('[PresetSelector] 刷新工作区预设失败:', error))
-          }
+          if (nextOpen) void loadPresets()
       }}
-      tooltip={showPresetRequired ? '请先选择 Agent 预设' : `预设 · ${current?.name ?? '未知'}`}
+      tooltip={showPresetRequired ? '请先选择 Agent 预设' : `预设 · ${statusLabel}`}
       align="start"
       className="w-72"
       trigger={
           <AgentComposerToolTrigger
-            label={showPresetRequired ? '请先选择 Agent 预设' : `预设：${current?.name ?? '标准'}`}
-            state={showPresetRequired ? 'warning' : 'default'}
+            label={showPresetRequired ? '请先选择 Agent 预设' : `预设：${statusLabel}`}
+            state={showPresetRequired || loadError ? 'warning' : 'default'}
           >
             {showPresetRequired ? <AlertTriangle className="size-5" /> : <BriefcaseBusiness className="size-5" />}
           </AgentComposerToolTrigger>
@@ -187,20 +196,22 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
                 <Switch checked={compactMode} onCheckedChange={toggleCompactMode} className="scale-90" />
               </label>
             </div>
-            {availablePresets.length === 0 && (
+            {loadError && <div role="alert" className="px-2 py-3 text-center text-xs text-destructive-text">预设加载失败，请重新打开菜单重试</div>}
+            {!loadError && !presetsLoaded && <div className="px-2 py-3 text-center text-xs text-foreground/55">正在加载预设</div>}
+            {!loadError && presetsLoaded && availablePresets.length === 0 && (
               <div className="px-2 py-3 text-center text-xs text-foreground/55">当前工作区暂无可用预设</div>
             )}
             {availablePresets.map((preset) => (
               <AgentComposerToolMenuItem
-                key={preset.id}
+                key={selectablePresetKey(preset, workspaceSlug)}
                 onClick={() => void selectPreset(preset)}
-                disabled={switchingReference !== null || pending}
+                disabled={!presetsLoaded || loadError || switchingReference !== null}
                 selected={preset === current}
                 className="flex-col items-start gap-0.5 px-2 py-1.5"
               >
                 <span className="flex items-center gap-1.5 text-xs font-medium">
                   <span className={cn('flex w-4 justify-center text-center', preset === current ? 'text-primary' : 'text-transparent')}>
-                    {switchingReference && selectablePresetMatchesReference(preset, switchingReference)
+                    {switchingReference && selectablePresetMatchesReference(preset, switchingReference, workspaceSlug)
                       ? <Loader2 className="size-3 animate-spin text-primary" aria-hidden="true" />
                       : '✓'}
                   </span>

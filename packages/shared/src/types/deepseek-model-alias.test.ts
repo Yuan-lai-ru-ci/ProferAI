@@ -22,6 +22,17 @@ describe('DeepSeek 模型 ID 归一', () => {
     expect(DEEPSEEK_V4_MODEL_ALIASES['deepseek-flash']).toBeUndefined()
   })
 
+  test('Given 聚合网关的命名空间前缀 When 归一 Then 剥掉命名空间但仍保留模型尾部 tag', () => {
+    // 真实故障：`global:deepseek-v4.1-flash` 这类网关模型名不归一，家族规则全部落空，
+    // 1M 判定退回 200K，读数和真实可用上下文一起被压到 200K。
+    expect(normalizeModelIdTail('global:DeepSeek-V4.1-Flash')).toBe('deepseek-v4.1-flash')
+    expect(resolveDeepSeekV4ModelId('global:deepseek-v4.1-flash')).toBe('deepseek-flash')
+    expect(normalizeModelIdTail('cn:glm-5.3')).toBe('glm-5.3')
+    // 模型名尾部自带的 tag 属于 SKU 差异，不能被当成命名空间剥掉。
+    expect(normalizeModelIdTail('deepseek-v4-flash:free')).toBe('free')
+    expect(normalizeModelIdTail('openrouter:deepseek-v4-pro:free')).toBe('deepseek-v4-pro:free')
+  })
+
   test('Given 网关前缀、大小写或 SDK 后缀 When 归一 Then 仍能解析', () => {
     expect(normalizeModelIdTail(' Gateway/DeepSeek-Flash[1m] ')).toBe('deepseek-flash')
     expect(resolveDeepSeekV4ModelId('Gateway/DeepSeek-Pro')).toBe('deepseek-v4-pro')

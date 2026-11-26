@@ -1,20 +1,94 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
-import { atom, createStore } from 'jotai/vanilla'
+import * as jsxRuntime from 'react/jsx-runtime'
+import * as jsxDevRuntime from 'react/jsx-dev-runtime'
+import { createStore } from 'jotai/vanilla'
+import { Provider } from 'jotai'
 import type { Channel, ChannelCreateInput, ChannelUpdateInput, FetchModelsResult } from '@profer/shared'
 import { channelFormControllerAtom, channelFormDirtyAtom } from '../../atoms/settings-tab'
+import { createReactTestHost, recordJsxElement, setElectronApi } from './ChannelFormTestHost'
 
 mock.module('../../lib/model-logo', () => ({ getProviderLogo: () => '' }))
 
-// 无 DOM 的隔离 hook 宿主：运行真实表单的事件/控制器接线，所有 IPC 都由 fixture 截断。
-interface HookSlot { value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }
-interface ReactInternals { ReactCurrentDispatcher: { current: unknown } }
-const internals = (React as unknown as { __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED: ReactInternals }).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED
-const store = createStore()
-mock.module('jotai', () => ({
-  useSetAtom: (target: Parameters<typeof store.set>[0]) => (value: unknown) => store.set(target, value),
-  atom,
+/**
+ * 真实 React 渲染宿主：ChannelForm 使用真实 Jotai hooks，旧的假 dispatcher 无法运行。
+ * 这里把 JSX 运行时包一层，记录每次渲染产生的 React 元素，测试继续按元素 props 断言。
+ */
+type JsxLike = (...args: unknown[]) => unknown
+function recordingJsx(original: JsxLike): JsxLike {
+  const wrapped: JsxLike = (...args) => {
+    const element = original(...args)
+    recordJsxElement(element)
+    return element
+  }
+  return wrapped
+}
+mock.module('react/jsx-runtime', () => ({
+  ...jsxRuntime,
+  jsx: recordingJsx(jsxRuntime.jsx as unknown as JsxLike),
+  jsxs: recordingJsx(jsxRuntime.jsxs as unknown as JsxLike),
 }))
+mock.module('react/jsx-dev-runtime', () => ({
+  ...jsxDevRuntime,
+  jsxDEV: recordingJsx(jsxDevRuntime.jsxDEV as unknown as JsxLike),
+}))
+
+type MockProps = Record<string, unknown> & { children?: React.ReactNode }
+const withoutProps = (props: Record<string, unknown>, omitted: readonly string[]): Record<string, unknown> => {
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(props)) {
+    if (!omitted.includes(key)) result[key] = value
+  }
+  return result
+}
+/** 用 DOM 桩替换 Shadcn/Radix 原语；测试只关心元素 props，不关心视觉实现。 */
+const domComponent = (tag: string, omitted: readonly string[] = []) =>
+  function MockDomComponent({ children, ...props }: MockProps): React.ReactElement {
+    return React.createElement(tag, withoutProps(props, omitted), children)
+  }
+const PassThrough = ({ children }: MockProps): React.ReactNode => children
+mock.module('@profer/ui/primitives/button', () => ({ Button: domComponent('button', ['variant', 'size', 'asChild']) }))
+mock.module('@profer/ui/primitives/input', () => ({ Input: domComponent('input') }))
+mock.module('@profer/ui/primitives/separator', () => ({ Separator: domComponent('div') }))
+mock.module('@profer/ui/primitives/scroll-area', () => ({ ScrollArea: domComponent('div') }))
+mock.module('@profer/ui/primitives/collapsible', () => ({
+  Collapsible: PassThrough,
+  CollapsibleTrigger: PassThrough,
+  CollapsibleContent: PassThrough,
+}))
+mock.module('@profer/ui/primitives/alert-dialog', () => ({
+  AlertDialog: PassThrough,
+  AlertDialogContent: domComponent('div'),
+  AlertDialogHeader: domComponent('div'),
+  AlertDialogTitle: domComponent('div'),
+  AlertDialogDescription: domComponent('div'),
+  AlertDialogFooter: domComponent('div'),
+  AlertDialogAction: domComponent('button'),
+  AlertDialogCancel: domComponent('button'),
+}))
+mock.module('@profer/ui/primitives/switch', () => ({
+  Switch: ({ checked, onCheckedChange, ...props }: MockProps) => React.createElement('button', {
+    ...withoutProps(props, ['checked', 'onCheckedChange']),
+    role: 'switch',
+    'aria-checked': Boolean(checked),
+    onClick: () => (onCheckedChange as ((value: boolean) => void) | undefined)?.(!checked),
+  }),
+}))
+const SelectValueContext = React.createContext<string | undefined>(undefined)
+mock.module('@profer/ui/primitives/select', () => ({
+  Select: ({ value, children }: MockProps) => React.createElement(SelectValueContext.Provider, { value: value as string | undefined }, children),
+  SelectTrigger: domComponent('div'),
+  SelectValue: ({ children, placeholder }: MockProps) => React.createElement(
+    'span',
+    null,
+    (children as React.ReactNode) ?? (placeholder as React.ReactNode),
+  ),
+  SelectContent: domComponent('div'),
+  SelectItem: domComponent('div'),
+}))
+mock.module('sonner', () => ({ toast: { error() {}, success() {}, warning() {}, info() {} } }))
+
+const store = createStore()
 const { ChannelForm } = await import('./ChannelForm')
 
 function deferred<T>() {
@@ -35,39 +109,6 @@ function mount(channel: Channel | null = fixture, overrides: Record<string, unkn
   const updates: ChannelUpdateInput[] = []
   const creates: ChannelCreateInput[] = []
   const saved: Channel[] = []
-  const slots: HookSlot[] = []
-  let index = 0
-  let changed = false
-  let effects: Array<() => void> = []
-  let tree: React.ReactElement
-  const same = (a?: readonly unknown[], b?: readonly unknown[]) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
-  const useMemo = <T,>(factory: () => T, deps: readonly unknown[]): T => {
-    const slot = slots[index++] ?? (slots[index - 1] = {})
-    if (!same(slot.deps, deps)) { slot.value = factory(); slot.deps = deps }
-    return slot.value as T
-  }
-  const useEffect = (effect: () => void | (() => void), deps?: readonly unknown[]) => {
-    const slot = slots[index++] ?? (slots[index - 1] = {})
-    if (!same(slot.deps, deps)) {
-      slot.deps = deps
-      effects.push(() => { slot.cleanup?.(); slot.cleanup = effect() || undefined })
-    }
-  }
-  const dispatcher = {
-    useState<T>(initial: T | (() => T)) {
-      const current = index++
-      const slot = slots[current] ?? (slots[current] = { value: typeof initial === 'function' ? (initial as () => T)() : initial })
-      return [slot.value, (next: T | ((previous: T) => T)) => {
-        const value = typeof next === 'function' ? (next as (previous: T) => T)(slot.value as T) : next
-        if (!Object.is(slot.value, value)) { slot.value = value; changed = true }
-      }]
-    },
-    useRef<T>(value: T) { return useMemo(() => ({ current: value }), []) },
-    useMemo,
-    useCallback<T>(callback: T, deps: readonly unknown[]) { return useMemo(() => callback, deps) },
-    useEffect,
-    useLayoutEffect: useEffect,
-  }
   const api = {
     decryptApiKey: async () => 'fixture-key',
     updateChannel: async (_id: string, patch: ChannelUpdateInput) => { updates.push(patch); return { ...fixture, ...patch } },
@@ -80,41 +121,28 @@ function mount(channel: Channel | null = fixture, overrides: Record<string, unkn
     cancelCodexOAuthLogin: async () => {},
     ...overrides,
   }
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: api, addEventListener() {}, removeEventListener() {} } })
-  const render = () => {
-    let rounds = 0
-    do {
-      if (++rounds > 30) throw new Error('hook update loop')
-      changed = false
-      index = 0
-      const previous = internals.ReactCurrentDispatcher.current
-      internals.ReactCurrentDispatcher.current = dispatcher
-      try { tree = ChannelForm({ channel, onSaved: (next) => { if (next) saved.push(next); else saved.push(fixture) }, onCancel() {} }) }
-      finally { internals.ReactCurrentDispatcher.current = previous }
-      const pending = effects
-      effects = []
-      for (const effect of pending) effect()
-    } while (changed)
-  }
-  const elements = (): React.ReactElement<Record<string, unknown>>[] => {
-    const result: React.ReactElement<Record<string, unknown>>[] = []
-    const visit = (node: unknown) => {
-      if (Array.isArray(node)) { node.forEach(visit); return }
-      if (!React.isValidElement<Record<string, unknown>>(node)) return
-      result.push(node)
-      visit(node.props.children)
-      visit(node.props.action)
-    }
-    visit(tree)
-    return result
-  }
-  const field = (label: string) => elements().find((element) => element.props.label === label)!.props
+  setElectronApi(api)
+  const host = createReactTestHost()
+  // 每次 render 都创建新的根元素：React 对同一个元素引用会跳过子组件重渲染，
+  // 而原隔离宿主每次都会重新执行组件，这里保持相同语义。
+  const renderElement = () => React.createElement(
+    Provider,
+    { store },
+    React.createElement(ChannelForm, {
+      channel,
+      onSaved: (next?: Channel) => { if (next) saved.push(next); else saved.push(fixture) },
+      onCancel: () => {},
+    }),
+  )
+  const render = () => { host.render(renderElement()) }
+  const elements = (): React.ReactElement<Record<string, unknown>>[] => host.elements()
+  const field = (label: string) => elements().find((item) => item.props.label === label)!.props
   const click = (label: string) => {
     const element = elements().find((item) => item.props['aria-label'] === label)
     return (element!.props.onClick as () => Promise<void>)()
   }
   render()
-  return { render, elements, field, click, updates, creates, saved, dispose() { slots.forEach((slot) => slot.cleanup?.()) } }
+  return { render, elements, field, click, updates, creates, saved, dispose() { host.unmount() } }
 }
 
 const mounted: Array<ReturnType<typeof mount>> = []

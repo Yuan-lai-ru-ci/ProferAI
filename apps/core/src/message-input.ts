@@ -7,6 +7,8 @@ export interface CoreMessageOptions {
   modelId?: string
   uuid?: string
   rawUserMessage?: string
+  /** Pi 手动压缩；Claude 显式 true 会拒绝，普通 /compact 仍交 SDK。 */
+  compactRequest?: boolean
   /** 渲染进程生成的流式开始时间戳；Core 原样回传到 runtime_started/finished。 */
   startedAt?: number
   context?: AgentRunContext
@@ -96,7 +98,9 @@ export function parseCoreMessageOptions(body: Record<string, unknown>, authentic
   if (!authenticated && (body.credentials !== undefined || body.context !== undefined)) throw new Error('authenticated_host_required')
   const channelId = text(body.channelId)
   if (body.credentials !== undefined && !channelId) throw new Error('channel_required')
+  if (body.compactRequest !== undefined && typeof body.compactRequest !== 'boolean') throw new Error('invalid compact request')
   return {
+    ...(body.compactRequest !== undefined ? { compactRequest: body.compactRequest } : {}),
     ...(channelId !== undefined ? { channelId } : {}),
     ...(body.modelId !== undefined ? { modelId: text(body.modelId) } : {}),
     ...(body.uuid !== undefined ? { uuid: text(body.uuid) } : {}),

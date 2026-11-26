@@ -246,3 +246,9 @@ describe('外部化 · 幂等与降级', () => {
     expect(resolved).toBe(message)
   })
 })
+
+test('normal externalization explicitly rejects an unrepresentable oversized payload instead of truncating', async () => {
+  const { externalizeSerializedSessionLine } = await import('./session-payload-externalize')
+  const raw = JSON.stringify({ type: 'user', message: { content: Array.from({ length: 140_000 }, () => 123) } })
+  expect(() => externalizeSerializedSessionLine(raw)).toThrow()
+})

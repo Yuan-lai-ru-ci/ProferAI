@@ -13,8 +13,6 @@ import { getEffectiveProxyUrl } from './proxy-settings-service'
 import { getEnabledTools } from './chat-tool-registry'
 import { executeToolCalls } from './chat-tool-executor'
 import { editionProviders } from './edition'
-import { searchKnowledgeItemsForChat } from './knowledge-item-service'
-import { prepareChatKnowledgeRequest } from './chat-knowledge-request'
 import { normalizeChatStreamError } from './chat-error-utils'
 import { createChatRuntime } from '@profer/core'
 import type { ChatRuntimePorts } from '@profer/core'
@@ -28,7 +26,7 @@ const runtime = createChatRuntime({
   routePluginModel, listChannels, decryptApiKey, readAttachmentAsBase64, isImageAttachment,
   extractTextFromAttachment, isDocumentAttachment, getFetchFn, getEffectiveProxyUrl, getEnabledTools,
   executeToolCalls: (calls, context) => executeToolCalls(calls, { ...context, webContents: targets.get(`${context.conversationId}:${context.runId}`) ?? null }),
-  editionProviders, searchKnowledgeItemsForChat, prepareChatKnowledgeRequest, normalizeChatStreamError,
+  editionProviders, normalizeChatStreamError,
   resolveEditionBearerToken, titlePolicy,
   conversations: { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationMeta, DEFAULT_CONVERSATION_TITLE },
   syncRecoveredChannels: async (baseUrl, token) => { await editionProviders.channels.syncFromServer?.(channelStore, baseUrl, token) },

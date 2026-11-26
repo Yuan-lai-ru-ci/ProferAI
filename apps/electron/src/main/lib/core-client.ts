@@ -1,6 +1,6 @@
 import WebSocket from 'ws'
 import { createPinnedCoreTransport } from './core-pinned-transport'
-import { buildAgentSessionUiProjection, CHAT_IPC_CHANNELS } from '@profer/shared'
+import { buildAgentSessionUiProjection, CHAT_IPC_CHANNELS, CORE_CHAT_REQUEST_OPERATIONS } from '@profer/shared'
 import type { AgentWorkspace, ProjectWorkspaceOpenResult } from '@profer/shared'
 import type { AgentRuntimeQuery, RuntimeCredential } from '@profer/agent-runtime'
 
@@ -12,6 +12,7 @@ export interface CoreMessageOptions {
   rawUserMessage?: string
   /** 渲染进程生成的流式开始时间戳；Core 原样回传终态，跨时钟也不影响竞态保护。 */
   startedAt?: number
+  compactRequest?: boolean
   context?: AgentRuntimeQuery['context']
   credentials?: RuntimeCredential
 }
@@ -92,6 +93,7 @@ export interface CoreClientOptions {
   onWorkspaceEvent?: () => void
   onPlanningEvent?: (payload: unknown) => void
   onSnapshot?: (snapshot: CoreRecoverySnapshot) => void
+  onChatSnapshot?: (chat: CoreRecoverySnapshot['chat']) => void
   recoverEvents?: boolean
   /** 候选线路先验证连接，提交后再启用现有事件流。 */
   deferEventRecovery?: boolean
@@ -130,12 +132,14 @@ export type CoreHostOutgoingResponse = Pick<CoreHostIncomingRequest, 'coreId' | 
 export class CoreClientError extends Error {
   readonly status?: number
   readonly code?: string
+  readonly disposition?: 'rejected' | 'unknown'
 
-  constructor(message: string, options?: { status?: number; code?: string }) {
+  constructor(message: string, options?: { status?: number; code?: string; disposition?: 'rejected' | 'unknown' }) {
     super(message)
     this.name = 'CoreClientError'
     this.status = options?.status
     this.code = options?.code
+    this.disposition = options?.disposition
   }
 }
 
@@ -170,6 +174,8 @@ export class CoreClient {
   private readonly onWorkspaceEvent?: () => void
   private readonly onPlanningEvent?: (payload: unknown) => void
   private readonly onSnapshot?: (snapshot: CoreRecoverySnapshot) => void
+  private readonly onChatSnapshot?: CoreClientOptions['onChatSnapshot']
+  private readonly chatSnapshotListeners = new Set<NonNullable<CoreClientOptions['onChatSnapshot']>>()
   private readonly recoverEvents: boolean
   private readonly deferEventRecovery: boolean
   private eventFlowActive = false
@@ -178,10 +184,13 @@ export class CoreClient {
   private eventCursor: string | null = null
   private bufferedEvents: Record<string, unknown>[] | undefined
   private readonly onStatus?: (status: CoreConnectionStatus) => void
+  private readonly statusListeners = new Set<(status: CoreConnectionStatus) => void>()
+  private status: CoreConnectionStatus = 'closed'
   private readonly snapshotListeners = new Set<(snapshot: CoreRecoverySnapshot) => void>()
   private readonly automationEventListeners = new Set<(payload: unknown) => void>()
   private readonly workspaceEventListeners = new Set<() => void>()
   private latestSnapshot?: CoreRecoverySnapshot
+  private latestChatSnapshot?: CoreRecoverySnapshot['chat']
   private readonly planningEventListeners = new Set<(payload: unknown) => void>()
   private readonly eventListeners = new Set<(event: CoreAgentEvent) => void>()
   private readonly pendingCommands = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -213,6 +222,7 @@ export class CoreClient {
     this.onWorkspaceEvent = options.onWorkspaceEvent
     this.onPlanningEvent = options.onPlanningEvent
     this.onSnapshot = options.onSnapshot
+    this.onChatSnapshot = options.onChatSnapshot
     this.recoverEvents = options.recoverEvents ?? false
     this.deferEventRecovery = options.deferEventRecovery ?? false
     this.onStatus = options.onStatus
@@ -323,6 +333,16 @@ export class CoreClient {
     return this.request(`/channels/${encodeURIComponent(id)}`, { method: 'PATCH', body: input }) as Promise<CoreChannel>
   }
 
+  /** 桌面完成浏览器 OAuth 后把凭据写回所属 Core；仅 owner 连接可用。 */
+  async writeChannelOAuth(input: {
+    provider: 'xai' | 'openai-codex'
+    channelId?: string
+    channel?: unknown
+    credentials: unknown
+  }, assertCurrent?: () => void): Promise<CoreChannel> {
+    return this.request('/channels/oauth', { method: 'POST', body: input, assertCurrent, redirect: 'error' }) as Promise<CoreChannel>
+  }
+
   async deleteChannel(id: string): Promise<void> {
     await this.request(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
@@ -407,11 +427,19 @@ export class CoreClient {
     return new CoreClientError('远程 Core 版本过旧，无法在指定工作区创建会话。请更新服务器上的 Profer Core 后重试。', { status: 404, code: 'core_version_unsupported' })
   }
 
-  private async sendCommand(command: Record<string, unknown>): Promise<unknown> {
-    await this.connect()
+  private async sendCommand(command: Record<string, unknown>, nativePreflight?: { assertCurrent?: () => void }): Promise<unknown> {
+    nativePreflight?.assertCurrent?.()
+    const connecting = this.connect()
+    const connectingSocket = this.socket
+    await connecting
     const socket = this.socket
     if (!socket || socket.readyState !== OPEN) throw new CoreClientError('远程 Core WebSocket 未连接')
     if (this.recovery && command.type !== 'resume_agent_events') await this.recovery
+    if (nativePreflight) {
+      // 恢复完成可能已推进路由代际；最后一次 await 后验路由与原 socket，不重试写入。
+      nativePreflight.assertCurrent?.()
+      if (socket !== connectingSocket || this.socket !== socket || socket.readyState !== OPEN) throw new CoreClientError('Core 连接已变化，未发送会话操作')
+    }
     return this.sendOnSocket(socket, command)
   }
 
@@ -428,15 +456,43 @@ export class CoreClient {
   }
 
   /** 发送前连接事件流；connect/recovery异步等待后必须重新核对调用目标。 */
-  async chatOperation<T>(operation: string, args: unknown[] = [], assertCurrent?: () => void): Promise<T> {
-    assertCurrent?.()
-    if (operation === 'chat:send-message') {
-      await this.connect()
-      assertCurrent?.()
-    }
-    const body = await this.request('/chat/operations', { method: 'POST', body: { operation, args } }) as { result: T }
-    assertCurrent?.()
+  async domainOperation<T>(operation: string, args: unknown[], assertCurrent?: () => void): Promise<T> {
+    const body = await this.request('/domain/operations', { method: 'POST', body: { operation, args }, assertCurrent }) as { result: T }
     return body.result
+  }
+
+  async chatOperation<T>(operation: string, args: unknown[] = [], assertCurrent?: () => void): Promise<T> {
+    const submit = operation === CORE_CHAT_REQUEST_OPERATIONS.SUBMIT
+    try {
+      assertCurrent?.()
+      if (operation === CHAT_IPC_CHANNELS.SEND_MESSAGE || submit) await this.connect()
+      assertCurrent?.()
+    } catch (error) {
+      if (submit) throw new CoreClientError('未发送Chat请求：Core连接或目标已变化', { disposition: 'rejected' })
+      throw error
+    }
+    const body = await this.request('/chat/operations', { method: 'POST', body: { operation, args }, timeoutMs: submit || operation === CORE_CHAT_REQUEST_OPERATIONS.STATUS || operation === CHAT_IPC_CHANNELS.STOP_GENERATION ? 20_000 : undefined }) as { result: T }
+    // The durable receipt belongs to the original target even if selection changed in flight.
+    if (!submit) assertCurrent?.()
+    return body.result
+  }
+
+  /** open 仅在事件恢复完成后发布；注入现有 client 时可据此区分握手与可用连接。 */
+  get connectionStatus(): CoreConnectionStatus { return this.status }
+
+  addStatusListener(listener: (status: CoreConnectionStatus) => void): () => void {
+    this.statusListeners.add(listener)
+    return () => { this.statusListeners.delete(listener) }
+  }
+
+  private emitStatus(status: CoreConnectionStatus): void {
+    this.status = status
+    // 状态观察者不能中断握手收尾、其它订阅者或自动重连；日志不携带异常/凭据。
+    const notify = (listener: (status: CoreConnectionStatus) => void): void => {
+      try { listener(status) } catch { console.warn('[Core] 连接状态订阅回调失败，已隔离') }
+    }
+    if (this.onStatus) notify(this.onStatus)
+    for (const listener of this.statusListeners) notify(listener)
   }
 
   addChatEventListener(listener: (event: CoreChatEvent) => void): () => void {
@@ -472,12 +528,34 @@ export class CoreClient {
     return await this.sendCommand({ type: 'list_pending_requests', sessionId }) as import('@profer/shared').PendingRequestsSnapshot
   }
 
-  async nativeSnapshot(sessionId: string, since?: string): Promise<import('./core-native-routing').CoreNativeSnapshot> {
-    return await this.sendCommand({ type: 'native_snapshot', sessionId, since }) as import('./core-native-routing').CoreNativeSnapshot
+  /** 一次聚合查询全部待处理请求；逐会话查询会对每个会话各跑一次 WS 往返。 */
+  async listAllPendingRequests(): Promise<import('@profer/shared').PendingRequestsSnapshot> {
+    try {
+      return await this.sendCommand({ type: 'pending_requests' }) as import('@profer/shared').PendingRequestsSnapshot
+    } catch (error) {
+      // 旧版 Core 没有聚合命令；保持兼容时退回逐会话查询。
+      if (!(error instanceof CoreClientError) || !/unsupported command/.test(error.message)) throw error
+      const sessions = await this.listSessions()
+      const snapshots = await Promise.all(sessions.map(session => this.listPendingRequests(session.id)))
+      return {
+        permissions: snapshots.flatMap(snapshot => snapshot.permissions),
+        askUsers: snapshots.flatMap(snapshot => snapshot.askUsers),
+        exitPlans: snapshots.flatMap(snapshot => snapshot.exitPlans),
+        goalProposals: snapshots.flatMap(snapshot => snapshot.goalProposals ?? []),
+      }
+    }
   }
 
-  async nativeOperation<T>(sessionId: string, operation: string, input: Record<string, unknown> = {}): Promise<T> {
-    return await this.sendCommand({ type: 'native_operation', sessionId, operation, input }) as T
+  async nativeSnapshot(sessionId: string, since?: string, assertCurrent?: () => void): Promise<import('./core-native-routing').CoreNativeSnapshot> {
+    return await this.sendCommand({ type: 'native_snapshot', sessionId, since }, { assertCurrent }) as import('./core-native-routing').CoreNativeSnapshot
+  }
+
+  async getContextUsageSnapshot(sessionId: string, assertCurrent?: () => void): Promise<import('@profer/shared').AgentContextUsageSnapshot | null> {
+    return this.nativeOperation(sessionId, 'context_usage', {}, assertCurrent)
+  }
+
+  async nativeOperation<T>(sessionId: string, operation: string, input: Record<string, unknown> = {}, assertCurrent?: () => void): Promise<T> {
+    return await this.sendCommand({ type: 'native_operation', sessionId, operation, input }, { assertCurrent }) as T
   }
 
   async automationRequest<T>(operation: string, input: Record<string, unknown> = {}): Promise<T> {
@@ -520,8 +598,8 @@ export class CoreClient {
     return this.request(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: patch }) as Promise<CoreSession>
   }
 
-  async deleteSession(sessionId: string): Promise<{ requestId: string; sessionIds: string[] }> {
-    return await this.sendCommand({ type: 'delete_session', sessionId }) as { requestId: string; sessionIds: string[] }
+  async deleteSession(sessionId: string, assertCurrent?: () => void): Promise<{ requestId: string; sessionIds: string[] }> {
+    return await this.sendCommand({ type: 'delete_session', sessionId }, { assertCurrent }) as { requestId: string; sessionIds: string[] }
   }
 
   async importLegacyDeletion(input: { sourceRequestId: string; sessionId: string; sessionIds: string[]; workspaceId?: string; requestedAt?: number; reason?: 'user' | 'workspace' | 'resume' }): Promise<{ requestId: string; sessionIds: string[] }> {
@@ -536,8 +614,8 @@ export class CoreClient {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/detail`) as { session: CoreSession; active: boolean }
   }
 
-  async stopAgent(sessionId: string): Promise<{ stopped: boolean; sessionId: string }> {
-    return await this.sendCommand({ type: 'stop_agent', sessionId }) as { stopped: boolean; sessionId: string }
+  async stopAgent(sessionId: string, runId?: string): Promise<{ stopped: boolean; sessionId: string }> {
+    return await this.sendCommand({ type: 'stop_agent', sessionId, runId }) as { stopped: boolean; sessionId: string }
   }
 
   async saveAttachment(sessionId: string, filename: string, base64: string): Promise<{ filename: string; path: string; size: number }> {
@@ -551,6 +629,20 @@ export class CoreClient {
 
   async readFile(sessionId: string, filePath: string): Promise<{ resolvedPath: string; base64: string; mime: string; version: { revision: string; mtimeMs: number; size: number; hash: string } }> {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/files/read?path=${encodeURIComponent(filePath)}`) as { resolvedPath: string; base64: string; mime: string; version: { revision: string; mtimeMs: number; size: number; hash: string } }
+  }
+
+  async getMessagePage(sessionId: string, input: import('@profer/shared').CoreMessagePageInput = {}, assertCurrent?: () => void): Promise<import('@profer/shared').CoreMessagePage> {
+    const query = new URLSearchParams()
+    if (input.tail !== undefined) query.set('tail', String(input.tail))
+    if (input.before !== undefined) query.set('before', String(input.before))
+    const suffix = query.size ? `?${query}` : ''
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages/page${suffix}`, { assertCurrent }) as Promise<import('@profer/shared').CoreMessagePage>
+  }
+
+  async resolveMessagePayload(sessionId: string, input: import('@profer/shared').CoreMessagePayloadInput, assertCurrent?: () => void): Promise<import('@profer/shared').CoreMessagePayload> {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages/payload`, {
+      method: 'POST', body: { messageUuid: input.messageUuid, expectedRevision: input.expectedRevision }, assertCurrent,
+    }) as Promise<import('@profer/shared').CoreMessagePayload>
   }
 
   async getMessages(sessionId: string): Promise<readonly unknown[]> {
@@ -593,11 +685,33 @@ export class CoreClient {
     return await this.sendCommand({ type: 'queue_message', sessionId, prompt, ...options }) as import('@profer/agent-runtime').AgentRuntimeQueuedInputResult
   }
 
-  async stop(sessionId: string): Promise<{ stopped: boolean; sessionId: string }> {
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST', timeoutMs: REMOTE_STOP_TIMEOUT_MS }) as Promise<{ stopped: boolean; sessionId: string }>
+  async stop(sessionId: string, runId?: string, assertCurrent?: () => void): Promise<{ stopped: boolean; sessionId: string }> {
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/stop${runId ? `?runId=${encodeURIComponent(runId)}` : ''}`, { method: 'POST', timeoutMs: REMOTE_STOP_TIMEOUT_MS, assertCurrent }) as Promise<{ stopped: boolean; sessionId: string }>
   }
 
-  isChatGenerationActive(conversationId: string): boolean { return !!this.latestSnapshot?.chat?.activeRuns.some(run => run.conversationId === conversationId) }
+  async isChatGenerationActive(conversationId: string, assertCurrent?: () => void): Promise<boolean> {
+    const snapshot = await this.readRecoverySnapshot(assertCurrent)
+    if (!snapshot.chat) throw new CoreClientError('Core未提供Chat运行状态')
+    return snapshot.chat.activeRuns.some(run => run.conversationId === conversationId)
+  }
+
+  async refreshChatSnapshot(assertCurrent?: () => void): Promise<void> {
+    const snapshot = await this.readRecoverySnapshot(assertCurrent)
+    this.publishChatSnapshot(snapshot.chat)
+  }
+
+  addChatSnapshotListener(listener: NonNullable<CoreClientOptions['onChatSnapshot']>): () => void {
+    this.chatSnapshotListeners.add(listener)
+    if (this.latestChatSnapshot) listener(this.latestChatSnapshot)
+    return () => this.chatSnapshotListeners.delete(listener)
+  }
+
+  private publishChatSnapshot(chat: CoreRecoverySnapshot['chat']): void {
+    if (!chat) return
+    this.latestChatSnapshot = chat
+    this.onChatSnapshot?.(chat)
+    for (const listener of this.chatSnapshotListeners) listener(chat)
+  }
 
   addSnapshotListener(listener: (snapshot: CoreRecoverySnapshot) => void): () => void {
     this.snapshotListeners.add(listener)
@@ -620,6 +734,12 @@ export class CoreClient {
     return () => this.automationEventListeners.delete(listener)
   }
 
+  async readRecoverySnapshot(assertCurrent?: () => void): Promise<CoreRecoverySnapshot> {
+    const result = await this.sendCommand({ type: 'core_snapshot' }, { assertCurrent }) as CoreRecoverySnapshot
+    assertCurrent?.()
+    return result
+  }
+
   async refreshSnapshot(): Promise<void> {
     const snapshot = await this.sendCommand({ type: 'core_snapshot' }) as CoreRecoverySnapshot
     this.applySnapshot(snapshot)
@@ -633,6 +753,7 @@ export class CoreClient {
       this.hostRegistration = this.sendOnSocket(this.socket, { type: 'register_desktop_host', sessionIds: [...this.hostSessionIds] })
       void this.hostRegistration.catch(error => console.error('[Core] 会话宿主恢复绑定失败:', error))
     }
+    this.publishChatSnapshot(snapshot.chat)
     this.onSnapshot?.(snapshot)
     for (const listener of this.snapshotListeners) listener(snapshot)
     for (const tombstone of snapshot.tombstones ?? []) {
@@ -687,7 +808,7 @@ export class CoreClient {
     const socket = this.socket
     if (socket?.readyState === OPEN) return this.recovery ?? Promise.resolve()
     this.clearReconnectTimer()
-    this.onStatus?.('connecting')
+    this.emitStatus('connecting')
     return new Promise((resolve, reject) => {
       const socket = this.webSocketFactory(wsUrlFromHttp(this.baseUrl), {
         protocols: ['profer.v1'],
@@ -719,9 +840,9 @@ export class CoreClient {
         if (this.recoverEvents && !this.deferEventRecovery) {
           this.bufferedEvents = []
           this.recovery = this.recover(socket).finally(() => { this.recovery = undefined })
-          this.recovery.then(() => { if (this.socket === socket) this.onStatus?.('open'); resolve() }, error => { reject(error); if (this.socket === socket) socket.close() })
+          this.recovery.then(() => { if (this.socket === socket) this.emitStatus('open'); resolve() }, error => { reject(error); if (this.socket === socket) socket.close() })
         } else {
-          this.onStatus?.('open')
+          this.emitStatus('open')
           if (this.eventFlowActive && this.recoverEvents) this.refreshEventFlow(socket)
           resolve()
         }
@@ -729,7 +850,7 @@ export class CoreClient {
       socket.onmessage = event => { if (this.socket === socket) this.handleMessage(event.data) }
       socket.onerror = error => {
         if (this.socket !== socket) return
-        this.onStatus?.('error')
+        this.emitStatus('error')
         settleHandshake(new CoreClientError(`Core WebSocket 连接失败: ${String(error)}`))
         socket.close()
       }
@@ -745,7 +866,7 @@ export class CoreClient {
           pending.reject(new CoreClientError('Core连接中断，操作结果需从目标Core重新查询'))
         }
         this.pendingCommands.clear()
-        this.onStatus?.('closed')
+        this.emitStatus('closed')
         settleHandshake(new CoreClientError('Core WebSocket 在建立连接前关闭'))
         this.scheduleReconnect()
       }
@@ -836,12 +957,15 @@ export class CoreClient {
     }
     this.pendingCommands.clear()
     this.closeTransport?.()
-    this.onStatus?.('closed')
+    this.emitStatus('closed')
   }
 
-  private async request(pathname: string, options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number } = {}): Promise<unknown> {
+  private async request(pathname: string, options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number; assertCurrent?: () => void; redirect?: RequestRedirect } = {}): Promise<unknown> {
+    // 对所属 Core 的读取在真正发出 HTTP 前及异步 body 完成后检查同一捕获路由。
+    options.assertCurrent?.()
     const response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
       method: options.method ?? 'GET',
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       headers: {
         ...(options.auth === false ? {} : { authorization: `Bearer ${this.token}` }),
         ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -849,9 +973,16 @@ export class CoreClient {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(options.timeoutMs ? { signal: createRemoteStopTimeoutSignal(options.timeoutMs) } : {}),
     })
-    const body = parseResponseBody(await response.text())
+    const text = await response.text()
+    options.assertCurrent?.()
+    const body = parseResponseBody(text)
     if (!response.ok) {
       const record = body && typeof body === 'object' ? body as Record<string, unknown> : undefined
+      const publicError = pathname === '/chat/operations' && record?.error && typeof record.error === 'object'
+        ? record.error as Partial<import('@profer/shared').CoreChatPublicErrorV1> : undefined
+      if (publicError?.version === 1 && publicError.disposition === 'rejected' && publicError.code === 'INVALID_CHAT_REQUEST') {
+        throw new CoreClientError(typeof publicError.message === 'string' ? publicError.message : 'Core明确拒绝Chat请求', { status: response.status, disposition: 'rejected' })
+      }
       throw new CoreClientError(typeof record?.error === 'string' ? record.error : `Core 请求失败 (${response.status})`, {
         status: response.status,
         code: typeof record?.code === 'string' ? record.code : undefined,
@@ -861,12 +992,15 @@ export class CoreClient {
   }
 
   private async recover(socket: CoreWebSocket): Promise<void> {
-    const result = await this.sendOnSocket(socket, { type: 'resume_agent_events', cursor: this.eventCursor }) as CoreRecoveryResult
+    const result = await this.sendOnSocket(socket, { type: 'resume_agent_events', cursor: this.eventCursor }) as CoreRecoveryResult & { chat?: CoreRecoverySnapshot['chat'] }
     if (this.socket !== socket) throw new CoreClientError('恢复过程中Core连接已变化')
     if (result.requiresSnapshot) {
       if (!result.snapshot) throw new CoreClientError('Core恢复缺少权威快照')
       this.applySnapshot(result.snapshot)
       this.eventCursor = result.snapshot.cursor
+    } else if (result.chat) {
+      if (this.latestSnapshot) this.latestSnapshot = { ...this.latestSnapshot, chat: result.chat }
+      this.publishChatSnapshot(result.chat)
     }
     const buffered = this.bufferedEvents ?? []
     this.bufferedEvents = undefined
@@ -936,8 +1070,13 @@ export class CoreClient {
       return
     }
     if (record.kind === 'automation_event') {
-      this.onAutomationEvent?.(record.payload)
-      for (const listener of this.automationEventListeners) listener(record.payload)
+      let payload = record.payload
+      if ((record.replay === true || record.recovered === true) && payload && typeof payload === 'object') {
+        const { desktopTerminal: _historical, ...safe } = payload as Record<string, unknown>
+        payload = safe
+      }
+      this.onAutomationEvent?.(payload)
+      for (const listener of this.automationEventListeners) listener(payload)
       return
     }
     if (record.kind === 'planning_event') {
@@ -952,7 +1091,7 @@ export class CoreClient {
         clearTimeout(pending.timer)
         this.pendingCommands.delete(commandId)
         if (record.ok === true) pending.resolve(record.data)
-        else pending.reject(new CoreClientError(typeof record.error === 'string' ? record.error : '远程 Core 命令失败'))
+        else pending.reject(new CoreClientError(typeof record.error === 'string' ? record.error : '远程 Core 命令失败', { code: typeof record.code === 'string' ? record.code : undefined }))
       }
       return
     }

@@ -7,7 +7,19 @@ import type { ProferProjectInstructionFile } from '@profer/agent-provider-pi/pi/
 import type { CoreConfig } from './config'
 import type { CoreWorkspaceStore } from './workspaces'
 
+/** Describes configured discovery, not a claim that an SDK actually read every project file. */
+export interface CoreContextSourceManifest {
+  hostContextOrder: ['core-location-and-resources', 'effective-preset', 'skills']
+  projectRules: {
+    loader: 'pi-explicit' | 'claude-sdk'
+    settingSources: string[]
+    candidatePriority: string[]
+    files: Array<{ path: string; kind: string; contentHash: string }>
+  }
+}
+
 export interface CoreProjectContext {
+  sourceManifest: CoreContextSourceManifest
   promptSections: string[]
   additionalDirectories: string[]
   projectInstructionFiles: ProferProjectInstructionFile[]
@@ -89,6 +101,13 @@ export function resolveCoreProjectContext(input: {
     ...(directories.length ? [section('attached_directories', [...new Set(directories)])] : []),
     ...(files.length ? [section('attached_files', [...new Set(files)])] : []),
   ]
-  return { promptSections, additionalDirectories: [...additionalDirectories], projectInstructionFiles,
+  const sourceManifest: CoreContextSourceManifest = {
+    hostContextOrder: ['core-location-and-resources', 'effective-preset', 'skills'],
+    projectRules: session.agentRuntime === 'pi'
+      ? { loader: 'pi-explicit', settingSources: [], candidatePriority: ['AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD'],
+          files: sources.map(({ path, kind, contentHash }) => ({ path, kind, contentHash })) }
+      : { loader: 'claude-sdk', settingSources: ['project'], candidatePriority: [], files: [] },
+  }
+  return { sourceManifest, promptSections, additionalDirectories: [...additionalDirectories], projectInstructionFiles,
     diagnostics: [...(manifest?.diagnostics ?? []), ...(manifest?.sources.filter(source => !sources.includes(source)).map(source => ({ path: source.path, message: '已忽略真实路径位于项目根目录外的指令文件' })) ?? [])] }
 }

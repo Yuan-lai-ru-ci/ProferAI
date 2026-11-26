@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 import type { AgentSessionMeta, AgentSessionDeletionStatusPayload } from '@profer/shared'
 import { AgentSessionDeletionCoordinator } from '@profer/agent-runtime'
 import { createSessionStorePaths, resolveOwnedSessionLayout, createSessionJournalStore } from '@profer/session-store'
+import { assertRetentionDeletion, type CoreRetentionDeletePorts } from './retention-collector'
+import { RetentionError } from '../../../packages/session-store/src/retention-coordinator'
 import type { CoreConfig } from './config'
 import type { CoreAgentRuntime } from './runtime'
 
@@ -13,6 +15,8 @@ export interface CoreDeletionRecord {
   sessionId: string
   sessions: AgentSessionMeta[]
   status: 'pending' | 'completed' | 'failed'
+  /** 逻辑删除不等于全图可回收；保留共享fork内容，等待显式维护。 */
+  reclaim?: 'deferred'
   revision: number
   requestedAt: number
   error?: string
@@ -32,7 +36,7 @@ export class CoreSessionDeletionService {
   private running?: Promise<void>
   private closed = false
   private readonly path: string
-  constructor(private readonly config: CoreConfig) {
+  constructor(private readonly config: CoreConfig, private readonly retention?: CoreRetentionDeletePorts) {
     this.path = join(config.configDir, 'core-session-deletions.json')
     if (!existsSync(this.path)) { this.records = []; return }
     const value: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
@@ -46,6 +50,7 @@ export class CoreSessionDeletionService {
         || record.sessions.some(meta => !meta || !validId(meta.id)) || !record.sessions.some(meta => meta.id === record.sessionId)
         || !['pending', 'completed', 'failed'].includes(record.status) || !Number.isFinite(record.revision) || !Number.isFinite(record.requestedAt)
         || (record.sourceRequestId !== undefined && (typeof record.sourceRequestId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(record.sourceRequestId)))
+        || (record.reclaim !== undefined && record.reclaim !== 'deferred')
         || (record.cleanupStarted !== undefined && typeof record.cleanupStarted !== 'boolean')
         || (record.sourceRequestedAt !== undefined && (!Number.isFinite(record.sourceRequestedAt) || record.sourceRequestedAt < 0))
         || (record.sourceReason !== undefined && !['user', 'workspace', 'resume'].includes(record.sourceReason))
@@ -267,10 +272,26 @@ export class CoreSessionDeletionService {
               refreshed = true
             }
             const plan = plans[record.sessions.findIndex(meta => meta.id === id)]!
+            // 未装配严格全图guard不能按会话目录猜共享内容归属。逻辑删除照常，字节延后回收。
+            let deferred = false
             for (const path of plan) {
-              // 重新校验，不能只信异步停止前的路径快照。
               this.assertPath(path.root, path.path)
-              await rm(path.path, { recursive: path.directory, force: true })
+              if (!existsSync(path.path)) continue
+              if (!this.retention || path.directory) { deferred = true; continue }
+              const lease = this.retention.coordinator.enterExclusive()
+              try {
+                assertRetentionDeletion(path.path, this.retention, lease.token)
+                this.assertPath(path.root, path.path)
+                await rm(path.path, { force: true })
+              } catch (error) {
+                if (!(error instanceof RetentionError) || !['INCOMPLETE', 'REFERENCED'].includes(error.code)) throw error
+                deferred = true
+              } finally { lease.release() }
+            }
+            if (deferred) {
+              const next = structuredClone(this.records)
+              next.find(item => item.id === record.id)!.reclaim = 'deferred'
+              this.persist(next)
             }
             runtime.sessions.remove(id)
           },
@@ -279,7 +300,7 @@ export class CoreSessionDeletionService {
         Object.assign(next.find(item => item.id === record.id)!, { status: 'completed', error: undefined, revision: record.revision + 1 })
         this.persist(next)
         this.publish(next.find(item => item.id === record.id)!)
-        try { await journal.remove(record.id) }
+        try { if (this.records.find(item => item.id === record.id)?.reclaim !== 'deferred') await journal.remove(record.id) }
         catch (error) { console.error('[Core] 已完成删除的日志清理失败，不撤销完成状态：', error) }
       } catch (error) {
         const current = this.records.find(item => item.id === record.id)

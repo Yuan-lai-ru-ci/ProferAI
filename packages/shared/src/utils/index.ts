@@ -76,3 +76,20 @@ export type {
   AutomationScheduleFields,
   AutomationOccurrenceDay,
 } from './automation-schedule'
+// 会话交接文档撰写 Prompt（桌面旧链与 Core 共用）
+export { HANDOFF_DOCUMENT_PROMPT } from './session-handoff-prompt'
+// PPT 交付：能力门禁、逐页视觉计划与交付审计（桌面与 Core 共用的唯一判定）
+export { evaluatePptCapability } from './ppt-capability'
+export type { PptCapabilityDecision, EvaluatePptCapabilityInput, EvaluatePptCapabilityResult } from './ppt-capability'
+export { planPptVisuals, auditPptDelivery, assertPptDeliveryAccepted } from './ppt-delivery'
+export type { PptHeroVisual, PptVisualPlanSlide, PptVisualPlan, PptDeliveryAuditSlide, PptDeliveryAudit, PptEntrySource } from './ppt-delivery'
+// Agent 图片输出工具契约（桌面与 Core 共用）
+export {
+  SEND_LOCAL_IMAGE_TOOL_NAME,
+  GENERATE_IMAGE_TOOL_NAME,
+  AGENT_IMAGE_OUTPUT_TEXT_RULE,
+  SEND_LOCAL_IMAGE_TOOL_DESCRIPTION,
+  formatSendLocalImageToolResultText,
+} from './agent-image-output'
+// 会话内可视化工具契约（桌面与 Core 共用）
+export { PRESENT_VISUALIZATION_DESCRIPTION, INSPECT_VISUALIZATION_DESCRIPTION } from './visualization-contract'

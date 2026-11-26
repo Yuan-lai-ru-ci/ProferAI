@@ -1301,14 +1301,13 @@ async function _addPersonalConfigFiles(writer: ZipStreamWriter, warnings: string
   return [...sections]
 }
 
-/** 本机目录状态：插件、皮肤、全局 Skills、资料库、聊天附件。 */
+/** 本机目录状态：插件、皮肤、全局 Skills、聊天附件。 */
 function _personalDirectorySources(): Array<{ name: string; path: string; section: string }> {
   return [
     { name: 'plugins', path: join(getConfigDir(), 'plugins'), section: '插件' },
     { name: 'plugin-data', path: join(getConfigDir(), 'plugin-data'), section: '插件数据' },
     { name: 'skins', path: join(getConfigDir(), 'skins'), section: '皮肤' },
     { name: 'global-skills', path: join(getConfigDir(), 'global-skills'), section: '全局 Skills' },
-    { name: 'knowledge-base', path: join(getConfigDir(), 'knowledge-base'), section: '个人资料库' },
     { name: 'attachments', path: join(getConfigDir(), 'attachments'), section: '聊天附件' },
   ]
 }
@@ -2163,7 +2162,6 @@ async function _restorePersonalPayload(
     { name: 'plugin-data', dest: join(getConfigDir(), 'plugin-data'), section: '插件数据' },
     { name: 'skins', dest: join(getConfigDir(), 'skins'), section: '皮肤' },
     { name: 'global-skills', dest: join(getConfigDir(), 'global-skills'), section: '全局 Skills' },
-    { name: 'knowledge-base', dest: join(getConfigDir(), 'knowledge-base'), section: '个人资料库' },
     { name: 'attachments', dest: join(getConfigDir(), 'attachments'), section: '聊天附件' },
   ]
 

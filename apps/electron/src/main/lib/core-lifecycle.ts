@@ -188,10 +188,19 @@ export class LocalCoreLifecycle {
 
   private async attachIndependent(): Promise<StartedCore> {
     const runtimeDir = process.platform === 'win32' ? this.windowsRuntimeDir() : undefined
+    const configDir = resolve(this.options.configDir)
     const discovery = this.independentOwner = ensureIndependentOwner(this.options.configDir, {
       runtimeDir,
       launch: () => ({ ...resolveCoreLaunchSpec(this.options), ...(runtimeDir ? { runtimeDir } : {}) }),
-      env: this.options.env,
+      // 独立 Core 与桌面共用同一个数据根：工作区目录、桌面 v4 工作区索引和自动化时区都必须显式传入，
+      // 否则 Core 会退到 <configDir>/workspaces 自建一套工作区，桌面里的工作区看起来像丢了。
+      env: {
+        ...(this.options.env ?? process.env),
+        PROFER_CORE_WORKSPACE_ROOT: resolve(this.options.workspaceRoot),
+        PROFER_CORE_DESKTOP_WORKSPACE_INDEX: join(configDir, 'agent-workspaces.json'),
+        PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',
+        PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
       timeoutMs: this.options.healthTimeoutMs,
       cancelled: () => this.stopping && !this.shuttingDown,
       spawnImpl: this.spawnImpl,

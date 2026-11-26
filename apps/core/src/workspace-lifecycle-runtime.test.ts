@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, mkdir, rm, writeFile, readFile, stat, unlink, symlink, rename } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile, readFile, stat, lstat, readdir, unlink, symlink, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { request } from 'node:http'
@@ -133,7 +133,7 @@ test('索引提交后崩溃恢复必须有完成删除记录，无证据不补�
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
 }, 20000)
 
-test('managed删除持久化快照、精确清理并为未纳管文件保留可重试事务', async () => {
+test('managed删除持久化快照、精确清理并把目录剩余内容归档到备份', async () => {
   const root = await mkdtemp(join(tmpdir(), 'profer-core-managed-delete-'))
   const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true,
     channels: [{ id: 'offline', name: 'offline', provider: 'anthropic' as const, apiKey: 'fixture-only' }] }
@@ -143,24 +143,23 @@ test('managed删除持久化快照、精确清理并为未纳管文件保留可�
   const session = runtime.sessions.create({ title: 'owned', runtime: 'pi', workspaceId: workspace.id })
   const automation = runtime.automations.create({ name: 'owned task', prompt: 'fixture', workspaceId: workspace.id, channelId: 'offline', agentRuntime: 'pi',
     active: false, scheduleType: 'interval', intervalMinutes: 60 })
-  const unmanagedFile = join(config.workspaceRoot, workspace.slug, 'user.txt')
-  await writeFile(unmanagedFile, 'preserve')
+  const directory = join(config.workspaceRoot, workspace.slug)
+  await writeFile(join(directory, 'user.txt'), 'preserve')
   const operationId = 'workspace-delete-fixture'
   try {
-    await expect(runtime.deleteWorkspace(workspace.id, { operationId })).rejects.toThrow('未纳管文件')
+    await runtime.deleteWorkspace(workspace.id, { operationId })
+    // 会话与Automation按归属级联删除，快照落盘；目录剩余内容整体归档，工作区随项目一起消失。
     expect(runtime.sessions.getMeta(session.id)).toBeUndefined()
     expect(runtime.automations.list().some(item => item.id === automation.id)).toBe(false)
-    expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(true)
+    expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(false)
+    expect(await stat(directory).then(() => true, () => false)).toBe(false)
     const ledgerPath = join(config.configDir, 'core-workspace-operations.json')
-    expect(JSON.parse(await readFile(ledgerPath, 'utf8')).operations[0]).toMatchObject({ operationId, status: 'failed', sessionIds: [session.id], automationIds: [automation.id] })
+    expect(JSON.parse(await readFile(ledgerPath, 'utf8')).operations[0]).toMatchObject({ operationId, status: 'completed', sessionIds: [session.id], automationIds: [automation.id] })
+    const [backup] = await readdir(join(config.configDir, 'workspace-delete-backup'))
+    expect(await readFile(join(config.configDir, 'workspace-delete-backup', backup!, 'user.txt'), 'utf8')).toBe('preserve')
     await runtime.shutdown()
     runtime = createCoreAgentRuntime(config)
-    expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(true)
-    await unlink(unmanagedFile)
-    await runtime.retryWorkspaceDelete(operationId)
     expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(false)
-    expect(await stat(join(config.workspaceRoot, workspace.slug)).then(() => true, () => false)).toBe(false)
-    expect(JSON.parse(await readFile(ledgerPath, 'utf8')).operations[0].status).toBe('completed')
   } finally {
     await runtime.shutdown()
     await rm(root, { recursive: true, force: true })
@@ -211,16 +210,16 @@ test('Core工作区HTTP更新持久化；project解绑只暂停任务保留文�
     expect(runtime.workspaces.list().some(item => item.id === managed.id)).toBe(false)
     expect(await stat(join(config.workspaceRoot, managed.slug)).then(() => true, () => false)).toBe(false)
     expect(runtime.deletions.snapshot()).toHaveLength(1)
-    await writeFile(join(config.workspaceRoot, other.slug, 'user.txt'), 'user data')
-    expect((await json(port, `/workspaces/${other.id}`, 'DELETE')).status).toBe(400)
     const userFile = join(config.workspaceRoot, other.slug, 'user.txt')
-    expect(await readFile(userFile, 'utf8')).toBe('user data')
-    const deletionList = await json(port, '/workspace-deletions', 'GET')
-    const failedOperation = (deletionList.body.operations as Array<{ operationId: string; workspaceId: string; status: string }>).find(item => item.workspaceId === other.id)
-    expect(failedOperation?.status).toBe('failed')
-    await unlink(userFile)
-    expect((await json(port, '/workspaces/delete/retry', 'POST', { operationId: failedOperation?.operationId })).status).toBe(204)
+    await writeFile(userFile, 'user data')
+    // 托管项目删除不再因目录里有内容失败：剩余文件随项目归档到备份目录。
+    expect((await json(port, `/workspaces/${other.id}`, 'DELETE')).status).toBe(204)
     expect(runtime.workspaces.list().some(item => item.id === other.id)).toBe(false)
+    const backupRoot = join(config.configDir, 'workspace-delete-backup')
+    const archived = (await readdir(backupRoot)).find(name => name.startsWith(`${other.slug}-`))!
+    expect(await readFile(join(backupRoot, archived, 'user.txt'), 'utf8')).toBe('user data')
+    const deletionList = await json(port, '/workspace-deletions', 'GET')
+    expect((deletionList.body.operations as Array<{ workspaceId: string; status: string }>).find(item => item.workspaceId === other.id)?.status).toBe('completed')
     const projectRoot = join(root, 'project')
     await mkdir(projectRoot)
     await writeFile(join(projectRoot, 'user.txt'), 'external data')
@@ -272,10 +271,10 @@ test('桌面只读Core工作区删除在清理任何任务或会话前拒绝', a
 }, 20000)
 
 for (const asset of ['workspace-files', 'empty-directory', 'symlink', 'dangling-symlink'] as const) {
-  test(`managed删除保护${asset}，重启后同事务只在用户移走资产后完成`, async () => {
+  test(`托管项目删除把${asset}归档到备份后完成，外部内容不受影响`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'profer-core-delete-assets-'))
     const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true }
-    let runtime = createCoreAgentRuntime(config)
+    const runtime = createCoreAgentRuntime(config)
     try {
       const workspace = runtime.workspaces.createManaged('Protected')
       runtime.workspaces.createManaged('Keep')
@@ -288,18 +287,16 @@ for (const asset of ['workspace-files', 'empty-directory', 'symlink', 'dangling-
         await writeFile(join(path, 'report.md'), 'user artifact')
       } else if (asset === 'empty-directory') await mkdir(path)
       else await symlink(asset === 'symlink' ? external : join(root, 'missing'), path)
-      const operationId = `protect-${asset}`
-      await expect(runtime.deleteWorkspace(workspace.id, { operationId })).rejects.toThrow('未纳管')
-      expect(await readFile(external, 'utf8')).toBe('external sentinel')
-      if (asset === 'workspace-files') expect(await readFile(join(path, 'report.md'), 'utf8')).toBe('user artifact')
-      expect(runtime.listWorkspaceDeleteOperations()[0]?.status).toBe('failed')
-      await runtime.shutdown()
-      runtime = createCoreAgentRuntime(config)
-      await expect(runtime.retryWorkspaceDelete(operationId)).rejects.toThrow('未纳管')
-      await rename(path, join(root, 'user-moved-asset'))
-      await runtime.retryWorkspaceDelete(operationId)
+      await runtime.deleteWorkspace(workspace.id)
       expect(runtime.listWorkspaceDeleteOperations()[0]?.status).toBe('completed')
+      expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(false)
       expect(await stat(directory).then(() => true, () => false)).toBe(false)
+      // 归档而非原地删除；符号链接只移动链接本身，外部目标保持原样。
+      const backupRoot = join(config.configDir, 'workspace-delete-backup')
+      const [backup] = await readdir(backupRoot)
+      const archived = join(backupRoot, backup!, asset)
+      expect(await lstat(archived).then(item => item.isSymbolicLink() ? 'symlink' : 'node', () => 'missing')).toBe(asset.includes('symlink') ? 'symlink' : 'node')
+      if (asset === 'workspace-files') expect(await readFile(join(archived, 'report.md'), 'utf8')).toBe('user artifact')
       expect(await readFile(external, 'utf8')).toBe('external sentinel')
     } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
   })
@@ -323,5 +320,54 @@ test('managed根被替换为软链或普通文件时拒绝删除并保留外部�
     await writeFile(directory, 'not a directory')
     await expect(runtime.deleteWorkspace(workspace.id)).rejects.toThrow('不安全')
     expect(await readFile(directory, 'utf8')).toBe('not a directory')
+  } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('删除失败留下的未完成事务可被普通删除入口续接，不再以operationId冲突拒绝重试', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-delete-resume-'))
+  const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true,
+    channels: [{ id: 'offline', name: 'offline', provider: 'anthropic' as const, apiKey: 'fixture-only' }] }
+  const runtime = createCoreAgentRuntime(config)
+  try {
+    const workspace = runtime.workspaces.createManaged('Resume')
+    runtime.workspaces.createManaged('Keep')
+    const session = runtime.sessions.create({ title: 'owned', runtime: 'pi', workspaceId: workspace.id })
+    await writeFile(join(config.workspaceRoot, workspace.slug, 'user.txt'), 'preserve')
+    // 归档步骤失败：备份根被同名文件占用。首次删除留下 failed 事务。
+    const backupRoot = join(config.configDir, 'workspace-delete-backup')
+    await writeFile(backupRoot, 'blocked')
+    // 桌面端只发 DELETE /workspaces/:id，自身不掌握operationId；首次失败必须能由同一入口重试。
+    expect(await runtime.deleteWorkspace(workspace.id).then(() => '', error => String(error))).not.toBe('')
+    const [operation] = runtime.listWorkspaceDeleteOperations()
+    expect(operation).toMatchObject({ status: 'failed', sessionIds: [session.id] })
+    expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(true)
+    await rm(backupRoot, { force: true })
+    await runtime.deleteWorkspace(workspace.id)
+    expect(runtime.workspaces.list().some(item => item.id === workspace.id)).toBe(false)
+    const operations = runtime.listWorkspaceDeleteOperations()
+    expect(operations).toHaveLength(1)
+    expect(operations[0]).toMatchObject({ operationId: operation!.operationId, status: 'completed' })
+    const [backup] = await readdir(backupRoot)
+    expect(await readFile(join(backupRoot, backup!, 'user.txt'), 'utf8')).toBe('preserve')
+  } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('索引已移除但事务未完成时普通删除入口继续收尾，完成后再删只报不存在', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-delete-finish-'))
+  const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true,
+    channels: [{ id: 'offline', name: 'offline', provider: 'anthropic' as const, apiKey: 'fixture-only' }] }
+  let runtime = createCoreAgentRuntime(config)
+  try {
+    const workspace = runtime.workspaces.createManaged('Finish')
+    runtime.workspaces.createManaged('Keep')
+    new CoreWorkspaceOperationStore(join(config.configDir, 'core-workspace-operations.json')).begin(workspace, [], [], [], Date.now(), 'orphan-finish')
+    await runtime.shutdown()
+    runtime = createCoreAgentRuntime(config)
+    // 索引与目录已不在，事务仍未完成：同一删除入口必须能收尾而不是永久卡在「工作区不存在」。
+    runtime.workspaces.remove(workspace.id)
+    await rm(join(config.workspaceRoot, workspace.slug), { recursive: true, force: true })
+    await runtime.deleteWorkspace(workspace.id)
+    expect(runtime.listWorkspaceDeleteOperations()).toMatchObject([{ operationId: 'orphan-finish', status: 'completed' }])
+    await expect(runtime.deleteWorkspace(workspace.id)).rejects.toThrow('工作区不存在')
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
 })

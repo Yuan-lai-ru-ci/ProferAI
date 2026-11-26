@@ -156,11 +156,50 @@ describe('core server', () => {
         protocolVersion: 1, coreId: 'ubuntu-staging', version: 'identity-test', platform: process.platform,
         ...(osId ? { osId } : {}),
         hostCapabilities: (await import('./host-capabilities')).CORE_HOST_CAPABILITIES,
-        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'agent.pi', 'agent.events', 'agent.stop', 'planning', 'automation', 'delegation', 'agent.events.resume', 'resources.manage', 'chat'],
+        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'channels.oauth', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.requests.v1'],
       } })
     } finally {
       await closeCoreServer(server)
       runtime.dispose()
+      await rm(configDir, { recursive: true, force: true })
+    }
+  })
+
+  test('identity capability只声明已装配操作，paired不声明owner资源权限', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'profer-core-identity-principal-'))
+    const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: join(configDir, 'workspaces') })
+    const owner = createCoreServer({ version: 'fixture', runtime, apiKey: 'fixture-owner' })
+    const paired = createCoreServer({ version: 'fixture', runtime, authorizeRequest: () => true })
+    const empty = createCoreServer({ version: 'fixture', apiKey: 'fixture-owner' })
+    try {
+      for (const server of [owner, paired, empty]) await listenCoreServer(server, '127.0.0.1', 0)
+      const capabilities = async (server: typeof owner) => (await requestJson((server.address() as AddressInfo).port, '/identity', { apiKey: 'fixture-owner' })).body as { capabilities: string[] }
+      const actual = (await capabilities(owner)).capabilities
+      const operations = (await import('./resource-operations')).CORE_RESOURCE_OPERATIONS
+      expect(actual.filter(value => value.startsWith('resource:'))).toEqual(operations.map(value => `resource:${value}`))
+      expect(actual).toContain('chat')
+      expect(actual).toContain('chat.requests.v1')
+      expect(actual).toContain('chat.tools.v1')
+      expect(actual).toContain('chat.tools.configure.v1')
+      expect(actual).not.toContain('chat.plugins')
+      expect(actual).toContain('resources.operations.v1')
+      expect(actual).not.toContain('resource:saveMasterSkill')
+      for (const server of [paired, empty]) {
+        const limited = (await capabilities(server)).capabilities
+        expect(limited).not.toContain('resources.manage')
+        expect(limited).not.toContain('resources.operations.v1')
+        expect(limited.some(value => value.startsWith('resource:'))).toBe(false)
+      }
+      // paired 只读工作区；没有运行时的服务端不宣告任何会话/Agent 能力。
+      expect((await capabilities(paired)).capabilities).toContain('workspaces.read')
+      expect((await capabilities(paired)).capabilities).not.toContain('workspaces.write')
+      expect((await capabilities(empty)).capabilities).not.toContain('sessions.write')
+      expect((await capabilities(empty)).capabilities).not.toContain('agent.pi')
+      expect((await capabilities(empty)).capabilities).not.toContain('agent.claude')
+      expect((await requestJson((paired.address() as AddressInfo).port, '/resources/operations', { method: 'POST', body: { operation: 'listGlobalMcpServers', args: [] } })).statusCode).toBe(403)
+    } finally {
+      for (const server of [owner, paired, empty]) await closeCoreServer(server)
+      await runtime.shutdown()
       await rm(configDir, { recursive: true, force: true })
     }
   })
@@ -502,4 +541,55 @@ test('独立 Core 的持久渠道优先，桌面快照不持久化；内置模�
       expect(embedded.listChannelConfigs()).toEqual([])
     } finally { await embedded.shutdown() }
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('owner 写入渠道 OAuth 凭据：新建与重授权都不回传凭据，paired 被拒', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'profer-core-channel-oauth-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: join(configDir, 'workspaces') })
+  const owner = createCoreServer({ version: 'fixture', runtime, apiKey: 'fixture-owner' })
+  const paired = createCoreServer({ version: 'fixture', runtime, authorizeRequest: () => true })
+  try {
+    for (const server of [owner, paired]) await listenCoreServer(server, '127.0.0.1', 0)
+    const ownerPort = (owner.address() as AddressInfo).port
+    const pairedPort = (paired.address() as AddressInfo).port
+    const expires = Date.now() + 3_600_000
+    const created = await requestJson(ownerPort, '/channels/oauth', { apiKey: 'fixture-owner', method: 'POST', body: {
+      provider: 'xai',
+      channel: { name: 'xAI OAuth', models: [{ id: 'grok-4', name: 'Grok 4', enabled: true }] },
+      credentials: { access: 'fixture-access', refresh: 'fixture-refresh', expires },
+    } })
+    expect(created.statusCode).toBe(201)
+    expect(created.body).toMatchObject({ name: 'xAI OAuth', provider: 'xai', credentialMode: 'oauth' })
+    const channelId = (created.body as { id: string }).id
+    expect(JSON.stringify(created.body)).not.toContain('fixture-access')
+    expect(JSON.stringify(created.body)).not.toContain('fixture-refresh')
+    expect(runtime.listChannelConfigs().find(item => item.id === channelId)?.xaiOAuthCredentials).toEqual({ access: 'fixture-access', refresh: 'fixture-refresh', expires })
+
+    const reauthorized = await requestJson(ownerPort, '/channels/oauth', { apiKey: 'fixture-owner', method: 'POST', body: {
+      provider: 'xai', channelId, credentials: { access: 'fixture-access-2', refresh: 'fixture-refresh-2', expires: expires + 1000 },
+    } })
+    expect(reauthorized.statusCode).toBe(200)
+    expect(runtime.listChannelConfigs().find(item => item.id === channelId)?.xaiOAuthCredentials).toEqual({ access: 'fixture-access-2', refresh: 'fixture-refresh-2', expires: expires + 1000 })
+
+    const mismatch = await requestJson(ownerPort, '/channels/oauth', { apiKey: 'fixture-owner', method: 'POST', body: {
+      provider: 'openai-codex', channelId, credentials: { access: 'fixture', refresh: 'fixture-refresh', expires },
+    } })
+    // 渠道 provider 与被写凭据不一致：当前实现统一按「未保存」拒绝（400）。
+    expect(mismatch.statusCode).toBe(400)
+
+    const denied = await requestJson(pairedPort, '/channels/oauth', { method: 'POST', body: {
+      provider: 'xai', channelId, credentials: { accessToken: 'fixture' },
+    } })
+    expect(denied.statusCode).toBe(403)
+
+    const ownerCapabilities = ((await requestJson(ownerPort, '/identity', { apiKey: 'fixture-owner' })).body as { capabilities: string[] }).capabilities
+    expect(ownerCapabilities).toContain('channels.oauth')
+    const pairedCapabilities = ((await requestJson(pairedPort, '/identity')).body as { capabilities: string[] }).capabilities
+    expect(pairedCapabilities).not.toContain('channels.oauth')
+  } finally {
+    await closeCoreServer(owner)
+    await closeCoreServer(paired)
+    runtime.dispose()
+    await rm(configDir, { recursive: true, force: true })
+  }
 })

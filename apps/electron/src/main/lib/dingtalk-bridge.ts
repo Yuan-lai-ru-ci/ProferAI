@@ -20,6 +20,7 @@ import { DINGTALK_IPC_CHANNELS } from '@profer/shared'
 import { getDecryptedBotClientSecret } from './dingtalk-config'
 import { BridgeCommandHandler, type BridgeAttachment, type BridgeChatBinding } from './bridge-command-handler'
 import { inferImageMediaType, saveImageToSession, inferExtension, MAX_IMAGE_SIZE } from './bridge-attachment-utils'
+import { assertBridgeCore, getBridgeCore, saveBridgeCoreAttachment } from './core-im-bridge'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { getAgentSessionMeta } from './agent-session-manager'
 import { getDingTalkBotBindingsPath } from './config-paths'
@@ -199,7 +200,7 @@ class DingTalkBridge {
       const bindings = JSON.parse(readFileSync(bindingsPath, 'utf-8')) as BridgeChatBinding[]
       for (const binding of bindings) {
         // 会话已被删除时丢弃该绑定，避免指向不存在的会话
-        if (!getAgentSessionMeta(binding.sessionId)) continue
+        if (!binding.coreId && !getBridgeCore(false) && !getAgentSessionMeta(binding.sessionId)) continue
         this.chatBindings.set(binding.chatId, binding)
         this.sessionToChat.set(binding.sessionId, binding.chatId)
       }
@@ -500,20 +501,31 @@ class DingTalkBridge {
 
     // 先验证 workspace 是否有效，避免 ensureBinding 创建孤儿 binding
     const preCheckWorkspaceId = this.botConfig.defaultWorkspaceId ?? getSettings().agentWorkspaceId ?? ''
-    if (!preCheckWorkspaceId || !getAgentWorkspace(preCheckWorkspaceId)) {
+    if (!getBridgeCore() && (!preCheckWorkspaceId || !getAgentWorkspace(preCheckWorkspaceId))) {
       await this.replyTextViaWebhook(data.sessionWebhook, '⚠️ 当前未设置工作区，无法保存图片')
       return
     }
 
-    let binding: ReturnType<BridgeCommandHandler['ensureBinding']> = null
+    let binding: Awaited<ReturnType<BridgeCommandHandler['ensureOwnedBinding']>> = null
     try {
-      binding = this.commandHandler.ensureBinding(chatId)
+      binding = await this.commandHandler.ensureOwnedBinding(chatId)
     } catch (error) {
       if (await this.commandHandler.reportSessionCreationError(chatId, error, { sessionWebhook: data.sessionWebhook })) return
       throw error
     }
     if (!binding) {
       await this.replyTextViaWebhook(data.sessionWebhook, '请先在 Profer 设置中选择 Agent 渠道。')
+      return
+    }
+    const core = getBridgeCore()
+    if (core) {
+      await assertBridgeCore(core, binding.coreId)
+      const attachments: BridgeAttachment[] = []
+      for (const image of allImages) {
+        const label = `dingtalk-${image.id}.${inferExtension(image.mediaType)}`
+        attachments.push({ absolutePath: await saveBridgeCoreAttachment(core, binding.sessionId, label, image.data), label, kind: 'image' })
+      }
+      await this.commandHandler.handleIncomingMessage(chatId, text, ctx, attachments)
       return
     }
     const workspace = getAgentWorkspace(binding.workspaceId)

@@ -1,18 +1,20 @@
+import { showCoreAutomationTerminal } from './core-automation-desktop-notification'
 import { sendCoreWindowEvent, isSessionWindowHandoff } from './window-handoff-buffer'
 import type { WebContents } from 'electron'
 import { invalidatesAgentActivity, invalidateAgentActivity, isAgentCatalogPayload, sessionWebContents } from './agent-window-delivery'
 import { getAppWindowSummaries, getPrimaryMainWindow, isSecondaryWindowSessionOwner } from './main-app-windows'
-import { isIndependentLocalCore } from './core-local-mode'
+import { isIndependentLocalCore, isLocalCoreEnabled } from './core-local-mode'
 import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS } from '@profer/shared'
 import { BrowserWindow, app, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { projectRemoteRunEvent } from './core-run-projection'
+import { projectRemoteGoalState, projectRemoteRunEvent } from './core-run-projection'
 import { projectCoreChatEvent } from './core-chat-projection'
+import { observeCoreSessionMirrorPayload } from './core-session-mirror'
 import { pushChatStream } from './chat-stream-bus'
 import { getLocalCoreState } from './core-local-service'
 import { discoverPairedCore } from './core-discovery'
-import { CoreClient, CoreClientError, type CoreChatEvent } from './core-client'
+import { CoreClient, CoreClientError, type CoreChatEvent, type CoreConnectionStatus } from './core-client'
 import { configureCoreHostConnection } from './core-host-connection'
 import type { CoreEndpointInput, CoreTargetInput, CoreTargetSummary, CoreTargetsSnapshot } from '../../types'
 import { attachLocalCoreClient, detachLocalCoreClient } from './core-local-bridge'
@@ -54,6 +56,8 @@ let selectedId: string | undefined
 let activeClient: CoreClient | null = null
 let localClient: CoreClient | null = null
 let localIdentity: Awaited<ReturnType<CoreClient['identity']>> | undefined
+let unsubscribeLocalStatus: (() => void) | undefined
+let localStatus: CoreConnectionStatus = 'closed'
 let unsubscribeLocalPlanning: (() => void) | undefined
 let unsubscribeLocalChat: (() => void) | undefined
 let unsubscribeLocalChatSnapshot: (() => void) | undefined
@@ -161,12 +165,15 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
       if (disposed || activeClient !== client || activeId() !== target.id || !target.coreId) return
       publishCoreChat(event, target.coreId)
     },
+    onChatSnapshot: chat => {
+      if (disposed || activeClient !== client || activeId() !== target.id || !target.coreId) return
+      publishChatSnapshot(chat, target.coreId)
+    },
     onSnapshot: snapshot => {
       if (disposed || activeClient !== client || activeId() !== target.id || !target.coreId) return
       const ns = (id: string) => namespaceCoreSessionId(id, target.coreId!)
-      publishChatSnapshot(snapshot.chat, target.coreId)
       for (const goal of snapshot.goals) {
-        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: ns(goal.sessionId), state: { ...goal, sessionId: ns(goal.sessionId) } })
+        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: ns(goal.sessionId), state: projectRemoteGoalState(goal, ns(goal.sessionId)) })
       }
       const peers = agentWindowsForTarget(target.id)
       for (const pending of snapshot.pending) {
@@ -184,9 +191,16 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
       if (disposed || activeClient !== client || activeId() !== target.id || !target.coreId) return
       const payload = event.payload as { kind?: string; event?: { type?: string; state?: import('@profer/shared').AgentGoalState } }
       const localId = namespaceCoreSessionId(event.sessionId, target.coreId)
+      // 飞书镜像只关心已绑定会话；未接线时是 no-op，不影响事件投影。
+      observeCoreSessionMirrorPayload(localId, payload)
       if (payload?.kind === 'profer_event' && payload.event?.type === 'goal_state' && payload.event.state) {
-        const state = { ...payload.event.state, sessionId: localId }
-        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: localId, state: state.reasonCode === 'cleared' ? null : state })
+        const state = projectRemoteGoalState(payload.event.state, localId)
+        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: localId, state })
+        return
+      }
+      // 进程登记变化只驱动进程面板刷新；会话 id 必须投影成本地命名空间。
+      if (payload?.kind === 'profer_event' && payload.event?.type === 'runtime_processes_changed') {
+        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.RUNTIME_PROCESSES_CHANGED, { sessionId: localId })
         return
       }
       // 独立连接各自只通知所属窗口；只有当前完整应用窗口且仍选中本目标才可收到提示。
@@ -207,8 +221,9 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
       if (disposed || activeClient !== client || activeId() !== target.id || !target.coreId) return
       for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.WORKSPACES_CHANGED)
     },
-    onAutomationEvent: () => {
+    onAutomationEvent: payload => {
       if (disposed || activeClient !== client || activeId() !== target.id) return
+      if (target.coreId) showCoreAutomationTerminal(target.coreId, payload)
       for (const window of recipientWindows()) if (!window.isDestroyed()) window.webContents.send(AUTOMATION_IPC_CHANNELS.CHANGED)
     },
     onPlanningEvent: payload => {
@@ -233,11 +248,19 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
     onStatus: status => {
       // 重选同一目标时旧连接也会晚到 closed/error，只有当前连接能发布状态。
       if (disposed || activeClient !== client || activeId() !== target.id) return
+      // 同一个 client 的底层重连也必须使旧 scope/Renderer 缓存失效。
+      if (status === 'open' && targetStatus !== 'connected') generation += 1
       targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
       clearLatency()
       publishSnapshot()
       if (status === 'open') observeLatency(client)
-      if (status === 'open') publishConnectedResources()
+      if (status === 'open') {
+        const epoch = generation
+        if (target.capabilities?.includes('chat')) void client.refreshChatSnapshot(() => {
+          if (disposed || client !== activeClient || generation !== epoch || activeId() !== target.id) throw new Error('Core已切换，取消Chat恢复')
+        }).catch(error => console.warn('[Core Chat] 重连快照不可用:', error))
+        publishConnectedResources()
+      }
       if (endpoint.identityPin) {
         if (status === 'open') { clearTimeout(pairedRecoveryTimer); pairedRecoveryTimer = undefined }
         else schedulePairedRecovery(client, target.id)
@@ -287,6 +310,7 @@ function summaries(store: CoreTargetStore): CoreTargetSummary[] {
   const localName = local.status === 'failed' ? '本机 Core（启动失败）' : local.status === 'starting' ? '本机 Core（启动中）' : local.status === 'stopped' ? '本机 Core（已停止）' : '本机 Core'
   return [
     { id: LOCAL_TARGET_ID, name: localName, kind: 'local', status: currentId === LOCAL_TARGET_ID && activeClient && local.status === 'running' ? targetStatus : local.status === 'failed' ? 'error' : 'disconnected',
+      executionOwner: isLocalCoreEnabled() ? 'core' : 'legacy',
       ...(isIndependentLocalCore() ? { independent: true } : {}),
       ...(localIdentity ? { coreId: localIdentity.coreId, version: localIdentity.version, capabilities: localIdentity.capabilities, platform: localIdentity.platform, osId: localIdentity.osId } : {}) },
     ...store.targets.map(target => ({
@@ -491,9 +515,9 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   const previous = activeClient
   selectedId = LOCAL_TARGET_ID
   activeClient = localClient
-  targetStatus = localClient ? 'connected' : 'disconnected'
+  targetStatus = localClient ? localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'disconnected' : 'error' : 'disconnected'
   clearLatency()
-  if (changed) generation += 1
+  if (changed || previous !== localClient) generation += 1
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
   if (previous && previous !== localClient) previous.close()
   publishSnapshot()
@@ -578,11 +602,11 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
     if (!client.isConnected) throw new Error('远程 Core 已断开')
     target.selectedEndpointId = endpoint.id
     Object.assign(target, { version: identity.version, capabilities: identity.capabilities, platform: identity.platform, osId: identity.osId })
-    const changed = activeId() !== target.id
     if (options.remember && windowId === undefined) store.preferredId = target.id
     writeStore(store)
     selectedId = target.id
-    if (changed) generation += 1
+    // 每个成功提交的连接实例都是新路由世代，即使 target/endpoint 未变。
+    generation += 1
     // 本机桥属于进程，窗口切换不可拆除其他窗口使用的桥。
     activeClient = client
     clearLatency()
@@ -612,17 +636,38 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
 
 function clearLocalCoreTargetClient(): void {
   const wasActive = activeClient === localClient && localClient !== null
+  unsubscribeLocalStatus?.(); unsubscribeLocalStatus = undefined
+  localStatus = 'closed'
   unsubscribeLocalChat?.(); unsubscribeLocalChat = undefined
   unsubscribeLocalChatSnapshot?.(); unsubscribeLocalChatSnapshot = undefined
   unsubscribeLocalPlanning?.(); unsubscribeLocalPlanning = undefined
   localClient = null
   localIdentity = undefined
-  if (wasActive) { activeClient = null; targetStatus = 'error' }
+  if (wasActive) { activeClient = null; targetStatus = 'error'; generation += 1 }
   if (windowId === undefined) detachLocalCoreClient(false)
   publishSnapshot()
 }
 
 function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<CoreClient['identity']>>): void {
+  unsubscribeLocalStatus?.()
+  localStatus = client.connectionStatus
+  unsubscribeLocalStatus = client.addStatusListener(status => runCoreWindow(windowId, () => {
+    if (disposed || localClient !== client) return
+    const previous = localStatus
+    localStatus = status
+    // 非活动本机连接只记状态，不能使远程窗口的 route 或业务缓存失效。
+    if (activeId() !== LOCAL_TARGET_ID || activeClient !== client || previous === status) return
+    if (status === 'open') generation += 1
+    targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
+    clearLatency()
+    publishSnapshot()
+    if (status === 'open' && localIdentity?.capabilities.includes('chat')) {
+      const epoch = generation
+      void client.refreshChatSnapshot(() => {
+        if (disposed || client !== activeClient || generation !== epoch || activeId() !== LOCAL_TARGET_ID) throw new Error('Core已切换，取消Chat恢复')
+      }).catch(error => console.warn('[Core Chat] 本机重连快照不可用:', error))
+    }
+  }))
   localIdentity = identity
   if (windowId === undefined) attachLocalCoreClient(client, publishLocalAgentEvent)
   unsubscribeLocalChat?.()
@@ -631,9 +676,9 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     publishCoreChat(event, localIdentity.coreId)
   } }).event)
   unsubscribeLocalChatSnapshot?.()
-  unsubscribeLocalChatSnapshot = client.addSnapshotListener(snapshot => {
+  unsubscribeLocalChatSnapshot = client.addChatSnapshotListener(chat => {
     if (disposed || activeClient !== client || activeId() !== LOCAL_TARGET_ID || !localIdentity?.coreId) return
-    publishChatSnapshot(snapshot.chat, localIdentity.coreId)
+    publishChatSnapshot(chat, localIdentity.coreId)
   })
   unsubscribeLocalPlanning?.()
   unsubscribeLocalPlanning = client.addPlanningEventListener(payload => {
@@ -652,9 +697,10 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
   })
   localClient = client
   if (activeId() === LOCAL_TARGET_ID) {
+    if (activeClient !== client) generation += 1
     if (activeClient && activeClient !== client) activeClient.close()
     activeClient = client
-    targetStatus = 'connected'
+    targetStatus = localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'disconnected' : 'error'
     publishSnapshot()
     if (identity?.capabilities.includes('chat')) void client.refreshSnapshot().catch(error => console.error('[Core Chat] 本机快照恢复失败：', error))
   }
@@ -771,6 +817,7 @@ return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget,
  disposed = true
  explicitSelection += 1
  clearTimeout(probeTimer); clearTimeout(startupRetry); clearTimeout(pairedRecoveryTimer)
+ unsubscribeLocalStatus?.(); unsubscribeLocalStatus = undefined
  unsubscribeLocalPlanning?.(); unsubscribeLocalChat?.(); unsubscribeLocalChatSnapshot?.()
  if (activeClient && activeClient !== localClient) activeClient.close()
  activeClient = null
@@ -852,6 +899,10 @@ function agentWindowsForTarget(targetId: string): WebContents[] {
   })
 }
 export function localAgentWindows(): WebContents[] { return agentWindowsForTarget('local') }
+
+export function ownsCoreAgentStream(sender: WebContents, targetId: string, sessionId: string): boolean {
+  return !isSessionWindowHandoff(sender.id, sessionId) && agentStreamOwner(agentWindowsForTarget(targetId), sessionId) === sender
+}
 
 /** 标签归属优先，已有流绑定次之；外部后台运行默认交付给同 Core 的主窗口。 */
 export function agentStreamOwner(peers: readonly WebContents[], sessionId: string): WebContents | undefined {

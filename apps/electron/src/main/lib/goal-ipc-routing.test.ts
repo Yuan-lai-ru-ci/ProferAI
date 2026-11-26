@@ -8,12 +8,22 @@ const start = source.indexOf('  ipcMain.handle(AGENT_IPC_CHANNELS.START_GOAL,')
 const end = source.indexOf('  // ===== Agent 队列消息 =====', start)
 if (start < 0 || end < start) throw new Error('Goal IPC 注册边界不存在')
 const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end))
-const register = new Function('deps', `const { ipcMain, AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender, goalSessionService, feishuBridgeManager, stopAgentAndWait, isGoalRunActive, getCurrentCoreTargetId, getActiveCoreClient, parseCoreSessionId, currentCoreId, routeGoalToCore } = deps; ${js}`)
+const register = new Function('deps', `const { ipcMain, AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender, goalSessionService, feishuBridgeManager, stopAgentAndWait, isGoalRunActive, getCurrentCoreTargetId, getCoreTargetGeneration, getActiveCoreClient, parseCoreSessionId, currentCoreId, listCoreTargets, captureCoreNativeRoute, routeGoalToCore, stopCoreSessionMirror } = deps; ${js}`)
 
 function harness(goalOwner = false, remote?: { stopped: boolean; connected?: boolean }) {
   const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
   const calls: string[] = []
   const state = { id: 'g', activeRunId: 'run', status: 'active' }
+  const targetId = remote ? 'remote' : 'local'
+  const generation = 1
+  const getCurrentCoreTargetId = () => targetId
+  const currentCoreId = () => 'remote-core'
+  const parseCoreSessionId = (id: string) => id === 'remote-session'
+    ? { coreId: 'remote-core', sessionId: 'session' }
+    : { coreId: 'another-core', sessionId: 'session' }
+  const getActiveCoreClient = () => remote?.connected === false ? null : {
+    stop: async (id: string) => { calls.push(`remote-stop:${id}`); return { stopped: remote?.stopped, sessionId: id } },
+  }
   register({
     ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(channel, handler) },
     routeGoalToCore: async () => null,
@@ -31,15 +41,30 @@ function harness(goalOwner = false, remote?: { stopped: boolean; connected?: boo
       history: () => { calls.push('history'); return [state] },
     },
     feishuBridgeManager: { stopSessionMirrorRun: () => { calls.push('mirror-stop') } },
+    stopCoreSessionMirror: () => { calls.push('core-mirror-stop') },
     stopAgentAndWait: async () => { calls.push('ordinary-stop'); return 'stopped' },
     isGoalRunActive: () => goalOwner,
-    getCurrentCoreTargetId: () => remote ? 'remote' : 'local',
-    currentCoreId: () => 'remote-core',
-    parseCoreSessionId: (id: string) => id === 'remote-session'
-      ? { coreId: 'remote-core', sessionId: 'session' }
-      : { coreId: 'another-core', sessionId: 'session' },
-    getActiveCoreClient: () => remote?.connected === false ? null : {
-      stop: async (id: string) => { calls.push(`remote-stop:${id}`); return { stopped: remote?.stopped, sessionId: id } },
+    getCurrentCoreTargetId,
+    getCoreTargetGeneration: () => generation,
+    currentCoreId,
+    parseCoreSessionId,
+    getActiveCoreClient,
+    // 与真实 captureCoreNativeRoute 一致的判定顺序：本机目标走 legacy；远程目标要求连接与归属匹配。
+    listCoreTargets: () => ({
+      currentId: targetId,
+      generation,
+      targets: remote ? [{ id: targetId, capabilities: ['agent.stop.run.v1'] }] : [],
+    }),
+    captureCoreNativeRoute: (sessionId: string) => {
+      if (!remote) return null
+      const client = getActiveCoreClient()
+      if (!client) throw new Error('当前远程内核未连接')
+      const owner = parseCoreSessionId(sessionId)
+      if (!owner || owner.coreId !== currentCoreId()) throw new Error('远程 Agent 会话不属于当前 Core')
+      return {
+        client, coreId: owner.coreId, sessionId: owner.sessionId, generation,
+        assertCurrent: () => {}, projectSessionId: (id: string) => id,
+      }
     },
   })
   const invoke = (channel: string, ...args: unknown[]) => {
@@ -72,8 +97,9 @@ describe('Goal IPC 控制路由', () => {
     { stopped: false, outcome: 'already_finished' },
   ])('远程 Stop 将 stopped=$stopped 映射到统一返回值，不触碰本机运行', async ({ stopped, outcome }) => {
     const h = harness(false, { stopped })
-    expect(await h.invoke(AGENT_IPC_CHANNELS.STOP_AGENT, 'remote-session')).toBe(outcome)
-    expect(h.calls).toEqual(['guard', 'remote-stop:session'])
+    // WIP 源码要求远程 Stop 携带本轮运行身份（runId）才允许按运行停止。
+    expect(await h.invoke(AGENT_IPC_CHANNELS.STOP_AGENT, 'remote-session', 'run-1')).toBe(outcome)
+    expect(h.calls).toEqual(['guard', 'remote-stop:session', 'core-mirror-stop'])
   })
   test('远程 Stop 未连接或会话不属于当前 Core 时拒绝，不触碰本机运行', async () => {
     const disconnected = harness(false, { stopped: true, connected: false })

@@ -4,7 +4,6 @@ import {
   AGENT_PRESET_IPC_CHANNELS,
   CHAT_IPC_CHANNELS,
   CHAT_TOOL_IPC_CHANNELS,
-  KNOWLEDGE_IPC_CHANNELS,
 } from '@profer/shared'
 import { SETTINGS_IPC_CHANNELS, VOICE_DICTATION_IPC_CHANNELS } from '../types'
 import type {
@@ -19,7 +18,6 @@ import type {
   ChatToolState,
   ConversationMeta,
   FileDialogResult,
-  KnowledgeItem,
   PresetReference,
   ProferPermissionMode,
   ProviderType,
@@ -31,7 +29,6 @@ export interface ComposerPreloadApi {
   chat: {
     updateModel: (id: string, modelId?: string, channelId?: string) => Promise<ConversationMeta>
     openFileDialog: () => Promise<FileDialogResult>
-    listKnowledgeItems: () => Promise<KnowledgeItem[]>
   }
   agent: {
     updateModel: (id: string, channelId?: string, modelId?: string) => Promise<AgentSessionMeta>
@@ -66,7 +63,6 @@ export function createComposerApi(ipcRenderer: Pick<IpcRenderer, 'invoke'>, invo
     chat: {
       updateModel: (id, modelId, channelId) => invokeResource(CHAT_IPC_CHANNELS.UPDATE_MODEL, id, modelId, channelId),
       openFileDialog: () => invokeResource(CHAT_IPC_CHANNELS.OPEN_FILE_DIALOG),
-      listKnowledgeItems: () => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.LIST_ITEMS),
     },
     agent: {
       updateModel: (id, channelId, modelId) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_MODEL, id, channelId, modelId),

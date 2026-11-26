@@ -84,17 +84,16 @@ test('旧 runtime 只在内存归一化为 Claude，合法 Pi 保留且不改写
   expect(readFileSync(path, 'utf8')).toBe(before)
 })
 
-test('清理遗留知识库字段时保留其他元数据与索引扩展字段', () => {
+test('Pi 大字段拆到旁路状态时保留其他元数据与索引扩展字段', () => {
   writeFileSync(path, JSON.stringify({ version: 1, extra: 'keep', sessions: [
-    { ...meta('legacy', { workspaceId: 'workspace', piEntryBindings: { user: 'entry' } }), knowledgeReferences: ['obsolete'] },
+    { ...meta('legacy', { workspaceId: 'workspace', piEntryBindings: { user: 'entry' } }) },
   ] }))
-  expect(store.get('legacy')).not.toHaveProperty('knowledgeReferences')
+  expect(store.get('legacy')).toBeDefined()
   const saved = JSON.parse(readFileSync(path, 'utf8'))
   expect(saved.extra).toBe('keep')
   expect(saved.sessions[0]).toMatchObject({ workspaceId: 'workspace' })
   // Pi 大字段已拆到独立文件，索引只保留轻量元数据
   expect(saved.sessions[0]).not.toHaveProperty('piEntryBindings')
-  expect(saved.sessions[0]).not.toHaveProperty('knowledgeReferences')
   const piState = JSON.parse(readFileSync(path.replace(/\.json$/, '-pi-state.json'), 'utf8'))
   expect(piState.states.legacy).toMatchObject({ piEntryBindings: { user: 'entry' } })
 })
@@ -113,16 +112,6 @@ test('写失败后缓存失效，不暴露调用方原地修改的未落盘数�
   mkdirSync(`${path}.tmp`)
   expect(() => store.write(cached)).toThrow('写入 Agent 会话索引失败')
   expect(store.get('first')?.title).toBe('first')
-})
-
-test('遗留字段清理失败不缓存迁移结果，下次读取重试', () => {
-  disk([{ ...meta('legacy'), knowledgeReferences: ['obsolete'] }])
-  mkdirSync(`${path}.tmp`)
-  expect(store.get('legacy')).not.toHaveProperty('knowledgeReferences')
-  expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0]).toHaveProperty('knowledgeReferences')
-  rmSync(`${path}.tmp`, { recursive: true })
-  store.read()
-  expect(JSON.parse(readFileSync(path, 'utf8')).sessions[0]).not.toHaveProperty('knowledgeReferences')
 })
 
 test('不同 store 的缓存隔离，不依赖 Agent manager 或 Electron', () => {

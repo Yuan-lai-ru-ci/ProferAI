@@ -158,8 +158,6 @@ export function createSessionIndexStore(paths: SessionStorePaths): SessionIndexS
       } catch {
         // 迁移失败不阻断读取：本次仍返回合并后的完整对象，下次读取再重试。
       }
-    } else if (normalized.removedLegacyKnowledgeReferences) {
-      try { await writeAtomic(paths.sessionsIndex, light) } catch { cache = null }
     }
     const merged = mergeSessionIndex(stripped, needsSplit ? pi : await readPiStateSafe())
     piReferences = snapshotPiReferences(merged)

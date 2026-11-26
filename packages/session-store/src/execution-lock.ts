@@ -179,9 +179,11 @@ export async function shutdownIndependentCore(configDir: string, options: LocalC
 /** 本机 Core 两种启动方式共用环境白名单；不把桌面的业务配置隐式传入。 */
 export function pickLocalCoreEnvironment(source: NodeJS.ProcessEnv, platform = process.platform, foldCase = platform === 'win32'): NodeJS.ProcessEnv {
   const windowsShell = ['CLAUDE_CODE_SHELL', 'PROFER_WINDOWS_SHELL', 'PROFER_WSL_DISTRO']
+  // 数据位置（工作区根 / 桌面工作区索引 / 自动化时区）不是业务配置：独立 Core 必须与桌面指向同一份数据。
+  const dataLocation = ['PROFER_CORE_WORKSPACE_ROOT', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE', 'PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE']
   const allowed = platform === 'win32'
-    ? ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', ...windowsShell]
-    : ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'PROFER_ANTHROPIC_API_KEY']
+    ? ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', ...windowsShell, ...dataLocation]
+    : ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'PROFER_ANTHROPIC_API_KEY', ...dataLocation]
   const entries = Object.entries(source)
   return Object.fromEntries(allowed.flatMap(key => {
     const entry = foldCase ? entries.find(([name]) => name.toUpperCase() === key) : [key, source[key]]

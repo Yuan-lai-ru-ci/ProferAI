@@ -713,6 +713,8 @@ export interface CoreEndpointInput {
 }
 
 export interface CoreTargetSummary {
+  /** 执行归属独立于连接/身份状态；仅显式 legacy 可使用桌面执行链。 */
+  executionOwner?: 'core' | 'legacy'
   expiresAt?: number
   id: string
   name: string

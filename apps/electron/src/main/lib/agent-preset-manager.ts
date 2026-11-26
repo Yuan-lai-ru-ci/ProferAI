@@ -917,8 +917,15 @@ export function disableGlobalPresetInWorkspace(workspaceSlug: string, reference:
   const defaultMatches = defaultReference
     ? defaultReference.presetScope === normalized.presetScope && defaultReference.presetId === normalized.presetId
     : config.defaultPresetId === normalized.presetId
-  if (defaultMatches) {
-    assignFallbackDefaultPreset(config, workspaceSlug, normalized.presetId)
+  // 账本（workspaceScopes）只描述 user-global 预设；内置元预设的真正开关是工作区禁用列表。
+  // Core 读取时会丢弃账本里的内置 ID，因此这里必须落一条显式禁用，否则解除范围只影响桌面列表，
+  // 新建会话仍会解析到该内置预设。
+  // user-global 的作用域由账本决定，写入禁用列表会误伤「尚未生效但可直接设为默认」的流程。
+  const disabledGlobal = config.disabledGlobalPresetIds ?? []
+  const needsDisable = normalized.presetScope === 'builtin-meta' && !disabledGlobal.includes(normalized.presetId)
+  if (needsDisable) config.disabledGlobalPresetIds = [...disabledGlobal, normalized.presetId]
+  if (defaultMatches || needsDisable) {
+    if (defaultMatches) assignFallbackDefaultPreset(config, workspaceSlug, normalized.presetId)
     writeConfig(workspaceSlug, config)
   }
   const globalConfig = readGlobalConfig()

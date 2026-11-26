@@ -3,10 +3,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AgentSessionMeta, SDKMessage, PrepareRewindPlanInput, RefineRewindPlanInput, ExecuteRewindPlanInput, UndoRewindInput, SubmitAfterRewindInput } from '@profer/shared'
-import { createSessionStorePaths, registerOwnedSessionLayout, sessionMessagesPath, sessionGraphPath, sessionHarnessPath, WorkspaceShadowRepository, deriveAttachedRootId, normalizeShadowRoots } from '@profer/session-store'
+import { createRewindStore, createSessionStorePaths, registerOwnedSessionLayout, sessionGraphPath, sessionHarnessPath, WorkspaceShadowRepository, deriveAttachedRootId, normalizeShadowRoots } from '@profer/session-store'
 import { buildGraphFromEvents, parseEventsFromJsonl, generateSummary, serializeEvent, type GraphEvent } from '../../../packages/project-core/src/index'
 import { replacePiNativeTranscript, preparePiNativeRewind } from '@profer/agent-provider-pi'
 import type { CoreConfig } from './config'
+import type { CoreAgentPayloadHost } from './core-agent-payload-host'
 import type { CoreAgentRuntime } from './runtime'
 import { createCoreNativeSessionPorts } from './native-session-store'
 import { nativeSessionRevision } from './native-session-service'
@@ -17,10 +18,10 @@ import { replayPiHarnessEvents } from './native-harness-reducer'
 import { toPiHarnessSnapshotView } from './native-harness-view'
 import type { PiHarnessEvent } from './native-harness-types'
 
-export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgentRuntime) {
+export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgentRuntime, payloadHost: CoreAgentPayloadHost) {
   const paths = createSessionStorePaths(config.configDir)
   const tokens = new Map<string, symbol>()
-  const nativePorts = createCoreNativeSessionPorts({ config, sessions: runtime.sessions, workspaces: runtime.workspaces,
+  const nativePorts = createCoreNativeSessionPorts({ config, sessions: runtime.sessions, workspaces: runtime.workspaces, payloadHost,
     busy: id => { const owner = runtime.coordinator.ownership.getOwner(id); return (!!owner && owner.token !== tokens.get(id)) || runtime.deletions.isWriteBlocked(id) || runtime.goals.list(id).some(goal => goal.status === "active" || goal.status === "stopping") },
     onChanged: meta => runtime.publish({ type: 'message', sessionId: meta.id, payload: { kind: 'session_meta', meta } }) })
   const meta = (id: string) => {
@@ -82,7 +83,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       unlinkSync(journalFile)
     } else nativePorts.commit(id, nativeSessionRevision(state), messages, { resumeAtMessageUuid: value.nativeResume || undefined, ...(value.nativeResume ? {} : { sdkSessionId: undefined }) })
   }
-  const rewind = createCoreRewindService({ configDir: config.configDir, paths, getMeta: id => runtime.sessions.getMeta(id), messages: id => [...runtime.sessions.readMessages(id)], workspace: id => runtime.workspaces.list().find(w => w.id === id), cwd: id => nativePorts.locate(meta(id)).cwd, messagesPath: id => sessionMessagesPath(paths, id), shadowDir, exclusive, updateMeta: update, writeConversation,
+  const rewind = createCoreRewindService({ configDir: config.configDir, paths, getMeta: id => runtime.sessions.getMeta(id), messages: id => [...runtime.sessions.readMessages(id)], workspace: id => runtime.workspaces.list().find(w => w.id === id), cwd: id => nativePorts.locate(meta(id)).cwd, messagesPath: payloadHost.messagePath, shadowDir, exclusive, updateMeta: update, writeConversation,
     backupNative: (id, recoveryId) => {
       const state = nativePorts.read(id), location = state.meta.sdkSessionId ? nativePorts.locate(state.meta) : undefined
       const file = join(paths.rewindDir, id, recoveryId, 'native-full-backup.json')
@@ -99,39 +100,72 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
     resolveShadow: input => resolveWorkspaceShadowRewind(shadow, input), applyShadow: input => applyWorkspaceShadowRewind(shadow, input),
     submit: async input => {
       if (![input.planId, input.requestId, input.submissionId, input.draftId].every(value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value))) throw new Error('回退提交标识无效')
-      let draft: SDKMessage | undefined
-      const root = join(paths.rewindDir, input.sessionId)
-      if (!draft && existsSync(root)) for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const file = join(root, entry.name, 'native-full-backup.json')
-        if (!existsSync(file)) continue
-        const store = (await import('@profer/session-store')).createRewindStore(paths, input.sessionId)
-        const manifest = await store.readManifest(entry.name)
-        if (manifest?.metadata?.planId !== input.planId || manifest.status !== 'committed') continue
-        const backup = JSON.parse(readFileSync(file, 'utf8')) as { state: { messages: SDKMessage[] } }
-        draft = backup.state.messages.find(message => (message as { uuid?: string }).uuid === input.draftId)
-        if (draft) break
-      }
-      const content = (draft as { message?: { content?: string | Array<{ type: string; text?: string }> } } | undefined)?.message?.content
-      const prompt = typeof content === 'string' ? content : content?.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
-      if (!draft || draft.type !== 'user' || !prompt) throw new Error('已提交回退计划中不存在该用户原文引用')
+      if (input.recoveryId !== undefined && (typeof input.recoveryId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(input.recoveryId))) throw new Error('恢复记录标识无效')
+      if (input.editedText !== undefined && (typeof input.editedText !== 'string' || !input.editedText.trim() || input.editedText.length > 256_000)) throw new Error('修改后的草稿无效')
       const submissionFile = join(paths.rewindDir, input.sessionId, `submission-${createHash('sha256').update(input.submissionId).digest('hex')}.json`)
-      const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex')
-      if (existsSync(submissionFile)) {
+      // No routing revision, caller metadata or JSON key order in the content fingerprint.
+      const fingerprint = createHash('sha256').update(JSON.stringify([input.sessionId, input.planId, input.requestId, input.submissionId, input.draftId, input.recoveryId, input.editedText, input.channelId, input.modelId])).digest('hex')
+      const readReceipt = () => {
+        if (!existsSync(submissionFile)) return undefined
         const previous = JSON.parse(readFileSync(submissionFile, 'utf8')) as { fingerprint: string; result: import('@profer/shared').SubmitAfterRewindResult }
         if (previous.fingerprint !== fingerprint) throw new Error('submissionId 已绑定不同内容')
         return previous.result
       }
-      const pending = { status: 'dispatch-unknown' as const, submissionId: input.submissionId, planId: input.planId }
-      mkdirSync(dirname(submissionFile), { recursive: true })
-      replacePiNativeTranscript(submissionFile, JSON.stringify({ fingerprint, result: pending }))
-      await runtime.goals.prepareUserTurn(input.sessionId)
+      const previous = readReceipt()
+      if (previous && previous.status !== 'dispatch-unknown') return previous
+      if (previous && runtime.listRuns().some(run => run.sessionRef === input.sessionId && run.id === input.submissionId && run.startedAt !== undefined)) {
+        return { ...previous, status: 'accepted' as const }
+      }
+      if (previous) return previous
+      if (input.statusOnly) return { status: 'failed', submissionId: input.submissionId, planId: input.planId, error: { code: 'SUBMISSION_NOT_FOUND', message: '未找到原提交记录，没有再次派发' } }
+      const root = join(paths.rewindDir, input.sessionId)
+      const store = createRewindStore(paths, input.sessionId)
+      const ids = input.recoveryId ? [input.recoveryId] : existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []
+      let proof: { recoveryId: string; sessionRevision: number; stateRevision: number; draft: SDKMessage } | undefined
+      for (const recoveryId of ids) {
+        const manifest = await store.readManifest(recoveryId)
+        const result = manifest?.metadata?.result as import('@profer/shared').RewindResult | undefined
+        if (manifest?.metadata?.planId !== input.planId || manifest.status !== 'committed' || manifest.metadata.undone || (manifest.metadata.ownerKey ?? manifest.metadata.callerKey) !== ((input as SubmitAfterRewindInput & { callerKey?: string }).callerKey ?? 'core-native') || !result?.conversation || result.status !== 'committed') continue
+        const file = join(root, recoveryId, 'native-full-backup.json')
+        if (!existsSync(file)) continue
+        const backup = JSON.parse(readFileSync(file, 'utf8')) as { state: { messages: SDKMessage[] } }
+        const draft = backup.state.messages.find(message => message.type === 'user' && (message as { uuid?: string }).uuid === input.draftId)
+        if (draft) { proof = { recoveryId, sessionRevision: result.revision.session, stateRevision: result.revision.state, draft }; break }
+      }
+      if (!proof) throw new Error('已提交回退计划中不存在该用户原文引用')
+      const content = (proof.draft as { message?: { content?: string | Array<{ type: string; text?: string }> } }).message?.content
+      const original = typeof content === 'string' ? content : content?.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+      const prompt = input.editedText ?? original
+      if (!original || !prompt) throw new Error('回退原文为空')
+      // Re-check after reading the journal and before touching runtime; no await from here to run claim.
+      const raced = readReceipt()
+      if (raced) return raced
+      const session = meta(input.sessionId)
+      const messages = runtime.sessions.readMessages(input.sessionId)
+      const revision = Number.parseInt(createHash('sha256').update(JSON.stringify(messages)).digest('hex').slice(0, 12), 16)
+      if (revision !== proof.sessionRevision || (session.revision ?? 0) !== proof.stateRevision || messages.some(message => (message as { uuid?: string }).uuid === input.draftId)) throw new Error('回退后会话已变化；保留草稿，未派发')
+      if (nativePorts.busy(input.sessionId) || runtime.coordinator.ownership.getOwner(input.sessionId) || runtime.deletions.isDeleting(input.sessionId)) throw new Error('会话被占用或正在删除；保留草稿，未派发')
+      if (runtime.listRuns().some(run => run.id === input.submissionId)) throw new Error('submissionId 已用于其他运行')
       const context = createAgentRunContext({ sessionId: input.sessionId, uuid: input.submissionId, initiator: 'user' }, randomUUID)
-      const handle = runtime.coordinator.run(runtime.createQuery(meta(input.sessionId), prompt, { uuid: input.submissionId, context }))
-      void handle.promise.catch(error => console.error('[Core] 回退后提交失败', error))
-      const accepted = { status: 'accepted' as const, submissionId: input.submissionId, planId: input.planId }
-      replacePiNativeTranscript(submissionFile, JSON.stringify({ fingerprint, result: accepted }))
-      return accepted
+      const query = { ...runtime.createQuery(session, prompt, { uuid: input.submissionId, context, channelId: input.channelId, modelId: input.modelId }), runId: input.submissionId, initiator: 'user' as const }
+      const pending = { status: 'dispatch-unknown' as const, submissionId: input.submissionId, planId: input.planId, recoveryId: proof.recoveryId }
+      mkdirSync(dirname(submissionFile), { recursive: true })
+      const persist = (result: import('@profer/shared').SubmitAfterRewindResult) => replacePiNativeTranscript(submissionFile, JSON.stringify({ fingerprint, result }))
+      persist(pending)
+      const token = Symbol('rewind-resend')
+      let settle!: (error?: string) => void
+      const admission = new Promise<string | undefined>(resolve => { settle = resolve })
+      const handle = runtime.coordinator.run({ ...query, ownershipToken: token }, {
+        onEvent() {}, onRunStarted: () => settle(), onPreparationFailure: failure => settle(failure.message),
+      })
+      if (runtime.coordinator.ownership.getOwner(input.sessionId)?.token !== token) settle('会话未受理回退重发')
+      void handle.promise.then(outcome => settle(outcome.status === 'failed' ? outcome.error : undefined), () => settle('Core 未能启动此轮'))
+      const failure = await admission
+      const result: import('@profer/shared').SubmitAfterRewindResult = failure
+        ? { ...pending, status: 'failed', error: { code: 'SUBMISSION_NOT_FOUND', message: failure } }
+        : { ...pending, status: 'accepted' }
+      persist(result)
+      return result
     } })
   return {
     snapshot: (id: string, since?: string) => runtime.nativeSessions.snapshot(id, since),
@@ -144,6 +178,21 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       if (operation === 'rewind_execute') return rewind.execute(args as unknown as ExecuteRewindPlanInput, String(input.callerKey ?? 'core-native'))
       if (operation === 'rewind_undo') return rewind.undo(args as unknown as UndoRewindInput, String(input.callerKey ?? 'core-native'))
       if (operation === 'rewind_submit') return rewind.submitAfterRewind(args as unknown as SubmitAfterRewindInput)
+      if (operation === 'rewind_recoveries') {
+        const callerKey = String(input.callerKey ?? 'core-native')
+        const records = await createRewindStore(paths, id).listManifestsBySession(id)
+        return records.filter(record => ['committed', 'recovery-required'].includes(record.status))
+          .filter(record => record.metadata?.planId && (record.metadata.ownerKey ?? record.metadata.callerKey) === callerKey)
+          .sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map(record => {
+            const plan = record.metadata?.plan as { shadowTurns?: string[]; mode?: string } | undefined
+            const undone = !!record.metadata?.undone
+            const shadow = Boolean(plan?.shadowTurns?.length)
+            return { recoveryId: record.recoveryId, createdAt: record.createdAt,
+              undoable: !undone && !shadow,
+              summary: undone ? '已撤销回退' : shadow ? '工作区文件回退（不支持安全撤销）' : record.status === 'recovery-required' ? '回退未完整完成，需要恢复' : plan?.mode === 'conversation' ? '对话回退' : '对话及文件回退',
+            } satisfies import('@profer/shared').CoreRewindRecoverySummary
+          })
+      }
       if (operation === 'fork') {
         const target = typeof input.upToMessageUuid === 'string' ? input.upToMessageUuid : (runtime.sessions.readMessages(id).at(-1) as { uuid?: string } | undefined)?.uuid
         if (!target) throw new Error('会话没有可分叉的原生锚点')

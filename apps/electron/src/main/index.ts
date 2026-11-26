@@ -1339,6 +1339,14 @@ async function startLocalCore(): Promise<void> {
   })
   const { setLocalCorePublisher } = await import('./lib/core-local-bridge')
   setLocalCorePublisher((channel, payload) => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed() && windowUsesLocalCore(window.webContents.id)) window.webContents.send(channel, payload) })
+  // Core 会话的桌面镜像（飞书群 + 流式卡片）：Core 事件不经过 agentEventBus，由两个 Core 桥转发到这里。
+  const { registerCoreSessionMirror } = await import('./lib/core-session-mirror')
+  registerCoreSessionMirror({
+    ensure: session => feishuBridgeManager.ensureSessionMirror(session),
+    start: session => feishuBridgeManager.startSessionMirrorRun(session),
+    stop: sessionId => feishuBridgeManager.stopSessionMirrorRun(sessionId),
+    payload: (sessionId, payload) => feishuBridgeManager.handleHostAgentPayload(sessionId, payload as import('@profer/shared').AgentStreamPayload),
+  })
   let started: Awaited<ReturnType<typeof lifecycle.start>>
   try {
     started = await lifecycle.start()

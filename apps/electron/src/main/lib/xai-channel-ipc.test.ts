@@ -8,7 +8,7 @@ const start = source.indexOf('  ipcMain.handle(CHANNEL_IPC_CHANNELS.XAI_LOGIN,')
 const end = source.indexOf('  ipcMain.handle(CHANNEL_IPC_CHANNELS.CODEX_LOGIN,', start)
 if (start < 0 || end < start) throw new Error('Xai IPC 注册边界不存在')
 const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end))
-const register = new Function('deps', `const { ipcMain, CHANNEL_IPC_CHANNELS, loginXaiChannel, cancelXaiOAuthLogin, listXaiModels, agentCatalogInvalidationPublisher } = deps; const context = { invalidateCatalog: (catalog) => agentCatalogInvalidationPublisher.invalidate(catalog) }; ${js}`)
+const register = new Function('deps', `const { ipcMain, CHANNEL_IPC_CHANNELS, runCoreSender, routeCoreChannelOAuth, loginXaiChannel, cancelXaiOAuthLogin, listXaiModels, agentCatalogInvalidationPublisher } = deps; const context = { invalidateCatalog: (catalog) => agentCatalogInvalidationPublisher.invalidate(catalog) }; ${js}`)
 const preload = readFileSync(new URL('../../preload/index.ts', import.meta.url), 'utf8')
 const preloadStart = preload.lastIndexOf('  loginXaiOAuth: (input:')
 const preloadEnd = preload.indexOf('  loginCodexOAuth:', preloadStart)
@@ -25,6 +25,9 @@ describe('Xai IPC/preload 接线（fixture transport）', () => {
     register({
       ipcMain: { handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(name, handler) },
       CHANNEL_IPC_CHANNELS,
+      // 本地渠道 fixture：sender scope 透传，Core OAuth 路由返回 null 后回退本机登录。
+      runCoreSender: (_event: unknown, fn: () => Promise<unknown>) => fn(),
+      routeCoreChannelOAuth: async () => null,
       loginXaiChannel: async (input: unknown) => { inputs.push(input); if (input === 'fixture-denied') throw new Error('fixture-denied'); return channel },
       cancelXaiOAuthLogin: () => { cancelled += 1 },
       listXaiModels: async () => [{ id: 'gpt-6-astra', name: 'Fixture Astra' }],

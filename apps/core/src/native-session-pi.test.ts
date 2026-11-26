@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, exis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listNativePiRewindSessionIds } from './native-session-pi'
+import { createCoreTestFixture } from './core-test-fixture'
 import { CoreNativeSessionService, nativeSessionRevision, type NativeSessionState } from './native-session-service'
 
 test('启动扫描只读取有回退日志的原生会话，不打开普通或损坏历史', () => {
@@ -56,7 +57,8 @@ test('扫描命中的真实回退事务仍恢复；损坏事务保留并拒绝�
 })
 
 test.skipIf(process.platform === 'win32')('1700 个历史 Pi 会话无待恢复事务时，真实 Core 在健康检查预算内就绪', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'core-history-start-'))
+  const fixture = createCoreTestFixture('core-history-start-')
+  const { root } = fixture
   const directory = join(root, 'sdk-config/sessions/pi')
   mkdirSync(directory, { recursive: true })
   const sessions = Array.from({ length: 1700 }, (_, i) => {
@@ -66,8 +68,8 @@ test.skipIf(process.platform === 'win32')('1700 个历史 Pi 会话无待恢复�
   })
   writeFileSync(join(root, 'agent-sessions.json'), JSON.stringify({ version: 1, sessions }))
   writeFileSync(join(root, 'agent-workspaces.json'), JSON.stringify({ version: 4, workspaces: [{ id: 'default', name: 'Default', slug: 'default', storageMode: 'managed', createdAt: 1, updatedAt: 1 }] }))
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'index.ts'), '--mock-agent', '--desktop-independent', '--config-dir', root], {
-    env: { ...process.env, PROFER_CORE_LISTEN: '127.0.0.1:0', PROFER_CORE_API_KEY: 'history-fixture', PROFER_CORE_CHANNELS_JSON: '[]' }, stdout: 'pipe', stderr: 'pipe',
+  const child = Bun.spawn([process.execPath, '--no-env-file', join(import.meta.dir, 'index.ts'), '--mock-agent', '--desktop-independent', '--config-dir', root], {
+    cwd: root, env: fixture.env({ PROFER_CORE_LISTEN: '127.0.0.1:0', PROFER_CORE_API_KEY: 'history-fixture' }), stdout: 'pipe', stderr: 'pipe',
   })
   try {
     const output = new Response(child.stdout).text()
@@ -87,6 +89,6 @@ test.skipIf(process.platform === 'win32')('1700 个历史 Pi 会话无待恢复�
     expect(await output).toContain('[Core] listening')
   } finally {
     if (child.exitCode === null) { child.kill('SIGKILL'); await child.exited }
-    rmSync(root, { recursive: true, force: true })
+    fixture.cleanup()
   }
 }, 20_000)

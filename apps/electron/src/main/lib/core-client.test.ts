@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { CoreClient, CoreClientError, createRemoteStopTimeoutSignal, REMOTE_STOP_TIMEOUT_MS, type CoreWebSocket } from './core-client'
 
 class FakeSocket implements CoreWebSocket {
@@ -581,4 +581,219 @@ describe('CoreClient', () => {
     client.close()
     await expect(client.probeLatency()).rejects.toThrow('未连接')
   })
+})
+
+test('Core compact flag reaches HTTP and Core usage read uses authenticated native operation', async () => {
+  const requests: Array<Record<string, unknown>> = []
+  const client = new CoreClient({ baseUrl: 'http://127.0.0.1:9876', token: 'fixture-only', webSocketFactory: (url, options) => new FakeSocket(url, options),
+    fetchImpl: (async (url: unknown, init?: RequestInit) => { requests.push({ url: String(url), body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('authorization') }); return Response.json({ accepted: true, sessionId: 'session' }) }) as (input: string, init?: RequestInit) => Promise<Response> })
+  try {
+    await client.sendMessage('session', '/compact', { compactRequest: true })
+    expect(requests[0]).toMatchObject({ authorization: 'Bearer fixture-only', body: { prompt: '/compact', compactRequest: true } })
+    const readingPromise = client.getContextUsageSnapshot('session')
+    await Promise.resolve()
+    FakeSocket.latest!.open()
+    await Promise.resolve(); await Promise.resolve()
+    const command = JSON.parse(FakeSocket.latest!.sent.find(frame => JSON.parse(frame).type === 'native_operation')!)
+    expect(command).toMatchObject({ type: 'native_operation', sessionId: 'session', operation: 'context_usage', input: {} })
+    const reading = { coreId: 'owner', sessionId: 'session', runId: 'run', startedAt: 77, inputTokens: 42 }
+    FakeSocket.latest!.message({ kind: 'command_result', commandId: command._cmdId, ok: true, data: reading })
+    expect(await readingPromise).toEqual(reading)
+  } finally { client.close() }
+})
+
+
+test('status subscriptions retain onStatus compatibility, recovery-ready ordering and independent unsubscribe', async () => {
+  const legacy: string[] = [], first: string[] = [], second: string[] = []
+  const client = new CoreClient({ baseUrl: 'https://fixture.test', token: 'fixture', recoverEvents: true, reconnect: false, webSocketFactory: (url, options) => new FakeSocket(url, options), onStatus: status => legacy.push(status) })
+  expect(client.connectionStatus).toBe('closed')
+  const offFirst = client.addStatusListener(status => first.push(status))
+  const offSecond = client.addStatusListener(status => second.push(status))
+  try {
+    const connecting = client.connect()
+    const socket = FakeSocket.latest!
+    expect(client.connectionStatus).toBe('connecting')
+    socket.open(); await Promise.resolve()
+    expect(client.isConnected).toBe(true)
+    expect(client.connectionStatus).toBe('connecting')
+    expect(first).toEqual(['connecting'])
+    const resume = JSON.parse(socket.sent.find(raw => JSON.parse(raw).type === 'resume_agent_events')!)
+    socket.message({ kind: 'command_result', commandId: resume._cmdId, ok: true, data: { requiresSnapshot: false, latestEventId: '0', replayed: 0 } })
+    await connecting
+    expect(client.connectionStatus).toBe('open')
+    expect(first).toEqual(['connecting', 'open'])
+    offFirst(); offFirst()
+    socket.onerror?.({})
+    expect(client.connectionStatus).toBe('closed')
+    expect(second).toEqual(['connecting', 'open', 'error', 'closed'])
+    expect(first).toEqual(['connecting', 'open'])
+    client.close()
+    expect(client.connectionStatus).toBe('closed')
+    expect(second).toEqual(['connecting', 'open', 'error', 'closed', 'closed'])
+    expect(legacy).toEqual(second)
+    offSecond()
+    client.close()
+    expect(second).toEqual(['connecting', 'open', 'error', 'closed', 'closed'])
+  } finally { offFirst(); offSecond(); client.close() }
+})
+
+
+for (const throwing of ['legacy', 'first-listener', 'both'] as const) test(`status observer isolation (${throwing}): connecting/open/error/closed cannot strand handshake or reconnect`, async () => {
+  const warnings: unknown[][] = []
+  const warn = spyOn(console, 'warn').mockImplementation((...args) => { warnings.push(args) })
+  const sockets: FakeSocket[] = []
+  const legacy: string[] = [], first: string[] = [], later: string[] = []
+  const secretError = new Error('synthetic-private-credential-must-not-be-logged')
+  const client = new CoreClient({ baseUrl: 'https://fixture.test', token: 'fixture', reconnectDelayMs: 1, recoverEvents: true,
+    webSocketFactory: (url, options) => { const socket = new FakeSocket(url, options); sockets.push(socket); return socket },
+    onStatus: status => { legacy.push(status); if (throwing !== 'first-listener') throw secretError },
+  })
+  const offFirst = client.addStatusListener(status => { first.push(status); if (throwing !== 'legacy') throw secretError })
+  const offLater = client.addStatusListener(status => later.push(status))
+  async function recover(socket: FakeSocket, handshake: Promise<void>) {
+    expect(() => socket.open()).not.toThrow()
+    await Promise.resolve()
+    const resume = JSON.parse(socket.sent.find(raw => JSON.parse(raw).type === 'resume_agent_events')!)
+    expect(() => socket.message({ kind: 'command_result', commandId: resume._cmdId, ok: true, data: { requiresSnapshot: false, latestEventId: '0', replayed: 0 } })).not.toThrow()
+    await handshake
+    expect(client.connectionStatus).toBe('open')
+  }
+  try {
+    const initial = client.connect()
+    expect(sockets).toHaveLength(1)
+    await recover(sockets[0]!, initial)
+    expect(later).toEqual(['connecting', 'open'])
+    expect(() => sockets[0]!.onerror?.({})).not.toThrow()
+    expect(client.connectionStatus).toBe('closed')
+    for (let i = 0; i < 100 && sockets.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 3))
+    expect(sockets).toHaveLength(2)
+    const reopened = client.connect() // join the automatically scheduled handshake, not a replacement
+    await recover(sockets[1]!, reopened)
+    expect(legacy).toEqual(['connecting', 'open', 'error', 'closed', 'connecting', 'open'])
+    expect(first).toEqual(legacy)
+    expect(later).toEqual(legacy)
+    offFirst(); offFirst()
+    expect(() => client.close()).not.toThrow()
+    expect(client.connectionStatus).toBe('closed')
+    expect(first).toEqual(['connecting', 'open', 'error', 'closed', 'connecting', 'open'])
+    expect(later).toEqual([...first, 'closed'])
+    offLater()
+    expect(() => client.close()).not.toThrow()
+    expect(later).toEqual([...first, 'closed'])
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(sockets).toHaveLength(2)
+    expect(warnings.length).toBeGreaterThan(0)
+    for (const args of warnings) expect(args).toEqual(['[Core] 连接状态订阅回调失败，已隔离'])
+  } finally { offFirst(); offLater(); client.close(); warn.mockRestore() }
+})
+
+for (const native of ['snapshot', 'operation'] as const) {
+  test(`native ${native}: socket replaced during connect await is rejected, never sent on retired or replacement socket`, async () => {
+    const sockets: FakeSocket[] = []
+    const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', reconnect: false,
+      webSocketFactory: (url, options) => { const socket = new FakeSocket(url, options)
+        const send = socket.send.bind(socket)
+        socket.send = raw => {
+          send(raw)
+          const command = JSON.parse(raw)
+          if (command.type === 'native_snapshot' || command.type === 'native_operation') queueMicrotask(() => socket.message({ kind: 'command_result', commandId: command._cmdId, ok: true, data: {} }))
+        }
+        sockets.push(socket); return socket },
+    })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const realConnect = client.connect.bind(client)
+    const connected = realConnect(); sockets[0]!.open(); await connected
+    const connect = spyOn(client, 'connect').mockImplementation(() => gate)
+    try {
+      const pending = (native === 'snapshot' ? client.nativeSnapshot('s') : client.nativeOperation('s', 'rewind_execute'))
+        .then(() => 'accepted', error => error.message as string)
+      sockets[0]!.close()
+      const replacement = realConnect(); sockets[1]!.open(); await replacement
+      release()
+      expect(await pending).toContain('Core 连接已变化')
+      expect(sockets.flatMap(socket => socket.sent)).toEqual([])
+      expect(sockets[1]!.readyState).toBe(1)
+    } finally { release(); connect.mockRestore(); client.close() }
+  })
+
+  test(`native ${native}: rechecks OPEN after the final real recovery await, even if socket identity is unchanged`, async () => {
+    const sockets: FakeSocket[] = []
+    const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', reconnect: false, recoverEvents: true,
+      webSocketFactory: (url, options) => { const socket = new FakeSocket(url, options)
+        const send = socket.send.bind(socket)
+        socket.send = raw => {
+          send(raw)
+          const command = JSON.parse(raw)
+          if (command.type === 'native_snapshot' || command.type === 'native_operation') queueMicrotask(() => socket.message({ kind: 'command_result', commandId: command._cmdId, ok: true, data: {} }))
+        }
+        sockets.push(socket); return socket },
+    })
+    const connecting = client.connect(); const socket = sockets[0]!; socket.open()
+    const recovery = JSON.parse(socket.sent[0]!)
+    // Isolate sendCommand's second await: actual recovery remains pending after connect resolves.
+    const connect = spyOn(client, 'connect').mockResolvedValue(undefined)
+    const unsubscribe = client.addStatusListener(status => { if (status === 'open') socket.readyState = 3 })
+    try {
+      const pending = (native === 'snapshot' ? client.nativeSnapshot('s') : client.nativeOperation('s', 'rewind_execute'))
+        .then(() => 'accepted', error => error.message as string)
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      expect(socket.sent.map(raw => JSON.parse(raw).type)).toEqual(['resume_agent_events'])
+      socket.message({ kind: 'command_result', commandId: recovery._cmdId, ok: true, data: { requiresSnapshot: false, latestEventId: '0', replayed: 0 } })
+      await connecting
+      expect(await pending).toContain('Core 连接已变化')
+      expect(socket.sent.map(raw => JSON.parse(raw).type)).toEqual(['resume_agent_events'])
+    } finally { unsubscribe(); connect.mockRestore(); client.close() }
+  })
+}
+
+for (const native of ['snapshot', 'operation'] as const) {
+  test(`native ${native}: socket retired by recovery observer cannot send on the captured socket`, async () => {
+    const sockets: FakeSocket[] = []
+    const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', reconnect: false, recoverEvents: true,
+      webSocketFactory: (url, options) => { const socket = new FakeSocket(url, options); sockets.push(socket); return socket },
+    })
+    const realConnect = client.connect.bind(client)
+    const connecting = realConnect(); const socket = sockets[0]!; socket.open()
+    const recovery = JSON.parse(socket.sent[0]!)
+    const connect = spyOn(client, 'connect').mockResolvedValue(undefined)
+    // A synchronous recovery observer retires the socket before the waiting command resumes.
+    const unsubscribe = client.addStatusListener(status => { if (status === 'open' && sockets.length === 1) { socket.close() } })
+    try {
+      const pending = (native === 'snapshot' ? client.nativeSnapshot('s') : client.nativeOperation('s', 'rewind_execute'))
+        .then(() => 'accepted', error => error.message as string)
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      socket.message({ kind: 'command_result', commandId: recovery._cmdId, ok: true, data: { requiresSnapshot: false, latestEventId: '0', replayed: 0 } })
+      await connecting
+      expect(await pending).toContain('Core 连接已变化')
+      expect(client.isConnected).toBe(false)
+      expect(socket.sent.map(raw => JSON.parse(raw).type)).toEqual(['resume_agent_events'])
+    } finally { unsubscribe(); connect.mockRestore(); client.close() }
+  })
+}
+
+test('聚合待处理请求失败时回退逐会话查询', async () => {
+  const client = new CoreClient({ baseUrl: 'http://127.0.0.1:7790', token: 'fixture', reconnect: false,
+    fetchImpl: async () => Response.json({ sessions: [{ id: 'a' }, { id: 'b' }] }),
+    webSocketFactory: (url, options) => new FakeSocket(url, options) })
+  const connecting = client.connect(); const socket = FakeSocket.latest!; socket.open(); await connecting
+  const result = client.listAllPendingRequests()
+  const waitFor = async (predicate: () => boolean): Promise<void> => {
+    for (let index = 0; index < 50 && !predicate(); index++) await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  await waitFor(() => socket.sent.some(raw => JSON.parse(raw).type === 'pending_requests'))
+  const aggregate = socket.sent.map(raw => JSON.parse(raw) as Record<string, unknown>).find(command => command.type === 'pending_requests')!
+  socket.message({ kind: 'command_result', commandId: aggregate._cmdId, ok: false, error: 'unsupported command: pending_requests' })
+  await waitFor(() => socket.sent.filter(raw => JSON.parse(raw).type === 'list_pending_requests').length === 2)
+  for (const raw of socket.sent) {
+    const command = JSON.parse(raw) as Record<string, unknown>
+    if (command.type !== 'list_pending_requests') continue
+    socket.message({ kind: 'command_result', commandId: command._cmdId, ok: true,
+      data: { permissions: [{ sessionId: command.sessionId, requestId: 'p', toolName: 'Bash', toolInput: {}, description: 'fixture', dangerLevel: 'safe' }], askUsers: [], exitPlans: [], goalProposals: [] } })
+  }
+  expect(await result).toEqual({ permissions: [
+    { sessionId: 'a', requestId: 'p', toolName: 'Bash', toolInput: {}, description: 'fixture', dangerLevel: 'safe' },
+    { sessionId: 'b', requestId: 'p', toolName: 'Bash', toolInput: {}, description: 'fixture', dangerLevel: 'safe' },
+  ], askUsers: [], exitPlans: [], goalProposals: [] })
+  client.close()
 })

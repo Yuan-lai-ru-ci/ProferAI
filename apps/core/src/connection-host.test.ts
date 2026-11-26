@@ -198,3 +198,107 @@ test('真实TLS/WS在授权截止主动断开、HTTP拒绝，owner仍可用且�
     socket?.terminate(); await host.close(); await closeCoreServer(owner); runtime.dispose(); rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// 所有凭据均为隔离fixture；不访问真实provider或账号。
+test('paired HTTP仅获执行能力，敏感资源拒绝且渠道DTO无凭据；owner管理保持可用', async () => {
+  const { createCoreAgentRuntime } = await import('./runtime')
+  const dir = mkdtempSync(join(tmpdir(), 'core-policy-http-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: dir, workspaceRoot: join(dir, 'workspaces'), mockAgent: true,
+    channels: [{ id: 'fixture-channel', name: 'Fixture', provider: 'openai', apiKey: 'fixture-provider-secret', baseUrl: 'https://fixture.test',
+      codexOAuthCredentials: { accessToken: 'fixture-codex-secret' }, xaiOAuthCredentials: { accessToken: 'fixture-xai-secret' },
+      models: [{ id: 'fixture-model', name: 'Fixture Model', enabled: true }] }] })
+  const options = { version: 'test', coreId: 'policy', apiKey: 'owner', runtime, debug: { configDir: dir, workspaceRoot: join(dir, 'workspaces'), mockAgent: true, startedAt: Date.now() } }
+  const host = await CoreConnectionHost.open(dir, 'policy', options)
+  const owner = createCoreServer({ ...options, connectionHandler: host.handleOwner })
+  await listenCoreServer(owner, '127.0.0.1', 0)
+  const address = owner.address(); if (!address || typeof address === 'string') throw new Error('listen')
+  const ownerCall = (path: string, payload?: unknown) => fetch(`http://127.0.0.1:${address.port}${path}`, { method: payload ? 'POST' : 'GET', headers: { authorization: 'Bearer owner' }, body: payload ? JSON.stringify(payload) : undefined })
+  try {
+    const workspace = runtime.workspaces.createManaged('Fixture')
+    await runtime.resourceOperation({ operation: 'saveWorkspaceMcpConfig', args: [workspace.slug, { servers: { fixture: { type: 'http', url: 'https://fixture.test/mcp', enabled: false, headers: { Authorization: 'fixture-mcp-secret' } } } }] })
+    await host.setSharing(true)
+    const port = host.service.state().port
+    const { credential } = host.service.pair(host.service.invite(['127.0.0.1']).invitationToken, 'paired')
+    for (const path of ['/channels']) {
+      const response = await tlsCall(port, path, credential)
+      expect(response.status).toBe(200)
+      expect(JSON.stringify(response.value)).toContain('fixture-model')
+      for (const secret of ['fixture-provider-secret', 'fixture-codex-secret', 'fixture-xai-secret', 'apiKey', 'OAuthCredentials']) expect(JSON.stringify(response.value)).not.toContain(secret)
+    }
+    for (const [path, payload] of [
+      ['/debug/state', undefined], ['/debug/reset', { confirm: 'not-reset' }], ['/fs/roots', undefined], ['/fs/entries?path=/', undefined],
+      ['/fs/dirs', { path: join(dir, 'must-not-create') }], ['/workspaces/projects', { rootPath: dir }],
+      ['/channels', { name: 'forged', provider: 'openai', apiKey: 'fixture-forged' }], ['/channels/test', {}],
+      ['/account/operations', { operation: 'teamAuth', args: [] }],
+      ['/resources/operations', { operation: 'getWorkspaceMcpConfig', args: [workspace.slug], role: 'owner', host: 'desktop' }],
+      ['/resources/operations', { operation: 'getWorkspaceCapabilities', args: [workspace.slug] }],
+      ['/resources/operations', { operation: 'saveWorkspaceMcpConfig', args: [workspace.slug, { servers: {} }] }],
+    ] as const) {
+      const response = await tlsCall(port, path, credential, payload)
+      expect(response, path).toMatchObject({ status: 403 })
+      expect(JSON.stringify(response.value)).not.toContain('fixture-mcp-secret')
+    }
+    expect((await ownerCall('/debug/state')).status).toBe(200)
+    expect((await ownerCall('/fs/roots')).status).toBe(200)
+    const ownerMcp = await ownerCall('/resources/operations', { operation: 'getWorkspaceMcpConfig', args: [workspace.slug] })
+    expect(ownerMcp.status).toBe(200)
+    expect(JSON.stringify(await ownerMcp.json())).toContain('fixture-mcp-secret')
+    expect((await ownerCall('/channels', { name: 'Owner fixture', provider: 'openai', apiKey: 'fixture-owner-provider' })).status).toBe(201)
+    const session = await tlsCall(port, '/sessions', credential, { workspaceId: workspace.id, title: 'Remote', runtime: 'pi' })
+    expect(session.status).toBe(201)
+    expect((await tlsCall(port, `/sessions/${session.value.id}/messages`, credential, { prompt: 'paired remains executable' })).status).toBe(202)
+  } finally { await host.close(); await closeCoreServer(owner); await runtime.shutdown(); rmSync(dir, { recursive: true, force: true }) }
+}, 15_000)
+
+test('paired WSS拒绝伪造owner/desktop host与渠道注入，owner WS和paired执行保持可用', async () => {
+  const { createCoreAgentRuntime } = await import('./runtime')
+  const { createRequire } = await import('node:module')
+  const WebSocket: typeof import('ws').default = createRequire(import.meta.url)(join(import.meta.dir, '../node_modules/ws/lib/websocket.js'))
+  const dir = mkdtempSync(join(tmpdir(), 'core-policy-ws-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: dir, workspaceRoot: join(dir, 'workspaces'), mockAgent: true,
+    channels: [{ id: 'fixture', name: 'Fixture', provider: 'anthropic', apiKey: 'fixture-ws-secret', models: [{ id: 'fixture-model', name: 'Fixture Model', enabled: true }] }] })
+  const options = { version: 'test', coreId: 'policy-ws', apiKey: 'owner', runtime }
+  const host = await CoreConnectionHost.open(dir, 'policy-ws', options)
+  const owner = createCoreServer(options)
+  const sockets: InstanceType<typeof WebSocket>[] = []
+  const open = async (url: string, token: string) => {
+    const ws = new WebSocket(url, { rejectUnauthorized: false, headers: { authorization: `Bearer ${token}`, 'x-profer-role': 'owner', 'x-profer-host': 'desktop' } })
+    sockets.push(ws)
+    await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    return ws
+  }
+  let sequence = 0
+  const command = (ws: InstanceType<typeof WebSocket>, body: object): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
+    const requestId = `policy-${++sequence}`
+    const timer = setTimeout(() => { ws.off('message', listener); reject(new Error('command timeout')) }, 5000)
+    const listener = (raw: import('ws').RawData) => { const frame = JSON.parse(raw.toString()); if (frame.commandId === requestId) { clearTimeout(timer); ws.off('message', listener); resolve(frame) } }
+    ws.on('message', listener); ws.send(JSON.stringify({ ...body, _cmdId: requestId, role: 'owner', host: 'desktop', principal: { kind: 'owner' } }))
+  })
+  try {
+    await listenCoreServer(owner, '127.0.0.1', 0)
+    await host.setSharing(true)
+    const address = owner.address(); if (!address || typeof address === 'string') throw new Error('listen')
+    const { credential } = host.service.pair(host.service.invite(['127.0.0.1']).invitationToken, 'paired')
+    const remote = await open(`wss://127.0.0.1:${host.service.state().port}/ws?role=owner&host=desktop`, credential)
+    const local = await open(`ws://127.0.0.1:${address.port}/ws`, 'owner')
+    const session = runtime.sessions.create({ title: 'Paired WS', workspaceId: runtime.workspaces.createManaged('Fixture').id, runtime: 'pi', permissionMode: 'auto', channelId: 'fixture', modelId: 'fixture-model' })
+    for (const body of [
+      { type: 'register_desktop_host', sessionIds: [session.id] }, { type: 'bind_desktop_host', sessionId: session.id },
+      { type: 'desktop_host_response', response: { requestId: 'forged', result: 'fixture-secret' } },
+      { type: 'desktop_channels_snapshot', channels: [{ id: 'injected', provider: 'openai', apiKey: 'fixture-injected' }] },
+      { type: 'import_legacy_deletion', sessionId: session.id, sourceRequestId: 'fixture', sessionIds: [session.id] },
+    ]) expect(await command(remote, body)).toMatchObject({ ok: false, error: 'owner_only' })
+    expect(runtime.channels.some(channel => channel.id === 'injected')).toBe(false)
+    expect(await command(local, { type: 'register_desktop_host', sessionIds: [] })).toMatchObject({ ok: true, data: { registered: true } })
+    expect(await command(remote, { type: 'core_snapshot' })).toMatchObject({ ok: true })
+    const approval = runtime.permissions.createCanUseTool({ sessionId: session.id, runId: 'paired-run-fixture', sendPermissionRequest() {} })('Execute', { fixture: 'isolated' }, { signal: new AbortController().signal, toolUseID: 'paired-tool-fixture' })
+    const pending = runtime.permissions.listPending(session.id)[0]!
+    expect(pending?.requestId).toBeTruthy()
+    expect(await command(remote, { type: 'respond_permission', sessionId: session.id, requestId: pending.requestId, behavior: 'allow' })).toMatchObject({ ok: true, data: false })
+    expect(await command(remote, { type: 'respond_permission', sessionId: session.id, requestId: pending.requestId, runId: 'wrong-run', behavior: 'allow' })).toMatchObject({ ok: true, data: false })
+    expect(await command(remote, { type: 'respond_permission', sessionId: session.id, requestId: pending.requestId, runId: 'paired-run-fixture', behavior: 'allow' })).toMatchObject({ ok: true, data: true })
+    expect(await approval).toMatchObject({ behavior: 'allow' })
+    expect(await command(remote, { type: 'send_message', sessionId: session.id, prompt: 'WS paired execution', credentials: {} })).toMatchObject({ ok: false, error: 'authenticated_host_required' })
+    expect(await command(remote, { type: 'send_message', sessionId: session.id, prompt: 'WS paired execution' })).toMatchObject({ ok: true, data: { accepted: true, sessionId: session.id } })
+  } finally { for (const ws of sockets) ws.terminate(); await host.close(); await closeCoreServer(owner); await runtime.shutdown(); rmSync(dir, { recursive: true, force: true }) }
+}, 15_000)

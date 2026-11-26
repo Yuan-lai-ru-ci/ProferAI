@@ -1,4 +1,4 @@
-import { getActiveCoreClient } from './core-target-service'
+import { getActiveCoreClient, getCoreTargetGeneration, listCoreTargets } from './core-target-service'
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { getAgentSessionMeta } from './agent-session-manager'
 import { getConversationMeta } from './conversation-manager'
@@ -21,11 +21,17 @@ import {
 } from './main-app-windows'
 
 async function isMovingChatActive(sessionId: string): Promise<boolean> {
-  const match = /^core-chat:[^:]+:(.+)$/.exec(sessionId)
+  const match = /^core-chat:([^:]+):(.+)$/.exec(sessionId)
   if (match) {
     const client = getActiveCoreClient()
-    if (!client) throw new Error('会话所属 Core 尚未就绪')
-    return client.isChatGenerationActive(match[1]!)
+    const expectedCore = decodeURIComponent(match[1]!)
+    const generation = getCoreTargetGeneration()
+    const assertCurrent = () => {
+      const state = listCoreTargets()
+      if (!client || client !== getActiveCoreClient() || expectedCore !== state.targets.find(target => target.id === state.currentId)?.coreId || generation !== getCoreTargetGeneration()) throw new Error('会话所属 Core 尚未就绪或已切换')
+    }
+    assertCurrent()
+    return client!.isChatGenerationActive(match[2]!, assertCurrent)
   }
   return (await import('./chat-service')).isChatGenerationActive(sessionId)
 }

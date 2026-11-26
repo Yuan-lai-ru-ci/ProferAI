@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { DEFAULT_AGENT_RUNTIME, isAgentRuntime, isProferPermissionMode, normalizeAgentPresetReference, type AgentSessionMeta } from '@profer/shared'
 import type { CoreAgentRuntime } from './runtime'
 import type { CoreConfig } from './config'
+import { reference as validatePresetReference } from './resource-preset-validation'
 import { resolveCorePreset } from './preset-resources'
 
 export interface CoreConfiguredSessionInput {
@@ -12,6 +13,7 @@ export interface CoreConfiguredSessionInput {
   modelId?: string
   runtime?: 'claude' | 'pi'
   presetId?: string
+  presetReference?: AgentSessionMeta['presetReference']
   permissionMode?: AgentSessionMeta['permissionMode']
 }
 
@@ -46,8 +48,10 @@ export function configuredSessionInput(config: CoreConfig, runtime: Pick<CoreAge
   // 缺少模型catalog时只接受显式模型；不编造provider默认模型。
   const selectedModel = modelId ?? (channel.models === undefined ? input.modelId : undefined)
   if (!selectedModel) throw new Error('Core所选模型不存在、未启用或缺少模型配置')
+  const presetReference = input.presetReference !== undefined ? validatePresetReference(input.presetReference, workspace?.slug) : undefined
+  if (presetReference && input.presetId !== undefined && input.presetId !== presetReference.presetId) throw new Error('预设ID与严格引用不一致')
   const candidate: AgentSessionMeta = { id: '', title: input.title?.trim() ?? '新 Agent 会话', agentRuntime: engine, workspaceId: input.workspaceId,
-    presetId: input.presetId, createdAt: 0, updatedAt: 0 }
+    presetId: input.presetId, presetReference, createdAt: 0, updatedAt: 0 }
   const resources = resolveCorePreset(config, candidate, workspace)
   return { title: candidate.title, runtime: engine, channelId: channel.id, modelId: selectedModel, workspaceId: input.workspaceId,
     presetId: resources.preset.id, presetReference: normalizeAgentPresetReference(resources.reference, workspace?.slug), permissionMode: resources.policy.permissionMode }

@@ -2134,7 +2134,6 @@ export async function handleRemoteCommand(
           contextLength: typeof parsed.contextLength === 'number' ? parsed.contextLength : undefined,
           contextDividers: Array.isArray(parsed.contextDividers) ? parsed.contextDividers as string[] : undefined,
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments as never : undefined,
-          knowledgeReferences: Array.isArray(parsed.knowledgeReferences) ? parsed.knowledgeReferences as never : undefined,
           thinkingEnabled: parsed.thinkingEnabled === true ? true : undefined,
           systemMessage: typeof parsed.systemMessage === 'string' ? parsed.systemMessage : undefined,
           enabledToolIds: Array.isArray(parsed.enabledToolIds) ? parsed.enabledToolIds as string[] : undefined,

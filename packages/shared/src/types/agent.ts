@@ -2070,6 +2070,8 @@ export interface AgentRuntimeRestoreSnapshot {
   sessionId: string
   /** renderer 刷新时仍由主进程持有的运行所有权。 */
   active: boolean
+  runId?: string
+  startedAt?: number
   /** 已回放的实时事件窗口是否包含终态。 */
   hasTerminalEvent: boolean
   /** 主进程已知的上下文窗口；缺失时 renderer 保留已有值。 */
@@ -2525,6 +2527,8 @@ export const AGENT_IPC_CHANNELS = {
   ENSURE_PROJECT_DRAFT_SESSION: 'agent:ensure-project-draft-session',
   /** 获取会话 SDKMessage（Phase 4 新格式） */
   GET_SDK_MESSAGES: 'agent:get-sdk-messages',
+  /** 按当前Core权威revision解析单条显示全文；不接受blob路径/hash。 */
+  RESOLVE_MESSAGE_PAYLOAD: 'agent:resolve-message-payload',
   GET_CONTEXT_USAGE_SNAPSHOT: 'agent:get-context-usage-snapshot',
   /** 获取会话「消息导航」的全量轮次索引（一轮一行，覆盖整个会话；只读） */
   GET_NAVIGATION_INDEX: 'agent:get-navigation-index',
@@ -2592,6 +2596,7 @@ export const AGENT_IPC_CHANNELS = {
   REWIND_REFINE: 'agent:rewind-refine',
   REWIND_EXECUTE: 'agent:rewind-execute',
   REWIND_UNDO: 'agent:rewind-undo',
+  REWIND_RECOVERIES: 'agent:rewind-recoveries',
   REWIND_SUBMIT: 'agent:rewind-submit',
   /** 扫描所有会话的孤儿记录和文件系统不一致 */
   FIND_ORPHAN_SESSIONS: 'agent:find-orphan-sessions',

@@ -4,13 +4,13 @@ import { CHAT_IPC_CHANNELS, getChatUnavailableReason, isChannelEnabledForChat, r
 import type { Channel, ChatSendInput, ChatMessage, ConversationMeta, GenerateTitleInput, FileAttachment, ChatToolActivity } from '@profer/shared'
 import { getAdapter, resolveTitleBaseUrl, streamSSE, fetchTitleWithRetry } from './providers/index.ts'
 import type { ImageAttachmentData, ContinuationMessage } from './providers/index.ts'
-import type { ChatRuntimePorts, AutoTitleConversationInput } from './chat-runtime-ports.ts'
+import type { ChatRuntimePorts, AutoTitleConversationInput, ChatExecutionOptions } from './chat-runtime-ports.ts'
 export type { ChatRuntimePorts, AutoTitleConversationInput } from './chat-runtime-ports.ts'
 
 export function createChatRuntime(ports: ChatRuntimePorts) {
   const { emit, routePluginModel, listChannels, decryptApiKey, readAttachmentAsBase64, isImageAttachment,
   extractTextFromAttachment, isDocumentAttachment, getFetchFn, getEffectiveProxyUrl, getEnabledTools,
-  executeToolCalls, editionProviders, searchKnowledgeItemsForChat, prepareChatKnowledgeRequest,
+  executeToolCalls, editionProviders,
   normalizeChatStreamError, resolveEditionBearerToken } = ports
   const { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationMeta, DEFAULT_CONVERSATION_TITLE } = ports.conversations
   const { buildTitlePrompt, buildWindowTitlePrompt, collectTitleSources, mergeTitleRefineAttempts, planTitleWindow,
@@ -210,18 +210,37 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
    */
   async function sendMessage(
     input: ChatSendInput,
+    execution?: ChatExecutionOptions,
   ): Promise<void> {
+    let terminalCommitFailed = false
+    let assistantWriteAttempted = false
+    const saveAssistant = (id: string, message: Parameters<typeof appendBranchTail>[1]): void => {
+      if (execution?.persistAssistant) {
+        assistantWriteAttempted = true
+        execution.persistAssistant({ ...message, id: execution.assistantMessageId, parentId: execution.preparedUserMessageId, createdAt: message.createdAt ?? Date.now() })
+      } else appendBranchTail(id, message)
+    }
+    let stopped = false
+    const emit = (id: string, channel: string, payload: unknown): void => {
+      if (execution && (channel === CHAT_IPC_CHANNELS.STREAM_COMPLETE || channel === CHAT_IPC_CHANNELS.STREAM_ERROR)) {
+        const value = payload as { messageId?: string; code?: string }
+        try { execution.beforeTerminal({ status: channel === CHAT_IPC_CHANNELS.STREAM_ERROR ? 'failed' : stopped ? 'stopped' : 'completed', messageId: value.messageId, errorCode: value.code }) }
+        catch (error) { terminalCommitFailed = true; throw error }
+      }
+      ports.emit(id, channel, payload)
+    }
+
     input = routePluginModel(`chat:${input.conversationId}`, input)
     const runId = input.runId
     const {
       conversationId, userMessage, channelId,
       modelId, systemMessage, contextLength, contextDividers, attachments,
-      thinkingEnabled, enabledToolIds, knowledgeReferences, pendingUserMessageId,
+      thinkingEnabled, enabledToolIds, pendingUserMessageId,
     } = input
 
     // 1. 查找渠道
     const channels = listChannels()
-    const channel = channels.find((c) => c.id === channelId)
+    const channel = execution?.channel ?? channels.find((c) => c.id === channelId)
     if (!channel) {
       emit(conversationId, CHAT_IPC_CHANNELS.STREAM_ERROR, {
         conversationId,
@@ -276,7 +295,7 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
       apiKey = resolveEditionBearerToken(auth)
     } else {
       try {
-        apiKey = decryptApiKey(channelId)
+        apiKey = execution?.channel ? execution.channel.apiKey : decryptApiKey(channelId)
         if (channel.provider === 'xai' && resolveXaiCredentialMode(channel.credentialMode, apiKey) === 'oauth') {
           emit(conversationId, CHAT_IPC_CHANNELS.STREAM_ERROR, {
             conversationId,
@@ -319,6 +338,9 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
     let resolveSettled!: () => void
     const settled = new Promise<void>((resolve) => { resolveSettled = resolve })
     const controller = new AbortController()
+    const externalAbort = () => controller.abort()
+    execution?.signal?.addEventListener('abort', externalAbort, { once: true })
+    if (execution?.signal?.aborted) controller.abort()
     const activeRun: ActiveChatRun = { runId, controller, stopping: false, settled, resolveSettled }
     activeControllers.set(conversationId, activeRun)
 
@@ -329,19 +351,19 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
     const accumulatedGeneratedAttachments: FileAttachment[] = []
 
     try {
+      if (controller.signal.aborted) throw new Error('Chat请求已停止')
       // 3. 先读取历史消息（在追加用户消息之前，避免 adapter 重复发送当前消息）
       //    关键：发送上下文只取当前 activePath 对应的线性消息流，绝不混入其他分支——否则
       //    模型会看到「另一条分支的历史」（PR #121 review by Yuan-lai-ru-ci & Copilot）。
-      const fullHistory = getConversationBranch(conversationId)
+      const fullHistory = execution?.loadHistory ? await execution.loadHistory() : getConversationBranch(conversationId)
 
       // 4. 追加用户消息到 JSONL（用 appendBranchTail 自动按 activePath 接链 + 字段 parentId）
       //    重发 / 编辑后重发：user 节点已由 forkBranchAt 创建，这里不能再追加，否则会多出一条重复的 user 消息。
-      if (!pendingUserMessageId) {
+      if (!pendingUserMessageId && !execution?.preparedUserMessageId) {
         const persistedUserMessage = appendBranchTail(conversationId, {
           role: 'user',
           content: userMessage,
           attachments: attachments && attachments.length > 0 ? attachments : undefined,
-          knowledgeReferences: knowledgeReferences && knowledgeReferences.length > 0 ? knowledgeReferences : undefined,
         })
         // 持久化即广播：桌面端发起的消息也要进入事件流，否则移动端实时视图里只剩助手回复。
         // 携带真实 id，客户端按 id 合并，本地乐观副本自动让位。
@@ -355,26 +377,13 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
       // 5. 过滤历史并提取文档附件文本
       //    重发场景：历史里会包含刚 fork 出来的那条 user 节点（它代表当前的"这条问题"），
       //    若不剔除，会出现"用户问了 1 次但模型看到 2 次同样内容"。这里把它从发送给模型的历史中剔除。
-      const historyExcludingPending = pendingUserMessageId
-        ? fullHistory.filter((m) => m.id !== pendingUserMessageId)
+      const preparedId = execution?.preparedUserMessageId ?? pendingUserMessageId
+      const historyExcludingPending = preparedId
+        ? fullHistory.filter((m) => m.id !== preparedId)
         : fullHistory
       const filteredHistory = filterHistory(historyExcludingPending, contextDividers, contextLength)
       const enrichedHistory = await enrichHistoryWithDocuments(filteredHistory)
-      let enrichedUserMessage = await enrichMessageWithDocuments(userMessage, attachments)
-      try {
-        const prepared = await prepareChatKnowledgeRequest(
-          { userMessage, attachments, history: filteredHistory, currentReferences: knowledgeReferences },
-          {
-            enrichMessage: enrichMessageWithDocuments,
-            search: (query, allowedItemIds, options) => searchKnowledgeItemsForChat(query, allowedItemIds, options.topK),
-          },
-        )
-        enrichedUserMessage = prepared.providerUserMessage
-        console.info('[聊天服务] 资料上下文已准备:', { conversationId, references: prepared.effectiveReferences.length, contextChars: prepared.knowledgeContextChars, providerUserMessageChars: prepared.providerUserMessage.length })
-      } catch (error) {
-        // 资料检索失败不能阻断用户原始问题，亦不伪造“已使用资料”。
-        console.warn('[聊天服务] 资料库片段检索失败，已跳过:', error)
-      }
+      const enrichedUserMessage = await enrichMessageWithDocuments(userMessage, attachments)
 
       // 7. 获取适配器
       const adapter = getAdapter(channel.provider, channel.apiProtocol, proxyBaseUrl || channel.baseUrl)
@@ -389,10 +398,13 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
           ? systemPromptAppend
           : systemMessage
 
+      if (controller.signal.aborted) throw new Error('Chat请求已停止')
       const proxyUrl = await getEffectiveProxyUrl()
       const fetchFn = getFetchFn(proxyUrl)
 
       const streamWithRelayRecovery = async (request: { url: string; headers: Record<string, string>; body: string }) => {
+        if (controller.signal.aborted) throw new Error('Chat请求已停止')
+        execution?.beforeDispatch?.()
         try {
           return await streamSSE({ request, adapter, signal: controller.signal, fetchFn, onEvent: handleStreamEvent })
         } catch (error) {
@@ -522,6 +534,8 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
           currentAttachments: attachments,
           previousUserAttachments: lastUserMsg?.attachments,
           previousAssistantAttachments: lastAssistantMsg?.attachments,
+          enabledToolIds,
+          signal: controller.signal,
         })
 
         // 累积工具结果到持久化数据
@@ -580,9 +594,11 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
       }
 
       // 10. 保存 assistant 消息（空内容不保存，除非有生成的附件）
-      const assistantMsgId = randomUUID()
+      if (controller.signal.aborted) throw new Error('Chat请求已停止')
+      const assistantMsgId = execution?.assistantMessageId ?? randomUUID()
       if (accumulatedContent.trim() || accumulatedGeneratedAttachments.length > 0) {
-        appendBranchTail(conversationId, {
+        if (execution && getConversationBranch(conversationId).at(-1)?.id !== execution.preparedUserMessageId) throw new Error('Chat请求尾节点已变化')
+        saveAssistant(conversationId, {
           id: assistantMsgId,
           role: 'assistant',
           content: accumulatedContent,
@@ -609,14 +625,17 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
         messageId: (accumulatedContent.trim() || accumulatedGeneratedAttachments.length > 0) ? assistantMsgId : undefined,
       })
     } catch (error) {
+      if (terminalCommitFailed || (execution && assistantWriteAttempted)) throw error
+      stopped = controller.signal.aborted
       // 被中止的请求：保存已输出的部分内容，通知前端停止
       if (controller.signal.aborted) {
         console.log(`[聊天服务] 对话 ${conversationId} 已被用户中止`)
 
         // 保存已累积的部分助手消息
         if (accumulatedContent) {
-          const assistantMsgId = randomUUID()
-          appendBranchTail(conversationId, {
+          const assistantMsgId = execution?.assistantMessageId ?? randomUUID()
+          if (execution && getConversationBranch(conversationId).at(-1)?.id !== execution.preparedUserMessageId) throw new Error('Chat请求尾节点已变化')
+          saveAssistant(conversationId, {
             id: assistantMsgId,
             role: 'assistant',
             content: accumulatedContent,
@@ -660,9 +679,11 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
       const errorTitle = insufficient ? '额度不足' : normalizedError.errorTitle
 
       // 保存已累积的部分助手消息（与 abort 逻辑一致，防止内容丢失）
+      let persistedPartialMessageId: string | undefined
       if (accumulatedContent) {
-        const assistantMsgId = randomUUID()
-        appendBranchTail(conversationId, {
+        const assistantMsgId = execution?.assistantMessageId ?? randomUUID()
+        if (execution && getConversationBranch(conversationId).at(-1)?.id !== execution.preparedUserMessageId) throw new Error('Chat请求尾节点已变化')
+        saveAssistant(conversationId, {
           id: assistantMsgId,
           role: 'assistant',
           content: accumulatedContent,
@@ -672,6 +693,7 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
           error: displayError,
           toolActivities: accumulatedToolActivities.length > 0 ? accumulatedToolActivities : undefined,
         })
+        persistedPartialMessageId = assistantMsgId
 
         try {
           updateConversationMeta(conversationId, {})
@@ -684,10 +706,12 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
         conversationId,
         runId,
         error: displayError,
+        ...(persistedPartialMessageId ? { messageId: persistedPartialMessageId } : {}),
         ...(errorCode ? { code: errorCode } : {}),
         ...(errorTitle ? { errorTitle } : {}),
       })
     } finally {
+      execution?.signal?.removeEventListener('abort', externalAbort)
       // 先唤醒等待中的新请求，再移除登记项；仅在仍是自己登记时才移除（旧 run 不能删除已替换的新 run）。
       activeRun.resolveSettled()
       if (activeControllers.get(conversationId) === activeRun) activeControllers.delete(conversationId)
@@ -697,9 +721,9 @@ export function createChatRuntime(ports: ChatRuntimePorts) {
   /**
    * 中止指定对话的生成
    */
-  function stopGeneration(conversationId: string): void {
+  function stopGeneration(conversationId: string, runId?: string): void {
     const active = activeControllers.get(conversationId)
-    if (!active) return
+    if (!active || (runId !== undefined && active.runId !== runId)) return
     // 只标记停止并 abort，登记项由该 run 自己的 finally 释放：
     // 立刻删除会让新请求与尚未收尾的旧 run 同时写同一份 JSONL。
     active.stopping = true

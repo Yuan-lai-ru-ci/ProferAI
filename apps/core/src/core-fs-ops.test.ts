@@ -54,3 +54,85 @@ describe('会话工作台是 Core 配置保护中的受限例外', () => {
     expect(() => readEntryPreview(join(fake, 'credential.json'), config, undefined, fake)).toThrow()
   })
 })
+
+describe('recursive and final-target authorization', () => {
+  test('Given recursive source with protected descendants When copy/move/rename/trash Then reject before changing any fixture', () => {
+    const { root, config } = fixture()
+    const project = join(root, 'project'), destination = join(root, 'destination')
+    mkdirSync(join(project, '.profer', 'sessions', 'B'), { recursive: true }); mkdirSync(destination)
+    const secret = join(project, '.profer', 'sessions', 'B', 'private.txt')
+    writeFileSync(secret, 'private')
+    const assertPath = (path: string) => {
+      if (path.includes(`${join(project, '.profer')}`)) throw new Error('protected descendant')
+      return path
+    }
+    expect(() => copyEntry(project, destination, config, false, undefined, assertPath)).toThrow()
+    expect(() => moveEntry(project, destination, config, false, undefined, assertPath)).toThrow()
+    expect(() => renameEntry(project, 'renamed', config, undefined, assertPath)).toThrow()
+    expect(() => trashEntry(project, config, undefined, assertPath)).toThrow()
+    expect(readFileSync(secret, 'utf8')).toBe('private')
+  })
+  test('Given destination overwrite contains protected descendants When copy/move Then reject before deleting target', () => {
+    const { root, config } = fixture()
+    const source = join(root, 'source', 'folder'), destination = join(root, 'destination')
+    const target = join(destination, 'folder'), secret = join(target, 'private.txt')
+    mkdirSync(source, { recursive: true }); mkdirSync(target, { recursive: true })
+    writeFileSync(join(source, 'public.txt'), 'public'); writeFileSync(secret, 'private')
+    const assertPath = (path: string) => { if (path === secret) throw new Error('protected'); return path }
+    expect(() => copyEntry(source, destination, config, true, undefined, assertPath)).toThrow()
+    expect(() => moveEntry(source, destination, config, true, undefined, assertPath)).toThrow()
+    expect(readFileSync(secret, 'utf8')).toBe('private')
+  })
+  test('Given symlink alias or missing destination ancestor When validating system paths Then reject config escape', () => {
+    const { root, config } = fixture()
+    symlinkSync(config, join(root, 'alias'))
+    expect(() => assertOperablePath(join(root, 'alias', 'credential.json'), config)).toThrow()
+    expect(() => assertOperablePath(join(root, 'alias', 'new', 'deeper.txt'), config, 'destination')).toThrow()
+    const source = join(root, 'bundle'); mkdirSync(source)
+    symlinkSync(join(config, 'credential.json'), join(source, 'hidden-link'))
+    const destination = join(root, 'destination'); mkdirSync(destination)
+    expect(() => copyEntry(source, destination, config)).toThrow()
+    expect(() => trashEntry(source, config)).toThrow()
+    expect(readFileSync(join(config, 'credential.json'), 'utf8')).toBe('private')
+  })
+})
+
+test('Given a relative symlink in source When relocated onto a protected target Then reject projected tree before writing', () => {
+  const { root, config } = fixture()
+  const source = join(root, 'source', 'bundle'), destination = join(root, 'destination')
+  mkdirSync(source, { recursive: true }); mkdirSync(destination)
+  writeFileSync(join(root, 'source', 'safe.txt'), 'safe')
+  writeFileSync(join(destination, 'safe.txt'), 'private')
+  symlinkSync('../safe.txt', join(source, 'link.txt'))
+  const assertPath = (path: string) => {
+    if (path === join(destination, 'safe.txt')) throw new Error('protected')
+    return path
+  }
+  // The same relative link resolves differently after copy/move/rename.
+  expect(() => copyEntry(source, destination, config, false, undefined, assertPath)).toThrow()
+  expect(readFileSync(join(destination, 'safe.txt'), 'utf8')).toBe('private')
+})
+
+test('Given overwrite target is ancestor of source When copy/move Then reject instead of deleting the source first', () => {
+  const { root, config } = fixture()
+  const source = join(root, 'folder', 'nested', 'folder')
+  mkdirSync(source, { recursive: true }); writeFileSync(join(source, 'public.txt'), 'keep')
+  expect(() => copyEntry(source, root, config, true)).toThrow()
+  expect(readFileSync(join(source, 'public.txt'), 'utf8')).toBe('keep')
+  expect(() => moveEntry(source, root, config, true)).toThrow()
+  expect(readFileSync(join(source, 'public.txt'), 'utf8')).toBe('keep')
+})
+
+test('Given final destination does not exist When policy denies basename target Then rename/copy/move reject before changing source', () => {
+  const { root, config } = fixture()
+  const source = join(root, 'public.txt'), destination = join(root, 'destination')
+  mkdirSync(destination); writeFileSync(source, 'keep')
+  const assertPath = (path: string) => {
+    if (path === join(destination, 'public.txt') || path === join(root, 'denied.txt')) throw new Error('protected destination')
+    return path
+  }
+  expect(() => renameEntry(source, 'denied.txt', config, undefined, assertPath)).toThrow()
+  expect(() => copyEntry(source, destination, config, false, undefined, assertPath)).toThrow()
+  expect(() => moveEntry(source, destination, config, false, undefined, assertPath)).toThrow()
+  expect(readFileSync(source, 'utf8')).toBe('keep')
+})

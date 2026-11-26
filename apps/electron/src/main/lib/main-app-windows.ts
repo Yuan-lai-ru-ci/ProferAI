@@ -109,6 +109,14 @@ export function isMainAppWindowSender(sender: WebContents | undefined | null): b
   return getRecordBySender(sender) !== null
 }
 
+export function getReportedAgentSessionIds(sender: WebContents): string[] {
+  const record = getRecordBySender(sender)
+  const ids = record?.sessions.filter(session => session.type === 'agent').map(session => session.sessionId) ?? []
+  // Standalone bootstrap can ask for restore before its normal tab report.
+  if (record?.kind === 'session' && record.initialTab?.type === 'agent' && !ids.includes(record.initialTab.sessionId)) ids.push(record.initialTab.sessionId)
+  return ids
+}
+
 /** 当前发送方是否是独立会话窗口。 */
 export function isSessionWindowSender(sender: WebContents | undefined | null): boolean {
   return getRecordBySender(sender)?.kind === 'session'

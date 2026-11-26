@@ -21,7 +21,12 @@ export interface CoreAutomationNotification {
   status: 'pending' | 'sending' | 'delivered' | 'uncertain'
   error?: string
 }
-export interface CoreAutomationIndex extends AutomationsIndex { projectMirrors?: CoreAutomationMirrorState[]; notificationOutbox?: CoreAutomationNotification[] }
+export interface CoreAutomationIndex extends AutomationsIndex {
+  projectMirrors?: CoreAutomationMirrorState[]
+  notificationOutbox?: CoreAutomationNotification[]
+  /** Core私有单调CAS水位；不依赖毫秒时钟，删除后仍保留以防ID重用的ABA。 */
+  presetBindingRevisions?: Record<string, number>
+}
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`

@@ -139,3 +139,29 @@ describe('session operation service', () => {
     expect((await store.messages.read(session.id)).map((item) => (item as { uuid: string }).uuid)).toEqual(['u1'])
   })
 })
+
+test('new write-context contract: generic fork and rewind forward the caller context without replacing its token', async () => {
+  const { store } = await setup()
+  const context = { retentionToken: Object.freeze({ id: 'host-admitted-operation-fixture' }) }
+  const source = await store.metadata.create({ title: 'context-source', agentRuntime: 'claude' })
+  await store.messages.append(source.id, [message('user', 'u1'), message('assistant', 'a1')])
+  const seen: string[] = []
+  const service = createSessionOperationService({
+    store: {
+      ...store,
+      files: { ...store.files, async copy(sourceId, destinationId, options) {
+        expect(options?.writeContext).toBe(context)
+        expect(options?.writeContext?.retentionToken).toBe(context.retentionToken)
+        seen.push('copy'); return store.files.copy(sourceId, destinationId, options)
+      } },
+      messages: { ...store.messages, async replace(id, messages, received) {
+        expect(received).toBe(context); expect(received?.retentionToken).toBe(context.retentionToken)
+        seen.push('replace'); return store.messages.replace(id, messages, received)
+      } },
+    },
+    host: { async getDeletionOrder(id) { return [id] }, async stopAndWait() {} },
+  })
+  await service.fork({ operationId: 'context-fork', sessionId: source.id, writeContext: context })
+  await service.rewind({ operationId: 'context-rewind', sessionId: source.id, assistantMessageUuid: 'a1', writeContext: context })
+  expect(seen).toEqual(['copy', 'replace'])
+})

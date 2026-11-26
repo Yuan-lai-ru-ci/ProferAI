@@ -7,7 +7,6 @@ import type {
   ChatToolState,
   ConversationMeta,
   FileDialogResult,
-  KnowledgeItem,
   PresetReference,
   ProferPermissionMode,
   ProviderType,
@@ -28,10 +27,6 @@ export function openComposerFileDialog(): Promise<FileDialogResult> {
 
 export function openComposerFolderDialog(): Promise<{ path: string; name: string } | null> {
   return host().agent.openFolderDialog()
-}
-
-export function listComposerKnowledgeItems(): Promise<KnowledgeItem[]> {
-  return host().chat.listKnowledgeItems()
 }
 
 export function updateChatComposerModel(id: string, modelId?: string, channelId?: string): Promise<ConversationMeta> {

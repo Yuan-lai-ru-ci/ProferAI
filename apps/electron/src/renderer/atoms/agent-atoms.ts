@@ -1,3 +1,4 @@
+import type { AgentHistoryCacheEntry } from '../lib/agent-history-state'
 import type { AgentPersistenceState } from '../lib/agent-persistence'
 /**
  * Agent Atoms — Agent 模式的 Jotai 状态管理
@@ -96,6 +97,8 @@ export interface AgentStreamState {
   thinkingEstimatedTokens?: number
   /** usage 数据最后更新时间戳（毫秒），用于 UI 提示数据时效 */
   usageUpdatedAt?: number
+  /** 主 compact 边界递增；不是读数或时间，清理流状态不能使失效水位回退。 */
+  contextUsageEpoch?: number
   /** 是否正在压缩上下文（手动 /compact 与自动阈值/溢出压缩共用） */
   isCompacting?: boolean
   /**
@@ -235,7 +238,36 @@ export const agentSessionChannelMapAtom = atom<Map<string, string>>(new Map())
 /** Per-session 模型 ID Map — sessionId → modelId */
 export const agentSessionModelMapAtom = atom<Map<string, string>>(new Map())
 export const currentAgentSessionIdAtom = atom<string | null>(null)
-export const agentStreamingStatesAtom = atom<Map<string, AgentStreamState>>(new Map())
+const agentStreamingStatesValueAtom = atom<Map<string, AgentStreamState>>(new Map())
+/** 窗口/store 内每会话单调水位；流状态删除/新 run 重建不重置，窗口销毁时自然释放。 */
+const agentContextUsageEpochsAtom = atom<ReadonlyMap<string, number>>(new Map())
+export const agentSessionContextUsageEpochAtomFamily = atomFamily((sessionId: string) =>
+  atom(get => get(agentContextUsageEpochsAtom).get(sessionId) ?? 0),
+)
+export const agentStreamingStatesAtom = atom(
+  get => get(agentStreamingStatesValueAtom),
+  (get, set, update: Map<string, AgentStreamState> | ((previous: Map<string, AgentStreamState>) => Map<string, AgentStreamState>)) => {
+    const previous = get(agentStreamingStatesValueAtom)
+    const next = typeof update === 'function' ? update(previous) : update
+    const epochs = get(agentContextUsageEpochsAtom)
+    let nextEpochs: Map<string, number> | undefined
+    let normalized = next
+    for (const [id, state] of next) {
+      const retained = epochs.get(id) ?? 0
+      // 状态已被删时，监听器可直接从空状态处理 compact_complete；其 epoch 是相对增量。
+      const epoch = previous.has(id)
+        ? Math.max(retained, state.contextUsageEpoch ?? 0)
+        : retained + (state.contextUsageEpoch ?? 0)
+      if (epoch > retained) (nextEpochs ??= new Map(epochs)).set(id, epoch)
+      if (epoch > 0 && state.contextUsageEpoch !== epoch) {
+        if (normalized === next) normalized = new Map(next)
+        normalized.set(id, { ...state, contextUsageEpoch: epoch })
+      }
+    }
+    if (nextEpochs) set(agentContextUsageEpochsAtom, nextEpochs)
+    set(agentStreamingStatesValueAtom, normalized)
+  },
+)
 
 /** Host activity is a display fact, never a stream/approval owner or replay cursor. */
 export type ObservedAgentActivity = 'active' | 'inactive' | 'unknown'
@@ -924,8 +956,11 @@ export function applyAgentEvent(
         cacheCreationTokens: event.usage.cacheCreationTokens,
         ...(event.usage.costUsd != null && { costUsd: event.usage.costUsd }),
         // 流式中 assistant 消息的 usage_update 可能携带推断的 contextWindow，
-        // 若已有 result 消息提供的真实值，则不再覆盖
-        contextWindow: event.snapshot ? event.snapshot.contextWindow : prev.contextWindow ?? event.usage.contextWindow,
+        // 若已有 result 消息提供的真实值，则不再覆盖。宿主快照缺窗口时也不能清掉已知值：
+        // 窗口是模型属性，压缩/边界读数不换模型，清掉会让徽章失去分母。
+        contextWindow: event.snapshot
+          ? event.snapshot.contextWindow ?? prev.contextWindow
+          : prev.contextWindow ?? event.usage.contextWindow,
         usageUpdatedAt: event.snapshot ? event.snapshot.usageUpdatedAt : Date.now(),
       }
 
@@ -937,7 +972,8 @@ export function applyAgentEvent(
 
     case 'compact_complete':
       // 压缩前的读数已经失效，重新读取宿主快照或等待下一次模型调用。
-      return { ...prev, isCompacting: false, inputTokens: undefined, outputTokens: undefined,
+      return { ...prev, contextUsageEpoch: (prev.contextUsageEpoch ?? 0) + 1,
+        isCompacting: false, inputTokens: undefined, outputTokens: undefined,
         cacheReadTokens: undefined, cacheCreationTokens: undefined, usageUpdatedAt: undefined }
 
     case 'compact_failed':
@@ -1074,7 +1110,27 @@ export const agentMessageRefreshAtom = atom<Map<string, number>>(new Map())
  * AGENT_MSG_CACHE_MAX 个会话；会话删除时也需主动剔除对应条目。
  */
 export const AGENT_MSG_CACHE_MAX = 20
-export const agentSDKMessagesCacheAtom = atom<Map<string, SDKMessage[]>>(new Map())
+const agentHistoryEntriesAtom = atom<Map<string, AgentHistoryCacheEntry>>(new Map())
+// Per-store maps stay authoritative. The weak set prevents resurrecting removed slot objects
+// without retaining session IDs or message bodies.
+const retiredHistorySlotsAtom = atom(() => new WeakSet<object>())
+export const agentSDKMessagesCacheAtom = atom(
+  get => get(agentHistoryEntriesAtom),
+  (get, set, update: Map<string, AgentHistoryCacheEntry> | ((prev: Map<string, AgentHistoryCacheEntry>) => Map<string, AgentHistoryCacheEntry>)) => {
+    const prev = get(agentHistoryEntriesAtom)
+    const retiredHistorySlots = get(retiredHistorySlotsAtom)
+    const requested = typeof update === 'function' ? update(prev) : update
+    if (requested === prev) return
+    const next = new Map(requested)
+    for (const [id, entry] of prev) if (next.get(id)?.slot !== entry.slot) retiredHistorySlots.add(entry.slot)
+    for (const [id, entry] of next) if (retiredHistorySlots.has(entry.slot)) next.delete(id)
+    while (next.size > AGENT_MSG_CACHE_MAX) {
+      const id = next.keys().next().value!
+      retiredHistorySlots.add(next.get(id)!.slot); next.delete(id)
+    }
+    set(agentHistoryEntriesAtom, next)
+  },
+)
 
 /**
  * 被外部化的消息按 sessionId → uuid 缓存的「完整版」。
@@ -1110,18 +1166,13 @@ export function deleteSessionMapEntry<T>(prev: Map<string, T>, sessionId: string
  * 超出上限时从头部（最旧）删除，直到回到上限内。返回新的 Map（不可变更新）。
  */
 export function setSessionMessagesCache(
-  prev: Map<string, SDKMessage[]>,
+  prev: Map<string, AgentHistoryCacheEntry>,
   sessionId: string,
-  messages: SDKMessage[],
-): Map<string, SDKMessage[]> {
+  entry: AgentHistoryCacheEntry,
+): Map<string, AgentHistoryCacheEntry> {
   const next = new Map(prev)
   next.delete(sessionId)
-  next.set(sessionId, messages)
-  while (next.size > AGENT_MSG_CACHE_MAX) {
-    const oldest = next.keys().next().value
-    if (oldest === undefined) break
-    next.delete(oldest)
-  }
+  next.set(sessionId, entry)
   return next
 }
 

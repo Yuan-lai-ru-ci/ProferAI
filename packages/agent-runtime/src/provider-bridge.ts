@@ -27,7 +27,9 @@ function toProviderInput(input: AgentRuntimeQuery): AgentQueryInput & { prepared
     // 宿主在准备阶段拼好的本轮 prompt 优先：动态上下文依赖实际加载的 MCP 名单，
     // 构造 query 时拿不到。没有 prepared.prompt 时行为与之前完全一致。
     prompt: input.prepared?.prompt ?? input.prompt,
-    ...(input.modelId ? { model: input.modelId } : {}),
+    // 准备阶段给出的模型 ID 可能带 provider 变体（如 Claude 的 `[1m]` 后缀），
+    // 直接覆盖会把变体丢掉；仅在准备阶段没有指定模型时才回落到会话模型。
+    ...(input.modelId && typeof extra?.model !== 'string' ? { model: input.modelId } : {}),
     agentRuntime: input.runtime,
     ...(input.isolatedRuntimeSession !== undefined ? { isolatedRuntimeSession: input.isolatedRuntimeSession } : {}),
     ...(input.runtimeSessionId ? { runtimeSessionId: input.runtimeSessionId } : {}),

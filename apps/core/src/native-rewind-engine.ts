@@ -617,12 +617,13 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
       return { status: 'failed', submissionId: input.submissionId, planId: input.planId, error: { code: 'SUBMISSION_NOT_FOUND', message: '回退计划不存在', sessionId: input.sessionId, planId: input.planId } }
     }
     const key = `${input.sessionId}:${input.requestId}:${input.submissionId}`
+    // Native hosts check the canonical input against their durable submission record.
     const existing = submissions.get(key)
-    if (existing) return existing
+    if (!ports.submitAfterRewind && existing) return existing
     const operation = ports.submitAfterRewind
       ? ports.submitAfterRewind(input)
       : Promise.resolve({ status: 'failed' as const, submissionId: input.submissionId, planId: input.planId, error: { code: 'SUBMISSION_NOT_FOUND' as const, message: '未注入重发提交端口', sessionId: input.sessionId, planId: input.planId } })
-    submissions.set(key, operation)
+    if (!ports.submitAfterRewind) submissions.set(key, operation)
     return operation
   }
 

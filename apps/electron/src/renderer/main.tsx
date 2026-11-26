@@ -19,7 +19,7 @@ import React, { useEffect, useMemo, useRef } from 'react'
 import ReactDOM from 'react-dom/client'
 import { windowBootstrapAtom } from './atoms/app-windows'
 import { coreSessionNavigationPhaseAtom } from './atoms/core-target-atoms'
-import { coreTargetsAtom, mergeWindowCoreSnapshot } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
 import { SmoothWheelInitializer } from './hooks/useSmoothWheel'
@@ -770,23 +770,36 @@ function ReattachTabListener(): null {
  */
 function ChatToolInitializer(): null {
   const setChatTools = useSetAtom(chatToolsAtom)
+  const target = useAtomValue(coreTargetsAtom)
+  const store = useStore()
 
+  // 目录随当前目标加载：Core 拥有 Chat 时由 getChatTools 路由到 Core，
+  // 桌面/本机切换或重连后必须重读，不能把上一个所有者的工具选择带过去。
   useEffect(() => {
+    let live = true
+    const current = () => store.get(coreTargetsAtom)
+    const stillCurrent = () => current().currentId === target.currentId && current().generation === target.generation
     window.electronAPI.getChatTools()
-      .then(setChatTools)
-      .catch((err: unknown) => console.error('[ChatToolInitializer] 加载工具列表失败:', err))
-  }, [setChatTools])
+      .then(tools => { if (live && stillCurrent()) setChatTools(tools) })
+      .catch((err: unknown) => {
+        if (live && stillCurrent()) setChatTools([])
+        console.error('[ChatToolInitializer] 加载工具列表失败:', err)
+      })
+    return () => { live = false }
+  }, [setChatTools, store, target.currentId, target.generation])
 
   // 订阅自定义工具配置变更并静默刷新工具列表。
   // 用户主动操作的反馈由各设置入口提供，避免文件监听产生重复 Toast。
+  // 该文件属于桌面链；Core 拥有 Chat 时忽略，避免把桌面工具标记成 Core 的选择。
   useEffect(() => {
     const cleanup = window.electronAPI.onCustomToolChanged(() => {
+      if (ownsCoreChat(store.get(coreTargetsAtom))) return
       window.electronAPI.getChatTools()
         .then(setChatTools)
         .catch((err: unknown) => console.error('[ChatToolInitializer] 刷新工具列表失败:', err))
     })
     return cleanup
-  }, [setChatTools])
+  }, [setChatTools, store])
 
   return null
 }

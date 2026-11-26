@@ -1,3 +1,6 @@
+import { CORE_DOMAIN_CHANNELS } from '../lib/core-domain-channels'
+import { CORE_PAYLOAD_CHANNELS } from '../lib/core-payload-channels'
+import { CORE_MAINTENANCE_CHANNELS } from '../lib/core-maintenance-channels'
 import { CORE_CHAT_CHANNELS } from '../lib/core-chat-channels'
 import { CORE_RESOURCE_OPERATIONS } from '../lib/core-resource-channels'
 import type { AcceptWindowSessionMove, AppWindowSession, PrepareWindowSessionMove, PrepareWindowSessionMoveResult, WindowMoveResult } from '@profer/shared'
@@ -11,7 +14,7 @@ import type { ProferPluginPagePlacement, ProferPluginPagePlacementPreference, Pr
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, KNOWLEDGE_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
+import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
 import { CORE_CONNECTION_IPC_CHANNELS } from '../types'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, CORE_TARGET_IPC_CHANNELS, SKIN_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, NOTIFICATION_SOUND_IPC_CHANNELS, DESKTOP_NOTIFICATION_IPC_CHANNELS } from '../types'
 import { PROFER_PLUGIN_IPC_CHANNELS, type ProferInstalledPlugin, type ProferPluginOperationResult, type ProferPluginViewInstance, type ProferPluginViewLayout } from '@profer/plugin-api'
@@ -28,8 +31,11 @@ ipcRenderer.on('core-target:changed', (_event, snapshot: { currentId: string; ge
   resourceTargetVersion += 1
   updateResourceTarget(snapshot)
 })
-async function invokeScopedCoreResource(channel: string, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> {
-  if (!CORE_RESOURCE_OPERATIONS[channel] && !CORE_CHAT_CHANNELS.has(channel)) throw new Error('未知 Core 资源通道')
+function invokeScopedCoreResource(channel: string, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> {
+  return invokeScopedCoreResourceAt(channel, undefined, ...args)
+}
+async function invokeScopedCoreResourceAt(channel: string, expected: CoreResourceScope | undefined, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> {
+  if (!CORE_RESOURCE_OPERATIONS[channel] && !CORE_CHAT_CHANNELS.has(channel) && !CORE_MAINTENANCE_CHANNELS.has(channel) && !CORE_PAYLOAD_CHANNELS.has(channel) && !Object.hasOwn(CORE_DOMAIN_CHANNELS, channel)) throw new Error('未知 Core 资源通道')
   const captured = resourceTarget
   const capturedVersion = resourceTargetVersion
   if (!captured) {
@@ -41,14 +47,18 @@ async function invokeScopedCoreResource(channel: string, ...args: unknown[]): Re
     const initial = await resourceSnapshotRequest
     // 首次接入收到广播并不等于切换：查询与广播确认同一路由时请求仍有效。
     // 真正切换（包括同目标的新代次）仍不得把旧请求转发到新路由。
-    if (resourceTarget?.targetId !== initial.currentId || resourceTarget.generation !== initial.generation) throw new Error('Core 已切换，请重新操作')
+    if (!initial || resourceTarget?.targetId !== initial.currentId || resourceTarget.generation !== initial.generation) {
+      throw new Error(channel === CHAT_IPC_CHANNELS.SUBMIT_REQUEST ? 'CHAT_SUBMIT_REJECTED: Core 已切换，未派发请求' : 'Core 已切换，请重新操作')
+    }
   }
-  const scope = captured ?? resourceTarget
-  if (!scope || resourceTarget?.targetId !== scope.targetId || resourceTarget.generation !== scope.generation) throw new Error('Core 已切换，请重新操作')
+  const scope = expected ?? captured ?? resourceTarget
+  if (!scope || resourceTarget?.targetId !== scope.targetId || resourceTarget.generation !== scope.generation) {
+    throw new Error(channel === CHAT_IPC_CHANNELS.SUBMIT_REQUEST ? 'CHAT_SUBMIT_REJECTED: Core 已切换，未派发请求' : 'Core 已切换，请重新操作')
+  }
   const forwarded = args.slice()
   while (forwarded.length > 0 && forwarded[forwarded.length - 1] === undefined) forwarded.pop()
   const result: unknown = await ipcRenderer.invoke(channel, ...forwarded, { __proferCoreResourceScope: scope })
-  if (resourceTarget?.targetId !== scope.targetId || resourceTarget.generation !== scope.generation) throw new Error('Core 已切换，忽略旧资源响应')
+  if (channel !== CHAT_IPC_CHANNELS.SUBMIT_REQUEST && (resourceTarget?.targetId !== scope.targetId || resourceTarget.generation !== scope.generation)) throw new Error('Core 已切换，忽略旧资源响应')
   return result
 }
 import type { CustomNotificationSound } from '../types'
@@ -77,10 +87,6 @@ import type {
   AttachmentSaveInput,
   AttachmentSaveResult,
   FileDialogResult,
-  KnowledgeImportBatchResult,
-  KnowledgeItem,
-  KnowledgeLibrarySnapshot,
-  KnowledgeSearchResult,
   RecentMessagesResult,
   MessageSearchResult,
   BranchTreeSnapshot,
@@ -229,7 +235,6 @@ export interface ElectronAPI {
     chat: {
       updateModel: (id: string, modelId?: string, channelId?: string) => Promise<ConversationMeta>
       openFileDialog: () => Promise<FileDialogResult>
-      listKnowledgeItems: () => Promise<KnowledgeItem[]>
     }
     agent: {
       updateModel: (id: string, channelId?: string, modelId?: string) => Promise<AgentSessionMeta>
@@ -462,13 +467,13 @@ export interface ElectronAPI {
   /** 获取构建目标 */
   getBuildTarget: () => Promise<'oss' | 'commercial'>
   /** xAI 订阅授权成功后创建或更新渠道。 */
-  loginXaiOAuth: (input: import('@profer/shared').XaiOAuthLoginInput) => Promise<Channel>
+  loginXaiOAuth: (input: import('@profer/shared').XaiOAuthLoginInput, scope?: CoreResourceScope) => Promise<Channel>
   /** 取消 xAI 订阅授权。 */
   cancelXaiOAuthLogin: () => Promise<void>
   /** 获取 Pi 内置 xAI 模型目录。 */
   listXaiModels: () => Promise<import('@profer/shared').ChannelModel[]>
   /** ChatGPT Codex 登录成功后才创建或更新渠道，不回传明文凭据。 */
-  loginCodexOAuth: (input: import('@profer/shared').CodexOAuthLoginInput) => Promise<Channel>
+  loginCodexOAuth: (input: import('@profer/shared').CodexOAuthLoginInput, scope?: CoreResourceScope) => Promise<Channel>
   /** 取消当前进行中的 ChatGPT Codex OAuth 登录。 */
   cancelCodexOAuthLogin: () => Promise<void>
   /** 获取 Pi 当前内置的 ChatGPT Codex 模型目录。 */
@@ -526,13 +531,14 @@ export interface ElectronAPI {
   // ===== 消息发送 =====
 
   /** 发送消息（触发 AI 流式响应） */
-  sendMessage: (input: ChatSendInput) => Promise<void>
-
-  /** 向当前对话写入一条可见的资料引用记录。 */
-  addKnowledgeReferences: (conversationId: string, itemIds: string[]) => Promise<ChatMessage>
+  sendMessage: (input: ChatSendInput, scope?: CoreResourceScope) => Promise<void>
+  /** 提交带持久受理回执的 Chat 请求。 */
+  submitChatRequest: (input: ChatSendInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').CoreChatAdmissionV1>
+  /** 显式查询原 Chat run 状态，不触发重发。 */
+  getChatRequestStatus: (input: import('@profer/shared').CoreChatRequestStatusInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').CoreChatRequestStatusV1>
 
   /** 中止生成 */
-  stopGeneration: (conversationId: string) => Promise<void>
+  stopGeneration: (conversationId: string, runId?: string, scope?: CoreResourceScope) => Promise<void | { stopped: boolean }>
 
   /** 删除指定消息 */
   deleteMessage: (conversationId: string, messageId: string) => Promise<ChatMessage[]>
@@ -564,7 +570,6 @@ export interface ElectronAPI {
       role: 'user'
       content: string
       attachments?: ChatMessage['attachments']
-      knowledgeReferences?: ChatMessage['knowledgeReferences']
     },
   ) => Promise<ChatMessage>
 
@@ -580,7 +585,7 @@ export interface ElectronAPI {
   // ===== 附件管理相关 =====
 
   /** 保存附件到本地 */
-  saveAttachment: (input: AttachmentSaveInput) => Promise<AttachmentSaveResult>
+  saveAttachment: (input: AttachmentSaveInput, scope?: CoreResourceScope) => Promise<AttachmentSaveResult>
 
   /** 读取附件（返回 base64 字符串） */
   readAttachment: (localPath: string) => Promise<string>
@@ -599,19 +604,6 @@ export interface ElectronAPI {
 
   /** 打开文件选择对话框 */
   openFileDialog: () => Promise<FileDialogResult>
-
-  // ===== 通用个人资料库相关 =====
-
-  knowledge: {
-    importItems: (filePaths: string[]) => Promise<KnowledgeImportBatchResult>
-    listItems: () => Promise<KnowledgeItem[]>
-    getItem: (itemId: string) => Promise<{ meta: KnowledgeItem; text: string } | null>
-    deleteItem: (itemId: string) => Promise<{ itemId: string; deleted: boolean }>
-    searchItems: (query: string, itemIds?: string[], topK?: number) => Promise<KnowledgeSearchResult[]>
-    getLibrarySnapshot: () => Promise<KnowledgeLibrarySnapshot>
-    /** 在文件管理器中显示本地资料的受控副本。 */
-    showItemInFolder: (itemId: string) => Promise<void>
-  }
 
   /** 提取附件文档的文本内容 */
   extractAttachmentText: (localPath: string) => Promise<string>
@@ -884,7 +876,7 @@ export interface ElectronAPI {
   getDefaultAgentPreset: (workspaceSlug?: string) => Promise<string>
 
   /** 更新会话绑定的预设 */
-  updateAgentSessionPreset: (sessionId: string, presetId: string) => Promise<AgentSessionMeta>
+  updateAgentSessionPreset: (sessionId: string, presetId: string, expectedRevision?: number) => Promise<AgentSessionMeta>
 
   /** 设置指定工作区默认预设 */
   setDefaultAgentPreset: (workspaceSlug: string, presetId: string) => Promise<string>
@@ -922,8 +914,11 @@ export interface ElectronAPI {
   /** 获取 Agent 会话 SDKMessage（Phase 4 新格式）。传 opts.tail/before 时返回分页结果 */
   getAgentSessionSDKMessages: {
     (id: string): Promise<SDKMessage[]>
-    (id: string, opts: { tail?: number; before?: number }): Promise<{ messages: SDKMessage[]; total: number; startIndex: number; endIndex: number; hasMore: boolean }>
+    (id: string, opts: { tail?: number; before?: number }): Promise<{ messages: SDKMessage[]; messageIndexes?: number[]; total: number; startIndex: number; endIndex: number; hasMore: boolean; revision?: string; issues?: import('@profer/shared').CoreMessagePage['issues'] }>
   }
+
+  /** Core显示全文；revision为payload修订，不是native mutation CAS。 */
+  resolveAgentSessionMessagePayload: (id: string, input: import('@profer/shared').CoreMessagePayloadInput) => Promise<import('@profer/shared').CoreMessagePayload>
 
   /** 获取会话「消息导航」全量轮次索引（一轮一行，覆盖整个会话；只读） */
   getAgentNavigationIndex: (id: string) => Promise<AgentNavigationIndexPayload>
@@ -938,7 +933,7 @@ export interface ElectronAPI {
   updateAgentSessionModel: (id: string, channelId?: string, modelId?: string) => Promise<AgentSessionMeta>
 
   /** 删除 Agent 会话 */
-  deleteAgentSession: (id: string) => Promise<void>
+  deleteAgentSession: (id: string, scope?: CoreResourceScope) => Promise<{ requestId: string; sessionIds: string[] } | void>
 
   /** 某条回复是否有可用的 Pi 分叉节点（列表投影不下发 piEntryBindings） */
   hasAgentSessionPiForkEntry: (id: string, messageId: string) => Promise<boolean>
@@ -979,11 +974,12 @@ export interface ElectronAPI {
   forkAgentSession: (input: ForkSessionInput) => Promise<AgentSessionMeta>
 
   rewindSession: (input: RewindSessionInput) => Promise<RewindSessionResult>
-  prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput) => Promise<import('@profer/shared').PrepareRewindPlanResult>
-  refineRewind: (input: import('@profer/shared').RefineRewindPlanInput) => Promise<import('@profer/shared').PrepareRewindPlanResult>
-  executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput) => Promise<import('@profer/shared').RewindResult>
-  undoRewind: (input: import('@profer/shared').UndoRewindInput) => Promise<import('@profer/shared').RewindResult>
-  submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput) => Promise<import('@profer/shared').SubmitAfterRewindResult>
+  prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').PrepareRewindPlanResult>
+  refineRewind: (input: import('@profer/shared').RefineRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').PrepareRewindPlanResult>
+  executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').RewindResult>
+  undoRewind: (input: import('@profer/shared').UndoRewindInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').RewindResult>
+  listRewindRecoveries: (sessionId: string, scope: CoreResourceScope) => Promise<import('@profer/shared').CoreRewindRecoverySummary[]>
+  submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').SubmitAfterRewindResult>
 
   /** 扫描所有会话的孤儿记录和文件系统不一致 */
   findOrphanSessions: () => Promise<SessionHealth[]>
@@ -995,7 +991,7 @@ export interface ElectronAPI {
   sendAgentMessage: (input: AgentSendInput) => Promise<void>
 
   /** 中止 Agent 执行；already_finished 表示主进程已无该会话运行（用于清理渲染层残留状态） */
-  stopAgent: (sessionId: string) => Promise<'stopped' | 'already_finished'>
+  stopAgent: (sessionId: string, runId?: string, scope?: CoreResourceScope) => Promise<'stopped' | 'already_finished'>
   startGoal: (sessionId: string, goal: string, contract?: import('@profer/shared').AgentGoalContract) => Promise<import('@profer/shared').AgentGoalState>
   getGoal: (sessionId: string) => Promise<import('@profer/shared').AgentGoalState | null>
   updateGoal: (sessionId: string, patch: { goal?: string; contract?: import('@profer/shared').AgentGoalContract; limits?: import('@profer/shared').AgentGoalLimitsPatch }) => Promise<import('@profer/shared').AgentGoalState>
@@ -1248,7 +1244,7 @@ export interface ElectronAPI {
   getChatToolCredentials: (toolId: string, provider?: string) => Promise<Record<string, string>>
 
   /** 更新工具开关状态 */
-  updateChatToolState: (toolId: string, state: ChatToolState) => Promise<void>
+  updateChatToolState: (toolId: string, state: ChatToolState, scope?: CoreResourceScope) => Promise<void>
 
   /** 更新工具凭据 */
   updateChatToolCredentials: (toolId: string, credentials: Record<string, string>) => Promise<void>
@@ -1915,13 +1911,13 @@ function listenForWindowMove<T extends { handoffId: string }>(
 }
 
 const electronAPI: ElectronAPI = {
-  listVisualizations: (sessionId) => ipcRenderer.invoke(VISUALIZATION_IPC.LIST, sessionId),
+  listVisualizations: (sessionId) => invokeScopedCoreResource(VISUALIZATION_IPC.LIST, sessionId),
   composer: createComposerApi(ipcRenderer, invokeScopedCoreResource),
 
-  readVisualization: (input) => ipcRenderer.invoke(VISUALIZATION_IPC.READ, input),
-  readVisualizationViewState: (input) => ipcRenderer.invoke(VISUALIZATION_IPC.VIEW_STATE, input),
-  saveVisualizationViewState: (input) => ipcRenderer.invoke(VISUALIZATION_IPC.SAVE_VIEW_STATE, input),
-  exportVisualization: (input) => ipcRenderer.invoke(VISUALIZATION_IPC.EXPORT, input),
+  readVisualization: (input) => invokeScopedCoreResource(VISUALIZATION_IPC.READ, input),
+  readVisualizationViewState: (input) => invokeScopedCoreResource(VISUALIZATION_IPC.VIEW_STATE, input),
+  saveVisualizationViewState: (input) => invokeScopedCoreResource(VISUALIZATION_IPC.SAVE_VIEW_STATE, input),
+  exportVisualization: (input) => invokeScopedCoreResource(VISUALIZATION_IPC.EXPORT, input),
 
   getPlatformInfo: () => ({ platform: process.platform, arch: process.arch }),
 
@@ -2204,13 +2200,13 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.GET_BUILD_TARGET)
   },
 
-  loginXaiOAuth: (input: import('@profer/shared').XaiOAuthLoginInput) => {
-    return ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.XAI_LOGIN, input)
+  loginXaiOAuth: (input: import('@profer/shared').XaiOAuthLoginInput, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.XAI_LOGIN, input, scope)
   },
   cancelXaiOAuthLogin: () => ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.XAI_LOGIN_CANCEL),
   listXaiModels: () => ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.XAI_MODELS),
-  loginCodexOAuth: (input: import('@profer/shared').CodexOAuthLoginInput) => {
-    return ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.CODEX_LOGIN, input)
+  loginCodexOAuth: (input: import('@profer/shared').CodexOAuthLoginInput, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.CODEX_LOGIN, input, scope)
   },
   cancelCodexOAuthLogin: () => ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.CODEX_LOGIN_CANCEL),
   listCodexModels: () => ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.CODEX_MODELS),
@@ -2222,7 +2218,7 @@ const electronAPI: ElectronAPI = {
 
   /** 轻量归档计数（对话 + Agent 会话） */
   getArchivedCounts: () => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_ARCHIVED_COUNTS)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_ARCHIVED_COUNTS)
   },
 
   createConversation: (title?: string, modelId?: string, channelId?: string) => {
@@ -2283,16 +2279,18 @@ const electronAPI: ElectronAPI = {
   },
 
   // 消息发送
-  sendMessage: (input: ChatSendInput) => {
-    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.SEND_MESSAGE, input)
+  sendMessage: (input: ChatSendInput, scope?: CoreResourceScope) => {
+    return invokeScopedCoreResourceAt(CHAT_IPC_CHANNELS.SEND_MESSAGE, scope, input)
+  },
+  submitChatRequest: (input: ChatSendInput, scope?: CoreResourceScope) => {
+    return invokeScopedCoreResourceAt(CHAT_IPC_CHANNELS.SUBMIT_REQUEST, scope, input)
+  },
+  getChatRequestStatus: (input: import('@profer/shared').CoreChatRequestStatusInput, scope?: CoreResourceScope) => {
+    return invokeScopedCoreResourceAt(CHAT_IPC_CHANNELS.REQUEST_STATUS, scope, input)
   },
 
-  addKnowledgeReferences: (conversationId: string, itemIds: string[]) => {
-    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.ADD_KNOWLEDGE_REFERENCES, conversationId, itemIds)
-  },
-
-  stopGeneration: (conversationId: string) => {
-    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.STOP_GENERATION, conversationId)
+  stopGeneration: (conversationId: string, runId?: string, scope?: CoreResourceScope) => {
+    return invokeScopedCoreResourceAt(CHAT_IPC_CHANNELS.STOP_GENERATION, scope, conversationId, runId)
   },
 
   deleteMessage: (conversationId: string, messageId: string) => {
@@ -2331,7 +2329,6 @@ const electronAPI: ElectronAPI = {
       role: 'user'
       content: string
       attachments?: ChatMessage['attachments']
-      knowledgeReferences?: ChatMessage['knowledgeReferences']
     },
   ) => {
     return invokeScopedCoreResource(CHAT_IPC_CHANNELS.FORK_BRANCH_AT, conversationId, anchorId, payload)
@@ -2350,8 +2347,8 @@ const electronAPI: ElectronAPI = {
   },
 
   // 附件管理
-  saveAttachment: (input: AttachmentSaveInput) => {
-    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.SAVE_ATTACHMENT, input)
+  saveAttachment: (input: AttachmentSaveInput, scope?: CoreResourceScope) => {
+    return invokeScopedCoreResourceAt(CHAT_IPC_CHANNELS.SAVE_ATTACHMENT, scope, input)
   },
 
   readAttachment: (localPath: string) => {
@@ -2378,28 +2375,17 @@ const electronAPI: ElectronAPI = {
     return invokeScopedCoreResource(CHAT_IPC_CHANNELS.OPEN_FILE_DIALOG)
   },
 
-  // 通用个人资料库
-  knowledge: {
-    importItems: (filePaths: string[]) => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.IMPORT_ITEMS, filePaths),
-    listItems: () => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.LIST_ITEMS),
-    getItem: (itemId: string) => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.GET_ITEM, itemId),
-    deleteItem: (itemId: string) => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.DELETE_ITEM, itemId),
-    searchItems: (query: string, itemIds?: string[], topK?: number) => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.SEARCH_ITEMS, query, itemIds, topK),
-    getLibrarySnapshot: () => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.GET_LIBRARY_SNAPSHOT),
-    showItemInFolder: (itemId: string) => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.SHOW_ITEM_IN_FOLDER, itemId),
-  },
-
   extractAttachmentText: (localPath: string) => {
     return invokeScopedCoreResource(CHAT_IPC_CHANNELS.EXTRACT_ATTACHMENT_TEXT, localPath)
   },
 
   // 用户档案
   getUserProfile: () => {
-    return ipcRenderer.invoke(USER_PROFILE_IPC_CHANNELS.GET)
+    return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.GET)
   },
 
   updateUserProfile: (updates: Partial<UserProfile>) => {
-    return ipcRenderer.invoke(USER_PROFILE_IPC_CHANNELS.UPDATE, updates)
+    return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.UPDATE, updates)
   },
 
   // 皮肤管理
@@ -2700,7 +2686,7 @@ const electronAPI: ElectronAPI = {
 
   createAgentHandoffSession: (sessionId: string) => {
     const request: AgentSessionHandoffRequest = { sessionId }
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CREATE_HANDOFF_SESSION, request)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.CREATE_HANDOFF_SESSION, request)
   },
 
   setQuoteableSelection: (enabled: boolean) => {
@@ -2736,8 +2722,8 @@ const electronAPI: ElectronAPI = {
     return invokeScopedCoreResource(AGENT_PRESET_IPC_CHANNELS.GET_DEFAULT_PRESET, workspaceSlug)
   },
 
-  updateAgentSessionPreset: (sessionId: string, presetId: string) => {
-    return ipcRenderer.invoke(AGENT_PRESET_IPC_CHANNELS.UPDATE_SESSION_PRESET, sessionId, presetId)
+  updateAgentSessionPreset: (sessionId: string, presetId: string, expectedRevision?: number) => {
+    return ipcRenderer.invoke(AGENT_PRESET_IPC_CHANNELS.UPDATE_SESSION_PRESET, sessionId, presetId, expectedRevision)
   },
 
   setDefaultAgentPreset: (workspaceSlug: string, presetId: string) => {
@@ -2781,17 +2767,21 @@ const electronAPI: ElectronAPI = {
   },
 
   getAgentSessionSDKMessages: (id: string, opts?: { tail?: number; before?: number }) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, id, opts)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, id, opts)
+  },
+
+  resolveAgentSessionMessagePayload: (id: string, input: import('@profer/shared').CoreMessagePayloadInput) => {
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.RESOLVE_MESSAGE_PAYLOAD, id, input)
   },
 
   getAgentContextUsageSnapshot: (id: string) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_CONTEXT_USAGE_SNAPSHOT, id),
 
   getAgentNavigationIndex: (id: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_NAVIGATION_INDEX, id)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_NAVIGATION_INDEX, id)
   },
 
   restoreActiveAgentStreams: (sessionIds?: readonly string[]) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.RESTORE_ACTIVE_STREAMS, sessionIds ? [...sessionIds] : undefined)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.RESTORE_ACTIVE_STREAMS, sessionIds ? [...sessionIds] : undefined)
   },
 
   getAgentSessionActivity: (sessionId: string): Promise<boolean> => {
@@ -2822,8 +2812,8 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_MODEL, id, channelId, modelId)
   },
 
-  deleteAgentSession: (id: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.DELETE_SESSION, id)
+  deleteAgentSession: (id: string, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.DELETE_SESSION, id, scope)
   },
 
   hasAgentSessionPiForkEntry: (id: string, messageId: string) => {
@@ -2831,7 +2821,7 @@ const electronAPI: ElectronAPI = {
   },
 
   migrateChatToAgent: (conversationId: string, agentSessionId: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.MIGRATE_CHAT_TO_AGENT, conversationId, agentSessionId)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.MIGRATE_CHAT_TO_AGENT, conversationId, agentSessionId)
   },
 
   togglePinAgentSession: (id: string) => {
@@ -2855,15 +2845,15 @@ const electronAPI: ElectronAPI = {
   },
 
   searchAgentSessionMessages: (query: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SEARCH_MESSAGES, query)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.SEARCH_MESSAGES, query)
   },
 
   searchAgentSessionReferences: (input: AgentSessionReferenceSearchInput) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SEARCH_SESSION_REFERENCES, input)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.SEARCH_SESSION_REFERENCES, input)
   },
 
   moveAgentSessionToWorkspace: (input: MoveSessionToWorkspaceInput) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.MOVE_SESSION_TO_WORKSPACE, input)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.MOVE_SESSION_TO_WORKSPACE, input)
   },
 
   listSessionProcesses: (input: ListSessionProcessesInput) => {
@@ -2888,11 +2878,12 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.FORK_SESSION, input)
   },
 
-  prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_PREPARE, input),
-  refineRewind: (input: import('@profer/shared').RefineRewindPlanInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_REFINE, input),
-  executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_EXECUTE, input),
-  undoRewind: (input: import('@profer/shared').UndoRewindInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_UNDO, input),
-  submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_SUBMIT, input),
+  prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_PREPARE, input, scope),
+  refineRewind: (input: import('@profer/shared').RefineRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_REFINE, input, scope),
+  executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_EXECUTE, input, scope),
+  undoRewind: (input: import('@profer/shared').UndoRewindInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_UNDO, input, scope),
+  listRewindRecoveries: (sessionId: string, scope: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_RECOVERIES, sessionId, scope),
+  submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_SUBMIT, input, scope),
   rewindSession: (input: RewindSessionInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_SESSION, input),
 
   findOrphanSessions: () => {
@@ -2907,8 +2898,8 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SEND_MESSAGE, input)
   },
 
-  stopAgent: (sessionId: string): Promise<'stopped' | 'already_finished'> => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.STOP_AGENT, sessionId)
+  stopAgent: (sessionId: string, runId?: string, scope?: CoreResourceScope): Promise<'stopped' | 'already_finished'> => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.STOP_AGENT, sessionId, runId, scope)
   },
   startGoal: (sessionId: string, goal: string, contract?: import('@profer/shared').AgentGoalContract) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.START_GOAL, sessionId, goal, contract),
   getGoal: (sessionId: string) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_GOAL, sessionId),
@@ -2998,10 +2989,10 @@ const electronAPI: ElectronAPI = {
     return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_CAPABILITIES, workspaceSlug)
   },
 
-  listGlobalMcpServers: () => ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP),
-  saveGlobalMcpServer: (definition, mode) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP, definition, mode),
-  deleteGlobalMcpServer: (name) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP, name),
-  listWorkspaceGlobalMcpServers: (workspaceSlug) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP, workspaceSlug),
+  listGlobalMcpServers: () => invokeScopedCoreResource(AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP),
+  saveGlobalMcpServer: (definition, mode) => invokeScopedCoreResource(AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP, definition, mode),
+  deleteGlobalMcpServer: (name) => invokeScopedCoreResource(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP, name),
+  listWorkspaceGlobalMcpServers: (workspaceSlug) => invokeScopedCoreResource(AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP, workspaceSlug),
 
   getWorkspaceMcpConfig: (workspaceSlug: string) => {
     return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_MCP_CONFIG, workspaceSlug)
@@ -3204,7 +3195,7 @@ const electronAPI: ElectronAPI = {
   },
 
   getWorkspaceMemorySummary: (workspaceSlug: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_WORKSPACE_MEMORY_SUMMARY, workspaceSlug)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_WORKSPACE_MEMORY_SUMMARY, workspaceSlug)
   },
 
   /** 获取工作区每日活跃会话数（用于热力图）。团队工作区返回空数组 */
@@ -3213,39 +3204,39 @@ const electronAPI: ElectronAPI = {
   },
 
   readWorkspaceProfile: (workspaceSlug: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.READ_WORKSPACE_PROFILE, workspaceSlug)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.READ_WORKSPACE_PROFILE, workspaceSlug)
   },
 
   writeWorkspaceProfile: (workspaceSlug: string, content: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_PROFILE, workspaceSlug, content)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_PROFILE, workspaceSlug, content)
   },
 
   listWorkspaceAutoMemoryFiles: (workspaceSlug: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_WORKSPACE_AUTO_MEMORY_FILES, workspaceSlug)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.LIST_WORKSPACE_AUTO_MEMORY_FILES, workspaceSlug)
   },
 
   readWorkspaceAutoMemoryFile: (workspaceSlug: string, relativePath: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.READ_WORKSPACE_AUTO_MEMORY_FILE, workspaceSlug, relativePath)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.READ_WORKSPACE_AUTO_MEMORY_FILE, workspaceSlug, relativePath)
   },
 
   writeWorkspaceAutoMemoryFile: (workspaceSlug: string, relativePath: string, content: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_AUTO_MEMORY_FILE, workspaceSlug, relativePath, content)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_AUTO_MEMORY_FILE, workspaceSlug, relativePath, content)
   },
 
   listWorkspaceMemoryArchiveFiles: (workspaceSlug: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_WORKSPACE_MEMORY_ARCHIVE_FILES, workspaceSlug)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.LIST_WORKSPACE_MEMORY_ARCHIVE_FILES, workspaceSlug)
   },
 
   readWorkspaceMemoryArchiveFile: (workspaceSlug: string, relativePath: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.READ_WORKSPACE_MEMORY_ARCHIVE_FILE, workspaceSlug, relativePath)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.READ_WORKSPACE_MEMORY_ARCHIVE_FILE, workspaceSlug, relativePath)
   },
 
   writeWorkspaceMemoryArchiveFile: (workspaceSlug: string, relativePath: string, content: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_MEMORY_ARCHIVE_FILE, workspaceSlug, relativePath, content)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.WRITE_WORKSPACE_MEMORY_ARCHIVE_FILE, workspaceSlug, relativePath, content)
   },
 
   searchMemoryArchive: (workspaceSlug: string, query: string, topK?: number) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SEARCH_MEMORY_ARCHIVE, workspaceSlug, query, topK)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.SEARCH_MEMORY_ARCHIVE, workspaceSlug, query, topK)
   },
 
   resolveMemoryWikilink: (workspaceSlug: string, name: string) => {
@@ -3257,27 +3248,27 @@ const electronAPI: ElectronAPI = {
   },
 
   getGlobalMemorySummary: () => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_GLOBAL_MEMORY_SUMMARY)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_GLOBAL_MEMORY_SUMMARY)
   },
 
   listGlobalMemoryFiles: () => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_GLOBAL_MEMORY_FILES)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.LIST_GLOBAL_MEMORY_FILES)
   },
 
   readGlobalMemoryFile: (relativePath: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.READ_GLOBAL_MEMORY_FILE, relativePath)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.READ_GLOBAL_MEMORY_FILE, relativePath)
   },
 
   writeGlobalMemoryFile: (relativePath: string, content: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.WRITE_GLOBAL_MEMORY_FILE, relativePath, content)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.WRITE_GLOBAL_MEMORY_FILE, relativePath, content)
   },
 
   deleteGlobalMemoryFile: (relativePath: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MEMORY_FILE, relativePath)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MEMORY_FILE, relativePath)
   },
 
   searchGlobalMemory: (query: string, topK?: number) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SEARCH_GLOBAL_MEMORY, query, topK)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.SEARCH_GLOBAL_MEMORY, query, topK)
   },
 
   // Chat 工具管理
@@ -3289,8 +3280,8 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.GET_TOOL_CREDENTIALS, toolId, provider)
   },
 
-  updateChatToolState: (toolId: string, state: ChatToolState) => {
-    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state)
+  updateChatToolState: (toolId: string, state: ChatToolState, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state, scope)
   },
 
   updateChatToolCredentials: (toolId: string, credentials: Record<string, string>) => {
@@ -3418,15 +3409,15 @@ const electronAPI: ElectronAPI = {
   },
 
   getWorktreeRepos: (workspaceSlug: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_WORKTREE_REPOS, workspaceSlug)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_WORKTREE_REPOS, workspaceSlug)
   },
 
   addWorktreeRepo: (workspaceSlug: string, repo: import('@profer/shared').WorkspaceWorktreeRepo) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.ADD_WORKTREE_REPO, workspaceSlug, repo)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.ADD_WORKTREE_REPO, workspaceSlug, repo)
   },
 
   removeWorktreeRepo: (workspaceSlug: string, repoPath: string) => {
-    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.REMOVE_WORKTREE_REPO, workspaceSlug, repoPath)
+    return invokeScopedCoreResource(AGENT_IPC_CHANNELS.REMOVE_WORKTREE_REPO, workspaceSlug, repoPath)
   },
 
   // Agent 文件系统操作
@@ -4055,31 +4046,31 @@ const electronAPI: ElectronAPI = {
   },
 
   migrationGetExportPreview: (workspaceId: string) => {
-    return ipcRenderer.invoke('migration:getExportPreview', workspaceId)
+    return invokeScopedCoreResource('migration:getExportPreview', workspaceId)
   },
 
   migrationGetShareExportPreview: () => {
-    return ipcRenderer.invoke('migration:getShareExportPreview')
+    return invokeScopedCoreResource('migration:getShareExportPreview')
   },
 
   migrationExport: (options: unknown) => {
-    return ipcRenderer.invoke('migration:export', options)
+    return invokeScopedCoreResource('migration:export', options)
   },
 
   migrationExportV2: (options: unknown) => {
-    return ipcRenderer.invoke('migration:exportV2', options)
+    return invokeScopedCoreResource('migration:exportV2', options)
   },
 
   migrationCancelExport: (taskId: string) => {
-    return ipcRenderer.invoke('migration:cancelExport', taskId)
+    return invokeScopedCoreResource('migration:cancelExport', taskId)
   },
 
   migrationParseImportFile: (filePath: string, passphrase?: string) => {
-    return ipcRenderer.invoke('migration:parseImportFile', filePath, passphrase)
+    return invokeScopedCoreResource('migration:parseImportFile', filePath, passphrase)
   },
 
   migrationInspectImportFile: (filePath: string) => {
-    return ipcRenderer.invoke('migration:inspectImportFile', filePath)
+    return invokeScopedCoreResource('migration:inspectImportFile', filePath)
   },
 
   onMigrationProgress: (callback: (progress: { taskId?: string; phase: string; percent: number; bytesWritten: number; totalBytes: number }) => void) => {
@@ -4089,7 +4080,7 @@ const electronAPI: ElectronAPI = {
   },
 
   migrationConfirmImport: (options: unknown) => {
-    return ipcRenderer.invoke('migration:confirmImport', options)
+    return invokeScopedCoreResource('migration:confirmImport', options)
   },
 
   migrationOpenFileDialog: () => {
@@ -4109,27 +4100,27 @@ const electronAPI: ElectronAPI = {
   // ===== 存储管理 =====
 
   getStorageStats: () => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.GET_STATS)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.GET_STATS)
   },
 
   cleanupStorage: (options: unknown) => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.CLEANUP, options)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.CLEANUP, options)
   },
 
   cleanupTempStorage: () => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.CLEANUP_TEMP)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.CLEANUP_TEMP)
   },
 
   previewSessionCompaction: () => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.SESSION_COMPACTION_PREVIEW)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.SESSION_COMPACTION_PREVIEW)
   },
 
   applySessionCompaction: () => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.SESSION_COMPACTION_APPLY)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.SESSION_COMPACTION_APPLY)
   },
 
   resolveSessionMessageBlobs: (message: unknown) => {
-    return ipcRenderer.invoke(STORAGE_IPC_CHANNELS.SESSION_RESOLVE_BLOBS, message)
+    return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.SESSION_RESOLVE_BLOBS, message)
   },
 
   migrationCancelImport: (tempDir: string) => {

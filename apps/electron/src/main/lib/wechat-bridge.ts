@@ -21,6 +21,7 @@ import { getDecryptedCredentials, saveWeChatCredentials, clearWeChatCredentials,
 import { getWeChatBindingsPath, getWeChatSyncPath } from './config-paths'
 import { BridgeCommandHandler, type BridgeAttachment, type BridgeChatBinding } from './bridge-command-handler'
 import { inferImageMediaType, saveImageToSession, saveFileToSession, inferExtension, MAX_IMAGE_SIZE } from './bridge-attachment-utils'
+import { assertBridgeCore, getBridgeCore, saveBridgeCoreAttachment } from './core-im-bridge'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { getAgentSessionMeta } from './agent-session-manager'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -438,7 +439,7 @@ class WeChatBridge {
     try {
       const bindings = JSON.parse(readFileSync(bindingsPath, 'utf-8')) as BridgeChatBinding[]
       for (const binding of bindings) {
-        if (!getAgentSessionMeta(binding.sessionId)) continue
+        if (!binding.coreId && !getBridgeCore(false) && !getAgentSessionMeta(binding.sessionId)) continue
         this.chatBindings.set(binding.chatId, binding)
         this.sessionToChat.set(binding.sessionId, binding.chatId)
       }
@@ -934,15 +935,27 @@ class WeChatBridge {
     }
 
     // 确保 binding 存在，保存媒体到会话目录
-    let binding: ReturnType<BridgeCommandHandler['ensureBinding']> = null
+    let binding: Awaited<ReturnType<BridgeCommandHandler['ensureOwnedBinding']>> = null
     try {
-      binding = this.commandHandler.ensureBinding(chatId)
+      binding = await this.commandHandler.ensureOwnedBinding(chatId)
     } catch (error) {
       if (await this.commandHandler.reportSessionCreationError(chatId, error, { contextToken })) return
       throw error
     }
     if (!binding) {
       await this.client.sendText(chatId, '请先在 Profer 设置中选择 Agent 渠道。', contextToken)
+      return
+    }
+    const core = getBridgeCore()
+    if (core) {
+      await assertBridgeCore(core, binding.coreId)
+      const attachments: BridgeAttachment[] = []
+      for (const image of allImages) {
+        const label = `wechat-${image.id}.${inferExtension(image.mediaType)}`
+        attachments.push({ absolutePath: await saveBridgeCoreAttachment(core, binding.sessionId, label, image.data), label, kind: 'image' })
+      }
+      for (const file of allFiles) attachments.push({ absolutePath: await saveBridgeCoreAttachment(core, binding.sessionId, file.fileName, file.data), label: file.fileName, kind: 'file' })
+      await this.commandHandler.handleIncomingMessage(chatId, text, { contextToken }, attachments)
       return
     }
     const workspace = binding.workspaceId ? getAgentWorkspace(binding.workspaceId) : undefined

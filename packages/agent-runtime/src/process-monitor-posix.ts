@@ -68,6 +68,9 @@ async function run(command: string, args: string[]): Promise<string> {
   try {
     const result = await execFileAsync(command, args, {
       encoding: 'utf8',
+      // `ps -o lstart` 受 LC_TIME 影响；非英文区域会输出「三 11月/25 …」导致 Date.parse 失败，
+      // 进程启动时间缺失会让 PID 转世校验和进程面板全部失效。统一固定为 C locale。
+      env: { ...process.env, LC_ALL: 'C' },
       timeout: COMMAND_TIMEOUT_MS,
       maxBuffer: MAX_BUFFER,
     })

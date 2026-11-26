@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { runCoreSender } from './core-window-scope'
 import { CHANNEL_IPC_CHANNELS } from '@profer/shared'
 import type { Channel, ChannelCreateInput, ChannelTestResult, ChannelUpdateInput, FetchModelsInput, FetchModelsResult } from '@profer/shared'
 import { listChannels, createChannel, updateChannel, deleteChannel, decryptApiKey, testChannel, testChannelDirect, fetchModels, getChannelPlanQuota, channelStore, isCommercialMode, loginXaiChannel, loginCodexChannel } from './channel-manager'
@@ -7,6 +8,7 @@ import { cancelXaiOAuthLogin } from './xai-oauth-service'
 import { cancelCodexOAuthLogin } from './codex-oauth-service'
 import { listCodexModels, listXaiModels } from './adapters/pi-model-registry'
 import { editionProviders } from './edition'
+import { routeCoreChannelOAuth, type ChannelOAuthScope } from './core-channel-oauth-routing'
 import type { ChannelNetworkRequests } from './channel-network-requests'
 
 export interface ChannelIpcContext {
@@ -79,7 +81,9 @@ export function registerChannelIpc(context: ChannelIpcContext): void {
     const { getBuildTarget } = await import('./build-target')
     return getBuildTarget()
   })
-  ipcMain.handle(CHANNEL_IPC_CHANNELS.XAI_LOGIN, async (_, input: import('@profer/shared').XaiOAuthLoginInput): Promise<Channel> => {
+  ipcMain.handle(CHANNEL_IPC_CHANNELS.XAI_LOGIN, async (event, input: import('@profer/shared').XaiOAuthLoginInput, scope?: ChannelOAuthScope): Promise<Channel> => {
+    const core = await runCoreSender(event, () => routeCoreChannelOAuth('xai', input, scope))
+    if (core) return core
     const channel = await loginXaiChannel(input)
     context.invalidateCatalog('channels')
     return channel
@@ -87,7 +91,9 @@ export function registerChannelIpc(context: ChannelIpcContext): void {
   ipcMain.handle(CHANNEL_IPC_CHANNELS.XAI_LOGIN_CANCEL, async (): Promise<void> => cancelXaiOAuthLogin())
   ipcMain.handle(CHANNEL_IPC_CHANNELS.XAI_MODELS, async (): Promise<import('@profer/shared').ChannelModel[]> =>
     (await listXaiModels()).map((model) => ({ ...model, enabled: true, source: 'builtin-catalog' as const })))
-  ipcMain.handle(CHANNEL_IPC_CHANNELS.CODEX_LOGIN, async (_, input: import('@profer/shared').CodexOAuthLoginInput): Promise<Channel> => {
+  ipcMain.handle(CHANNEL_IPC_CHANNELS.CODEX_LOGIN, async (event, input: import('@profer/shared').CodexOAuthLoginInput, scope?: ChannelOAuthScope): Promise<Channel> => {
+    const core = await runCoreSender(event, () => routeCoreChannelOAuth('openai-codex', input, scope))
+    if (core) return core
     const channel = await loginCodexChannel(input)
     context.invalidateCatalog('channels')
     return channel

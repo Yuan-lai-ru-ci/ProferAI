@@ -1,4 +1,7 @@
 import * as React from 'react'
+import { useAtomValue, useStore } from 'jotai'
+import { agentSessionStreamingStateAtomFamily } from '@/atoms/agent-atoms'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import type { BrowserStartPageState, BrowserViewState } from '@profer/shared'
 import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe2, Languages, LoaderCircle, Plus, RefreshCw, Search, ShieldAlert, Square, Star, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -208,14 +211,20 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
     }
   }, [])
 
+  const runId = useAtomValue(agentSessionStreamingStateAtomFamily(sessionId))?.runId
+  const core = useAtomValue(coreTargetsAtom)
+  const store = useStore()
   const stopBackgroundRun = React.useCallback(async () => {
     if (state?.executionSource === 'user') return
     try {
-      await window.electronAPI.stopAgent(sessionId)
+      const selected = store.get(coreTargetsAtom)
+      if (selected.currentId !== core.currentId || selected.generation !== core.generation) throw new Error('Core已切换')
+      await window.electronAPI.stopAgent(sessionId, runId, { targetId: core.currentId, generation: core.generation })
     } catch (error) {
       console.error('[受管浏览器] 停止后台 Agent 失败:', error)
+      toast.error('停止结果未确认', { description: String(error) })
     }
-  }, [sessionId, state?.executionSource])
+  }, [sessionId, state?.executionSource, runId, core, store])
 
   const activeTabId = state?.activeTabId ?? ''
   const agentTabId = state?.agentTabId ?? ''

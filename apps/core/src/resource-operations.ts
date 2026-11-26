@@ -12,8 +12,11 @@ import { CORE_PRESET_OPERATION_ARITY, executeCorePresetOperation } from './resou
 import { applyCoreSkillCardDecision, readCoreSkillCard, readCoreSkillCardDismissals, writeCoreSkillCard } from './resource-skill-cards'
 import { readCoreGlobalSkillDefinitions, resolveCoreSkillSources } from './skill-sources'
 
-export type { CoreResourceOperationContext, CoreResourceOperationBody } from './resource-paths'
-import type { CoreResourceOperationContext, CoreResourceOperationBody } from './resource-paths'
+export type { CoreResourceOperationBody } from './resource-paths'
+// Preset binding writes remain a runtime-owned port, passed unchanged through
+// this resource dispatcher; management modules do not mutate live sessions.
+export type CoreResourceOperationContext = import('./resource-presets').CorePresetOperationContext
+import type { CoreResourceOperationBody } from './resource-paths'
 import { assertResourcePath, coreWorkspaceDirectory, readResourceObject, resourceObject, resourceText } from './resource-paths'
 function bool(value: unknown): boolean { if (typeof value !== 'boolean') throw new Error('Core资源布尔参数无效'); return value }
 function segment(value: unknown): string { const result = resourceText(value); return assertSafeSkillSegment(result, 'Skill slug') }

@@ -50,6 +50,14 @@ test('边界先废弃旧值，再采用权威读数，不重复应用本地 post
   expect(events.map(e => e.type)).toEqual(['compact_complete', 'usage_update'])
   const state = events.reduce(applyAgentEvent, initial)
   expect(state.inputTokens).toBe(42)
-  expect(state.contextWindow).toBeUndefined()
+  // 窗口是模型属性：压缩不换模型，宿主快照没带窗口时保留已知分母，不能清成 undefined。
+  expect(state.contextWindow).toBe(64)
   expect(state.usageUpdatedAt).toBeUndefined()
+})
+
+test('宿主快照带运行时窗口时压缩后仍按该窗口计算占用', () => {
+  const events = payloadToLegacyEvents({ kind: 'sdk_message', contextUsage: { inputTokens: 12_000, contextWindow: 1_000_000, usageUpdatedAt: 2222 },
+    message: { type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 12_000 } } })
+  const state = events.reduce(applyAgentEvent, initial)
+  expect(state).toMatchObject({ inputTokens: 12_000, contextWindow: 1_000_000, usageUpdatedAt: 2222 })
 })

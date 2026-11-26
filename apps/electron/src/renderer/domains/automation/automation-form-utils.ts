@@ -4,7 +4,7 @@ import type {
   AutomationFeishuNotificationTarget,
   AutomationNotificationTarget,
   CreateAutomationInput,
-  FeishuChatBinding,
+  AutomationFeishuDestination,
   UpdateAutomationInput,
 } from '@profer/shared'
 
@@ -106,18 +106,18 @@ export function getFeishuTarget(targets?: AutomationNotificationTarget[]): Autom
   return targets?.find((target): target is AutomationFeishuNotificationTarget => target.type === 'feishu')
 }
 
-export function getFeishuBindingValue(binding: FeishuChatBinding): string {
+export function getFeishuBindingValue(binding: AutomationFeishuDestination): string {
   return `${binding.botId}::${binding.chatId}`
 }
 
-export function formatFeishuBinding(binding: FeishuChatBinding): string {
+export function formatFeishuBinding(binding: AutomationFeishuDestination): string {
   const name = binding.chatType === 'group'
     ? binding.groupName || '未命名群聊'
     : '飞书单聊'
   return `${name} · ${binding.botId.slice(0, 8)}`
 }
 
-export function createFeishuTarget(binding: FeishuChatBinding): AutomationFeishuNotificationTarget {
+export function createFeishuTarget(binding: AutomationFeishuDestination): AutomationFeishuNotificationTarget {
   return {
     type: 'feishu',
     enabled: true,

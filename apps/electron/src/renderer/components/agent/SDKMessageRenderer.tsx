@@ -1,3 +1,4 @@
+import { useAgentHistoryContext } from './agent-history-context'
 import { PluginMessageActions } from '@/components/plugins/PluginEntries'
 /**
  * SDKMessageRenderer — 渲染 SDKMessage 对象
@@ -746,46 +747,41 @@ function formatBlobBytes(bytes: number): string {
  * 于是所有下游（工具结果查找、工具卡片的「显示全部」）自动看到完整内容。
  */
 function ExternalizedContentNotice({ sessionId, messages }: { sessionId?: string; messages: SDKMessage[] }): React.ReactElement | null {
-  const setResolvedMessages = useSetAtom(resolvedBlobMessagesAtom)
+  const history = useAgentHistoryContext()
+  const noticeAttempt = React.useRef<object | null>(null)
+  React.useEffect(() => () => { noticeAttempt.current = null }, [history?.controller])
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(0)
 
   const targets = React.useMemo(
     () => messages
       .map((message) => ({ message, refs: readSessionBlobRefs(message) }))
-      .filter((entry) => entry.refs.length > 0 && typeof (entry.message as { uuid?: string }).uuid === 'string'),
+      .filter((entry) => entry.refs.length > 0),
     [messages],
   )
 
   const handleLoadAll = React.useCallback(async (): Promise<void> => {
-    if (!sessionId) return
-    setLoading(true)
-    setFailed(0)
+    if (!sessionId || !history || history.policy === 'unavailable') return
+    const attempt = {}; noticeAttempt.current = attempt
+    const valid = history.controller.captureCurrent()
+    const revision = history.entry?.kind === 'core' ? history.entry.window?.revision : undefined
+    const current = () => noticeAttempt.current === attempt && valid()
+      && (history.controller.getSnapshot().entry?.kind !== 'core' ||
+        (history.controller.getSnapshot().entry as Extract<typeof history.entry, { kind: 'core' }> | undefined)?.window?.revision === revision)
+    setLoading(true); setFailed(0)
     let failures = 0
-    const resolvedEntries: Array<[string, SDKMessage]> = []
     for (const { message } of targets) {
-      const uuid = (message as { uuid?: string }).uuid
-      try {
-        const resolved = await window.electronAPI.resolveSessionMessageBlobs?.(message)
-        if (resolved && uuid) resolvedEntries.push([uuid, resolved as SDKMessage])
-        else failures++
-      } catch (e) {
-        console.error('[会话存储] 取回外置内容失败:', e)
-        failures++
-      }
+      if (!current()) return
+      try { await history.controller.hydrate(message) } catch { if (current()) failures++ }
     }
-    if (resolvedEntries.length > 0) {
-      setResolvedMessages((prev) => {
-        const next = new Map(prev)
-        const sessionMessages = new Map(next.get(sessionId) ?? [])
-        for (const [uuid, resolved] of resolvedEntries) sessionMessages.set(uuid, resolved)
-        next.set(sessionId, sessionMessages)
-        return next
-      })
-    }
-    setFailed(failures)
-    setLoading(false)
-  }, [sessionId, targets, setResolvedMessages])
+    if (current()) { setFailed(failures); setLoading(false) }
+  }, [sessionId, targets, history])
+  const missingIdentity = targets.some(({ message }) => typeof (message as { uuid?: unknown }).uuid !== 'string')
+  const ambiguous = history?.entry?.kind === 'core' && targets.some(({ message }) => {
+    const id = (message as { uuid?: unknown }).uuid
+    return history.entry?.kind === 'core' && history.entry.window?.messages.filter(row => (row as { uuid?: unknown }).uuid === id).length !== 1
+  })
+  const unavailable = !history || history.policy === 'unavailable' || missingIdentity || ambiguous
 
   if (targets.length === 0) return null
 
@@ -799,16 +795,18 @@ function ExternalizedContentNotice({ sessionId, messages }: { sessionId?: string
     <div className="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-[12px] text-muted-foreground/70">
       <PackageOpen className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
-        {segmentCount} 段内容已外置（{formatBlobBytes(totalBytes)}），当前显示前 2000 字片段
+        {segmentCount} 段内容已外置（{formatBlobBytes(totalBytes)}），当前显示预览
       </span>
       <button
         type="button"
         onClick={handleLoadAll}
-        disabled={loading}
+        disabled={loading || unavailable}
+        title={unavailable ? '缺少当前窗口归属或唯一稳定消息标识，无法加载全文' : undefined}
         className="shrink-0 rounded px-2 py-0.5 text-[11px] transition-colors hover:bg-muted/60 disabled:opacity-50"
       >
         {loading ? '加载中…' : '加载全文'}
       </button>
+      {unavailable && <span className="text-muted-foreground">当前窗口无法唯一定位原文</span>}
       {failed > 0 && (
         <span className="shrink-0 text-destructive">{failed} 段原文不可用</span>
       )}

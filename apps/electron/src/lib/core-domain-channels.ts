@@ -1,0 +1,48 @@
+import { AGENT_IPC_CHANNELS as A, VISUALIZATION_IPC as V } from '@profer/shared'
+import { USER_PROFILE_IPC_CHANNELS as U } from '../types'
+
+/** Domain routes are separate from resource administration: paired read operations have their own policy. */
+export const CORE_DOMAIN_CHANNELS = {
+  [A.GET_ARCHIVED_COUNTS]: 'archivedCounts',
+  [A.GET_NAVIGATION_INDEX]: 'sessionNavigation',
+  [A.SEARCH_MESSAGES]: 'sessionMessageSearch',
+  [A.SEARCH_SESSION_REFERENCES]: 'sessionReferenceSearch',
+  [A.MOVE_SESSION_TO_WORKSPACE]: 'moveManagedSession',
+  [A.MIGRATE_CHAT_TO_AGENT]: 'migrateChatToSession',
+  [A.CREATE_HANDOFF_SESSION]: 'createHandoffSession',
+  [U.GET]: 'getUserProfile',
+  [U.UPDATE]: 'updateUserProfile',
+  [V.LIST]: 'listVisualizations',
+  [V.READ]: 'readVisualization',
+  [V.VIEW_STATE]: 'readVisualizationViewState',
+  [V.SAVE_VIEW_STATE]: 'saveVisualizationViewState',
+  // 导出本身是桌面动作（保存对话框+落盘）；这里登记只为 preload 允许附加目标 scope，
+  // 主进程按读取操作自行路由内容与视图状态。
+  [V.EXPORT]: 'exportVisualization',
+  [A.RESTORE_ACTIVE_STREAMS]: 'core_snapshot',
+  [A.GET_WORKSPACE_MEMORY_SUMMARY]: 'getWorkspaceMemorySummary',
+  [A.READ_WORKSPACE_PROFILE]: 'getWorkspaceProfileContent',
+  [A.WRITE_WORKSPACE_PROFILE]: 'saveWorkspaceProfileContent',
+  [A.LIST_WORKSPACE_AUTO_MEMORY_FILES]: 'listWorkspaceAutoMemoryFiles',
+  [A.READ_WORKSPACE_AUTO_MEMORY_FILE]: 'readWorkspaceAutoMemoryFile',
+  [A.WRITE_WORKSPACE_AUTO_MEMORY_FILE]: 'writeWorkspaceAutoMemoryFile',
+  [A.LIST_WORKSPACE_MEMORY_ARCHIVE_FILES]: 'listWorkspaceMemoryArchiveFiles',
+  [A.READ_WORKSPACE_MEMORY_ARCHIVE_FILE]: 'readWorkspaceMemoryArchiveFile',
+  [A.WRITE_WORKSPACE_MEMORY_ARCHIVE_FILE]: 'writeWorkspaceMemoryArchiveFile',
+  [A.SEARCH_MEMORY_ARCHIVE]: 'searchWorkspaceMemoryArchive',
+  [A.GET_GLOBAL_MEMORY_SUMMARY]: 'getGlobalMemorySummary',
+  [A.LIST_GLOBAL_MEMORY_FILES]: 'listGlobalMemoryFiles',
+  [A.READ_GLOBAL_MEMORY_FILE]: 'readGlobalMemoryFile',
+  [A.WRITE_GLOBAL_MEMORY_FILE]: 'writeGlobalMemoryFile',
+  [A.DELETE_GLOBAL_MEMORY_FILE]: 'deleteGlobalMemoryFile',
+  [A.SEARCH_GLOBAL_MEMORY]: 'searchGlobalMemory',
+  [A.GET_WORKTREE_REPOS]: 'getWorktreeRepos',
+  [A.ADD_WORKTREE_REPO]: 'addWorktreeRepo',
+  [A.REMOVE_WORKTREE_REPO]: 'removeWorktreeRepo',
+  'core-domain:workspace-vcs-status': 'getWorkspaceVcsStatus',
+  'core-domain:workspace-vcs-diff': 'getWorkspaceVcsDiff',
+  'core-domain:storage-gc-prepare': 'storageGcPrepareDeletedChats',
+  'core-domain:storage-gc-preview': 'storageGcPreview',
+  'core-domain:storage-gc-quarantine': 'storageGcQuarantine',
+  'core-domain:storage-gc-purge': 'storageGcPurge',
+} satisfies Record<string, string>

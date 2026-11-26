@@ -917,7 +917,7 @@ export function installGlobalAgentListeners(
                   toast.error('已切换Core，请回到原Core后再重试删除')
                   return
                 }
-                void window.electronAPI.deleteAgentSession(payload.sessionId).catch(error => {
+                void window.electronAPI.deleteAgentSession(payload.sessionId, { targetId: store.get(coreTargetsAtom).currentId, generation: targetGeneration }).catch(error => {
                   toast.error(error instanceof Error ? error.message : '删除重试请求未送达Core')
                 })
               } },
@@ -928,7 +928,12 @@ export function installGlobalAgentListeners(
 
         if (payload.kind === 'session_projection') {
           if (payload.operation === 'upsert') {
-            store.set(agentSessionsAtom, (previous) => upsertAgentSessionProjection(previous, payload.session))
+            // Core 重连会回放每个会话的当前投影；版本未变时不重写整表——
+            // 每次 upsert 都会重排整张会话列表并触发所有订阅者重渲染。
+            const known = store.get(agentSessionsAtom).find(session => session.id === payload.session.id)
+            if (known?.revision !== payload.session.revision) {
+              store.set(agentSessionsAtom, (previous) => upsertAgentSessionProjection(previous, payload.session))
+            }
             // 草稿晋升后必须同步解除 renderer 的内存草稿标记：可见性判定同时看持久化
             // draft 与内存标记，迟一步会话就会卡在「已跑起来但仍被当草稿隐藏」。
             store.set(draftSessionIdsAtom, (previous) => syncDraftSessionId(previous, payload.session))
@@ -939,7 +944,8 @@ export function installGlobalAgentListeners(
             store.set(tabsAtom, (tabs) => updateTabTitle(tabs, payload.session.id, payload.session.title))
           } else {
             activityObserver.forget(payload.sessionId)
-            store.set(agentSessionsAtom, (previous) => previous.filter((session) => session.id !== payload.sessionId))
+            store.set(agentSessionsAtom, (previous) => previous.some((session) => session.id === payload.sessionId)
+              ? previous.filter((session) => session.id !== payload.sessionId) : previous)
           }
           return
         }
@@ -1558,7 +1564,8 @@ export function installGlobalAgentListeners(
             running: true,
             content: '',
             toolActivities: [],
-            startedAt: undefined,
+            startedAt: restored?.startedAt,
+            runId: restored?.runId,
             ...(restored?.contextWindow !== undefined ? {
               contextWindow: restored.contextWindow,
             } : {}),
@@ -1569,9 +1576,13 @@ export function installGlobalAgentListeners(
     }
 
     const restoreActiveStreams = (sessionIds?: readonly string[]): Promise<void> => {
+      const target = store.get(coreTargetsAtom)
       const release = restoreTerminalGate.begin()
       return window.electronAPI.restoreActiveAgentStreams(sessionIds)
-        .then(applyRestoreSnapshots)
+        .then(snapshots => {
+          const latest = store.get(coreTargetsAtom)
+          if (latest.currentId === target.currentId && latest.generation === target.generation) applyRestoreSnapshots(snapshots)
+        })
         .finally(release)
     }
 
@@ -1584,6 +1595,15 @@ export function installGlobalAgentListeners(
         : bootstrap.isPrimary ? undefined : initial?.type === 'agent' ? [initial.sessionId] : []
       return restoreActiveStreams(ids)
     }).catch(error => console.error('[Agent] 刷新后恢复活跃流失败:', error))
+    let lastRestoreTarget = store.get(coreTargetsAtom)
+    const unsubscribeRestoreTarget = store.sub(coreTargetsAtom, () => {
+      const before = lastRestoreTarget
+      const current = lastRestoreTarget = store.get(coreTargetsAtom)
+      const selected = current.targets.find(item => item.id === current.currentId)
+      if (restoringDisposed || selected?.status !== 'connected' || (before.currentId === current.currentId && before.generation === current.generation)) return
+      if (current.currentId === 'local' && selected.executionOwner !== 'core') return
+      void restoreActiveStreams(standaloneSessionId ? [standaloneSessionId] : undefined).catch(error => console.error('[Agent] 重连后恢复活跃流失败:', error))
+    })
 
     // ===== 2. 流式完成 =====
     const handleStreamComplete = (data: AgentStreamCompletePayload): void => {
@@ -2006,6 +2026,7 @@ export function installGlobalAgentListeners(
     return () => {
       store.set(agentWindowListenersReadyAtom, false)
       restoringDisposed = true
+      unsubscribeRestoreTarget()
       effectActive = false
       liveMessageBatcher.flushAll()
       streamStateBatcher.flushAll()

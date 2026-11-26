@@ -36,8 +36,15 @@ export function localCoreOwnerOptions(): LocalCoreOwnerOptions {
 export async function connectLocalCore(pathOpts: PathOptions, options: { autoStart?: boolean } = {}) {
   const configDir = resolveConfigDir(pathOpts)
   const ownerOptions = localCoreOwnerOptions()
+  // CLI 冷启动的 Core 与桌面共用同一份数据位置；否则 CLI 先启动时 Core 会另建一套工作区，
+  // 桌面随后连上同一个 Core 会看不到原有的 ~/.profer/agent-workspaces。
+  const dataLocation = {
+    PROFER_CORE_WORKSPACE_ROOT: join(configDir, 'agent-workspaces'),
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX: join(configDir, 'agent-workspaces.json'),
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',
+  }
   const { port, token, coreId } = options.autoStart
-    ? await ensureIndependentOwner(configDir, { ...ownerOptions, launch: resolveCoreLaunch })
+    ? await ensureIndependentOwner(configDir, { ...ownerOptions, launch: resolveCoreLaunch, env: { ...process.env, ...dataLocation } })
     : readLocalCoreOwner(configDir, ownerOptions)
   const baseUrl = `http://127.0.0.1:${port}`
   const request = async (path: string, init: RequestInit = {}): Promise<Response> => {

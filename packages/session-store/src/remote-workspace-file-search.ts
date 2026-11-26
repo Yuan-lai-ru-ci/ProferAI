@@ -173,6 +173,10 @@ export interface RemoteWorkspaceFileSearchInput {
    * `workspace-files/`。managed 不传，扫描结果逐字不变。
    */
   isProjectWorkspace?: boolean
+  /** Server-side visibility policy, applied to every entry before matching, totals or limits.
+   * Session-root entries retain relative paths; attached/workspace entries are absolute.
+   * Omitted by legacy callers to preserve their existing search behavior. */
+  isEntryVisible?: (entry: Readonly<FileIndexEntry>) => boolean
 }
 
 /** 同一路径比较；Windows 大小写不敏感。 */
@@ -232,8 +236,8 @@ function addAttachedPath(pathValue: string, target: Entry[], source: EntrySource
  * 不读取、也不接受调用方提交的任意路径。
  */
 export function searchRemoteWorkspaceFiles(input: RemoteWorkspaceFileSearchInput): FileSearchResult {
-  const sessionEntries: Entry[] = []
-  const workspaceEntries: Entry[] = []
+  let sessionEntries: Entry[] = []
+  let workspaceEntries: Entry[] = []
 
   // session 分组：相对路径（与桌面端一致）；project 额外剪掉 `.profer` 内部条目。
   const resolvedSessionRoot = resolve(input.sessionRoot)
@@ -251,6 +255,13 @@ export function searchRemoteWorkspaceFiles(input: RemoteWorkspaceFileSearchInput
   }
   for (const attached of input.workspaceAttachedPaths ?? []) {
     addAttachedPath(attached, workspaceEntries, 'workspace')
+  }
+
+  // Visibility is not a post-pagination filter: hidden matches must neither count
+  // nor consume a group's quota, including the empty-query browse caps.
+  if (input.isEntryVisible) {
+    sessionEntries = sessionEntries.filter(input.isEntryVisible)
+    workspaceEntries = workspaceEntries.filter(input.isEntryVisible)
   }
 
   const limit = Math.max(1, Math.min(

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { registerSessionStorageLayout, unregisterSessionStorageLayout } from '@profer/session-store'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -217,4 +219,148 @@ describe('历史会话整理 · 预览不写入', () => {
     expect(applied.rewrittenLines).toBe(preview.rewrittenLines)
     expect(applied.charsBefore).toBe(preview.charsBefore)
   })
+})
+
+
+/** Whole fixture tree: includes empty dirs, unexpected tmp/backup/config and exact file bytes. */
+function snapshotTree(directory: string): Array<{ path: string; kind: string; bytes?: string }> {
+  const entries: Array<{ path: string; kind: string; bytes?: string }> = []
+  const visit = (parent: string, relative: string) => {
+    for (const name of readdirSync(parent).sort()) {
+      const path = join(parent, name)
+      const key = relative ? `${relative}/${name}` : name
+      const stat = lstatSync(path)
+      if (stat.isSymbolicLink()) entries.push({ path: key, kind: 'symlink', bytes: readlinkSync(path) })
+      else if (stat.isDirectory()) { entries.push({ path: key, kind: 'directory' }); visit(path, key) }
+      else entries.push({ path: key, kind: 'file', bytes: readFileSync(path).toString('base64') })
+    }
+  }
+  visit(directory, '')
+  return entries
+}
+
+describe('preview is strictly disk readonly', () => {
+  test('managed + project CRLF/original bytes, duplicate UTF8 payloads, repeat statistics and whole tree are unchanged', async () => {
+    const projectRoot = join(root, 'project')
+    const projectSessionId = 'a2d0b071-7db3-46d8-9d55-ab87d4668a3c'
+    const dataDir = join(projectRoot, '.profer', 'sessions', projectSessionId)
+    mkdirSync(dataDir, { recursive: true })
+    writeFileSync(join(root, 'agent-workspaces.json'), JSON.stringify({ version: 3, workspaces: [{ id: 'preview-project', name: 'Readonly project', slug: 'preview-project', createdAt: 1, updatedAt: 1, type: 'personal', storageMode: 'project', rootPath: projectRoot }] }))
+    registerSessionStorageLayout(projectSessionId, { kind: 'project', dataDir })
+    try {
+      const shared = '🧪原文é'.repeat(80_000)
+      const unique = '第二份🔒'.repeat(65_000)
+      const small = '{ "type" : "assistant", "message" : { "content" : "small untouched" } }'
+      const large = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: shared }] }, tool_use_result: { original: shared } })
+      const other = JSON.stringify({ type: 'assistant', payload: unique })
+      const managed = join(sessionsDir, 'managed-readonly.jsonl')
+      const projectFile = join(dataDir, 'messages.jsonl')
+      writeFileSync(managed, `${small}\r\n${large}\r\n${small}\r\n`)
+      writeFileSync(projectFile, `${large}\r\n${other}\r\n`)
+      // Snapshot AFTER imports/workspace registration/fixture setup, not before module initialization.
+      const before = snapshotTree(root)
+      const first = await compaction.previewAgentSessionCompaction()
+      expect(snapshotTree(root)).toEqual(before)
+      const second = await compaction.previewAgentSessionCompaction()
+      expect(snapshotTree(root)).toEqual(before)
+      expect(second).toEqual(first)
+      expect(first).toMatchObject({ scannedFiles: 2, rewrittenFiles: 2, rewrittenLines: 3, failedFiles: 0, errors: [], blobRefs: 5, blobCount: 2,
+        blobBytes: Buffer.byteLength(shared, 'utf8') + Buffer.byteLength(unique, 'utf8') })
+      expect(first.charsBefore).toBe((large.length + 1) * 2 + other.length + 1)
+      expect(first.charsAfter).toBeLessThan(first.charsBefore)
+      expect(first.backupDir).toBeUndefined()
+      expect(readFileSync(managed, 'utf8')).toBe(`${small}\r\n${large}\r\n${small}\r\n`)
+      expect(readFileSync(projectFile, 'utf8')).toBe(`${large}\r\n${other}\r\n`)
+      expect(existsSync(join(root, 'blobs'))).toBe(false)
+      expect(existsSync(join(projectRoot, '.profer', 'blobs'))).toBe(false)
+      // Independent identity check: two distinct payloads must not collapse under a fake constant hash.
+      const firstHash = createHash('sha256').update(shared, 'utf8').digest('hex')
+      const secondHash = createHash('sha256').update(unique, 'utf8').digest('hex')
+      expect(firstHash).not.toBe(secondHash)
+      // Existing apply fixtures separately verify production writes; this dry-run never hydrates.
+    } finally { unregisterSessionStorageLayout(projectSessionId) }
+  })
+
+  test('known planned bytes match production hash dedup rather than a constant fake hash', async () => {
+    const first = 'é漢字'.repeat(100_000)
+    const second = 'é漢字'.repeat(100_001)
+    writeFileSync(join(sessionsDir, 'hashes.jsonl'), [first, second, first].map(payload => JSON.stringify({ type: 'assistant', payload })).join('\n') + '\n')
+    const before = snapshotTree(root)
+    const result = await compaction.previewAgentSessionCompaction()
+    expect(snapshotTree(root)).toEqual(before)
+    expect(result).toMatchObject({ blobCount: 2, blobRefs: 3, blobBytes: Buffer.byteLength(first, 'utf8') + Buffer.byteLength(second, 'utf8'), failedFiles: 0 })
+  })
+
+  test('existing blob bytes and valid missing references remain untouched; preview never hydrates', async () => {
+    const payload = 'existing🔎'.repeat(90_000)
+    const hash = createHash('sha256').update(payload, 'utf8').digest('hex')
+    const objectDir = join(root, 'blobs', hash.slice(0, 2), hash.slice(2, 4))
+    mkdirSync(objectDir, { recursive: true })
+    writeFileSync(join(objectDir, hash), 'existing bytes intentionally do not match the digest')
+    const missingHash = 'f'.repeat(64)
+    const stored = JSON.stringify({ type: 'assistant', payload: 'preview', _proferBlobs: [{ path: 'payload', hash: `sha256:${missingHash}`, bytes: 10000, chars: 10000 }] })
+    writeFileSync(join(sessionsDir, 'existing.jsonl'), JSON.stringify({ type: 'assistant', payload }) + '\r\n' + stored + '\r\n')
+    const before = snapshotTree(root)
+    const result = await compaction.previewAgentSessionCompaction()
+    expect(snapshotTree(root)).toEqual(before)
+    expect(result).toMatchObject({ scannedFiles: 1, rewrittenLines: 1, blobCount: 1, blobBytes: Buffer.byteLength(payload, 'utf8'), failedFiles: 0, errors: [] })
+    expect(await compaction.previewAgentSessionCompaction()).toEqual(result)
+    expect(snapshotTree(root)).toEqual(before)
+    // Valid reference metadata is parsed only; preview is not an object-integrity or retention scan.
+  })
+
+  for (const [name, line] of [
+    ['corrupt-large', '{' + 'x'.repeat(300_000)],
+    ['unknown-large', JSON.stringify(['x'.repeat(300_000)])],
+    ['corrupt-small', '{broken'],
+    ['unknown-small', 'null'],
+    ['invalid-ref-small', JSON.stringify({ type: 'assistant', _proferBlobs: [{ path: 'payload', hash: 'invalid', bytes: 4, chars: 4 }] })],
+  ] as const) {
+    test(`${name}: accurate per-file error, no successful rewrite and no disk mutation`, async () => {
+      writeFileSync(join(sessionsDir, `${name}.jsonl`), line + '\r\n')
+      const before = snapshotTree(root)
+      const result = await compaction.previewAgentSessionCompaction()
+      expect(snapshotTree(root)).toEqual(before)
+      expect(result).toMatchObject({ scannedFiles: 1, failedFiles: 1, rewrittenFiles: 0, rewrittenLines: 0 })
+      expect(result.errors).toHaveLength(1)
+      expect(result.errors[0]).toContain(name)
+      expect(result.errors[0]).toMatch(/JSON|MESSAGE|PAYLOAD|REF|TARGET|格式|引用|对象|消息/)
+    })
+  }
+})
+
+
+describe('preview failed files never commit counters or dedup state', () => {
+  for (const reverseLines of [false, true]) {
+    for (const validFirst of [false, true]) {
+      test(`invalid ${reverseLines ? 'before' : 'after'} large row, shared valid file ${validFirst ? 'before' : 'after'} failed file`, async () => {
+        const payload = '漢😀'.repeat(100_000)
+        const valid = JSON.stringify({ type: 'user', content: payload })
+        const invalid = '{broken'
+        const failedRows = reverseLines ? [invalid, valid] : [valid, invalid]
+        const failedName = validFirst ? 'z-failed.jsonl' : 'a-failed.jsonl'
+        const validName = validFirst ? 'a-valid.jsonl' : 'z-valid.jsonl'
+        const failedPath = join(sessionsDir, failedName)
+        writeFileSync(failedPath, failedRows.join('\r\n') + '\r\n')
+        // A failed file alone contributes no successful plan, in either line order.
+        const beforeFailed = snapshotTree(root)
+        const failed = await compaction.previewAgentSessionCompaction()
+        expect(snapshotTree(root)).toEqual(beforeFailed)
+        expect(failed).toMatchObject({ scannedFiles: 1, failedFiles: 1, rewrittenFiles: 0,
+          rewrittenLines: 0, charsBefore: 0, charsAfter: 0, blobRefs: 0, blobCount: 0, blobBytes: 0 })
+        writeFileSync(join(sessionsDir, validName), valid + '\r\n')
+        const beforeBoth = snapshotTree(root)
+        const mixed = await compaction.previewAgentSessionCompaction()
+        expect(snapshotTree(root)).toEqual(beforeBoth)
+        expect(mixed).toMatchObject({ scannedFiles: 2, failedFiles: 1, rewrittenFiles: 1,
+          rewrittenLines: 1, charsBefore: valid.length + 1, blobRefs: 1, blobCount: 1,
+          blobBytes: Buffer.byteLength(payload, 'utf8') })
+        // Compare actual successful-file plan, rather than a hand-maintained codec length.
+        rmSync(failedPath)
+        const success = await compaction.previewAgentSessionCompaction()
+        expect({ ...mixed, scannedFiles: 1, failedFiles: 0, errors: [] as string[] }).toEqual(success)
+        expect(await compaction.previewAgentSessionCompaction()).toEqual(success)
+      })
+    }
+  }
 })

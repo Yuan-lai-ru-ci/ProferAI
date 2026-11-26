@@ -1,7 +1,7 @@
 import { isIndependentLocalCore } from './core-local-mode'
 import { getLocalCoreClient } from './core-local-bridge'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
-import { addCoreTarget, getActiveCoreClient, getCurrentCoreTargetId, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreTarget, updateCoreTarget } from './core-target-service'
+import { addCoreTarget, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreTarget, updateCoreTarget } from './core-target-service'
 import { CORE_TARGET_IPC_CHANNELS, CORE_CONNECTION_IPC_CHANNELS } from '../../types'
 import { getCoreConnectionState, retryLocalCoreConnection, setCoreSharing, createCoreInvitation, pairCoreInvitation, pairAndSelectCoreInvitation, revokeCoreBinding } from './core-connection-service'
 
@@ -26,30 +26,52 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
       || (state.currentId === 'local' && isIndependentLocalCore() && getLocalCoreClient() !== client)) throw new Error('Core已切换，忽略旧模型目录')
     return channels
   })
+  /**
+   * 渠道写入只允许归属该 Core 的客户端：远程 Core 或独立本机 Core。
+   * 嵌入式本机 Core 的渠道仍由桌面持有并单向同步，不能从这里直写 Core。
+   * 响应返回后复核目标与客户端实例，迟到的旧响应不落到新目标。
+   */
+  const coreChannelClient = () => {
+    const state = listCoreTargets()
+    const local = state.currentId === 'local'
+    if (local && !isIndependentLocalCore()) throw new Error('嵌入式本机 Core 的渠道由桌面管理，不能直接写入 Core')
+    const client = local ? getLocalCoreClient() : getActiveCoreClient()
+    if (!client) throw new Error(local ? '本机 Core 未连接，不能管理渠道' : '当前远程内核未连接，不能管理渠道')
+    const assertCurrent = () => {
+      const now = listCoreTargets()
+      const current = now.currentId === 'local' ? getLocalCoreClient() : getActiveCoreClient()
+      if (now.currentId !== state.currentId || now.generation !== state.generation || current !== client) throw new Error('Core已切换，忽略旧渠道响应')
+    }
+    return { client, assertCurrent }
+  }
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CREATE_CHANNEL, async (_event, input) => {
-    const client = getActiveCoreClient()
-    if (!client || getCurrentCoreTargetId() === 'local') throw new Error('当前远程内核未连接')
-    return client.createChannel(input)
+    const { client, assertCurrent } = coreChannelClient()
+    const created = await client.createChannel(input)
+    assertCurrent()
+    return created
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.UPDATE_CHANNEL, async (_event, id: string, input) => {
-    const client = getActiveCoreClient()
-    if (!client || getCurrentCoreTargetId() === 'local') throw new Error('当前远程内核未连接')
-    return client.updateChannel(id, input)
+    const { client, assertCurrent } = coreChannelClient()
+    const updated = await client.updateChannel(id, input)
+    assertCurrent()
+    return updated
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.DELETE_CHANNEL, async (_event, id: string) => {
-    const client = getActiveCoreClient()
-    if (!client || getCurrentCoreTargetId() === 'local') throw new Error('当前远程内核未连接')
-    return client.deleteChannel(id)
+    const { client, assertCurrent } = coreChannelClient()
+    await client.deleteChannel(id)
+    assertCurrent()
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.FETCH_MODELS, async (_event, input) => {
-    const client = getActiveCoreClient()
-    if (!client || getCurrentCoreTargetId() === 'local') throw new Error('当前远程内核未连接')
-    return client.fetchChannelModels(input)
+    const { client, assertCurrent } = coreChannelClient()
+    const result = await client.fetchChannelModels(input)
+    assertCurrent()
+    return result
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.TEST_CHANNEL, async (_event, input) => {
-    const client = getActiveCoreClient()
-    if (!client || getCurrentCoreTargetId() === 'local') throw new Error('当前远程内核未连接')
-    return client.testChannel(input)
+    const { client, assertCurrent } = coreChannelClient()
+    const result = await client.testChannel(input)
+    assertCurrent()
+    return result
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.TEST, (event, input) => { authorize(event); return testCoreTarget(input) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.ADD, (event, input) => { authorize(event); return addCoreTarget(input) })

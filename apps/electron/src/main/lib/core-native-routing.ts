@@ -43,10 +43,10 @@ export interface CoreNativeSnapshot {
   meta?: import('@profer/shared').AgentSessionMeta
   messages?: import('@profer/shared').SDKMessage[]
 }
-export type CoreNativeOperation = 'fork' | 'rewind' | 'graph' | 'graph_summary' | 'graph_append' | 'harness' | 'rewind_prepare' | 'rewind_refine' | 'rewind_execute' | 'rewind_undo' | 'rewind_submit'
+export type CoreNativeOperation = 'fork' | 'rewind' | 'graph' | 'graph_summary' | 'graph_append' | 'harness' | 'rewind_prepare' | 'rewind_refine' | 'rewind_execute' | 'rewind_undo' | 'rewind_submit' | 'rewind_recoveries'
 export interface CoreNativeTransport {
-  snapshot(client: CoreClient, sessionId: string, since?: string): Promise<CoreNativeSnapshot>
-  operation<T>(client: CoreClient, sessionId: string, operation: CoreNativeOperation, input: Record<string, unknown>): Promise<T>
+  snapshot(client: CoreClient, sessionId: string, since?: string, assertCurrent?: () => void): Promise<CoreNativeSnapshot>
+  operation<T>(client: CoreClient, sessionId: string, operation: CoreNativeOperation, input: Record<string, unknown>, assertCurrent?: () => void): Promise<T>
 }
 
 /** 所有历史写命令绑定同一次读取的内容 revision；不在冲突后自动重读重试。 */
@@ -57,12 +57,12 @@ export async function routeCoreNativeOperation<T>(sessionId: string, operation: 
   const mutating = operation === 'fork' || operation === 'rewind' || operation === 'graph_append'
   let revision = input.revision
   if (mutating && (typeof revision !== 'string' || !revision)) {
-    const snapshot = await transport.snapshot(route.client, route.sessionId)
+    const snapshot = await transport.snapshot(route.client, route.sessionId, undefined, route.assertCurrent)
     route.assertCurrent()
     if (snapshot.sessionId !== route.sessionId || !snapshot.revision) throw new Error('Core 历史快照归属或修订号无效')
     revision = snapshot.revision
   }
-  const result = await transport.operation<T>(route.client, route.sessionId, operation, { ...input, ...(mutating ? { revision } : {}) })
+  const result = await transport.operation<T>(route.client, route.sessionId, operation, { ...input, ...(mutating ? { revision } : {}) }, route.assertCurrent)
   route.assertCurrent()
   if (result && typeof result === 'object' && 'sessionId' in result) {
     return { result: { ...result, sessionId: route.projectSessionId(route.sessionId), ...('plan' in result && result.plan && typeof result.plan === 'object' ? { plan: { ...result.plan, sessionId: route.projectSessionId(route.sessionId) } } : {}) } as T }
@@ -73,16 +73,16 @@ export async function routeCoreNativeOperation<T>(sessionId: string, operation: 
 
 export async function invokeCoreNative<T>(sessionId: string, operation: CoreNativeOperation, input: object = {}): Promise<{ result: T } | null> {
   return routeCoreNativeOperation<T>(sessionId, operation, input as Record<string, unknown>, {
-    snapshot: (client, id, since) => client.nativeSnapshot(id, since),
-    operation: (client, id, op, args) => client.nativeOperation(id, op, args),
+    snapshot: (client, id, since, assertCurrent) => client.nativeSnapshot(id, since, assertCurrent),
+    operation: (client, id, op, args, assertCurrent) => client.nativeOperation(id, op, args, assertCurrent),
   })
 }
 export async function forkCoreNative(input: import('@profer/shared').ForkSessionInput): Promise<import('@profer/shared').AgentSessionMeta | null> {
   const route = captureCoreNativeRoute(input.sessionId)
   if (!route) return null
-  const snapshot = await route.client.nativeSnapshot(route.sessionId)
+  const snapshot = await route.client.nativeSnapshot(route.sessionId, undefined, route.assertCurrent)
   route.assertCurrent()
-  const result = await route.client.nativeOperation<import('@profer/shared').AgentSessionMeta>(route.sessionId, 'fork', { ...input, sessionId: route.sessionId, revision: snapshot.revision })
+  const result = await route.client.nativeOperation<import('@profer/shared').AgentSessionMeta>(route.sessionId, 'fork', { ...input, sessionId: route.sessionId, revision: snapshot.revision }, route.assertCurrent)
   route.assertCurrent()
   return { ...result, id: route.projectSessionId(result.id), parentSessionId: result.parentSessionId ? route.projectSessionId(result.parentSessionId) : undefined }
 }

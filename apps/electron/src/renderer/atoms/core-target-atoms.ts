@@ -1,5 +1,5 @@
 import { atom } from 'jotai'
-import type { Channel } from '@profer/shared'
+import { coreCapabilitiesOwnBusinessData, supportsCoreResourceOperation, type Channel } from '@profer/shared'
 import type { CoreTargetsSnapshot, CoreTargetSummary } from '@/types/settings'
 
 export interface CoreTargetsState {
@@ -50,9 +50,30 @@ export function ownsCoreChat(target: CoreTargetsSnapshot): boolean {
 
 /** Core 接管（包括本机断连）后不得调用仅桌面实现的资源入口。 */
 export function ownsCoreResources(target: CoreTargetsSnapshot): boolean {
-  return target.currentId !== 'local' || Boolean(target.targets.find(item => item.id === target.currentId)?.capabilities?.includes('resources.manage'))
+  return target.currentId !== 'local' || target.targets.find(item => item.id === target.currentId)?.executionOwner === 'core'
+    || coreCapabilitiesOwnBusinessData(target.targets.find(item => item.id === target.currentId)?.capabilities)
 }
 
 export function usesIndependentLocalCore(target: CoreTargetsSnapshot): boolean {
   return target.currentId === 'local' && target.targets.some(item => item.id === 'local' && item.independent)
+}
+
+export type CoreResourceAccess = 'legacy' | 'available' | 'disconnected' | 'owner-only' | 'unsupported'
+
+/** Renderer uses the same operation contract as main; permission never changes ownership. */
+export function coreResourceAccess(target: CoreTargetsSnapshot, operation: string): CoreResourceAccess {
+  if (!ownsCoreResources(target)) return 'legacy'
+  const current = target.targets.find(item => item.id === target.currentId)
+  if (current?.status !== 'connected') return 'disconnected'
+  if (!current.capabilities?.includes('resources.manage')) return 'owner-only'
+  return supportsCoreResourceOperation(current.capabilities, operation) ? 'available' : 'unsupported'
+}
+
+export function coreResourceAccessMessage(access: CoreResourceAccess): string | null {
+  switch (access) {
+    case 'disconnected': return '当前 Core 未连接；不会读取或修改桌面全局配置。'
+    case 'owner-only': return '当前连接没有资源管理权限，仅 Core owner 可管理全局 MCP；不会回退桌面。'
+    case 'unsupported': return '当前 Core 未提供此全局 MCP 操作；不会回退桌面。'
+    default: return null
+  }
 }

@@ -1,4 +1,14 @@
+import type { AgentGoalState } from '@profer/shared'
 import type { CoreAgentEvent } from './core-client'
+
+/** 远端只映射会话身份；Goal/run/lifecycle 的 owner 和 revision 保持 Core 原值。 */
+export function projectRemoteGoalState(state: AgentGoalState, localSessionId: string): AgentGoalState {
+  return {
+    ...state,
+    sessionId: localSessionId,
+    ...(state.lifecycle ? { lifecycle: state.lifecycle.map(event => ({ ...event, sessionId: localSessionId })) } : {}),
+  }
+}
 
 export interface RemoteRunCompletion {
   sessionId: string
@@ -59,6 +69,10 @@ export function projectRemoteRunEvent(event: CoreAgentEvent, localSessionId: str
       remoteEvent.blockedEvent = { ...blocked, childSessionId: projectId(blocked.childSessionId) }
     }
     if (remoteEvent.sessionId) remoteEvent.sessionId = localSessionId
+    // 可视化记录自带 sessionId；渲染层按本地命名空间校验，远程投影必须一起改写。
+    if (remoteEvent.type === 'visualization_updated' && remoteEvent.record && typeof remoteEvent.record === 'object') {
+      remoteEvent.record = { ...(remoteEvent.record as Record<string, unknown>), sessionId: localSessionId }
+    }
     if (['permission_request', 'ask_user_request', 'exit_plan_mode_request'].includes(String(remoteEvent.type)) && remoteEvent.request && typeof remoteEvent.request === 'object') {
       const request = remoteEvent.request as Record<string, unknown>
       return { eventPayload: { kind: 'profer_event', event: { ...remoteEvent, request: { ...request, sessionId: localSessionId } } } }

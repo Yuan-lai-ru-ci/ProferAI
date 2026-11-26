@@ -12,6 +12,7 @@ import * as React from 'react'
 import { AutomationPendingTriggers } from './AutomationPendingTriggers'
 import * as automationApi from '@/domains/automation/automation-api'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { toast } from 'sonner'
 import { AlertTriangle, ArrowLeft, Bell, Check, Clock, Loader2, Pencil, Play, Settings, X } from 'lucide-react'
 import { detectIsWindows } from '@profer/ui'
@@ -46,7 +47,7 @@ import { MarkdownRichEditor } from '@/components/diff/MarkdownRichEditor'
 import type {
   AutomationFeishuNotificationTarget,
   AutomationRun,
-  FeishuChatBinding,
+  AutomationFeishuDestination,
 } from '@profer/shared'
 import type { AgentPreset, AgentRuntime } from '@profer/shared'
 import { DEFAULT_AGENT_RUNTIME, DEFAULT_PRESET_ID } from '@profer/shared'
@@ -172,7 +173,9 @@ export function AutomationFormView(): React.ReactElement | null {
   }, [allWorkspaces, workspaces, form?.workspaceId])
   const [editingName, setEditingName] = React.useState(false)
   const [runningNow, setRunningNow] = React.useState(false)
-  const [feishuBindings, setFeishuBindings] = React.useState<FeishuChatBinding[]>([])
+  const coreTarget = useAtomValue(coreTargetsAtom)
+  const [feishuError, setFeishuError] = React.useState<string>()
+  const [feishuBindings, setFeishuBindings] = React.useState<AutomationFeishuDestination[]>([])
   const [presets, setPresets] = React.useState<AgentPreset[]>([])
   // 停用的预设不能出现在选择菜单中（与会话预设选择器同一规则）
   const selectablePresets = React.useMemo(() => selectableAgentPresets(presets), [presets])
@@ -226,13 +229,19 @@ export function AutomationFormView(): React.ReactElement | null {
   }, [formState.open, form?.id, form?.workspaceId, currentAgentWorkspaceId, workspaces])
 
   React.useEffect(() => {
+    setFeishuBindings([])
+    setFeishuError(undefined)
     if (!formState.open) return
-    automationApi.listFeishuBindings()
-      .then(setFeishuBindings)
-      .catch((err: unknown) => {
-        console.error('[定时任务] 获取飞书绑定失败:', err)
+    let active = true
+    automationApi.automationMaintenance({ operation: 'feishu_destinations', coreGeneration: coreTarget.generation })
+      .then(value => {
+        if (!active) return
+        if (!value || typeof value !== 'object' || !('result' in value) || !Array.isArray(value.result)) throw new Error('飞书目录响应无效')
+        setFeishuBindings(value.result as AutomationFeishuDestination[])
       })
-  }, [formState.open])
+      .catch((err: unknown) => { if (active) setFeishuError(err instanceof Error ? err.message : '读取当前 Core 飞书目录失败') })
+    return () => { active = false }
+  }, [formState.open, coreTarget.currentId, coreTarget.generation])
 
   // 预设为工作区级配置：任务所选工作区变化时重拉该工作区的预设列表（内置 + 自定义）
   React.useEffect(() => {
@@ -1113,6 +1122,7 @@ export function AutomationFormView(): React.ReactElement | null {
           </div>
 
           {/* 飞书通知 */}
+          {feishuError && <p role="alert" className="text-xs text-destructive">{feishuError}</p>}
           <div className="flex flex-col gap-2 rounded-lg bg-foreground/[0.03] p-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-start gap-2">
@@ -1120,7 +1130,7 @@ export function AutomationFormView(): React.ReactElement | null {
                 <div className="flex flex-col gap-0.5">
                   <Label htmlFor="auto-feishu-notify">飞书通知</Label>
                   <span className="text-xs text-muted-foreground leading-relaxed">
-                    任务结束后把结果推送到已有飞书绑定
+                    任务结束后把结果推送到当前 Core 的飞书通知目标
                   </span>
                 </div>
               </div>

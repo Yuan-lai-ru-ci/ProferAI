@@ -46,6 +46,7 @@ export function hasRewindFileChanges(plan: RewindPlan): boolean {
 /**
  * 先按「对话 + 文件」准备；文件回退不可用时（该会话还没记录过文件变化、工作区没接底座）
  * 自动降级成只回退对话。降级是静默的：让用户为「为什么文件回不去」做选择没有意义。
+ * 但只有能力/证据缺口可以降级；传输、计划过期等错误不能降级成一次「只回退对话」。
  */
 async function prepareWithFallback(
   coordinator: RewindRequestCoordinator,
@@ -58,6 +59,9 @@ async function prepareWithFallback(
     const response = await both
     return { plan: response.plan, mode: 'both' }
   } catch (error) {
+    // Transport, staleness and target errors cannot degrade to a destructive operation.
+    const kind = (error as { code?: string }).code
+    if (!['CAPABILITY_UNAVAILABLE', 'EVIDENCE_UNAVAILABLE'].includes(kind ?? '') && !/\b(?:CAPABILITY_UNAVAILABLE|EVIDENCE_UNAVAILABLE)\b/.test(String(error))) throw error
     const conversation = coordinator.prepare(createRewindClient(client), { ...input, mode: 'conversation' })
     if (!conversation) throw error
     const response = await conversation
@@ -86,6 +90,8 @@ export function RewindDialog({ open, onOpenChange, sessionId, target, client, in
   const onCommittedRef = React.useRef(onCommitted)
   const onErrorRef = React.useRef(onError)
   const draftRef = React.useRef(draft)
+  const contextRef = React.useRef({ open, client, sessionId })
+  contextRef.current = { open, client, sessionId }
   onOpenChangeRef.current = onOpenChange
   onCommittedRef.current = onCommitted
   onErrorRef.current = onError
@@ -103,13 +109,16 @@ export function RewindDialog({ open, onOpenChange, sessionId, target, client, in
       setLoading(false)
       return
     }
+    const isCurrent = () => contextRef.current.open && contextRef.current.client === client && contextRef.current.sessionId === sessionId
     void request
       .then((response) => {
+        if (!isCurrent()) return
         setResult(response)
         onCommittedRef.current?.(response, draftRef.current || undefined)
         if (autoClose && response.status === 'committed') onOpenChangeRef.current(false)
       })
       .catch((cause) => {
+        if (!isCurrent()) return
         const nextError = asRewindError(cause)
         setError(nextError)
         onErrorRef.current?.(nextError)

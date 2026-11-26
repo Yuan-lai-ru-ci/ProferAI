@@ -26,7 +26,8 @@ test('Core Claude 模式同步成功才保存，失败停止原Run并保留权�
     const handle = runtime.coordinator.run(runtime.createQuery(session, 'offline fixture', { permissionModeOverride: 'bypassPermissions', userPermissionMode: 'bypassPermissions', permissionModeSource: 'user' } as never))
     const deadline = Date.now() + 3000
     while (!sdk.state.options && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
-    expect(sdk.state.options).toMatchObject({ model: 'claude-sonnet-4-5', env: { ANTHROPIC_API_KEY: apiKey } })
+    // 官方 anthropic 渠道 + claude-sonnet-4 代际属于已验证 1M 组合：Core 与桌面一样下发 `[1m]` 变体和 beta。
+    expect(sdk.state.options).toMatchObject({ model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'], env: { ANTHROPIC_API_KEY: apiKey } })
     expect(sdk.state.options!.permissionMode).toBe('plan')
     expect(sdk.state.options!.allowedTools).not.toContain('Write')
     expect(sdk.state.options!.allowedTools).not.toContain('mcp__planning__*')

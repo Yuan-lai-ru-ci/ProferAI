@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import type { RewindFilePlanItem, RewindPlan } from '@profer/shared'
 import { getRewindConfirmCopy, hasRewindFileChanges } from './RewindDialog'
+
+// 设计 §8：降级成「只回退对话」必须静默执行——这条确认板曾被明令废弃，不能加回来。
+const source = readFileSync(new URL('./RewindDialog.tsx', import.meta.url), 'utf8')
 
 function plan(mode: RewindPlan['mode'], actions: RewindFilePlanItem['action'][]): RewindPlan {
   return {
@@ -65,5 +69,12 @@ describe('RewindDialog 确认文案', () => {
   test('重新生成与重发沿用同一确认，只是按钮动词不同', () => {
     expect(getRewindConfirmCopy('regenerate')).toMatchObject({ title: '确认回退？', submitLabel: '回退并重新生成' })
     expect(getRewindConfirmCopy('edit-resend')).toMatchObject({ title: '确认回退？', submitLabel: '回退并重发' })
+  })
+
+  test('只回退对话的降级静默执行，不弹确认板', () => {
+    const prepare = source.slice(source.indexOf('// 打开即准备'), source.indexOf('const execute ='))
+    expect(prepare).toContain('if (!hasRewindFileChanges(prepared.plan)) executePlan(prepared.plan, true)')
+    expect(source).toContain('open={open && plan !== null && hasRewindFileChanges(plan)}')
+    expect(source).not.toContain('未找到可验证的文件恢复证据')
   })
 })

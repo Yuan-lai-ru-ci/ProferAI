@@ -39,3 +39,50 @@ export function readSessionBlobRefs(message: unknown): SessionBlobRef[] {
       && typeof (ref as SessionBlobRef).hash === 'string',
   )
 }
+
+export interface SessionPayloadIssue { path: string; code: string }
+export type StrictSessionBlobRefs =
+  | { ok: true; refs: readonly SessionBlobRef[] }
+  | { ok: false; issues: readonly SessionPayloadIssue[] }
+
+/** Fully consumes the legacy dotted/bracket grammar. Never traverses prototypes. */
+export function parseSessionBlobPath(path: string): readonly string[] | undefined {
+  if (!path || /^[.\[]/.test(path) || path.length > 4096 || /[\u0000-\u001f\u007f:]/.test(path)) return undefined
+  const parts: string[] = []
+  const pattern = /(?:^|\.)([^.\[\]\s/\\]+)|\[(0|[1-9]\d*)\]/gy
+  let end = 0
+  while (end < path.length) {
+    pattern.lastIndex = end
+    const match = pattern.exec(path)
+    if (!match) return undefined
+    const part = match[1] ?? match[2]!
+    if (['__proto__', 'prototype', 'constructor'].includes(part) || (match[2] && !Number.isSafeInteger(Number(part)))) return undefined
+    parts.push(part); end = pattern.lastIndex
+    if (parts.length > 64) return undefined
+  }
+  return parts
+}
+
+/** Unlike the compatibility reader, malformed presence is never treated as no refs. */
+export function validateSessionBlobRefs(message: unknown): StrictSessionBlobRefs {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return { ok: false, issues: [{ path: '', code: 'INVALID_MESSAGE' }] }
+  if (!Object.hasOwn(message, SESSION_BLOB_REFS_FIELD)) return { ok: true, refs: [] }
+  const refs = (message as Record<string, unknown>)[SESSION_BLOB_REFS_FIELD]
+  if (!Array.isArray(refs)) return { ok: false, issues: [{ path: SESSION_BLOB_REFS_FIELD, code: 'INVALID_REFS' }] }
+  const issues: SessionPayloadIssue[] = [], valid: SessionBlobRef[] = []
+  const seen: string[][] = []
+  for (const item of refs) {
+    if (!item || typeof item !== 'object') { issues.push({ path: '', code: 'INVALID_REF' }); continue }
+    const ref = item as SessionBlobRef, tokens = typeof ref.path === 'string' ? parseSessionBlobPath(ref.path) : undefined
+    if (!tokens || tokens[0] === SESSION_BLOB_REFS_FIELD || tokens[0] === SESSION_BLOB_MISSING_FIELD
+      || typeof ref.hash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(ref.hash)
+      || !Number.isSafeInteger(ref.chars) || ref.chars < 0 || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0) {
+      issues.push({ path: typeof ref.path === 'string' ? ref.path : '', code: 'INVALID_REF' }); continue
+    }
+    if (seen.some(other => other.slice(0, Math.min(other.length, tokens.length)).every((part, i) => tokens[i] === part))) {
+      issues.push({ path: ref.path, code: 'OVERLAPPING_REF' }); continue
+    }
+    seen.push([...tokens]); valid.push(ref)
+  }
+  return issues.length ? { ok: false, issues } : { ok: true, refs: valid }
+}

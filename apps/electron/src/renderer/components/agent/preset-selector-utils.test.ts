@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentPreset } from '@profer/shared'
+import { presetOf } from '../../atoms/agent-preset-atoms'
 import {
   referenceForSelectablePreset,
+  resolveSelectableSessionPreset,
   selectableAgentPresets,
   selectablePresetMatchesReference,
 } from './preset-selector-utils'
@@ -53,4 +55,35 @@ describe('可选预设列表', () => {
     expect(selectableAgentPresets(list)).toEqual([])
     expect(list).toHaveLength(1)
   })
+})
+
+describe('严格引用的反例', () => {
+  const current = preset({ id: 'code', scope: 'workspace', workspaceSlug: 'a', version: '2' })
+  test('Given 显式旧版本 When 匹配新版 Then 不选中并允许显式修复', () => {
+    expect(selectablePresetMatchesReference(current, { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'a', presetVersion: '1' })).toBe(false)
+    expect(selectablePresetMatchesReference(current, { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'a' })).toBe(true)
+  })
+  test('Given 另一工作区或缺工作区 When 匹配 Then 不猜目标', () => {
+    expect(selectablePresetMatchesReference(current, { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'b' })).toBe(false)
+    expect(selectablePresetMatchesReference(current, { presetId: 'code', presetScope: 'workspace' })).toBe(false)
+  })
+  test('Given 全局引用夹带工作区 When 匹配 Then 拒绝', () => {
+    expect(selectablePresetMatchesReference(preset({ id: 'code', isBuiltin: true }), { presetId: 'code', presetScope: 'builtin-meta', workspaceSlug: 'a' })).toBe(false)
+  })
+  test('Given invalid-base When 列举 Then 不可选择', () => {
+    expect(selectableAgentPresets([preset({ id: 'invalid', migrationStatus: 'invalid-base' })])).toEqual([])
+  })
+  test('Given 显式 unknown When 解析 Then 绝不显示 standard', () => {
+    const standard = preset({ id: 'standard', isBuiltin: true })
+    expect(presetOf([standard], 'unknown')).toBeUndefined()
+    expect(presetOf([standard], undefined)).toBe(standard)
+  })
+  test('Given 同 ID 跨 scope When 裸 ID 解析 Then 拒绝歧义', () => {
+    expect(presetOf([current, preset({ id: 'code', isBuiltin: true })], 'code')).toBeUndefined()
+  })
+})
+
+test('Given 裸 ID 唯一但目录项目明确属于其他工作区 When 解析 Then 拒绝错工作区', () => {
+  const foreign = preset({ id: 'code', scope: 'workspace', workspaceSlug: 'other' })
+  expect(resolveSelectableSessionPreset([foreign], 'code', undefined, 'current')).toBeUndefined()
 })

@@ -1,10 +1,11 @@
 import { assertSafeSkillSegment } from '@profer/agent-provider-pi/skills/skill-path-security'
 import { join } from 'node:path'
-import { BUILTIN_AGENT_PRESETS, normalizeAgentPresetReference, AGENT_PRESET_SUPPRESS_KEYS, AGENT_PRESET_TOOL_NAMES, AGENT_PRESET_CAPABILITY_GROUPS } from '@profer/shared'
+import { BUILTIN_AGENT_PRESETS, normalizeAgentPresetReference, withoutBuiltinScopeLedger, AGENT_PRESET_SUPPRESS_KEYS, AGENT_PRESET_TOOL_NAMES, AGENT_PRESET_CAPABILITY_GROUPS } from '@profer/shared'
 import type { AgentPreset, GlobalAgentPresetConfig, PresetReference } from '@profer/shared'
 import { readResourceObject, resourceObject, resourceText } from './resource-paths'
 import type { CoreResourceOperationContext } from './resource-paths'
 
+export const presetContentFields = ['name', 'description', 'channelId', 'modelId', 'effort', 'permissionMode', 'allowSubagents', 'basePresetId', 'basePresetReference']
 export const lists = ['promptSections', 'suppressPromptSections', 'disabledToolGroups', 'disabledTools', 'skillSlugs', 'mcpServerNames']
 export function validateFields(value: Record<string, unknown>): void {
   for (const key of lists) if (value[key] !== undefined) {
@@ -21,6 +22,7 @@ export function validateFields(value: Record<string, unknown>): void {
   if (value.allowSubagents !== undefined && typeof value.allowSubagents !== 'boolean') throw new Error('Core预设allowSubagents无效')
   if (value.basePresetId !== undefined && !BUILTIN_AGENT_PRESETS.some(item => item.id === value.basePresetId)) throw new Error('Core预设基座无效')
   if (value.basePresetReference !== undefined) reference(value.basePresetReference)
+  if (value.version !== undefined && (typeof value.version !== 'string' || !value.version.trim() || value.version.length > 512)) throw new Error('Core预设实体版本无效')
 }
 export function preset(value: unknown): AgentPreset {
   const raw = resourceObject(value); validateFields(raw)
@@ -31,10 +33,12 @@ export function preset(value: unknown): AgentPreset {
 export function reference(value: unknown, slug?: string): PresetReference {
   const raw = resourceObject(value)
   if (raw.workspaceSlug !== undefined && slug && raw.workspaceSlug !== slug) throw new Error('Core预设引用越过工作区')
-  return normalizeAgentPresetReference({ presetId: resourceText(raw.presetId), presetScope: resourceText(raw.presetScope) as PresetReference['presetScope'], ...(raw.workspaceSlug !== undefined ? { workspaceSlug: resourceText(raw.workspaceSlug) } : {}) }, slug)
+  return normalizeAgentPresetReference({ presetId: resourceText(raw.presetId), presetScope: resourceText(raw.presetScope) as PresetReference['presetScope'], ...(raw.workspaceSlug !== undefined ? { workspaceSlug: resourceText(raw.workspaceSlug) } : {}), ...(raw.presetVersion !== undefined ? { presetVersion: resourceText(raw.presetVersion, 512) } : {}) }, slug)
 }
+export { withoutBuiltinScopeLedger } from '@profer/shared'
 export function globalConfig(context: Pick<CoreResourceOperationContext, 'config'>): GlobalAgentPresetConfig {
   const raw = readResourceObject(join(context.config.configDir, 'agent-presets.json')) ?? { version: 1, presets: [] }
   if (raw.version !== undefined && raw.version !== 1 || !Array.isArray(raw.presets)) throw new Error('Core全局预设配置版本或列表错误')
-  return { ...raw, version: 1, presets: raw.presets.map(value => ({ ...preset(value), scope: 'user-global' })) } as GlobalAgentPresetConfig
+  const presets = raw.presets.map(value => ({ ...preset(value), scope: 'user-global' as const }))
+  return { ...raw, version: 1, presets, ...(raw.workspaceScopes === undefined ? {} : { workspaceScopes: withoutBuiltinScopeLedger(resourceObject(raw.workspaceScopes), presets) }) } as GlobalAgentPresetConfig
 }

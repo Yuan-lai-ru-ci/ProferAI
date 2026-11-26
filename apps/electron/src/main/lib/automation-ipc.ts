@@ -6,6 +6,7 @@
  * 入参校验全部为本模块内的局部函数，不对外导出。
  */
 import { ipcMain } from 'electron'
+import { runCoreSender } from './core-window-scope'
 import {
   AUTOMATION_IPC_CHANNELS,
   DEFAULT_AGENT_RUNTIME,
@@ -33,7 +34,7 @@ import { routeAutomationToCore } from './automation-core-routing'
 import { validateBoundAutomationChannel, validateBoundAutomationSession, withTrustedAutomationPromptAuthor } from './automation-dispatch'
 
 export function registerAutomationIpc(): void {
-  ipcMain.handle(AUTOMATION_IPC_CHANNELS.MAINTENANCE, (_, input: import('@profer/shared').AutomationMaintenanceInput) => routeCoreAutomationMaintenance(input))
+  ipcMain.handle(AUTOMATION_IPC_CHANNELS.MAINTENANCE, (event, input: import('@profer/shared').AutomationMaintenanceInput) => runCoreSender(event, () => routeCoreAutomationMaintenance(input)))
 
   // 渲染进程可能被注入内容污染（XSS via markdown / MCP tool output），主进程必须自己校验入参，
   // 否则 NaN / -Infinity / 越界值会污染 ~/.profer/automations.json，无法回滚。

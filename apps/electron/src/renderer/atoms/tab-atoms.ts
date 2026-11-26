@@ -672,15 +672,19 @@ export function reorderTabs(
   return newTabs
 }
 
-/** 更新标签标题 */
+/** 更新标签标题；标题未变时保留原数组引用，避免会话投影回放触发整条 Tab 栏重渲染。 */
 export function updateTabTitle(
   tabs: TabItem[],
   sessionId: string,
   title: string,
 ): TabItem[] {
-  return tabs.map((t) =>
-    t.sessionId === sessionId && !isSessionWorkTab(t) ? { ...t, title } : t
-  )
+  let changed = false
+  const next = tabs.map((t) => {
+    if (t.sessionId !== sessionId || isSessionWorkTab(t) || t.title === title) return t
+    changed = true
+    return { ...t, title }
+  })
+  return changed ? next : tabs
 }
 
 /**

@@ -13,8 +13,9 @@
 export function applyResolvedBlobMessages<T extends object>(
   messages: T[],
   overrides: Map<string, unknown>,
+  owner: 'legacy' | 'core' | 'unavailable' = 'legacy',
 ): T[] {
-  if (overrides.size === 0) return messages
+  if (owner !== 'legacy' || overrides.size === 0) return messages
   let changed = false
   const next = messages.map((message) => {
     const uuid = (message as { uuid?: unknown }).uuid

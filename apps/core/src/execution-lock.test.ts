@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, statSync } f
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { acquireCoreExecutionLock } from './execution-lock'
+import { createCoreTestFixture } from './core-test-fixture'
 import { ensureIndependentOwner, pickLocalCoreEnvironment, shutdownIndependentCore } from '@profer/session-store/execution-lock'
 
 test.each([['win32', { Path: 'C:\\Git\\bin', systemroot: 'C:\\Windows', PROFER_WINDOWS_SHELL: 'git-bash' }], ['darwin', { PATH: '/usr/bin', HOME: '/home/user' }]] as const)(
@@ -55,16 +56,31 @@ test('同根单写、正常释放与已退出进程锁恢复', () => {
 })
 
 test('独立进程同根拒绝、异常退出与 SIGKILL 后恢复', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'core-lock-process-'))
+  const fixture = createCoreTestFixture('core-lock-process-')
+  const dir = fixture.root
   const source = `import { acquireCoreExecutionLock } from ${JSON.stringify(join(import.meta.dir, 'execution-lock.ts'))}; const release = acquireCoreExecutionLock(${JSON.stringify(dir)}); console.log('locked'); setInterval(()=>{},1000)`
-  const child = Bun.spawn([process.execPath, '-e', source], { stdout: 'pipe', stderr: 'pipe' })
+  const child = Bun.spawn([process.execPath, '--no-env-file', '-e', source], { cwd: dir, env: fixture.env(), stdout: 'pipe', stderr: 'pipe' })
   try {
     const reader = child.stdout.getReader(); await reader.read(); reader.releaseLock()
     expect(() => acquireCoreExecutionLock(dir)).toThrow()
     child.kill('SIGKILL'); await child.exited
     const release = acquireCoreExecutionLock(dir); release()
-    const failure = Bun.spawn([process.execPath, '-e', `import { acquireCoreExecutionLock } from ${JSON.stringify(join(import.meta.dir, 'execution-lock.ts'))}; const release = acquireCoreExecutionLock(${JSON.stringify(dir)}); try { throw new Error('startup failure') } finally { release() }`], { stdout: 'ignore', stderr: 'ignore' })
+    const failure = Bun.spawn([process.execPath, '--no-env-file', '-e', `import { acquireCoreExecutionLock } from ${JSON.stringify(join(import.meta.dir, 'execution-lock.ts'))}; const release = acquireCoreExecutionLock(${JSON.stringify(dir)}); try { throw new Error('startup failure') } finally { release() }`], { cwd: dir, env: fixture.env(), stdout: 'ignore', stderr: 'ignore' })
     expect(await failure.exited).not.toBe(0)
     const afterFailure = acquireCoreExecutionLock(dir); afterFailure()
-  } finally { if (child.exitCode === null) { child.kill('SIGKILL'); await child.exited }; rmSync(dir, { recursive: true, force: true }) }
+  } finally { if (child.exitCode === null) { child.kill('SIGKILL'); await child.exited }; fixture.cleanup() }
+})
+
+test('数据位置变量随独立 Core 传递，其他业务配置仍被过滤', () => {
+  const source = { PATH: '/usr/bin', HOME: '/home/user',
+    PROFER_CORE_WORKSPACE_ROOT: '/data/agent-workspaces',
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX: '/data/agent-workspaces.json',
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',
+    PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE: 'Asia/Shanghai',
+    PROFER_CORE_CHANNELS_JSON: 'fixture-not-forwarded' }
+  expect(pickLocalCoreEnvironment(source, 'darwin')).toEqual({ PATH: '/usr/bin', HOME: '/home/user',
+    PROFER_CORE_WORKSPACE_ROOT: '/data/agent-workspaces',
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX: '/data/agent-workspaces.json',
+    PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',
+    PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE: 'Asia/Shanghai' })
 })

@@ -18,7 +18,10 @@ export function coreBuildPlan(output: string, platform: string = process.platfor
   if (platform === 'win32' && arch !== 'x64') throw new Error(`Windows Core helper 尚未验证支持架构: ${arch}`)
   const outDir = resolve(output)
   if (outDir === repoRoot || repoRoot.startsWith(outDir + sep) || (outDir.startsWith(repoRoot + sep) && !outDir.startsWith(join(coreDir, 'dist') + sep) && outDir !== join(coreDir, 'dist'))) throw new Error('拒绝覆盖仓库源目录')
-  const external = ['@anthropic-ai/claude-agent-sdk', '@anthropic-ai/sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai']
+  // zod 必须 external：MCP SDK 顶层就调用 z.custom()，把 zod 和它一起打进同一个 bundle 会让
+  // classic 模块的类在初始化前被引用（TypeError: undefined is not a constructor），成品 Core 起不来。
+  // 运行时从 node_modules 解析，保证只有一份 ESM 实例。
+  const external = ['@anthropic-ai/claude-agent-sdk', '@anthropic-ai/sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai', 'zod', 'zod/*']
   return { outDir, executable: join(outDir, platform === 'win32' ? 'profer-core.exe' : 'profer-core'), nativeClaudePackage: `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`, external, platform, arch, edition }
 }
 
@@ -31,7 +34,7 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   if (!bundled.success) throw new AggregateError(bundled.logs, 'Core bundle 失败')
   const result = await Bun.build({ entrypoints: [join(import.meta.dir, 'compiled-launcher.ts')], target: 'bun', compile: { outfile: plan.executable } })
   if (!result.success) throw new AggregateError(result.logs, 'Core 编译失败')
-  const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: [...plan.external, plan.nativeClaudePackage] })
+  const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: [...plan.external.filter(name => !name.includes('*')), plan.nativeClaudePackage] })
   const native = join(plan.outDir, 'node_modules', plan.nativeClaudePackage, process.platform === 'win32' ? 'claude.exe' : 'claude')
   if (!existsSync(native)) throw new Error(`缺少 Claude native: ${native}`)
   if (process.platform === 'darwin') {

@@ -1,4 +1,4 @@
-import type { AgentPreset, AgentSessionMeta, Automation, CreateAutomationInput, FeishuChatBinding, Recommendation, RecommendationFeedbackInput, UpdateAutomationInput } from '@profer/shared'
+import type { AgentPreset, AgentSessionMeta, Automation, AutomationMaintenanceInput, CreateAutomationInput, Recommendation, RecommendationFeedbackInput, UpdateAutomationInput } from '@profer/shared'
 
 /** Automation renderer domain 需要的最小宿主契约。页面不再直接依赖完整 electronAPI。 */
 export type AutomationApi = Pick<Window['electronAPI'],
@@ -8,7 +8,7 @@ export type AutomationApi = Pick<Window['electronAPI'],
   | 'deleteAutomation'
   | 'toggleAutomation'
   | 'runAutomationNow'
-  | 'listFeishuBindings'
+  | 'automationMaintenance'
   | 'listAgentPresets'
   | 'getDefaultAgentPreset'
   | 'listAgentSessions'
@@ -45,8 +45,9 @@ export function runAutomationNow(id: string): Promise<void> {
   return host().runAutomationNow(id)
 }
 
-export function listFeishuBindings(): Promise<FeishuChatBinding[]> {
-  return host().listFeishuBindings()
+/** Core 维护调用：operation 与 coreGeneration 原样透传，代次是否过期由宿主校验。 */
+export function automationMaintenance(input: AutomationMaintenanceInput): Promise<unknown> {
+  return host().automationMaintenance(input)
 }
 
 export function listAgentPresets(workspaceSlug?: string): Promise<AgentPreset[]> {

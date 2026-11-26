@@ -4,7 +4,10 @@
 
 export * from './remote-connection'
 export * from './core-connection'
+export * from './core-payload'
+export * from './core-chat'
 export * from './core-account'
+export * from './core-resource-capabilities'
 export * from './types/index'
 export * from './config/index'
 export * from './utils/index'

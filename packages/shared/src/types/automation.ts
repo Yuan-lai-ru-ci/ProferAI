@@ -290,8 +290,30 @@ export type AutomationPendingTrigger = Readonly<Pick<AutomationTriggerRecord,
   'triggerId' | 'scheduledAt' | 'boundSessionId' | 'targetSessionId' | 'runId' | 'error' | 'updatedAt'
 > & { status: 'queued' | 'blocked' | 'running' | 'interrupted' }>
 
+/** Public Core notification status; never includes prompt, run output or credentials. */
+export interface AutomationOutboxEntry {
+  id: string
+  automationName: string
+  status: 'pending' | 'sending' | 'delivered' | 'uncertain'
+  error?: string
+}
+
+/** A configured destination; deliberately excludes the bot's credentials. */
+export interface AutomationFeishuDestination {
+  botId: string
+  chatId: string
+  chatType?: 'p2p' | 'group'
+  groupName?: string
+}
+
+export interface AutomationDesktopTerminal {
+  automationName: string
+  runId: string
+  status: 'success' | 'error' | 'stopped'
+}
+
 export interface AutomationMaintenanceInput {
-  operation: 'mirrors' | 'mirror_inspect' | 'mirror_restore' | 'mirror_resolve' | 'mirrors_retry' | 'outbox' | 'notification_retry'
+  operation: 'feishu_destinations' | 'mirrors' | 'mirror_inspect' | 'mirror_restore' | 'mirror_resolve' | 'mirrors_retry' | 'outbox' | 'notification_retry'
   coreGeneration?: number
   workspaceId?: string
   expectedHash?: string

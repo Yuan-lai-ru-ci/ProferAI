@@ -98,7 +98,7 @@ test('Core拥有显示状态：鉴权命令、原子toggle、revision冲突、�
     const idle = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'idle stop fixture', runtime: 'pi' })
     expect(await client.command({ type: 'stop_agent', sessionId: idle.id })).toEqual({ sessionId: idle.id, stopped: false })
     const missingStop = await client.command({ type: 'stop_agent', sessionId: 'missing' }).then(() => 'unexpected success', error => String(error))
-    expect(missingStop).toContain('session not found')
+    expect(missingStop).toContain('SESSION_NOT_FOUND')
     const pinned = await client.applySessionUiAction(session.id, { type: 'toggle_pin' })
     expect(pinned).toMatchObject({ pinned: true, updatedAt: session.updatedAt, revision: 1 })
     await Promise.all([client.applySessionUiAction(session.id, { type: 'toggle_pin' }), client.applySessionUiAction(session.id, { type: 'toggle_pin' })])

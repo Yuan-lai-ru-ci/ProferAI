@@ -1,3 +1,4 @@
+import { useAgentHistoryContext } from './agent-history-context'
 /**
  * ExplorationBranchBar — 探索分支 Tab 内的分支条
  *
@@ -20,13 +21,11 @@ import { cn } from '@/lib/utils'
 import { markdownToHtml } from '@/lib/markdown-rich-text'
 import { buildExplorationReferenceDraft, getLatestExplorationConclusion, mergeExplorationMessages } from '@/lib/exploration-session'
 import {
-  agentSDKMessagesCacheAtom,
   liveMessagesMapAtom,
   agentSessionDraftsAtom,
   agentSessionDraftHtmlAtom,
   agentSessionsAtom,
 } from '@/atoms/agent-atoms'
-import type { SDKMessage } from '@profer/shared'
 
 function BringBackAction({
   parentSessionId,
@@ -38,17 +37,14 @@ function BringBackAction({
   sourceMessageId: string
 }): React.ReactElement {
   const sessions = useAtomValue(agentSessionsAtom)
-  const messageCache = useAtomValue(agentSDKMessagesCacheAtom)
+  const history = useAgentHistoryContext()
   const liveMessages = useAtomValue(liveMessagesMapAtom).get(branchSessionId) ?? []
-  const [loadedMessages, setLoadedMessages] = React.useState<SDKMessage[]>([])
+
   const parentDrafts = useAtomValue(agentSessionDraftsAtom)
   const parentDraftHtml = useAtomValue(agentSessionDraftHtmlAtom)
   const setParentDrafts = useSetAtom(agentSessionDraftsAtom)
   const setParentDraftHtml = useSetAtom(agentSessionDraftHtmlAtom)
-  const branchMessages = React.useMemo(
-    () => mergeExplorationMessages(loadedMessages, messageCache.get(branchSessionId) ?? []),
-    [branchSessionId, loadedMessages, messageCache],
-  )
+  const branchMessages = history?.messages ?? []
   const allBranchMessages = React.useMemo(
     () => mergeExplorationMessages(branchMessages, liveMessages),
     [branchMessages, liveMessages],
@@ -59,19 +55,10 @@ function BringBackAction({
   )
 
   React.useEffect(() => {
-    if (conclusion || branchMessages.some((message) => (message as { uuid?: unknown }).uuid === sourceMessageId)) return
-    const api = window.electronAPI as unknown as {
-      getAgentSessionSDKMessages?: (id: string) => Promise<unknown>
-    }
-    let cancelled = false
-    void (api.getAgentSessionSDKMessages?.(branchSessionId) ?? Promise.resolve([]))
-      .then((messages) => {
-        if (cancelled || !Array.isArray(messages)) return
-        setLoadedMessages(messages as SDKMessage[])
-      })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [branchSessionId, sourceMessageId, branchMessages, conclusion])
+    if (!history || conclusion || branchMessages.some(message => (message as { uuid?: unknown }).uuid === sourceMessageId)) return
+    void history.controller.ensureExplorationAnchor(sourceMessageId)
+    return () => history.controller.cancelExplorationScan()
+  }, [history?.controller, history?.loaded, sourceMessageId, conclusion])
 
   const handleBringBack = React.useCallback(() => {
     if (!conclusion) {

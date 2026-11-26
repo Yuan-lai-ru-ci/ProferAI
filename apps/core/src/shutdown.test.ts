@@ -12,6 +12,7 @@ import type { CoreConnectionInvitation } from '@profer/shared'
 import { request as requestTls } from 'node:https'
 import { readLocalCoreOwner } from '@profer/session-store/execution-lock'
 import { MOCK_AGENT_NOTICE } from './mock-agent'
+import { createCoreTestFixture } from './core-test-fixture'
 
 async function freePort(): Promise<number> {
   const server = createServer()
@@ -31,9 +32,11 @@ async function bounded<T>(promise: Promise<T>, milliseconds = 5000): Promise<T> 
   } finally { clearTimeout(timer!) }
 }
 
-function spawnMockCore(root: string, port: number | undefined, ...args: string[]) {
-  return Bun.spawn([process.execPath, join(import.meta.dir, 'index.ts'), ...(port === undefined ? [] : ['--listen', `127.0.0.1:${port}`]), '--config-dir', root, '--mock-agent', ...args], {
-    env: { ...process.env, PROFER_CORE_DESKTOP_PARENT_PIPE: undefined, PROFER_CORE_LISTEN: undefined, PROFER_CORE_API_KEY: 'shutdown-fixture', PROFER_CORE_WORKSPACE_ROOT: join(root, 'workspaces'), PROFER_CORE_CHANNELS_JSON: '[]' },
+function spawnMockCore(fixture: ReturnType<typeof createCoreTestFixture>, port: number | undefined, ...args: string[]) {
+  const { root } = fixture
+  return Bun.spawn([process.execPath, '--no-env-file', join(import.meta.dir, 'index.ts'), ...(port === undefined ? [] : ['--listen', `127.0.0.1:${port}`]), '--config-dir', root, '--mock-agent', ...args], {
+    cwd: root,
+    env: fixture.env({ PROFER_CORE_API_KEY: 'shutdown-fixture', PROFER_CORE_WORKSPACE_ROOT: join(root, 'workspaces') }),
     stdout: 'pipe', stderr: 'pipe',
   })
 }
@@ -59,7 +62,7 @@ test('Given Core已监听 When 重复关闭 Then 共享同一关闭等待且可�
 })
 
 test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常退出且重启不自动重放', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'core-shutdown-'))
+  const fixture = createCoreTestFixture('core-shutdown-')
   const children: ReturnType<typeof Bun.spawn>[] = []
   const sockets: WebSocket[] = []
   const agent = new Agent({ keepAlive: true })
@@ -67,7 +70,7 @@ test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常
   const base = `http://127.0.0.1:${port}`
   const headers = { authorization: 'Bearer shutdown-fixture' }
   const launch = async () => {
-    const child = spawnMockCore(root, port)
+    const child = spawnMockCore(fixture, port)
     children.push(child)
     await waitForMockCore(child, base)
     return child
@@ -117,7 +120,7 @@ test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常
     agent.destroy()
     for (const ws of sockets) ws.terminate()
     for (const child of children) { if (child.exitCode === null) child.kill('SIGKILL'); await child.exited }
-    await rm(root, { recursive: true, force: true })
+    fixture.cleanup()
   }
 }, 30000)
 
@@ -174,10 +177,11 @@ for (const transport of ['HTTP', 'WebSocket'] as const) {
 
 test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影响独立 Core：配对客户端继续运行、同根拒绝第二进程、owner 可重连', async () => {
   const port = await freePort()
-  const root = await mkdtemp(join(tmpdir(), 'core-owner-disconnect-'))
+  const fixture = createCoreTestFixture('core-owner-disconnect-')
+  const { root } = fixture
   const baseUrl = `http://127.0.0.1:${port}`
   const token = 'shutdown-fixture'
-  let child = spawnMockCore(root, port, '--desktop-independent')
+  let child = spawnMockCore(fixture, port, '--desktop-independent')
   let contender: ReturnType<typeof spawnMockCore> | undefined
   let owner: WebSocket | undefined
   let reopened: WebSocket | undefined
@@ -217,9 +221,12 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
     }))
     const binding = await pairedRequest<{ credential: string; bindingId: string }>('/connection/pair', 'POST', { invitationToken: invitation.invitationToken, clientName: 'fixture' })
     credential = binding.credential
+    // Paired identity may intentionally advertise fewer capabilities than the owner.
+    const pairedIdentity = await pairedRequest<{ coreId: string }>('/identity')
+    expect(pairedIdentity.coreId).toBe((identity as { coreId: string }).coreId)
     await bounded(new Promise<void>(resolve => { owner!.once('close', resolve); owner!.close() }))
 
-    contender = spawnMockCore(root, await freePort())
+    contender = spawnMockCore(fixture, await freePort())
     expect(await bounded(contender.exited)).toBe(1)
     expect(await new Response(contender.stderr).text()).toContain('同一配置根已有 Core 执行进程')
 
@@ -258,7 +265,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
     expect(await accepted.json()).toEqual({ accepted: true })
     expect(await bounded(child.exited)).toBe(0)
     expect(() => readLocalCoreOwner(root)).toThrow()
-    child = spawnMockCore(root, undefined, '--desktop-independent')
+    child = spawnMockCore(fixture, undefined, '--desktop-independent')
     const restarted = await bounded((async () => {
       for (;;) {
         if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text())
@@ -271,7 +278,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
       headers: { authorization: `Bearer ${restarted.token}` }, signal: AbortSignal.timeout(3000),
     })
     expect(await restartedIdentity.json()).toEqual(identity)
-    expect(await pairedRequest('/identity')).toEqual(identity)
+    expect(await pairedRequest<{ coreId: string }>('/identity')).toEqual(pairedIdentity)
     expect(JSON.stringify(await pairedRequest(path))).toContain(MOCK_AGENT_NOTICE)
   } finally {
     owner?.terminate()
@@ -281,6 +288,6 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
       if (process.exitCode === null) process.kill('SIGKILL')
       await process.exited
     }
-    await rm(root, { recursive: true, force: true })
+    fixture.cleanup()
   }
 }, 30000)

@@ -138,6 +138,16 @@ test('真实Core HTTP注册链：鉴权、探测持久化、快照、可选工�
   }
   try {
     expect((await call('listMcpConnectionSnapshots', [], false)).status).toBe(401)
+    expect((await call('listGlobalMcpServers', [], false)).status).toBe(401)
+    const global = { name: 'shared', entry: e.entry, workspaceIds: [workspace.id] }
+    expect((await call('saveGlobalMcpServer', [global, 'create'])).status).toBe(200)
+    expect((await call('listGlobalMcpServers')).body.result).toEqual([global])
+    expect((await call('listWorkspaceGlobalMcpServers', [workspace.slug])).body.result).toEqual([{ name: 'shared', enabled: true, shadowed: false }])
+    expect((await call('probeGlobalMcpServer', ['shared', e.entry])).body.result).toMatchObject({ success: true })
+    expect((await call('restartGlobalMcpServer', ['shared'])).body.result).toMatchObject({ ok: true })
+    expect((await call('saveGlobalMcpServer', [global])).status).toBe(400)
+    expect((await call('deleteGlobalMcpServer', ['shared'])).status).toBe(200)
+    expect((await call('listGlobalMcpServers')).body.result).toEqual([])
     expect((await call('saveWorkspaceMcpConfig', [workspace.slug, { servers: { demo: e.entry } }])).status).toBe(200)
     expect((await call('probeMcpServer', ['demo', e.entry, workspace.slug])).body.result).toMatchObject({ success: true, tools: [{ name: 'fixture_read' }] })
     expect((await call('getWorkspaceMcpConfig', [workspace.slug])).body.result).toMatchObject({ servers: { demo: { lastTestResult: { success: true, fingerprint: mcpConfigFingerprint(e.entry) } } } })
@@ -148,4 +158,32 @@ test('真实Core HTTP注册链：鉴权、探测持久化、快照、可选工�
     expect((await call('probeMcpServer', ['demo'])).status).toBe(400)
     expect((await call('listMcpConnectionSnapshots', ['extra'])).status).toBe(400)
   } finally { await closeCoreServer(server); await runtime.shutdown(); await f.manager.dispose(); await e.close() }
+})
+
+test('Given assigned global MCP and local shadow When probe/restart/save Then only unshadowed owning Core scope retires after active run', async () => {
+  const a = fixture(), b = fixture(), e = await endpoint()
+  const definition = { name: 'demo', entry: e.entry, workspaceIds: [a.workspace.id] }
+  try {
+    await a.call('saveGlobalMcpServer', definition, 'create')
+    await b.call('saveGlobalMcpServer', definition, 'create')
+    await discoverExternalMcpTools({ demo: { ...e.entry } }, { manager: a.manager, strict: true, workspaceSlug: a.scope })
+    await discoverExternalMcpTools({ demo: { ...e.entry } }, { manager: b.manager, strict: true, workspaceSlug: b.scope })
+    await reconcileCoreMcpConnections(a.context, a.workspace.id, [])
+    expect(a.manager.snapshots()).toHaveLength(1)
+    const release = a.manager.beginRun(a.scope)
+    expect(await a.call('probeGlobalMcpServer', 'demo', e.entry)).toMatchObject({ success: true })
+    expect(existsSync(join(a.directory, 'mcp.json'))).toBe(false)
+    expect(JSON.parse(readFileSync(join(a.root, 'global-mcp.json'), 'utf8'))).toEqual([definition])
+    await a.call('restartGlobalMcpServer', 'demo')
+    expect(a.manager.snapshots()).toHaveLength(1)
+    await release()
+    expect(a.manager.snapshots()).toEqual([])
+    expect(b.manager.snapshots()).toHaveLength(1)
+    await discoverExternalMcpTools({ demo: { ...e.entry } }, { manager: a.manager, strict: true, workspaceSlug: a.scope })
+    writeFileSync(join(a.directory, 'mcp.json'), JSON.stringify({ servers: { demo: e.entry } }))
+    await a.call('deleteGlobalMcpServer', 'demo')
+    expect(a.manager.snapshots()).toHaveLength(1)
+    expect(b.manager.snapshots()).toHaveLength(1)
+    await expect(a.call('restartGlobalMcpServer', 'demo')).rejects.toThrow('不存在')
+  } finally { await a.manager.dispose(); await b.manager.dispose(); await e.close() }
 })

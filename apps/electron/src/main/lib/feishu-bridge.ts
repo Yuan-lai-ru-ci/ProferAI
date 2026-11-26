@@ -34,6 +34,7 @@ import { describeFeishuTokenFailure } from './feishu-token-error'
 import { BridgeCommandHandler } from './bridge-command-handler'
 import type { BridgeChatBinding, BridgeNowSnapshot } from './bridge-command-handler'
 import { agentEventBus, runAgentHeadless, stopAgent } from './agent-service'
+import { assertBridgeCore, getBridgeCore, runBridgeCoreMessage, saveBridgeCoreAttachment } from './core-im-bridge'
 import { createAgentSession, getAgentSessionMeta } from './agent-session-manager'
 import {
   listAgentWorkspacesByUpdatedAt,
@@ -450,10 +451,17 @@ class FeishuBridge {
 
     try {
       const raw = readFileSync(bindingsPath, 'utf-8')
-      const bindings = JSON.parse(raw) as FeishuChatBinding[]
+      const bindings = JSON.parse(raw) as Array<FeishuChatBinding & { coreId?: string }>
       const appSettings = getSettings()
 
+      const core = getBridgeCore(false)
       for (const b of bindings) {
+        if (b.coreId || core) {
+          // Core verifies this binding when first used; never validate against a legacy mirror.
+          this.chatBindings.set(b.chatId, b)
+          this.sessionToChat.set(b.sessionId, b.chatId)
+          continue
+        }
         // 验证对应会话仍然存在
         const session = getAgentSessionMeta(b.sessionId)
         if (session) {
@@ -660,6 +668,12 @@ class FeishuBridge {
 
   stopSessionMirrorRun(sessionId: string): void {
     this.markStreamingInterrupted(sessionId)
+  }
+
+  /** 宿主（Core 桥）转发的运行时负载：只有本 Bot 持有该会话镜像时才处理。 */
+  handleHostAgentPayload(sessionId: string, payload: AgentStreamPayload): void {
+    if (!this.sessionToChat.has(sessionId)) return
+    this.handleAgentPayload(sessionId, payload)
   }
 
   // ===== 连接测试 =====
@@ -1243,9 +1257,9 @@ class FeishuBridge {
     let binding = this.chatBindings.get(chatId)
 
     // 自动创建会话（与命令层共用同一套建会话逻辑）
-    if (!binding) {
+    if (!binding || getBridgeCore()) {
       try {
-        const created = this.commandHandler.ensureBinding(chatId, msgCtx)
+        const created = await this.commandHandler.ensureOwnedBinding(chatId, msgCtx)
         if (!created) return
         binding = created as FeishuChatBinding
       } catch (error) {
@@ -1263,18 +1277,27 @@ class FeishuBridge {
 
     // 保存飞书图片和文件到 session 工作目录，构建文件引用
     const attachedRefs: string[] = []
+    const core = getBridgeCore()
+    if (core) {
+      await assertBridgeCore(core, this.commandHandler.getBinding(chatId)?.coreId)
+      for (const image of imageAttachments) {
+        const label = `feishu-${image.imageKey}.${image.mediaType === 'image/jpeg' ? 'jpg' : 'png'}`
+        attachedRefs.push(`- ${label}: ${await saveBridgeCoreAttachment(core, binding.sessionId, label, image.data)}`)
+      }
+      for (const file of fileAttachments) attachedRefs.push(`- ${file.fileName}: ${await saveBridgeCoreAttachment(core, binding.sessionId, file.fileName, file.data)}`)
+    }
     const workspace = binding.workspaceId ? getAgentWorkspace(binding.workspaceId) : undefined
 
     // 诊断：附件应保存但 workspace 为空时立即报错（用户能在 Console 看到）
     const hasAnyAttachment = imageAttachments.length > 0 || fileAttachments.length > 0
-    if (hasAnyAttachment && !workspace) {
+    if (!core && hasAnyAttachment && !workspace) {
       console.error(`[飞书 Bridge] 附件保存失败：binding.workspaceId=${binding.workspaceId} 找不到对应工作区！图片数=${imageAttachments.length}, 文件数=${fileAttachments.length}`)
     }
-    if (hasAnyAttachment && workspace) {
+    if (!core && hasAnyAttachment && workspace) {
       console.log(`[飞书 Bridge] 准备保存附件：工作区=${workspace.slug}, sessionId=${binding.sessionId.slice(-8)}, 图片数=${imageAttachments.length}, 文件数=${fileAttachments.length}`)
     }
 
-    if (workspace) {
+    if (!core && workspace) {
       for (const img of imageAttachments) {
         try {
           const savedPath = saveImageToSessionShared(
@@ -1393,7 +1416,7 @@ class FeishuBridge {
     // fire-and-forget，不阻塞事件回调
     // 群聊时注入动态 MCP 工具（允许 Agent 主动拉取更多群聊历史）
     let customMcpServers: Record<string, Record<string, unknown>> | undefined
-    if (msgCtx.chatType === 'group') {
+    if (!core && msgCtx.chatType === 'group') {
       const mcpServer = await this.createFeishuChatMcpServer(chatId)
       if (mcpServer) {
         customMcpServers = { feishu_chat: mcpServer as unknown as Record<string, unknown> }
@@ -1438,6 +1461,18 @@ class FeishuBridge {
     // 这是消除并发守卫竞态的核心：上层 runMergedBatch 看到本 Promise resolve
     // 时，orchestrator 已经清理干净，下一个 batch 立刻调 sendMessage 不会撞守卫。
     try {
+      if (core) {
+        try {
+          await runBridgeCoreMessage(core, { sessionId: binding.sessionId, expectedCoreId: this.commandHandler.getBinding(chatId)?.coreId, source: 'feishu', prompt: agentMessage, rawUserMessage: userText, onPayload: payload => this.handleAgentPayload(binding!.sessionId, payload) })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (this.streamingCards.has(binding.sessionId)) this.markStreamingError(binding.sessionId, message)
+          else await this.sendCardMessage(chatId, buildErrorCard(message))
+          this.sessionBuffers.delete(binding.sessionId)
+          this.streamingCardsUsedSessions.delete(binding.sessionId)
+        }
+        return
+      }
       await runAgentHeadless(input, {
         source: 'feishu',
         onError: (error) => {

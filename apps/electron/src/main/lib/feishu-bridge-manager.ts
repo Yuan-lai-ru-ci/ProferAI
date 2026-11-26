@@ -13,6 +13,7 @@ import type {
   FeishuTestResult,
   FeishuBotConfig,
   AgentSessionMeta,
+  AgentStreamPayload,
 } from '@profer/shared'
 import { FeishuBridge } from './feishu-bridge'
 import { getFeishuMultiBotConfig, getFeishuBotById } from './feishu-config'
@@ -159,6 +160,13 @@ class FeishuBridgeManager {
   stopSessionMirrorRun(sessionId: string): void {
     for (const bridge of this.bridges.values()) {
       bridge.stopSessionMirrorRun(sessionId)
+    }
+  }
+
+  /** Core 会话事件：按是否持有该会话镜像分发给各 Bot（无关 Bot 快速返回）。 */
+  handleHostAgentPayload(sessionId: string, payload: AgentStreamPayload): void {
+    for (const bridge of this.bridges.values()) {
+      bridge.handleHostAgentPayload(sessionId, payload)
     }
   }
 

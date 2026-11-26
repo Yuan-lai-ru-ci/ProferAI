@@ -74,6 +74,7 @@ export class CoreConnectionHost {
     if (this.tlsServer?.listening) return
     if (!this.options.apiKey) throw new Error('共享需要本机 owner API Key')
     const authenticate = (token: string | undefined): string | undefined => token === this.options.apiKey ? undefined : this.service.authenticate(token)
+    // authorizeRequest 的成功仅映射为paired；禁止复用owner管理能力或信任请求role/host。
     // 从同一个工厂取得真实业务路由，禁止给临时 HTTP server 注册额外 gateway。
     const business = createCoreServer({ ...this.options, apiKey: undefined, connectionHandler: undefined, authorizeRequest: request => Boolean(authenticate(bearer(request))) })
     const server = createHttpsServer(this.service.tls, async (request, response) => {

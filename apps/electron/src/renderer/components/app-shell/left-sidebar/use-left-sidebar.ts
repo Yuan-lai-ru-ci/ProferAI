@@ -116,6 +116,7 @@ import {
 import type { AgentSessionMeta, AgentWorkspace, WorkspaceCapabilities } from '@profer/shared'
 import { getVisibleAgentWorkspaces } from '@/lib/product-feature-flags'
 import { applySessionUnreadToMemoryIds, getSessionCompletionStateEntry } from '@/lib/session-unread-menu'
+import { resolveTabsAfterWorkspaceDelete } from './workspace-delete-tabs'
 import { noteExplicitUnreadRead } from '@/lib/agent-unread-transition'
 
 import {
@@ -127,6 +128,7 @@ import {
   getNextWorkspaceSortMode,
   resolveDeleteShortcutAction,
 } from './sidebar-utils'
+import { closeDeletedSessionTabs, deleteChatConversation, type DeleteConfirmation } from './chat-delete'
 import {
   collectDelegatedDeletionSessionIds,
   getSyncableDelegatedChildren,
@@ -297,7 +299,11 @@ export function useLeftSidebar() {
   }, [])
 
   /** 待删除对话 ID，非空时显示确认弹窗 */
-  const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = React.useState<DeleteConfirmation | null>(null)
+  const pendingDeleteId = pendingDelete?.id ?? null
+  const setPendingDeleteId = React.useCallback((id: string | null) => {
+    setPendingDelete(id === null ? null : { id, targetId: coreTargetState.currentId, generation: coreTargetState.generation })
+  }, [coreTargetState.currentId, coreTargetState.generation])
   /** 待删除项目 ID，非空时显示项目删除确认弹窗 */
   const [pendingDeleteWorkspaceId, setPendingDeleteWorkspaceId] = React.useState<string | null>(null)
   const [deletingWorkspaceId, setDeletingWorkspaceId] = React.useState<string | null>(null)
@@ -708,14 +714,13 @@ export function useLeftSidebar() {
     refreshArchivedCounts()
   }, [store, viewMode, setConversations, setAgentSessions, setUnviewedCompleted, setWorkspacesStable, refreshArchivedCounts])
 
-  // 初始加载：用户档案 + 按当前视图拉取列表/计数（viewMode effect 挂载时也会拉，重复无害）
+  // 用户档案属于当前 Core：目标或代际变化时重读（本机 Core 可能晚于窗口就绪）。
   React.useEffect(() => {
     window.electronAPI
       .getUserProfile()
       .then(setUserProfile)
       .catch(console.error)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setUserProfile])
+  }, [coreTargetState.currentId, coreTargetState.generation, setUserProfile])
 
   // 会话导航由全局按Core恢复器统一处理；侧栏只失效旧请求并刷新目录。
   React.useEffect(() => {
@@ -835,7 +840,7 @@ export function useLeftSidebar() {
   /** 请求删除对话（弹出确认框） */
   const handleRequestDelete = React.useCallback((id: string): void => {
     setPendingDeleteId(id)
-  }, [])
+  }, [setPendingDeleteId])
 
   /**
    * Delete 快捷键作用的会话：未选中、草稿未落盘、侧边栏已收起、或不属于当前
@@ -994,38 +999,33 @@ export function useLeftSidebar() {
 
   /** 确认删除对话 */
   const handleConfirmDelete = async (): Promise<void> => {
-    if (!pendingDeleteId || deleteInFlightRef.current) return
+    if (!pendingDelete || deleteInFlightRef.current) return
     deleteInFlightRef.current = true
     try {
-      await runConfirmDelete(pendingDeleteId)
+      await runConfirmDelete(pendingDelete)
     } finally {
       deleteInFlightRef.current = false
     }
   }
 
-  const runConfirmDelete = async (pendingDeleteId: string): Promise<void> => {
+  const runConfirmDelete = async (confirmation: DeleteConfirmation): Promise<void> => {
+    const pendingDeleteId = confirmation.id
+    const target = store.get(coreTargetsAtom)
+    const isCurrent = (): boolean => {
+      const current = store.get(coreTargetsAtom)
+      return current.currentId === target.currentId && current.generation === target.generation
+    }
+    if (confirmation.targetId !== undefined && (confirmation.targetId !== target.currentId || confirmation.generation !== target.generation)) {
+      toast.error('Core 已切换，未发送删除操作')
+      setPendingDelete(current => current === confirmation ? null : current)
+      return
+    }
     const deletedSessionIds = pendingDeleteIsAgent
       ? collectDelegatedDeletionSessionIds(agentSessions, pendingDeleteId)
       : new Set([pendingDeleteId])
 
     const removeDeletedClientState = (): void => {
-      // 关闭对应的标签页：setTabs 与 setActiveTabId 成组更新，避免在删除
-      // 事务失败时误关闭仍存在的父/子会话标签。
-      const wasActive = activeTabId !== null && deletedSessionIds.has(activeTabId)
-      let tabResult = { tabs, activeTabId, mru: store.get(tabMruAtom) }
-      for (const sessionId of deletedSessionIds) {
-        tabResult = closeTab(tabResult.tabs, tabResult.activeTabId, sessionId, tabResult.mru)
-      }
-      setTabs(tabResult.tabs)
-      setActiveTabId(tabResult.activeTabId)
-      store.set(tabMruAtom, tabResult.mru)
-
-      if (wasActive) {
-        const newActiveTab = tabResult.activeTabId
-          ? tabResult.tabs.find((t) => t.id === tabResult.activeTabId) ?? null
-          : null
-        syncActiveTabSideEffects(newActiveTab)
-      }
+      closeDeletedSessionTabs(store, deletedSessionIds, syncActiveTabSideEffects)
 
       for (const sessionId of deletedSessionIds) {
         setDraftSessionIds((prev: Set<string>) => {
@@ -1050,43 +1050,45 @@ export function useLeftSidebar() {
     }
 
     if (pendingDeleteIsAgent) {
-      // 乐观删除：主进程入队即返回，磁盘清理在后台进行；失败再回滚。
-      const targetId = pendingDeleteId
-      removeDeletedClientState()
-      setPendingDeleteId(null)
-      refreshArchivedCounts()
       try {
-        await window.electronAPI.deleteAgentSession(targetId)
-        // 入队完成后再刷一次计数：主进程已按 pending 过滤，避免先刷到旧值。
+        const receipt = await window.electronAPI.deleteAgentSession(pendingDeleteId, { targetId: target.currentId, generation: target.generation })
+        if (!isCurrent()) return
+        if (receipt) {
+          // Core 墓碑和状态事件负责投影，不将受理冒充清理完成。
+          toast.info('删除请求已受理，等待 Core 清理')
+        } else {
+          removeDeletedClientState()
+        }
         refreshArchivedCounts()
       } catch (error) {
-        console.error('[侧边栏] 删除 Agent 会话失败:', error)
-        toast.error('删除失败，会话已恢复')
+        if (!isCurrent()) return
+        toast.error('删除未确认', { description: String(error) })
         try {
-          const sessions = await window.electronAPI.listAgentSessions(viewMode === 'archived')
-          setAgentSessions(sessions)
-          refreshArchivedCounts()
+          const sessions = await window.electronAPI.listAgentSessions(store.get(sidebarViewModeAtom) === 'archived')
+          if (isCurrent()) { setAgentSessions(sessions); refreshArchivedCounts() }
         } catch (refreshError) {
-          console.error('[侧边栏] 删除失败后刷新 Agent 会话失败:', refreshError)
+          console.error('[侧边栏] 删除后刷新 Agent 会话失败:', refreshError)
         }
+      } finally {
+        setPendingDelete(current => current === confirmation ? null : current)
       }
       return
     }
 
-    removeDeletedClientState()
-    try {
-      await window.electronAPI.deleteConversation(pendingDeleteId)
-      // 按当前视图刷新确保与后端同步（不捎带归档数据）
-      const conversations = await window.electronAPI.listConversations(viewMode === 'archived')
-      setConversations(conversations)
-      refreshArchivedCounts()
-    } catch (error) {
-      console.error('[侧边栏] 删除对话失败:', error)
-      // 即使后端报错，也从本地列表移除（可能是对话已不存在）
-      setConversations((prev) => prev.filter((c) => c.id !== pendingDeleteId))
-    } finally {
-      setPendingDeleteId(null)
-    }
+    await deleteChatConversation({
+      store,
+      confirmation,
+      api: window.electronAPI,
+      onDeleted: () => {
+        removeDeletedClientState()
+        refreshArchivedCounts()
+      },
+      onError: (message, error) => {
+        console.error(`[侧边栏] ${message}`, error)
+        toast.error(message)
+      },
+      setConfirmation: setPendingDelete,
+    })
   }
 
   /** 在指定项目中创建 Agent 会话；未指定时使用当前项目；新建会话跟随默认预设（不再创建时选岗位，会话内自由切换） */
@@ -1264,12 +1266,12 @@ export function useLeftSidebar() {
 
       const currentTabs = store.get(tabsAtom)
       const currentActiveTabId = store.get(activeTabIdAtom)
-      const nextTabs = currentTabs.filter((tab) => (
-        (tab.type !== 'agent' && tab.type !== 'preview') || !deletedSessionIds.has(tab.sessionId)
-      ))
-      const nextActiveTabId = currentActiveTabId && nextTabs.some((tab) => tab.id === currentActiveTabId)
-        ? currentActiveTabId
-        : nextTabs[0]?.id ?? null
+      const tabsAfterDelete = resolveTabsAfterWorkspaceDelete({
+        tabs: currentTabs,
+        activeTabId: currentActiveTabId,
+        deletedSessionIds,
+      })
+      const { tabs: nextTabs, activeTabId: nextActiveTabId } = tabsAfterDelete
 
       setTabs(nextTabs)
       setActiveTabId(nextActiveTabId)
@@ -1303,9 +1305,18 @@ export function useLeftSidebar() {
 
       if (workspaceId === currentWorkspaceId) {
         const fallback = remainingWorkspaces.find((item) => item.slug === 'default') ?? remainingWorkspaces[0] ?? null
-        setCurrentWorkspaceId(fallback?.id ?? null)
-        if (fallback && !isRemoteCore) {
-          window.electronAPI.updateSettings({ agentWorkspaceId: fallback.id }).catch(console.error)
+        const keptActiveTab = nextActiveTabId ? nextTabs.find((tab) => tab.id === nextActiveTabId) ?? null : null
+        if (keptActiveTab?.type === 'agent') {
+          // 还有别的项目的会话在开：工作区已由 sync 跟着切到该会话，不再覆盖
+        } else {
+          setCurrentWorkspaceId(fallback?.id ?? null)
+          if (fallback && !isRemoteCore) {
+            window.electronAPI.updateSettings({ agentWorkspaceId: fallback.id }).catch(console.error)
+          }
+          // 视图随被删项目一起消失了：落回兜底项目的新会话，而不是停在草稿页
+          if (fallback && mode === 'agent' && !tabsAfterDelete.activeTabKept && !tabsAfterDelete.hasSessionTab) {
+            await handleSelectProject(fallback.id)
+          }
         }
       }
 
@@ -1345,6 +1356,8 @@ export function useLeftSidebar() {
     viewMode,
     refreshArchivedCounts,
     isRemoteCore,
+    handleSelectProject,
+    mode,
   ])
 
   /** 展开某个项目时每次额外显示的会话数量 */

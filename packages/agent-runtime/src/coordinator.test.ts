@@ -1548,3 +1548,27 @@ for (const method of ['stopAndWait', 'stopAll'] as const) {
    } finally { release() }
    await handle.promise
  })
+
+test('a captured stop cannot stop the next owner after the original run has ended', async () => {
+  const gates = new Map<string, () => void>()
+  const coordinator = new AgentRuntimeCoordinator({ adapters: { pi: adapter(async (input) => {
+    await new Promise<void>(resolve => gates.set(input.runId!, resolve))
+    return { status: 'completed' }
+  }) } })
+  async function waitFor(id: string): Promise<void> {
+    for (let retry = 0; retry < 100 && !gates.has(id); retry++) await Bun.sleep(1)
+    expect(gates.has(id)).toBe(true)
+  }
+  const first = coordinator.run({ ...query, runId: 'first' })
+  await waitFor('first')
+  const stop = coordinator.captureStop(query.sessionId, 'first')
+  expect(stop).toBeDefined()
+  gates.get('first')!()
+  expect(await first.promise).toEqual({ status: 'completed' })
+  const next = coordinator.run({ ...query, runId: 'next' })
+  await waitFor('next')
+  expect(await stop!()).toBeUndefined()
+  expect(coordinator.isRunning(query.sessionId)).toBe(true)
+  gates.get('next')!()
+  expect(await next.promise).toEqual({ status: 'completed' })
+})

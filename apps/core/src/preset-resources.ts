@@ -6,7 +6,7 @@ import {
   AgentPresetError, BUILTIN_AGENT_PRESETS, DEFAULT_PRESET_ID, createEffectiveAgentPresetPolicy,
   resolveAgentPresetReference,
 } from '@profer/shared'
-import type { AgentPreset, AgentPresetConfig, AgentSessionMeta, AgentWorkspace, GlobalAgentPresetConfig } from '@profer/shared'
+import type { AgentPreset, AgentPresetConfig, AgentSessionMeta, AgentWorkspace, GlobalAgentPresetConfig, PresetReference } from '@profer/shared'
 import type { CoreConfig } from './config'
 
 function readObject(path: string): Record<string, unknown> | undefined {
@@ -45,8 +45,9 @@ export function corePresetStore(config: CoreConfig, workspace: AgentWorkspace | 
     }
     presets = presets.map(validatePreset)
     if (presets.some(preset => !preset || typeof preset.id !== 'string' || typeof preset.name !== 'string')) throw new Error('Core预设条目无效')
-    const disabled = legacy.disabledWorkspacePresetIds as string[] | undefined
-    return { ...legacy, presets: presets.filter(preset => !disabled?.includes(preset.id)).map(preset => ({ ...preset, scope: 'workspace', workspaceSlug: slug })), defaultPresetId: String(legacy.defaultPresetId ?? DEFAULT_PRESET_ID) } as AgentPresetConfig
+    for (const key of ['disabledWorkspacePresetIds', 'disabledGlobalPresetIds']) if (legacy[key] !== undefined && (!Array.isArray(legacy[key]) || (legacy[key] as unknown[]).some(value => typeof value !== 'string'))) throw new Error('Core预设禁用列表损坏')
+    // 身份消歧保留禁用实体；availability由共享resolver在选择明确scope后统一拒绝。
+    return { ...legacy, presets: presets.map(preset => ({ ...preset, scope: 'workspace', workspaceSlug: slug })), defaultPresetId: String(legacy.defaultPresetId ?? DEFAULT_PRESET_ID) } as AgentPresetConfig
   }
   const readGlobal = (): GlobalAgentPresetConfig => {
     return globalConfig({ config })
@@ -59,18 +60,18 @@ export function resolveCorePreset(config: CoreConfig, session: AgentSessionMeta,
   const { readGlobal, readWorkspace, configDir } = corePresetStore(config, workspace)
   let reference = session.presetReference
   if (!reference && session.presetId) {
-    const builtin = BUILTIN_AGENT_PRESETS.find(preset => preset.id === session.presetId)
-    const local = workspace && readWorkspace(workspace.slug).presets.find(preset => preset.id === session.presetId)
-    const global = readGlobal().presets.find(preset => preset.id === session.presetId)
-    const selected = builtin ?? local ?? global
-    if (!selected) throw new AgentPresetError('PRESET_NOT_FOUND', `Core预设不存在：${session.presetId}`)
-    reference = { presetId: selected.id, presetScope: selected.scope ?? 'workspace', ...(selected.scope === 'workspace' ? { workspaceSlug: workspace!.slug } : {}) }
+    reference = uniqueCorePresetReference(session.presetId, workspace?.slug, workspace ? readWorkspace(workspace.slug) : { presets: [], defaultPresetId: DEFAULT_PRESET_ID }, readGlobal())
   }
   if (!reference && workspace) {
     const workspaceConfig = readWorkspace(workspace.slug)
     reference = workspaceConfig.defaultPresetReference
     if (!reference && workspaceConfig.defaultPresetExplicitlyCleared) throw new Error('Core工作区默认预设已显式清空；请先选择预设')
-    if (!reference && workspaceConfig.defaultPresetId && workspaceConfig.defaultPresetId !== DEFAULT_PRESET_ID) throw new Error('Core工作区默认预设缺少严格作用域引用')
+    if (!reference && workspaceConfig.defaultPresetId) {
+      reference = uniqueCorePresetReference(workspaceConfig.defaultPresetId, workspace.slug, workspaceConfig, readGlobal())
+      // 未显式选择默认时 standard 只是隐式回退：它在本工作区被禁用或解除生效范围时改选首个可用预设，
+      // 否则新建会话直接失败。显式默认与已绑定会话仍必须报错，不能悄悄换岗。
+      if (workspaceConfig.defaultPresetId === DEFAULT_PRESET_ID) reference = availablePresetReference(reference, workspace.slug, workspaceConfig, readGlobal(), { readGlobal, readWorkspace }) ?? reference
+    }
   }
   reference ??= { presetId: DEFAULT_PRESET_ID, presetScope: 'builtin-meta' }
   const preset = resolveAgentPresetReference(reference, workspace?.slug, { readGlobal, readWorkspace })
@@ -80,4 +81,34 @@ export function resolveCorePreset(config: CoreConfig, session: AgentSessionMeta,
     runtimeSupportsSubagents: true,
   })
   return { preset, reference, policy, configDir }
+}
+
+/** 隐式默认不可用时按「内置 → 全局 → 工作区」顺序取首个可解析预设，与本地 manager 的默认回退一致。 */
+function availablePresetReference(
+  current: PresetReference, slug: string, config: AgentPresetConfig, global: GlobalAgentPresetConfig,
+  store: { readGlobal: () => GlobalAgentPresetConfig; readWorkspace: (slug: string) => AgentPresetConfig },
+): PresetReference | undefined {
+  const resolves = (candidate: PresetReference): boolean => {
+    try { resolveAgentPresetReference(candidate, slug, store); return true }
+    catch (error) { if (error instanceof AgentPresetError) return false; throw error }
+  }
+  if (resolves(current)) return undefined
+  const candidates: PresetReference[] = [
+    ...BUILTIN_AGENT_PRESETS.map(item => ({ presetId: item.id, presetScope: 'builtin-meta' as const })),
+    ...global.presets.map(item => ({ presetId: item.id, presetScope: 'user-global' as const })),
+    ...config.presets.map(item => ({ presetId: item.id, presetScope: 'workspace' as const, workspaceSlug: slug })),
+  ]
+  return candidates.find(candidate => !(candidate.presetId === current.presetId && candidate.presetScope === current.presetScope) && resolves(candidate))
+}
+
+/** Legacy IDs remain readable only when all owned scopes identify exactly one entity.
+ * Keep disabled candidates in the uniqueness check; runtime availability is resolved separately. */
+export function uniqueCorePresetReference(id: string, slug: string | undefined, config: AgentPresetConfig, global: GlobalAgentPresetConfig): PresetReference {
+  const candidates: PresetReference[] = []
+  if (BUILTIN_AGENT_PRESETS.some(p => p.id === id)) candidates.push({ presetId: id, presetScope: 'builtin-meta' })
+  if (slug && config.presets.some(p => p.id === id)) candidates.push({ presetId: id, presetScope: 'workspace', workspaceSlug: slug })
+  if (global.presets.some(p => p.id === id)) candidates.push({ presetId: id, presetScope: 'user-global' })
+  if (candidates.length > 1) throw new AgentPresetError('PRESET_SCOPE_MISMATCH', `Core预设ID存在多个作用域，请提供严格引用：${id}`)
+  if (!candidates.length) throw new AgentPresetError('PRESET_NOT_FOUND', `Core预设不存在：${id}`)
+  return candidates[0]!
 }
