@@ -11,7 +11,8 @@ export function referenceForSelectablePreset(preset: AgentPreset, workspaceSlug?
     presetId: preset.id,
     presetScope,
     ...(presetScope === 'workspace' && (preset.workspaceSlug ?? workspaceSlug) ? { workspaceSlug: preset.workspaceSlug ?? workspaceSlug } : {}),
-    ...(preset.version !== undefined ? { presetVersion: preset.version } : {}),
+    // 内置元预设版本随应用升级变化；写入引用时只记身份，旧版本引用由匹配逻辑忽略版本。
+    ...(presetScope !== 'builtin-meta' && preset.version !== undefined ? { presetVersion: preset.version } : {}),
   }
 }
 
@@ -21,7 +22,8 @@ export function selectablePresetMatchesReference(
   workspaceSlug?: string,
 ): boolean {
   if (!reference || preset.id !== reference.presetId || getSelectablePresetScope(preset) !== reference.presetScope) return false
-  if (reference.presetVersion !== undefined && reference.presetVersion !== preset.version) return false
+  // 内置元预设的 presetVersion 是历史快照，应用升级会变化；用户/工作区预设仍严格比对版本。
+  if (reference.presetScope !== 'builtin-meta' && reference.presetVersion !== undefined && reference.presetVersion !== preset.version) return false
   if (reference.presetScope !== 'workspace') return reference.workspaceSlug === undefined
   const candidateWorkspace = preset.workspaceSlug ?? workspaceSlug
   return Boolean(candidateWorkspace

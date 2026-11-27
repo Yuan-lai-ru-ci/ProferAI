@@ -38,6 +38,16 @@ describe('预设选择器稳定引用', () => {
     expect(selectablePresetMatchesReference(builtin, reference)).toBe(true)
     expect(selectablePresetMatchesReference(workspace, reference)).toBe(false)
   })
+
+  test('内置元预设的旧 presetVersion 不阻断解析，用户/工作区预设仍严格比对', () => {
+    const builtin = preset({ id: 'standard', scope: 'builtin-meta', isBuiltin: true, version: '1.2.0' })
+    const workspace = preset({ id: 'standard', scope: 'workspace', workspaceSlug: 'a', version: '2' })
+    const oldBuiltin = { presetId: 'standard', presetScope: 'builtin-meta' as const, presetVersion: '1.0.0' }
+    expect(selectablePresetMatchesReference(builtin, oldBuiltin)).toBe(true)
+    expect(resolveSelectableSessionPreset([builtin], 'standard', oldBuiltin, 'a')).toBe(builtin)
+    expect(referenceForSelectablePreset(builtin)).toEqual({ presetId: 'standard', presetScope: 'builtin-meta' })
+    expect(selectablePresetMatchesReference(workspace, { presetId: 'standard', presetScope: 'workspace', workspaceSlug: 'a', presetVersion: '1' })).toBe(false)
+  })
 })
 
 describe('可选预设列表', () => {
