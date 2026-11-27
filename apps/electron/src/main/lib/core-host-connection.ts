@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { AgentStreamPayload } from '@profer/shared'
 import { CoreHostContentStore } from './core-host-content'
 import { CoreHostHandler } from './core-host-handler'
+import { createCoreBrowserHostPort } from './core-browser-host'
 import { createElectronPreviewPort } from './agent-runtime-host'
 import { agentFilePreviewSessionManager } from './agent-file-preview-session'
 import type { CoreClient } from './core-client'
@@ -35,9 +36,16 @@ export function configureCoreHostConnection(client: CoreClient, options: HostCon
       if (!ids?.size) runs.delete(sessionId)
     }
   }
+  const contentStore = new CoreHostContentStore(options.contentRoot ?? join(app.getPath('temp'), 'profer-core-host'))
+  const browserPort = createCoreBrowserHostPort()
   const handler = new CoreHostHandler({
     get coreId() { return coreId ?? '' },
-    contentStore: new CoreHostContentStore(options.contentRoot ?? join(app.getPath('temp'), 'profer-core-host')),
+    contentStore,
+    // 浏览器会话按桌面本地的会话标识归口，远端 Core 的裸 sessionId 不能直接当 UI 会话键。
+    browser: {
+      invoke: (sessionId, tool, input, signal) => browserPort.invoke(options.sessionId(sessionId), tool, input, signal),
+      preview: (sessionId, filePath, tabId, signal) => browserPort.preview(options.sessionId(sessionId), filePath, tabId, signal),
+    },
     isBoundRun: (sessionId, runId) => valid() && runs.get(sessionId)?.has(runId) === true,
     previewContext: sessionId => {
       const localSessionId = options.sessionId(sessionId)

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-export type DesktopHostOperation = 'preview.open' | 'preview.inspect' | 'clipboard.write'
+export type DesktopHostOperation = 'preview.open' | 'preview.inspect' | 'clipboard.write' | 'browser.invoke' | 'browser.preview'
 export interface DesktopHostIdentity { coreId: string; sessionId: string; runId: string }
 export interface DesktopHostRequest extends DesktopHostIdentity {
   requestId: string
@@ -45,12 +45,14 @@ export class CoreDesktopHostBridge {
 
   isConnected(connectionId: string): boolean { return this.hosts.has(connectionId) }
 
-  async request(input: { connectionId: string; sessionId: string; runId: string; operation: DesktopHostOperation; payload: unknown; signal: AbortSignal }): Promise<unknown> {
+  async request(input: { connectionId: string; sessionId: string; runId: string; operation: DesktopHostOperation; payload: unknown; signal: AbortSignal; timeoutMs?: number }): Promise<unknown> {
     const send = this.hosts.get(input.connectionId)
     if (!send) throw new Error('桌面宿主未连接，不会回落本机执行')
     const request: DesktopHostRequest = { coreId: this.coreId, sessionId: input.sessionId, runId: input.runId,
       requestId: randomUUID(), operation: input.operation, payload: structuredClone(input.payload) }
-    if (!['preview.open', 'preview.inspect', 'clipboard.write'].includes(request.operation)) throw new Error('不支持的桌面宿主操作')
+    if (!['preview.open', 'preview.inspect', 'clipboard.write', 'browser.invoke', 'browser.preview'].includes(request.operation)) throw new Error('不支持的桌面宿主操作')
+    // 浏览器等待等长操作允许调用方给更长的硬顶；仍限制上限，避免宿主永不回包。
+    const timeoutMs = Math.min(Math.max(input.timeoutMs ?? this.timeoutMs, 1000), 120_000)
     const assertActive = (): void => {
       if (input.signal.aborted || !request.sessionId || !request.runId || !this.policy.isRunActive(request)) throw new Error('宿主请求的运行已结束或身份无效')
       if (this.hosts.get(input.connectionId) !== send) throw new Error('桌面宿主连接已改变')
@@ -61,7 +63,7 @@ export class CoreDesktopHostBridge {
     return new Promise((resolve, reject) => {
       let settled = false
       const onAbort = (): void => finish(new Error('宿主请求已中止'))
-      const timer = setTimeout(() => finish(new Error('桌面宿主响应超时')), this.timeoutMs)
+      const timer = setTimeout(() => finish(new Error('桌面宿主响应超时')), timeoutMs)
       const finish = (error?: Error, value?: unknown): void => {
         if (settled) return
         settled = true

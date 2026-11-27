@@ -517,6 +517,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // 订阅能力版本号：技能页增删改/导入预设后立即重拉，对齐 Skills 刷新机制。
   React.useEffect(() => {
     let active = true
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let failedAttempts = 0
     const target = coreTarget
     const isCurrent = (): boolean => {
       const current = store.get(coreTargetsAtom)
@@ -525,22 +527,34 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     const slug = workspaces.find((w) => w.id === currentWorkspaceId)?.slug
     const cacheKey = coreScopedPresetCacheKey(slug, target)
     setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
-    void listComposerPresets(slug)
-      .then((list) => {
-        if (!isCurrent()) return
-        setAgentPresets((prev) => {
-          const next = new Map(prev)
-          next.set(cacheKey, list)
-          return next
+    // 本机 loopback 可能在瞬时 socket 压力下短暂不可达；失败后按退避自动重拉，
+    // 不能让一次瞬时错误把发送门禁永久留在“未选择预设”。
+    const load = (): void => {
+      void listComposerPresets(slug)
+        .then((list) => {
+          if (!isCurrent()) return
+          failedAttempts = 0
+          setAgentPresets((prev) => {
+            const next = new Map(prev)
+            next.set(cacheKey, list)
+            return next
+          })
+          setLoadedPresetCaches((prev) => new Set(prev).add(cacheKey))
         })
-        setLoadedPresetCaches((prev) => new Set(prev).add(cacheKey))
-      })
-      .catch((error) => {
-        if (!isCurrent()) return
-        setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
-        console.error('[Agent] 加载预设列表失败:', error)
-      })
-    return () => { active = false }
+        .catch((error) => {
+          if (!isCurrent()) return
+          setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
+          if (failedAttempts >= 5) {
+            console.error('[Agent] 加载预设列表失败:', error)
+            return
+          }
+          const delay = Math.min(1000 * 2 ** failedAttempts, 10_000)
+          failedAttempts += 1
+          retryTimer = setTimeout(load, delay)
+        })
+    }
+    load()
+    return () => { active = false; if (retryTimer) clearTimeout(retryTimer) }
   }, [setAgentPresets, setLoadedPresetCaches, workspaces, currentWorkspaceId, capabilitiesVersion, coreTarget.currentId, coreTarget.generation, store])
   // 保持 channelId 稳定：初始化前使用上次有效值，避免工具栏抖动
   const stableChannelIdRef = React.useRef(agentChannelId)

@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { access, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { constants } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { assertSafeBrowserDestination, assertSafeBrowserSubresourceDestination } from '../../../packages/agent-runtime/src/browser-policy.ts'
@@ -14,7 +14,7 @@ export interface CoreBrowserConnection {
   close(): Promise<void>
 }
 export interface CoreBrowserHostOptions {
-  /** 必须指向所属 Core 上已经部署的 Chromium；不搜索、不下载、不连接桌面。 */
+  /** 可选的本机 Chromium 绝对路径；缺省时按平台发现 Chrome/Chromium/Edge/Brave。 */
   executablePath?: string
   factory?: () => Promise<CoreBrowserConnection>
   /** 每次读取（包括 HTML 相对资源）都须执行 Core 会话路径授权。 */
@@ -23,12 +23,83 @@ export interface CoreBrowserHostOptions {
   openFilePreview?: (path: string, signal?: AbortSignal) => Promise<unknown>
 }
 
+/**
+ * 无外壳宿主时使用的本机浏览器候选。只列 Chromium 内核：Core 依赖 CDP pipe 控制页面，
+ * Safari/Firefox 无法提供同一套协议。
+ */
+function computerBrowserCandidates(): string[] {
+  if (process.platform === 'darwin') {
+    const home = homedir()
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+      join(home, 'Applications/Chromium.app/Contents/MacOS/Chromium'),
+      join(home, 'Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
+      join(home, 'Applications/Brave Browser.app/Contents/MacOS/Brave Browser'),
+      'google-chrome', 'chromium', 'microsoft-edge', 'brave-browser',
+      '/opt/homebrew/bin/chromium', '/usr/local/bin/chromium',
+    ]
+  }
+  if (process.platform === 'win32') {
+    const roots = [process.env.LOCALAPPDATA, process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)']]
+      .filter((root): root is string => typeof root === 'string' && root.length > 0)
+    return roots.flatMap(root => [
+      join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(root, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      join(root, 'Chromium', 'Application', 'chrome.exe'),
+    ])
+  }
+  return ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium']
+}
+
+async function executableFile(path: string): Promise<boolean> {
+  try { await access(path, constants.X_OK); return true } catch { return false }
+}
+
+/** 相对候选按 PATH 解析；绝对候选直接校验可执行位。 */
+async function findExecutable(candidate: string): Promise<string | undefined> {
+  if (!isAbsolute(candidate)) {
+    for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+      if (!directory) continue
+      const resolved = join(directory, candidate)
+      if (await executableFile(resolved)) return resolved
+    }
+    return undefined
+  }
+  return await executableFile(candidate) ? candidate : undefined
+}
+
+let discoveredExecutable: Promise<string | undefined> | undefined
+
+/**
+ * 解析 Core 自管浏览器：显式配置优先；未配置时发现本机已安装的 Chromium。
+ * 显式路径不可用时仍然返回 undefined，由调用方给出明确错误，不静默改用其它浏览器。
+ */
+export function resolveLocalBrowserExecutable(explicit?: string): Promise<string | undefined> {
+  if (explicit) return findExecutable(explicit)
+  discoveredExecutable ??= (async () => {
+    for (const candidate of computerBrowserCandidates()) {
+      const found = await findExecutable(candidate)
+      if (found) return found
+    }
+    return undefined
+  })()
+  return discoveredExecutable
+}
+
 /** Chromium 的本机匿名 pipe，不暴露远程调试 TCP 端口。 */
 async function launchBrowser(executablePath: string | undefined): Promise<CoreBrowserConnection> {
-  if (!executablePath || !isAbsolute(executablePath)) throw new Error('Core 浏览器不可用：请显式配置本机 Chromium 绝对路径。')
-  await access(executablePath, constants.X_OK)
+  const executable = await resolveLocalBrowserExecutable(executablePath)
+  if (!executable) throw new Error(executablePath
+    ? 'Core 浏览器不可用：配置的本机浏览器路径不存在或不可执行。'
+    : 'Core 浏览器不可用：未找到 Google Chrome / Chromium / Edge / Brave；请安装其一，或设置 PROFER_CORE_BROWSER_EXECUTABLE。')
   const profile = await mkdtemp(join(tmpdir(), 'profer-core-browser-'))
-  const child: ChildProcess = spawn(executablePath, [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true })
+  const child: ChildProcess = spawn(executable, [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true })
   const input = child.stdio[3] as Writable
   const output = child.stdio[4] as Readable
   let next = 0

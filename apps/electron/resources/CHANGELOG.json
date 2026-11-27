@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.17.9",
+      "date": "2026-11-27",
+      "title": "v0.17.9",
+      "notes": "## Core 浏览器\n\n- 内核在绑定桌面外壳时，Browser* 工具改由桌面内置浏览器执行；无外壳时自动发现本机 Chrome/Chromium/Edge/Brave，不再要求手工配置 Chromium 路径。\n- 浏览器操作复用桌面 browserController 的风险告知、私网/下载/弹窗拦截与动作守卫；本地文件预览由 Core 授权读取后暂存给内置浏览器打开。\n- 截图先按桌面图片压缩档位处理再跨宿主桥传输，降低内存与链路压力。\n\n## Core 连接稳定性\n\n- CoreClient 对连接建立前的瞬时本机 socket 错误（EADDRNOTAVAIL/ENOBUFS 等）做退避重试，不重复执行已发出的写请求。\n- 预设列表加载失败自动退避重拉，避免一次瞬时连接抖动让输入框永久停在「尚未选择可用的 Agent 预设」。"
+    },
+    {
       "version": "0.17.8",
       "date": "2026-11-27",
       "title": "v0.17.8",

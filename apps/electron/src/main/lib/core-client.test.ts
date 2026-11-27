@@ -772,6 +772,28 @@ for (const native of ['snapshot', 'operation'] as const) {
   })
 }
 
+test('瞬时本机 socket 错误按连接前失败重试，不把一次抖动暴露给页面', async () => {
+  let calls = 0
+  const client = new CoreClient({ baseUrl: 'http://127.0.0.1:7790', token: 'fixture', reconnect: false,
+    fetchImpl: async () => {
+      calls += 1
+      if (calls === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'EADDRNOTAVAIL' } })
+      return Response.json({ status: 'ok', service: 'profer-core', version: '0.1.10' })
+    } })
+  expect(await client.health()).toMatchObject({ status: 'ok' })
+  expect(calls).toBe(2)
+  client.close()
+})
+
+test('非连接前异常不重试', async () => {
+  let calls = 0
+  const client = new CoreClient({ baseUrl: 'http://127.0.0.1:7790', token: 'fixture', reconnect: false,
+    fetchImpl: async () => { calls += 1; throw new Error('fixture failure') } })
+  await expect(client.health()).rejects.toThrow('fixture failure')
+  expect(calls).toBe(1)
+  client.close()
+})
+
 test('聚合待处理请求失败时回退逐会话查询', async () => {
   const client = new CoreClient({ baseUrl: 'http://127.0.0.1:7790', token: 'fixture', reconnect: false,
     fetchImpl: async () => Response.json({ sessions: [{ id: 'a' }, { id: 'b' }] }),

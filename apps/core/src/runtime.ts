@@ -28,10 +28,10 @@ import { createCoreRewindRuntime } from './rewind-runtime'
 import type { AgentRuntimeAdapter } from '@profer/agent-runtime'
 import { CoreSessionTitleService } from './session-title-service'
 import { CoreDesktopHostBridge } from './host-bridge'
-import { CoreHostTools } from './host-tools'
+import { CoreHostTools, buildHostPreviewContent, MAX_HOST_PREVIEW_BYTES } from './host-tools'
 import { loadCorePiHostTools, createCoreClaudeHostMcpServer } from './host-provider-tools'
 import { CoreBrowserHost } from './browser-host'
-import { CoreBrowserTools } from './browser-tools'
+import { CoreBrowserTools, CORE_BROWSER_TOOL_NAMES, type CoreBrowserDesktopPort } from './browser-tools'
 import { loadCorePiBrowserTools, createCoreClaudeBrowserMcpServer } from './browser-provider-tools'
 import { loadPiCoreWebTools, injectClaudeCoreWebTools } from './web-tools'
 import { CORE_PPT_MCP_SERVER_NAME, createCoreClaudePptMcpServer, loadCorePiPptTools } from './ppt-delivery-tools'
@@ -46,7 +46,7 @@ import { createCoreToolResultPersist } from './tool-result-host'
 import { CoreWorkspaceOperationStore } from './workspace-operation-store'
 import { CoreSessionDeletionService } from './session-deletion-service'
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve, win32 } from 'node:path'
+import { dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import type { AgentRuntime, AgentSessionMeta, AgentWorkspace, AgentEffort, SDKMessage, CodexOAuthCredentials, ProviderType, XaiOAuthCredentials, ConversationMeta, AgentSessionHandoffResult } from '@profer/shared'
@@ -66,6 +66,7 @@ import { openCorePlanningDatabase } from './planning-database'
 import type { CoreMessageOptions } from './message-input'
 import { createCoreContextUsageStore, type CoreContextUsageIdentity } from './context-usage'
 import { createPlanModeToolPolicy } from '@profer/agent-runtime/plan-mode-tool-policy'
+import { PLAN_MODE_READ_ONLY_BROWSER_TOOLS } from '@profer/agent-runtime/plan-mode-guards'
 import { AgentExitPlanService } from '@profer/agent-runtime/exit-plan-service'
 import { executeCoreResourceOperation } from './resource-operations'
 import type { CoreResourceOperationBody } from './resource-operations'
@@ -818,6 +819,14 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       && !deletions.isWriteBlocked(identity.sessionId),
     // 工具工厂先走统一权限；桥接处再次校验当前能力与计划模式，避免等待期间权限改变。
     authorize: async request => {
+      if (request.operation === 'browser.invoke' || request.operation === 'browser.preview') {
+        const tool = request.operation === 'browser.preview'
+          ? 'BrowserPreviewOpen'
+          : (request.payload as { tool?: unknown } | undefined)?.tool
+        if (typeof tool !== 'string' || !CORE_BROWSER_TOOL_NAMES.has(tool)) return false
+        return !toolDisabled(request.sessionId, tool)
+          && (effectiveMode(request.sessionId) !== 'plan' || PLAN_MODE_READ_ONLY_BROWSER_TOOLS.has(tool))
+      }
       const name = request.operation === 'clipboard.write' ? 'clipboard_write_text'
         : request.operation === 'preview.open' ? 'open_file_preview' : 'inspect_file_preview'
       return !toolDisabled(request.sessionId, name)
@@ -838,6 +847,26 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   })
   const browserSessions = new Map<string, CoreBrowserTools>()
   const hostToolsFor = (session: AgentSessionMeta) => new CoreHostTools(desktopHosts, authorizedHostFiles(session))
+  // 会话绑定了仍在线的外壳宿主时，浏览器工具走桌面内置浏览器；否则由 Core 自管本机 Chromium。
+  const browserDesktopPort = (session: AgentSessionMeta): CoreBrowserDesktopPort => ({
+    target() {
+      const current = sessions.getMeta(session.id) ?? session
+      const connectionId = desktopBindings.get(current.id)
+        ?? (current.parentSessionId ? desktopBindings.get(current.parentSessionId) : undefined)
+      if (!connectionId || !desktopHosts.isConnected(connectionId)) return undefined
+      const run = runLedger.list().find(item => item.sessionRef === current.id && ['running', 'waiting'].includes(item.status))
+      return run ? { connectionId, sessionId: current.id, runId: run.id } : undefined
+    },
+    invoke: (target, tool, input, signal) => hostToolsFor(sessions.getMeta(session.id) ?? session)
+      .browser({ ...target, signal }, tool, input, 60_000),
+    preview: async (target, path, tabId, signal) => {
+      const current = sessions.getMeta(session.id) ?? session
+      // 与 CoreBrowserHost.previewOpen 同口径：无扩展名视为目录并取 index.html。
+      const filePath = extname(path) ? path : join(path, 'index.html')
+      const file = await authorizedHostFiles(current).readAuthorizedFile(filePath, MAX_HOST_PREVIEW_BYTES, signal)
+      return hostToolsFor(current).browserPreview({ ...target, signal }, buildHostPreviewContent(file.name, file.bytes), tabId)
+    },
+  })
   const browserFor = (session: AgentSessionMeta) => {
     let tools = browserSessions.get(session.id)
     if (!tools) {
@@ -849,7 +878,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           if (!run || !connectionId) throw new Error('正式预览需要当前运行绑定桌面宿主')
           return hostToolsFor(session).preview({ connectionId, sessionId: session.id, runId: run.id, signal: signal ?? new AbortController().signal }, { path })
         },
-      }))
+      }), browserDesktopPort(session))
       browserSessions.set(session.id, tools)
     }
     return tools

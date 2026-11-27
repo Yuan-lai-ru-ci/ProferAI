@@ -156,6 +156,32 @@ function parseResponseBody(text: string): unknown {
   try { return JSON.parse(text) as unknown } catch { return text }
 }
 
+/**
+ * 连接建立阶段的本机网络错误。这类错误发生在请求字节发出之前，重试不会重复写副作用；
+ * macOS 在 socket/mbuf 瞬时紧张时会对 127.0.0.1 返回 EADDRNOTAVAIL/ENOBUFS。
+ */
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  'EADDRNOTAVAIL', 'ENOBUFS', 'ECONNREFUSED', 'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH',
+])
+
+function transportErrorCode(error: unknown): string | undefined {
+  const seen = new Set<unknown>()
+  const visit = (value: unknown): string | undefined => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return undefined
+    seen.add(value)
+    const record = value as { code?: unknown; cause?: unknown; errors?: unknown }
+    if (typeof record.code === 'string') return record.code
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) {
+        const code = visit(item)
+        if (code) return code
+      }
+    }
+    return visit(record.cause)
+  }
+  return visit(error)
+}
+
 function wsUrlFromHttp(baseUrl: string): string {
   return `${baseUrl.replace(/^http/i, 'ws')}/ws`
 }
@@ -960,10 +986,23 @@ export class CoreClient {
     this.emitStatus('closed')
   }
 
+  /** 只重试连接建立阶段的瞬时本机错误；请求已发出后的失败交给调用方，避免重复副作用。 */
+  private async fetchWithTransportRetry(input: string, init: RequestInit): Promise<Response> {
+    const delays = [250, 750, 2000]
+    for (let attempt = 0; ; attempt += 1) {
+      try { return await this.fetchImpl(input, init) }
+      catch (error) {
+        const code = transportErrorCode(error)
+        if (!code || !RETRYABLE_TRANSPORT_CODES.has(code) || attempt >= delays.length) throw error
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]))
+      }
+    }
+  }
+
   private async request(pathname: string, options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number; assertCurrent?: () => void; redirect?: RequestRedirect } = {}): Promise<unknown> {
     // 对所属 Core 的读取在真正发出 HTTP 前及异步 body 完成后检查同一捕获路由。
     options.assertCurrent?.()
-    const response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
+    const response = await this.fetchWithTransportRetry(`${this.baseUrl}${pathname}`, {
       method: options.method ?? 'GET',
       ...(options.redirect ? { redirect: options.redirect } : {}),
       headers: {
