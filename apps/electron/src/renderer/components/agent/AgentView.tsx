@@ -188,7 +188,8 @@ import {
   parseMessageMentions,
 } from '@/lib/agent-message-payload'
 import type { QuotedSelection } from '@/atoms/preview-atoms'
-import { longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { chatContentWidthAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { ComposerWidthGrip } from '../chat/ComposerWidthGrip'
 import { resolveForkActionAvailability } from '@/lib/exploration-session'
 import { getUserTextFromSDKMessage, resolveRegenerateTarget, resolveRewriteSubmitBlock, resolveRewriteTarget, type RewriteSubmitBlock } from '@/lib/agent-regenerate-anchor'
 import type { EditResendRequest } from './SDKMessageRenderer'
@@ -306,6 +307,7 @@ export interface AgentViewProps {
 
 export function AgentView({ sessionId, standalone = false }: AgentViewProps): React.ReactElement {
   const store = useStore()
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   React.useEffect(() => {
     store.set(visibleAgentViewsAtom, prev => new Map(prev).set(sessionId, (prev.get(sessionId) ?? 0) + 1))
     return () => store.set(visibleAgentViewsAtom, prev => {
@@ -3515,7 +3517,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     />
     <AgentSessionProvider sessionId={sessionId}>
       <div ref={minimapHostRef} className="relative flex h-full min-h-0 min-w-0 w-full flex-1">
-      <div data-profer-navigation-region="conversation" data-agent-session-id={sessionId} tabIndex={-1} className="agent-conversation flex h-full min-h-0 min-w-0 w-full flex-1 flex-col max-w-[min(72rem,100%)] mx-auto">
+      <div data-profer-navigation-region="conversation" data-agent-session-id={sessionId} tabIndex={-1} className="agent-conversation relative flex h-full min-h-0 min-w-0 w-full flex-1 flex-col">
         <div className="shrink-0">
           {!standalone && <AgentHeader sessionId={sessionId} />}
         </div>
@@ -3620,7 +3622,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               isEmptySession
                 /* 新会话：欢迎语 + 输入框整体略低于中线；矮窗口自动收回顶部留白 */
                 ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]'
-                : 'shrink-0 px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]',
+                : 'shrink-0 pb-2.5 md:pb-[18px]',
             )}
             data-input-mode="agent"
           >
@@ -3628,9 +3630,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             {isEmptySession && <WelcomeEmptyState variant="inline" />}
             <div
               key="agent-composer"
-              className={isEmptySession ? 'w-full max-w-[min(46rem,100%)]' : 'w-full'}
+              className="relative mx-auto w-full"
+              style={{ maxWidth: `min(${chatContentWidth}px, 100%)` }}
             >
-              {composerStack}
+              <ComposerWidthGrip side="left" />
+              <ComposerWidthGrip side="right" />
+              <div className="px-2.5 md:px-[18px]">{composerStack}</div>
             </div>
           </div>
         )}

@@ -51,8 +51,11 @@ import {
   useConversationContextLength,
   useConversationThinkingEnabled,
   useConversationPromptId,
+  useConversationParallelMode,
 } from '@/hooks/useConversationSettings'
 import { registerPendingTitle } from '@/hooks/useGlobalChatListeners'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
+import { ComposerWidthGrip } from './ComposerWidthGrip'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { cn } from '@/lib/utils'
 import { requestConversationFollowAtom } from '@/atoms/conversation-scroll-intents'
@@ -108,6 +111,8 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
   const [contextLength] = useConversationContextLength()
   const [thinkingEnabled] = useConversationThinkingEnabled()
   const [conversationPromptId] = useConversationPromptId()
+  const [parallelMode] = useConversationParallelMode()
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
 
   // ===== 全局 atoms（Map 结构，按 conversationId 读取） =====
   const conversations = useAtomValue(conversationsAtom)
@@ -794,14 +799,19 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     />
   )
 
+  /** 内容列宽度：消息内层、输入框和横幅共用；滚动区不受它约束 */
+  const contentWidthStyle: React.CSSProperties = { maxWidth: `min(${chatContentWidth}px, 100%)` }
+
   return (
     <div className="flex h-full overflow-hidden">
       {/* 主内容区域 */}
       <div ref={minimapHostRef} data-profer-navigation-region="conversation" tabIndex={-1} className="relative flex flex-col h-full flex-1 min-w-0">
         {/* 主窗口动作进入顶栏，独立窗口保留自己的标题与操作。 */}
         <ChatHeader conversation={conversation} standalone={standalone} onOpenHistory={() => setHistoryDrawerOpen(true)} />
-        <div className="flex flex-col flex-1 w-full max-w-[min(72rem,100%)] mx-auto overflow-hidden min-h-0">
-          {/* 中间：消息区域 */}
+        {/* 消息滚动区占满主区，滚动条贴页面边缘；内层内容按列宽居中——
+            输入框、消息和代码块共用同一条栅格。列宽由输入框两侧的
+            ComposerWidthGrip 拖动调整（存 settings.json）；并排模式是两列对话，
+            仍按 72rem 处理以便每列可读。 */}
           {/* 消息区（空对话时仅隐藏，欢迎语与输入框由下方居中容器承载） */}
           <ChatMessages
             minimapHostRef={minimapHostRef}
@@ -830,7 +840,8 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
 
           {/* 错误提示 */}
           {chatError && (
-            <div className={`mx-4 mb-2 px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400' : 'bg-destructive/10 text-destructive'}`}>
+            <div className="mx-auto w-full px-2.5 md:px-[18px] mb-2" style={parallelMode ? undefined : contentWidthStyle}>
+            <div className={`px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400' : 'bg-destructive/10 text-destructive'}`}>
               {isInsufficientCredits ? <Wallet className="size-4 shrink-0" /> : <AlertCircle className="size-4 shrink-0" />}
               <span className="flex-1 break-all">{chatError}</span>
               {isInsufficientCredits && (
@@ -859,22 +870,42 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
                 <X className="size-3.5" />
               </button>
             </div>
+            </div>
           )}
 
           {/* Agent 模式推荐横幅：独立会话窗口不接管跨模式迁移 */}
-          {!standalone && <AgentRecommendBanner />}
+          {!standalone && (
+            <div className="mx-auto w-full" style={parallelMode ? undefined : contentWidthStyle}>
+              <AgentRecommendBanner />
+            </div>
+          )}
 
           {/* 底部：新会话时欢迎语与输入框整体略低于中线；矮窗口自动收回顶部留白 */}
           {isEmptyConversation ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]">
               <WelcomeEmptyState variant="inline">
-                <div className="w-full max-w-[min(46rem,100%)]">{chatComposer}</div>
+                <div className="relative mx-auto w-full" style={contentWidthStyle}>
+                  {!parallelMode && (
+                    <>
+                      <ComposerWidthGrip side="left" />
+                      <ComposerWidthGrip side="right" />
+                    </>
+                  )}
+                  <div className="px-2.5 md:px-[18px]">{chatComposer}</div>
+                </div>
               </WelcomeEmptyState>
             </div>
           ) : (
-            chatComposer
+            <div className="relative mx-auto w-full shrink-0" style={parallelMode ? { maxWidth: 'min(72rem, 100%)' } : contentWidthStyle}>
+              {!parallelMode && (
+                <>
+                  <ComposerWidthGrip side="left" />
+                  <ComposerWidthGrip side="right" />
+                </>
+              )}
+              {chatComposer}
+            </div>
           )}
-        </div>
       </div>
 
       {previewReference ? <aside className="flex h-full min-w-[320px] max-w-[55%] flex-[0_1_42%] flex-col border-l border-surface-border bg-surface-raised"><header className="flex h-11 shrink-0 items-center border-b border-surface-border px-3"><span className="min-w-0 flex-1 truncate text-sm font-medium">{previewReference.title}</span><button type="button" aria-label="关闭资料预览" onClick={() => setPreviewReference(null)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><X className="size-4"/></button></header><KnowledgePreviewContent reference={previewReference}/></aside> : null}

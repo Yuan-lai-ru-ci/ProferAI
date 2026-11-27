@@ -5,7 +5,7 @@
  */
 
 import { atom } from 'jotai'
-import { DEFAULT_PREVIEW_OPEN_MODE, DEFAULT_USER_MESSAGE_POSITION, type PreviewOpenMode, type UserMessagePosition } from '@/types/settings'
+import { DEFAULT_CHAT_CONTENT_WIDTH, DEFAULT_PREVIEW_OPEN_MODE, DEFAULT_USER_MESSAGE_POSITION, normalizeChatContentWidth, type PreviewOpenMode, type UserMessagePosition } from '@/types/settings'
 import {
   DEFAULT_COMPACT_MAX_HEIGHT,
   DEFAULT_COMPACT_MIN_HEIGHT,
@@ -25,6 +25,9 @@ export const stickyUserMessageEnabledAtom = atom<boolean>(true)
 
 /** 用户消息与头像的显示位置，默认在右侧 */
 export const userMessagePositionAtom = atom<UserMessagePosition>(DEFAULT_USER_MESSAGE_POSITION)
+
+/** 对话内容列宽度（px）：输入区、消息、代码块共用同一条列，可拖动列边缘调整 */
+export const chatContentWidthAtom = atom<number>(DEFAULT_CHAT_CONTENT_WIDTH)
 
 /** 粘贴长文本时是否自动转为附件 */
 export const longTextPasteAsAttachmentEnabledAtom = atom<boolean>(false)
@@ -83,7 +86,8 @@ export async function initializeUiPreferences(
   setComposerCompactMode?: (value: ComposerCompactModeSettings) => void,
   setPreviewOpenMode?: (mode: PreviewOpenMode) => void,
   setSmoothScrollEnabled?: (enabled: boolean) => void,
-  setSmoothScrollForce?: (enabled: boolean) => void
+  setSmoothScrollForce?: (enabled: boolean) => void,
+  setChatContentWidth?: (width: number) => void
 ): Promise<void> {
   try {
     const settings = await window.electronAPI.getSettings()
@@ -100,6 +104,7 @@ export async function initializeUiPreferences(
     setPreviewOpenMode?.(settings.previewModePreference === 'split' ? 'split' : DEFAULT_PREVIEW_OPEN_MODE)
     setSmoothScrollEnabled?.(settings.smoothScrollEnabled ?? false)
     setSmoothScrollForce?.(settings.smoothScrollForceEnabled ?? false)
+    setChatContentWidth?.(normalizeChatContentWidth(settings.chatContentWidth))
   } catch (error) {
     console.error('[UI偏好] 初始化失败:', error)
   }
@@ -209,5 +214,16 @@ export async function updateComposerCompactMode(
     await window.electronAPI.updateSettings(updates)
   } catch (error) {
     console.error('[UI偏好] 更新输入框紧凑档设置失败:', error)
+  }
+}
+
+/**
+ * 更新对话内容列宽并持久化（拖动结束 / 双击复位时调用）
+ */
+export async function updateChatContentWidth(width: number): Promise<void> {
+  try {
+    await window.electronAPI.updateSettings({ chatContentWidth: normalizeChatContentWidth(width) })
+  } catch (error) {
+    console.error('[UI偏好] 更新对话列宽失败:', error)
   }
 }

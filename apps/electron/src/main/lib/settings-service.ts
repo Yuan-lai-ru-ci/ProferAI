@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { getSettingsPath } from './config-paths'
 import { normalizeGoalProposalPolicy } from './goal-proposal-service'
-import { DEFAULT_AGENT_RUNTIME, DEFAULT_HANDOFF_SUGGEST_TURN_COUNT, MAX_HANDOFF_SUGGEST_TURN_COUNT, DEFAULT_INTERFACE_VARIANT, DEFAULT_PREVIEW_OPEN_MODE, DEFAULT_THEME_MODE, DEFAULT_USER_MESSAGE_POSITION } from '../../types'
+import { DEFAULT_AGENT_RUNTIME, DEFAULT_HANDOFF_SUGGEST_TURN_COUNT, MAX_HANDOFF_SUGGEST_TURN_COUNT, DEFAULT_CHAT_CONTENT_WIDTH, DEFAULT_INTERFACE_VARIANT, DEFAULT_PREVIEW_OPEN_MODE, DEFAULT_THEME_MODE, DEFAULT_USER_MESSAGE_POSITION, normalizeChatContentWidth } from '../../types'
 import { normalizeAgentRuntime } from '@profer/shared'
 import type { AppSettings } from '../../types'
 
@@ -37,6 +37,7 @@ function getDefaultSettings(): AppSettings {
     goalProposalPolicy: 'alwaysAsk',
     showCreditsInSidebar: true,
     userMessagePosition: DEFAULT_USER_MESSAGE_POSITION,
+    chatContentWidth: DEFAULT_CHAT_CONTENT_WIDTH,
     previewModePreference: DEFAULT_PREVIEW_OPEN_MODE,
     // 手动确认已读：默认关闭（关闭态行为与既有一致）
     manualReadConfirmEnabled: false,
@@ -90,6 +91,7 @@ export function getSettings(): AppSettings {
       notificationsEnabled: data.notificationsEnabled ?? true,
       showCreditsInSidebar: data.showCreditsInSidebar !== false,
       userMessagePosition: data.userMessagePosition === 'left' ? 'left' : DEFAULT_USER_MESSAGE_POSITION,
+      chatContentWidth: normalizeChatContentWidth(data.chatContentWidth),
       // 旧 settings.json 无该键时归一为 'tab'（独立标签页）；只有字面 'split' 才视为分屏
       previewModePreference: data.previewModePreference === 'split' ? 'split' : DEFAULT_PREVIEW_OPEN_MODE,
       // 旧 settings.json 无该键时归一为 false；只有字面 true 才视为开启
@@ -130,6 +132,9 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (updates.userMessagePosition !== undefined) {
     normalizedUpdates.userMessagePosition = updates.userMessagePosition === 'left' ? 'left' : DEFAULT_USER_MESSAGE_POSITION
+  }
+  if (updates.chatContentWidth !== undefined) {
+    normalizedUpdates.chatContentWidth = normalizeChatContentWidth(updates.chatContentWidth)
   }
   if (updates.previewModePreference !== undefined) {
     normalizedUpdates.previewModePreference = updates.previewModePreference === 'split' ? 'split' : DEFAULT_PREVIEW_OPEN_MODE

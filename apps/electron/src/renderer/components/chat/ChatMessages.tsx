@@ -47,6 +47,7 @@ import {
 } from '@/components/ai-elements/reasoning'
 import { ScrollPositionManager } from '@/hooks/useScrollPositionMemory'
 import { useConversationParallelMode } from '@/hooks/useConversationSettings'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { getModelLogo, resolveModelProvider } from '@/lib/model-logo'
 import { parseQuotedSelectionRefs } from '@/lib/quoted-selection'
 import { userProfileAtom } from '@/atoms/user-profile'
@@ -205,6 +206,7 @@ export function ChatMessages({
   const visibleContent = streamingContent
   const visibleReasoning = streamingReasoning
   const [parallelMode] = useConversationParallelMode()
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const loadingRef = React.useRef(false)
@@ -368,7 +370,7 @@ export function ChatMessages({
         onLoadMore={handleLoadMore}
       />
       <ConversationFollowTrigger sessionId={conversationId} loaded={messagesLoaded && ready} />
-      <ConversationContent>
+      <ConversationContent className="px-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {loadError && (
           <div role="alert" className="flex items-center justify-center gap-2 py-2 text-xs text-destructive">
             <span>{loadError}</span>
@@ -443,7 +445,7 @@ export function ChatMessages({
                   )}
                 </MessageContent>
                 {/* 操作栏占位：预留与 MessageActions 相同高度，防止流式结束时布局跳动 */}
-                <div className="pl-[46px] mt-0.5 min-h-[28px]" />
+                <div className="mt-0.5 min-h-[28px]" />
               </Message>
             )}
           </>

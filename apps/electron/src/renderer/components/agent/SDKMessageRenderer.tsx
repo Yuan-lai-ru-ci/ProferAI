@@ -1122,7 +1122,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         // 否则最新一轮没有正文的会话会连按钮一起消失。
         if (!hasDuration && !hasActions && !showConfirmReadButton && !showStoppedBadge) return null
         return (
-          <MessageActions className="agent-turn-actions pl-[46px] mt-0.5 min-h-[28px] justify-start">
+          <MessageActions className="agent-turn-actions mt-0.5 min-h-[28px] justify-start">
             {hasDuration && <DurationBadge durationMs={durationMs!} usage={usage} />}
             {sessionId && typeof lastUuid === 'string' && <PluginMessageActions reference={{ kind: 'agent', sessionId, messageId: lastUuid }} />}
             {textContent && <CopyButton content={textContent} />}
@@ -1636,7 +1636,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
         ))}
       </MessageContent>
       {text && !isEditing && (
-        <MessageActions revealOnHover className="pl-[46px] mt-0.5 group-[.user-message-right]:pl-0 group-[.user-message-right]:pr-[46px]">
+        <MessageActions revealOnHover className="mt-0.5">
           <CopyButton content={text} copyAsPlainText />
           {/* 修改重发：每一条用户消息都可进入原地编辑（对齐 Chat）；编辑框就在消息里，不进 composer */}
           {onEdit && typeof message.uuid === 'string' && message.uuid.length > 0 && (
@@ -1849,7 +1849,7 @@ function ErrorMessage({ message, onRetry, onRetryInNewSession, onCompact }: Erro
           </div>
         )}
       </MessageContent>
-      <MessageActions className="pl-[46px] mt-0.5">
+      <MessageActions className="mt-0.5">
         <CopyButton content={displayContentText} />
       </MessageActions>
     </Message>

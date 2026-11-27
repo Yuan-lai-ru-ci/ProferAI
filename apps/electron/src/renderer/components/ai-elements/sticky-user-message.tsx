@@ -16,7 +16,7 @@ import { useConversationScroll } from './conversation-scroll'
 import { useAtomValue } from 'jotai'
 import { UserAvatar } from '@/components/chat/UserAvatar'
 import { userProfileAtom } from '@/atoms/user-profile'
-import { stickyUserMessageEnabledAtom } from '@/atoms/ui-preferences'
+import { chatContentWidthAtom, stickyUserMessageEnabledAtom } from '@/atoms/ui-preferences'
 import { MessageResponse, remarkMentions } from './message'
 import type { RemarkPluginFn } from './message'
 import { cn } from '@/lib/utils'
@@ -48,6 +48,7 @@ export function StickyUserMessage({ userMessages }: StickyUserMessageProps): Rea
   const { scrollRef, navigate } = useConversationScroll()
   const userProfile = useAtomValue(userProfileAtom)
   const stickyEnabled = useAtomValue(stickyUserMessageEnabledAtom)
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
 
   // 当前悬浮展示的消息
   const [stickyMessage, setStickyMessage] = React.useState<UserMessageData | null>(null)
@@ -142,10 +143,10 @@ export function StickyUserMessage({ userMessages }: StickyUserMessageProps): Rea
           : 'opacity-0 -translate-y-2 pointer-events-none'
       )}
     >
-      {/* 复用 ConversationContent(px-8) + Message(px-2.5) 的 padding 链，保证与内容区等宽 */}
-      <div className="mx-8 px-2.5 pt-2">
+      {/* 与内容列同宽：外层绝对定位铺满滚动区，内层按列宽居中，padding 对齐 Message 块（列表 8 + 消息 10） */}
+      <div className="mx-auto w-full px-[18px] pt-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)` }}>
         <div
-          className="sticky-user-banner ml-[46px] rounded-xl bg-background/95 backdrop-blur-sm border border-border/50 shadow-sm cursor-pointer hover:bg-accent/50 transition-colors"
+          className="sticky-user-banner rounded-xl bg-background/95 backdrop-blur-sm border border-border/50 shadow-sm cursor-pointer hover:bg-accent/50 transition-colors"
           role="button"
           tabIndex={0}
           aria-label="回到这条用户消息"

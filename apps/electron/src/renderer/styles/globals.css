@@ -3261,33 +3261,6 @@
 }
 
 
-/* ===== 窄屏 Agent：消息内容向头像侧收拢 =====
- * 消息头部仍保留头像、模型名/用户名和时间；正文、思考/执行过程、复制操作栏以及
- * 文件改动汇总不再为头像额外预留 46px，避免窄窗口下内容整体被推到右侧。
- * 使用容器查询而不是 viewport 查询，兼容右侧面板打开后主对话区变窄的桌面布局。
- */
-.agent-conversation {
-  container-type: inline-size;
-}
-
-@container (max-width: 720px) {
-  .agent-conversation .sticky-user-banner {
-    margin-left: 6px;
-  }
-
-  .agent-conversation .message-item .message-content,
-  .agent-conversation .message-item .file-changes-summary,
-  .agent-conversation .message-item .agent-turn-actions,
-  .agent-conversation .message-item > .message-actions {
-    padding-left: 6px;
-  }
-
-  .agent-conversation .message-item > .message-content + .file-changes-summary,
-  .agent-conversation .message-item > .message-content + .file-changes-summary + .agent-turn-actions {
-    padding-left: 6px;
-  }
-}
-
 /* ===== 对话节点树悬停浮层入场动画 =====
  * 用 @keyframes 而不是 transition，保证在 React 18 自动批处理 + portal 双阶段
  * 挂载（先 mounted=true+visible=false，再 visible=true）下也能可靠触发淡入。
