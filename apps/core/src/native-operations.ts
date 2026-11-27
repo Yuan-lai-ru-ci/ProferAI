@@ -13,6 +13,7 @@ import { createCoreNativeSessionPorts } from './native-session-store'
 import { nativeSessionRevision } from './native-session-service'
 import { createCoreRewindService } from './native-rewind-host'
 import { resolveWorkspaceShadowRewind, applyWorkspaceShadowRewind } from './native-shadow-rewind'
+import { coreWorkspacePrimaryRoot, coreWorkspaceShadowExcludes } from './workspace-shadow-policy'
 import type { CoreShadowPorts } from './native-shadow-restore'
 import { replayPiHarnessEvents } from './native-harness-reducer'
 import { toPiHarnessSnapshotView } from './native-harness-view'
@@ -49,7 +50,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
   const shadow: CoreShadowPorts = {
     getMeta: id => runtime.sessions.getMeta(id), workspace: id => runtime.workspaces.list().find(w => w.id === id), shadowDir, gitPath: 'git',
     roots: (workspace, sessionId) => {
-      const primary = realpathSync(workspace.storageMode === 'project' ? workspace.rootPath! : join(config.workspaceRoot, workspace.slug))
+      const primary = coreWorkspacePrimaryRoot(config, workspace)
       const attached = runtime.sessions.list().filter(session => session.workspaceId === workspace.id && session.id === sessionId).flatMap(session => session.attachedDirectories ?? [])
       const configuration = join(workspace.storageMode === 'project' ? join(primary, '.profer') : join(config.configDir, 'workspaces', workspace.slug), 'config.json')
       if (existsSync(configuration)) {
@@ -58,7 +59,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       }
       return normalizeShadowRoots([{ rootId: workspace.id, rootPath: primary, kind: workspace.storageMode === 'project' ? 'project' : 'managed' }, ...attached.filter(path => existsSync(path)).map(path => { const canonical = realpathSync(path); return { rootId: deriveAttachedRootId(canonical), rootPath: canonical, kind: 'attached' as const } })])
     },
-    open: workspace => WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir: join(shadowDir(workspace.id), 'repo.git'), journalPath: join(shadowDir(workspace.id), 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => [config.configDir, ...(workspace.rootPath ? [join(workspace.rootPath, '.profer')] : [])] }),
+    open: workspace => WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir: join(shadowDir(workspace.id), 'repo.git'), journalPath: join(shadowDir(workspace.id), 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary: coreWorkspacePrimaryRoot(config, workspace), storageMode: workspace.storageMode, shadowDir: shadowDir(workspace.id) }) }),
   }
   const backupFile = (id: string) => join(paths.rewindDir, id, 'native-full-backup.json')
   const writeConversation = async (id: string, value: { messages: string[]; nativeResume: string }) => {

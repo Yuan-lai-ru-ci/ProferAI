@@ -12,7 +12,7 @@
  * 却在回退时发现文件没被记录（不可感知）。因此 src/vendor/docs 这类目录永不排除。
  */
 
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /**
  * 永不进入的目录：版本库自身、依赖树、Profer/Agent 私有目录、构建与缓存产物。
@@ -135,4 +135,37 @@ export function isExcludedAbsolutePath(candidate: string, excludes: readonly str
     if (isWithinPath(exclude, candidate)) return true
   }
   return false
+}
+
+/** managed 工作区根下由 Profer 自己维护、不属于用户内容的文件。 */
+const MANAGED_ROOT_FILES = [
+  'agent-presets.json',
+  'agent-presets.json.bak',
+  'mcp.json',
+  'skill-overrides.json',
+  'skill-overrides.json.bak',
+] as const
+
+/** managed 工作区根下由 Profer 自己维护、不属于用户内容的目录。 */
+const MANAGED_ROOT_DIRS = ['skills', 'skills-inactive', 'workspace-files', 'sessions', 'attachments'] as const
+
+/**
+ * 工作区级 Profer 私有路径的排除规则（桌面与 Core 共用）。
+ *
+ * 只排除「已知位于该工作区根下的 Profer 数据」，不能按目录名全局排除：
+ * managed 根下的 `skills/`、`sessions/` 是 Profer 自己写的，但用户项目里同名目录
+ * 完全可能是业务源码，误排会静默漏掉回退证据。
+ *
+ * 注意：调用方不能把整个配置根当成排除项。managed 工作区根通常就在配置根内，
+ * 整根排除会让 shadow 永远采不到任何文件（回退表现为「没有文件变化」）。
+ */
+export function workspaceShadowExclusions(input: {
+  storageMode: 'managed' | 'project'
+  rootPath: string
+}): string[] {
+  if (input.storageMode === 'project') return [join(input.rootPath, '.profer')]
+  return [
+    ...MANAGED_ROOT_FILES.map((name) => join(input.rootPath, name)),
+    ...MANAGED_ROOT_DIRS.map((name) => join(input.rootPath, name)),
+  ]
 }

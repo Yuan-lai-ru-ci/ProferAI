@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.17.7",
+      "date": "2026-11-27",
+      "title": "v0.17.7",
+      "notes": "## 回退与影子 Git\n\n- 修复 Core 模式下 managed 工作区的文件变化永远采不到：Core 曾把整个配置根当作 shadow 排除项，而 managed 工作区根本身就在配置根内，导致每轮快照都是空树、文件回退不可用。\n- 工作区级排除规则收口到 `@profer/session-store`，桌面旧链与 Core 共用同一份规则：managed 只排除 Profer 自己的配置与目录，project 只排除 `.profer`。\n- 新增真实 Git 采集回归测试：managed 工作区的用户文件进入 diff，Profer 私有目录不进入。"
+    },
+    {
       "version": "0.17.6",
       "date": "2026-11-27",
       "title": "v0.17.6",

@@ -31,7 +31,7 @@ profer/
 │   ├── core/                  # AI Provider 适配器、SSE、代码高亮服务 (v0.2.17)
 │   ├── ui/                    # 共享 UI 组件 (CodeBlock, MermaidBlock) (v0.2.1)
 │   ├── session-core/          # headless session 读取/分组/搜索/渲染 (v0.1.2)
-│   ├── session-store/         # Node-only 会话持久化：索引/消息/事件/工作区存储与操作契约 (v0.1.7)
+│   ├── session-store/         # Node-only 会话持久化：索引/消息/事件/工作区存储与操作契约 (v0.1.8)
 │   ├── project-core/          # headless 项目编排：图构建、状态回放、查询 (v0.1.0)
 │   ├── agent-runtime/         # 宿主无关的 Agent 执行契约与运行时生命周期工具 (v0.1.3)
 │   ├── agent-provider-claude/ # Claude Agent SDK provider：query 流、权限、后台任务 (v0.1.2)
@@ -41,7 +41,7 @@ profer/
 │   ├── office-engine/         # DOCX/PPTX/XLSX 双平面版式解析引擎 (v0.1.0)
 │   └── plugin-api/            # 第三方插件公开契约 (v0.1.1)
 └── apps/
-    ├── electron/              # Electron 桌面应用 (v0.17.6)
+    ├── electron/              # Electron 桌面应用 (v0.17.7)
     │   └── src/
     │       ├── main/          # 主进程 + 服务层 (main/lib/)
     │       ├── preload/       # IPC 上下文桥接
@@ -77,7 +77,7 @@ profer/
 - **导出模块**：`.`（`group`、`outline`、`read`、`search`、`select`、`transcript`、`render-markdown`、`thinking-tags`、`tokens`）、`./node`（文件系统读取 + session 列表）
 - **依赖**：`@profer/shared`
 
-#### @profer/session-store (v0.1.7)
+#### @profer/session-store (v0.1.8)
 - **职责**：Node-only 的会话持久化层——会话索引、消息/事件、工作区与 blob 文件的读写契约与操作；不读 Electron `app.getPath`、不持有 provider SDK，运行时路径由宿主（`apps/electron/src/main/lib/session-store-host.ts`）注入
 - **导出模块**：`.`（`contracts`、`paths`、index / message / metadata / blob / event / workspace / file / session store、`operations`）
 - **依赖**：`@profer/project-core`、`@profer/session-core`、`@profer/shared`
@@ -123,7 +123,7 @@ profer/
 - **导出模块**：`.`
 - **依赖**：无运行时依赖
 
-#### @profer/electron (v0.17.6)
+#### @profer/electron (v0.17.7)
 - **职责**：Electron 桌面应用主体，集成所有包
 - **关键依赖**：
   - `@anthropic-ai/claude-agent-sdk@0.3.201` - Agent SDK
