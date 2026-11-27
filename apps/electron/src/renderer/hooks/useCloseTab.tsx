@@ -158,7 +158,9 @@ export function useCloseTab(): UseCloseTabReturn {
       void window.electronAPI.closePluginView(removed.pluginId, removed.pluginPageId, removed.pluginScope === 'session' ? { kind: 'tab', sessionId: removed.sessionId } : { kind: 'tab' }).catch(() => undefined)
     }
     const activeTabId = store.get(activeTabIdAtom)
-    forgetRightWorkTabs(store, previousTabs.filter(tab => tab.workSurface === 'right' && !nextTabs.some(item => item.id === tab.id)).map(tab => tab.id))
+    // 关闭的是工作页（预览/浏览器）就从右栏 MRU 移除，无论它当前在右栏还是已移到主区：
+    // 同路径预览 id 稳定，残留记录会让后台文件重现时抢占右栏选中项。
+    forgetRightWorkTabs(store, previousTabs.filter(tab => (tab.type === 'preview' || tab.type === 'browser') && !nextTabs.some(item => item.id === tab.id)).map(tab => tab.id))
     store.set(tabsAtom, nextTabs)
     store.set(activeTabIdAtom, nextActiveTabId)
     store.set(tabMruAtom, nextMru)

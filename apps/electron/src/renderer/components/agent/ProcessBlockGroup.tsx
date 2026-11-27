@@ -1,10 +1,12 @@
 import * as React from 'react'
-import { ChevronRight, Zap } from 'lucide-react'
+import { Brain, ChevronRight, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Spinner } from '@profer/ui/primitives/spinner'
-import { shouldRestartProcessCollapse } from './process-fold-state'
 import { cn } from '@/lib/utils'
 import { extractSkillNameFromTool, getToolDisplayName, getToolIcon } from './tool-utils'
+import { getToolPhrase } from './tool-phrase'
+import { StreamingActivityStatus } from '@/components/ai-elements/streaming-activity'
+import { useStreamElapsed } from '@/hooks/use-stream-elapsed'
 import type {
   SDKContentBlock,
   SDKToolUseBlock,
@@ -33,8 +35,6 @@ interface ProcessBlockGroupProps {
 
 const MAX_PROCESS_GROUP_ICONS = 4
 const PROCESS_GROUP_COLLAPSE_DURATION_MS = 220
-const PROCESS_GROUP_AUTO_COLLAPSE_SOUND_DELAY_MS = 900
-const PROCESS_GROUP_AUTO_COLLAPSE_COUNTDOWN_SECONDS = 3
 
 export { buildAssistantTurnRenderItems, buildCompletedToolResultIds } from './render-block-derivation'
 export type { AssistantTurnRenderItem, IndexedContentBlock } from './render-block-derivation'
@@ -154,96 +154,20 @@ export function selectVisibleToolBadges(
 }
 
 export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExpandedAfterComplete, isMessageTail = false, onContentVisibilityChange, summaryBlocks, children }: ProcessBlockGroupProps): React.ReactElement {
-  const shouldExpandByDefault = !!isStreaming || keepExpandedAfterComplete
+  // 折叠只由显式意图驱动：默认态取「保持展开」偏好，之后只响应用户手动展开/收起。
+  // 旧的「流式自动展开 + 完成后倒计时自动收起」已弃置——一行摘要体系下，
+  // 过程中或完成后自动收起会在阅读时把内容抽走，收益为零。
+  const shouldExpandByDefault = keepExpandedAfterComplete
   const [expanded, setExpanded] = React.useState(shouldExpandByDefault)
   const [shouldRenderContent, setShouldRenderContent] = React.useState(shouldExpandByDefault)
-  const [collapseCountdown, setCollapseCountdown] = React.useState<number | null>(null)
   const userToggledRef = React.useRef(false)
-  const wasStreamingRef = React.useRef(!!isStreaming)
-  const autoCollapseTimersRef = React.useRef<number[]>([])
-  // 自动折叠只属于一次已确认结束的输出。若过程中短暂失去 streaming，恢复时会在上方分支撤销它，
-  // 防止旧 timer 在新输出期间卸载内容。
-  const collapseScheduledRef = React.useRef(false)
-  const collapseDoneRef = React.useRef(false)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const [measuredHeight, setMeasuredHeight] = React.useState<number | undefined>(undefined)
 
-  const clearAutoCollapseTimers = React.useCallback(() => {
-    for (const timer of autoCollapseTimersRef.current) window.clearTimeout(timer)
-    autoCollapseTimersRef.current = []
-  }, [])
-
+  // 偏好变化时校准默认态；用户手动展开/收起过就以用户为准，不再被偏好覆盖。
   React.useEffect(() => {
-    // 已完成态在非流式期间保持稳定；重新进入流式必须先走下方恢复分支，撤销旧折叠状态。
-    if (collapseDoneRef.current && !isStreaming) return
-
-    if (isStreaming || keepExpandedAfterComplete) {
-      // 任意一次 false 都可能只是输出中断/恢复或终态落盘之间的过渡。
-      // 重新进入流式必须撤销旧自动折叠；否则旧 timer 会在新输出期间突然卸载过程内容。
-      if (isStreaming && shouldRestartProcessCollapse({
-        active: true,
-        collapseScheduled: collapseScheduledRef.current,
-        collapseDone: collapseDoneRef.current,
-      })) {
-        clearAutoCollapseTimers()
-        setCollapseCountdown(null)
-        collapseScheduledRef.current = false
-        collapseDoneRef.current = false
-        userToggledRef.current = false
-        setExpanded(true)
-        setShouldRenderContent(true)
-        wasStreamingRef.current = true
-        return
-      }
-
-      clearAutoCollapseTimers()
-      setCollapseCountdown(null)
-      if (isStreaming && !wasStreamingRef.current) {
-        userToggledRef.current = false
-      }
-      if (!userToggledRef.current) {
-        setExpanded(true)
-      }
-      wasStreamingRef.current = !!isStreaming
-      return
-    }
-
-    const shouldAutoCollapseAfterCompletion = wasStreamingRef.current && !userToggledRef.current
-    wasStreamingRef.current = false
-
-    if (!shouldAutoCollapseAfterCompletion) {
-      if (!userToggledRef.current) {
-        setExpanded(false)
-      }
-      return
-    }
-    if (collapseScheduledRef.current) return  // 已在调度，勿重复
-
-    collapseScheduledRef.current = true
-    const soundDelayTimer = window.setTimeout(() => {
-      setCollapseCountdown(PROCESS_GROUP_AUTO_COLLAPSE_COUNTDOWN_SECONDS)
-
-      for (let second = PROCESS_GROUP_AUTO_COLLAPSE_COUNTDOWN_SECONDS - 1; second >= 1; second--) {
-        const elapsed = (PROCESS_GROUP_AUTO_COLLAPSE_COUNTDOWN_SECONDS - second) * 1000
-        autoCollapseTimersRef.current.push(window.setTimeout(() => setCollapseCountdown(second), elapsed))
-      }
-
-      autoCollapseTimersRef.current.push(window.setTimeout(() => {
-        setCollapseCountdown(null)
-        setExpanded(false)
-        // 折叠完成：释放调度锁、置完成锁，后续不再被 streaming 分支重新展开
-        collapseScheduledRef.current = false
-        collapseDoneRef.current = true
-      }, PROCESS_GROUP_AUTO_COLLAPSE_COUNTDOWN_SECONDS * 1000))
-    }, PROCESS_GROUP_AUTO_COLLAPSE_SOUND_DELAY_MS)
-    autoCollapseTimersRef.current.push(soundDelayTimer)
-  }, [clearAutoCollapseTimers, isStreaming, keepExpandedAfterComplete])
-
-  // 组件卸载时清理全部折叠定时器。effect 内不再注册 cleanup，
-  // 避免新一轮 streaming 重跑 effect 时把上一轮已调度的折叠倒计时误清掉。
-  React.useEffect(() => {
-    return clearAutoCollapseTimers
-  }, [clearAutoCollapseTimers])
+    if (!userToggledRef.current) setExpanded(keepExpandedAfterComplete)
+  }, [keepExpandedAfterComplete])
 
   // 上报内容是否真的在 DOM 里。用 shouldRenderContent 而不是 expanded：
   // 折叠动画期间内容还挂着，动画结束卸载后才算不可见。
@@ -313,8 +237,39 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
       )
     })
 
+  // 流式中且收起时：「正在执行任务 · 已完成 N 步 · 持续 X 秒」+ 当前步骤一行。
+  const liveStatusVisible = !!isStreaming && !expanded
+  const elapsedSeconds = useStreamElapsed(!!isStreaming, liveStatusVisible)
+  const currentBlock = blocks[blocks.length - 1]
+  const currentActivity = React.useMemo(() => {
+    if (!currentBlock) return null
+    if (currentBlock.type === 'thinking') return { icon: Brain, label: '正在思考…' }
+    if (currentBlock.type !== 'tool_use') return null
+    const tool = currentBlock as SDKToolUseBlock
+    return { icon: getToolIcon(tool.name), label: getToolPhrase(tool.name, tool.input ?? {}).loadingLabel }
+  }, [currentBlock])
+  const stepCount = React.useMemo(
+    () => blocks.filter(block => block.type === 'tool_use' || block.type === 'thinking').length,
+    [blocks],
+  )
+  const completedSteps = Math.max(0, stepCount - (currentActivity ? 1 : 0))
+  const toggleExpanded = (): void => {
+    userToggledRef.current = true
+    setExpanded((prev) => !prev)
+  }
+
   return (
     <div className="space-y-1.5">
+      {liveStatusVisible ? (
+        <div data-scroll-anchor={scrollAnchorId}>
+          <StreamingActivityStatus
+            completedSteps={completedSteps}
+            elapsedSeconds={elapsedSeconds}
+            current={currentActivity}
+            onExpand={toggleExpanded}
+          />
+        </div>
+      ) : (
       <button
         data-scroll-anchor={scrollAnchorId}
         type="button"
@@ -323,15 +278,7 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
           'flex max-w-full items-center gap-2 py-0.5 text-left transition-opacity group',
           'hover:opacity-70',
         )}
-        onClick={() => {
-          userToggledRef.current = true
-          // 1.7.2：手动展开/收起后重置自锁，后续按 streaming 规则重新参与折叠
-          collapseScheduledRef.current = false
-          collapseDoneRef.current = false
-          clearAutoCollapseTimers()
-          setCollapseCountdown(null)
-          setExpanded((prev) => !prev)
-        }}
+        onClick={toggleExpanded}
       >
         <ChevronRight
           className={cn(
@@ -342,11 +289,6 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
         <span className="min-w-0 truncate text-[14px] text-muted-foreground">{summary}</span>
         {/* 折叠状态下的活动提示：过程收起时也必须能看出这一轮仍在运行。 */}
         {isStreaming && <Spinner size="sm" aria-hidden="true" className="shrink-0 text-primary/60" />}
-        {collapseCountdown !== null && (
-          <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground/50">
-            （{collapseCountdown}）
-          </span>
-        )}
         {visibleToolBadges.length > 0 && (
           <span className="flex shrink-0 items-center gap-1 text-muted-foreground/60">
             {visibleToolBadges.map((badge) => {
@@ -367,6 +309,7 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
           </span>
         )}
       </button>
+      )}
 
       {shouldRenderContent && (
         <div
@@ -388,11 +331,6 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
                 className="flex shrink-0 items-center gap-1 text-xs text-foreground/40 hover:text-foreground/70 transition-colors"
                 onClick={() => {
                   userToggledRef.current = true
-                  // 1.7.2：手动收起后重置自锁，后续按 streaming 规则重新参与折叠
-                  collapseScheduledRef.current = false
-                  collapseDoneRef.current = false
-                  clearAutoCollapseTimers()
-                  setCollapseCountdown(null)
                   setExpanded(false)
                 }}
               >

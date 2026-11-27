@@ -127,8 +127,8 @@ export function MessageHeader({
         </div>
       )}
       <div className={cn('flex flex-col', author ? 'min-h-[35px] h-auto justify-start gap-1' : 'justify-between h-[35px]')}>
-        {author && <span className="message-header-author text-sm font-semibold text-foreground/60 leading-none">{author}</span>}
-        {model && <span className="message-header-model text-sm font-semibold text-foreground/60 leading-none">{model}</span>}
+        {author && <span className="message-header-author text-sm font-medium text-foreground/60 leading-none">{author}</span>}
+        {model && <span className="message-header-model text-sm font-medium text-foreground/60 leading-none">{model}</span>}
         {time && <span className="message-time text-[10px] text-foreground/[0.38] leading-none">{time}</span>}
       </div>
       {children}

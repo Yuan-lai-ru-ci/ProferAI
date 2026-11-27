@@ -544,6 +544,11 @@ export class CoreClient {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: 'POST', body: { filename, base64 } }) as { filename: string; path: string; size: number }
   }
 
+  /** 会话文件区导入：直接写会话工作台根目录，不再是消息附件的上传批次目录。 */
+  async importSessionFile(sessionId: string, filename: string, base64: string): Promise<{ filename: string; path: string; size: number }> {
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/files/import`, { method: 'POST', body: { filename, base64 } }) as { filename: string; path: string; size: number }
+  }
+
   async searchFiles(sessionId: string, query: string, limit?: number): Promise<import('@profer/shared').FileSearchResult> {
     const params = new URLSearchParams({ query, ...(limit !== undefined ? { limit: String(limit) } : {}) })
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/files/search?${params}`) as Promise<import('@profer/shared').FileSearchResult>

@@ -424,7 +424,7 @@ export function ChatMessages({
                   {visibleReasoning && (
                     <Reasoning
                       isStreaming={streaming && !visibleContent}
-                      defaultOpen={true}
+                      defaultOpen={false}
                     >
                       <ReasoningTrigger />
                       <ReasoningContent>{visibleReasoning}</ReasoningContent>

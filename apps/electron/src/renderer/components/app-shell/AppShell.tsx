@@ -21,11 +21,12 @@ import { AppShellProvider, type AppShellContextType } from '@/contexts/AppShellC
 import { appModeAtom } from '@/atoms/app-mode'
 import { agentSidePanelOpenAtom, agentSidePanelWidthAtom, currentAgentSessionIdAtom, agentWorkspacesAtom, currentAgentWorkspaceIdAtom, agentDiffPanelTabAtom } from '@/atoms/agent-atoms'
 import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
-import { CONVERSATION_MIN_WIDTH } from '@/lib/panel-layout'
+import { rightPanelWidthBudget } from '@/lib/panel-layout'
 import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { leftSidebarWidthAtom } from '@/atoms/sidebar-atoms'
-import { sidebarCollapsedAtom } from '@/atoms/tab-atoms'
+import { activeTabIdAtom, sidebarCollapsedAtom } from '@/atoms/tab-atoms'
+import { findTabGroup, groupPaneCount, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { detectIsWindows } from '@profer/ui'
 import { interfaceVariantAtom } from '@/atoms/theme'
 import { usePanelAutoLayout } from '@/hooks/usePanelAutoLayout'
@@ -149,16 +150,23 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
     }
   }, [])
 
-  // 右侧面板可拖拽宽度：上限随窗口放宽，允许把预览拖到「主区只剩最小对话宽」的位置。
+  // 右侧面板可拖拽宽度：上限随窗口放宽，允许把预览拖到「主区只剩当前栏数最小宽」的位置。
   const [rightPanelWidth, setRightPanelWidth] = useAtom(agentSidePanelWidthAtom)
   const dragging = React.useRef(false)
   const rightPanelMinimumWidth = MIN_RIGHT_PANEL_WIDTH
   const windowWidth = useAtomValue(windowWidthAtom)
-  const availableForRightPanel = windowWidth
-    - (sidebarCollapsed ? LEFT_SIDEBAR_COLLAPSED_WIDTH : LEFT_SIDEBAR_RAIL_WIDTH + clampedLeftSidebarWidth)
-    - CONVERSATION_MIN_WIDTH
-    - WINDOW_EDGE_BUDGET
-  // 下限保证面板本身可用；上限让主区至少保留一个最小对话宽。
+  // 主区当前占几栏：分屏两栏时必须按 mainAreaNeed(2) 留宽，不能只留单栏 420，
+  // 否则右栏拖到上限会把分屏压穿（与面板显隐预算同源，见 panel-layout.ts）。
+  const activeTabId = useAtomValue(activeTabIdAtom)
+  const tabGroups = useAtomValue(tabGroupsAtom)
+  const mainPaneCount = groupPaneCount(findTabGroup(tabGroups, activeTabId))
+  const availableForRightPanel = rightPanelWidthBudget(
+    windowWidth,
+    sidebarCollapsed ? LEFT_SIDEBAR_COLLAPSED_WIDTH : LEFT_SIDEBAR_RAIL_WIDTH + clampedLeftSidebarWidth,
+    mainPaneCount,
+    WINDOW_EDGE_BUDGET,
+  )
+  // 下限保证面板本身可用；上限让主区至少保留当前栏数所需的最小宽（分屏两栏 = 848）。
   const maxRightPanelWidth = Math.max(
     MIN_RIGHT_PANEL_WIDTH,
     Math.min(MAX_RIGHT_PANEL_WIDE_WIDTH, availableForRightPanel),
@@ -476,7 +484,7 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
 
         {/* 工作台：主区与右栏合并进同一张卡片，中间只由右栏的 1px 左边线隔开。 */}
         <div className="main-area-glass-host flex flex-1 min-w-0 p-1.5 relative z-[60]">
-          <div className="flex h-full min-w-0 flex-1 overflow-hidden rounded-2xl bg-content-area shadow-xl dark:shadow-sm">
+          <div className="flex h-full min-w-0 flex-1 overflow-hidden rounded-shell bg-content-area shadow-xl dark:shadow-sm">
             <MainArea />
             {showRightPanel && (
               <div className="crt-sidebar relative flex shrink-0 items-stretch">

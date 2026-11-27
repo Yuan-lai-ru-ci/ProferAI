@@ -382,11 +382,11 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
 
   return (
     <div className={cn(flush ? 'w-full' : 'px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]')} data-input-mode="chat">
-        {/* 卡片式输入容器 — 对标 Cherry Studio: border-radius 17px, 0.5px border */}
+        {/* 卡片式输入容器 — 大尺寸输入泡取 24px 圆角，外壳保持更硬的 14px，形成内外层级 */}
         <div
           ref={composerCardRef}
           className={cn(
-            'agent-input-surface relative rounded-[17px] border-[0.5px] border-surface-border bg-input/70 backdrop-blur-sm transition-all duration-200',
+            'agent-input-surface relative rounded-[24px] border-[0.5px] border-surface-border bg-input/70 backdrop-blur-sm transition-all duration-200',
             'focus-within:border-focus/40 focus-within:ring-2 focus-within:ring-focus/10',
             isDragOver && 'border-[2px] border-dashed border-[#2ecc71] bg-[#2ecc71]/[0.03]'
           )}

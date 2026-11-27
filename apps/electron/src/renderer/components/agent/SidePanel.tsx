@@ -66,7 +66,7 @@ import { coreTargetsAtom, ownsCoreResources } from '@/atoms/core-target-atoms'
 import { useOpenPreview } from '@/components/diff/preview-opener'
 import { detectIsWindows } from '@profer/ui'
 import { getFileBaseName, getFileParentPath, getLastPathSegments } from '@/lib/file-utils'
-import type { FileEntry, AgentPendingFile, AgentSessionMeta, SDKMessage } from '@profer/shared'
+import type { FileEntry, AgentPendingFile, AgentSessionMeta, SDKMessage, AgentSavedFile } from '@profer/shared'
 import { AgentView } from './AgentView'
 
 function getMediaTypeFromFilename(filename: string): string {
@@ -261,6 +261,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
 
   const filesVersion = useAtomValue(workspaceFilesVersionAtom)
   const setFilesVersion = useSetAtom(workspaceFilesVersionAtom)
+  const setAutoReveal = useSetAtom(fileBrowserAutoRevealAtom)
   const setSeenFilesVersion = useSetAtom(seenFilesVersionAtom)
   const diffRefreshVersionMap = useAtomValue(agentDiffRefreshVersionAtom)
   const diffRefreshVersion = diffRefreshVersionMap.get(sessionId) ?? 0
@@ -584,10 +585,14 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
     }
   }, [workspaceSlug, currentWorkspaceId, setWsAttachedFilesMap])
 
-  // 文件上传完成后递增版本号，触发 FileBrowser 刷新
-  const handleFilesUploaded = React.useCallback(() => {
+  // 文件上传完成后递增版本号，触发 FileBrowser 刷新；带返回结果时定位到新导入的文件，
+  // 「导入必须能在当前文件树里看见」不依赖用户自己展开目录。
+  const handleFilesUploaded = React.useCallback((saved?: AgentSavedFile[]) => {
     setFilesVersion((prev) => prev + 1)
-  }, [setFilesVersion])
+    const first = saved?.[0]
+    if (!first) return
+    setAutoReveal({ sessionId, path: first.targetPath, ts: Date.now() })
+  }, [sessionId, setAutoReveal, setFilesVersion])
 
   // 添加文件到聊天
   const pendingFiles = useAtomValue(agentPendingFilesAtomFamily(sessionId))

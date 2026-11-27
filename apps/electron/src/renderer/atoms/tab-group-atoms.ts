@@ -213,6 +213,15 @@ export function isGroupActive(group: TabGroupState | null, activeTabId: string |
   return isGroupMember(group, activeTabId)
 }
 
+/**
+ * 激活标签所在组合占用的主区栏数。
+ * 组内任一侧有成员就按两栏布局（空栏也保留宽度），必须与 MainArea 的渲染判定一致；
+ * 文件面板的可见性预算与右栏拖拽上限都从这里取栏数。
+ */
+export function groupPaneCount(group: TabGroupState | null): number {
+  return group && (group.leftTabId || group.rightTabId) ? 2 : 1
+}
+
 /** 标签在组内的位置 */
 export function groupSideOf(group: TabGroupState | null, tabId: string | null | undefined): TabGroupSide | null {
   if (!group || !tabId) return null

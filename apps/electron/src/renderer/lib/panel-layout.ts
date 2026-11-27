@@ -57,6 +57,21 @@ export function mainAreaNeed(paneCount: number): number {
 }
 
 /**
+ * 右栏可拖拽宽度预算：窗口宽减去左侧栏、主区在当前栏数下所需的最小宽与边距。
+ *
+ * 必须与 computeVisibility 共用 mainAreaNeed——否则分屏时显隐按两栏算、拖拽只留单栏，
+ * 右栏会把主区分屏压穿到单栏最小宽以下。
+ */
+export function rightPanelWidthBudget(
+  windowWidth: number,
+  leftSidebarWidth: number,
+  mainPaneCount: number,
+  edgeBudget: number,
+): number {
+  return windowWidth - leftSidebarWidth - mainAreaNeed(mainPaneCount) - edgeBudget
+}
+
+/**
  * 计算给定展开组合的最小所需窗口宽。
  * 例：单栏 + 侧栏 + 文件面板 = 420+300+300+16=1036；仅侧栏 736；仅对话 436。
  * 组合（两栏）时对话区换成 848：组合+左栏 1164；再加文件面板 1464。

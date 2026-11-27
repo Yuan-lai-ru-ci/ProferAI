@@ -80,6 +80,17 @@ test('真实移除后回退最近有效工作页，全部关闭则回文件；�
   expect(store.get(activeTabIdAtom)).toBe(owner.id)
 })
 
+test('迁到主区即清右栏 MRU，同路径工作页重建不会抢占选中项', () => {
+  const { store, file } = setup()
+  selectRightWorkspace(store, file.id)
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(file.id)
+  expect(changeWorkSurface(store, file.id, 'main')).toBe(true)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+  // 同 id 重新落到右栏（后台再次写同一文件、自动预览重建），不应命中陈旧记录。
+  store.set(tabsAtom, (tabs) => tabs.map(tab => tab.id === file.id ? { ...tab, workSurface: 'right' } : tab))
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+})
+
 test('确认关闭前保持选中；IPC 拒绝或返回仍存在的网页时不移除', async () => {
   const { store, owner, page, file } = setup()
   selectRightWorkspace(store, page.id)

@@ -2198,6 +2198,12 @@ export interface AgentSaveFilesInput {
   workspaceSlug: string
   sessionId: string
   files: Array<{ filename: string; data: string }>
+  /**
+   * 落点语义：
+   * - attachment（默认）：随消息发送的附件，放会话附件目录，按上传批次隔离；
+   * - session：会话文件区导入，直接放会话文件夹根目录，用户与 Agent 都能直接看到。
+   */
+  destination?: 'attachment' | 'session'
 }
 
 /** Agent 已保存文件信息 */

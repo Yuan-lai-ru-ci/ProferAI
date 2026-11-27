@@ -16,15 +16,18 @@ import {
   agentDiffPanelTabAtom,
   agentSidePanelOpenAtom,
   agentAttachedDirectoriesMapAtom,
+  agentSessionsAtom,
   agentWorkspacesAtom,
   currentAgentWorkspaceIdAtom,
+  workspaceFilesVersionAtom,
+  fileBrowserAutoRevealAtom,
   type AgentSidePanelTab,
 } from '@/atoms/agent-atoms'
 import { SidePanel } from '@/components/agent/SidePanel'
 import { TabContent } from '@/components/tabs/TabContent'
 import { FileViewTabs } from '@/components/diff/FileViewTabs'
-import { ScrollRegion } from '@/components/ai-elements/scroll-region'
-import { ArrowLeftToLine, FileText, FolderPlus, Globe2, Paperclip, PanelRightClose, Plus, Volume2, X } from 'lucide-react'
+import { RightWorkTabs } from '@/components/app-shell/RightWorkTabs'
+import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
@@ -33,14 +36,7 @@ import { createBrowserPage } from '@/lib/browser-tab'
 import { changeWorkSurface, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, rightWorkspaceVisibleAtom, selectRightWorkspace } from '@/lib/right-workspace'
 import { resolveSidePanelTab } from '@/lib/side-panel-tab'
 import { useCloseTab } from '@/hooks/useCloseTab'
-import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from '@profer/ui/primitives/context-menu'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,6 +64,9 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
   const setOpen = useSetAtom(agentSidePanelOpenAtom)
   const workspaces = useAtomValue(agentWorkspacesAtom)
   const currentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
+  const agentSessions = useAtomValue(agentSessionsAtom)
+  const setFilesVersion = useSetAtom(workspaceFilesVersionAtom)
+  const setAutoReveal = useSetAtom(fileBrowserAutoRevealAtom)
   const setAttachedDirsMap = useSetAtom(agentAttachedDirectoriesMapAtom)
   const selectedTabRef = React.useRef<HTMLButtonElement | null>(null)
   const isRemoteCore = coreTarget.currentId !== 'local'
@@ -114,7 +113,9 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
   }
   // 「+」菜单：把文件放进会话文件夹，或附加一个外部文件夹供 Agent 读取。
   const addFilesToSession = React.useCallback(async (): Promise<void> => {
-    const workspaceSlug = workspaces.find(item => item.id === currentWorkspaceId)?.slug
+    // 以会话自己的 workspaceId 为准：全局选择可能与会话归属不一致。
+    const sessionWorkspaceId = agentSessions.find(item => item.id === currentSessionId)?.workspaceId ?? currentWorkspaceId
+    const workspaceSlug = workspaces.find(item => item.id === sessionWorkspaceId)?.slug
     if (!workspaceSlug) {
       toast.error('当前工作区不可用，无法添加文件')
       return
@@ -122,13 +123,27 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
     const result = await window.electronAPI.openFileDialog()
     const files = (result?.files ?? []).filter(file => file.data)
     if (files.length === 0) return
-    await window.electronAPI.saveFilesToAgentSession({
+    const saved = await window.electronAPI.saveFilesToAgentSession({
       workspaceSlug,
       sessionId: currentSessionId,
       files: files.map(file => ({ filename: file.filename, data: file.data })),
+      destination: 'session',
     })
-    toast.success(`已添加 ${files.length} 个文件到会话文件夹`)
-  }, [workspaces, currentWorkspaceId, currentSessionId])
+    if (saved.length === 0) {
+      toast.error('文件未能导入会话文件夹')
+      return
+    }
+    // 导入落点为会话文件夹根目录：刷新文件树、退回文件视图并定位新文件，
+    // 让用户在侧边看到的目录里立刻找到它。
+    setFilesVersion(prev => prev + 1)
+    if (!isRemoteCore) {
+      setActiveTab('session')
+      selectRightWorkspace(store, null)
+      store.set(rightWorkspaceFocusAtom, null)
+      setAutoReveal({ sessionId: currentSessionId, path: saved[0]!.targetPath, ts: Date.now() })
+    }
+    toast.success(`已添加 ${saved.length} 个文件到会话文件夹`)
+  }, [agentSessions, currentSessionId, currentWorkspaceId, isRemoteCore, setActiveTab, setAutoReveal, setFilesVersion, store, workspaces])
   const attachFolder = React.useCallback(async (): Promise<void> => {
     const folder = await window.electronAPI.openFolderDialog()
     if (!folder) return
@@ -154,67 +169,20 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
           showSystemFiles={isRemoteCore}
         />
         <span className="mx-0.5 h-4 w-px shrink-0 bg-foreground/10" aria-hidden="true" />
-        <ScrollRegion className="flex h-[37px] min-w-0 flex-1 items-center gap-1 overflow-x-auto" aria-label="右侧工作区">
-        {workTabs.map(tab => {
-          const isSelected = selected?.id === tab.id
-          const page = tab.type === 'browser'
+        <RightWorkTabs
+          tabs={workTabs}
+          selectedId={selected?.id ?? null}
+          pageOf={(tab) => tab.type === 'browser'
             ? browserStateMap.get(tab.sessionId)?.tabs.find(item => item.tabId === tab.browserTabId)
-            : undefined
-          const tabButton = (
-            <button type="button" title={tab.title}
-              ref={isSelected ? selectedTabRef : undefined}
-              aria-pressed={isSelected}
-              className={cn(
-                'group flex h-[37px] max-w-40 min-w-0 shrink-0 items-center gap-1 rounded-[8px] border border-transparent px-2.5 text-xs transition-colors select-none',
-                isSelected
-                  ? 'topbar-tab-active text-foreground'
-                  : 'topbar-tab-inactive text-muted-foreground hover:text-foreground',
-              )}
-              onClick={() => {
-                selectRightWorkspace(store, tab.id)
-                store.set(rightWorkspaceFocusAtom, tab.id)
-                if (tab.browserTabId) void window.electronAPI.selectAgentBrowserTab({ sessionId: tab.sessionId, tabId: tab.browserTabId }).catch(() => undefined)
-              }}>
-              {tab.type === 'preview'
-                ? <FileText className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-                : tab.type === 'browser'
-                  ? <Globe2 className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-                  : null}
-              {page?.loading && (
-                <span className="size-2 shrink-0 animate-spin rounded-full border border-current border-t-transparent" aria-label="加载中" />
-              )}
-              {page?.audible && <Volume2 className="size-3 shrink-0 text-primary" aria-hidden="true" />}
-              <span className="min-w-0 truncate">{tab.title}</span>
-              <span
-                role="button"
-                tabIndex={-1}
-                aria-label={`关闭 ${tab.title}`}
-                className={cn(
-                  'flex size-4 shrink-0 items-center justify-center rounded-sm transition-opacity hover:bg-muted-foreground/20',
-                  isSelected ? 'opacity-60' : 'opacity-0 group-hover:opacity-100',
-                )}
-                onClick={(event) => { event.stopPropagation(); requestClose(tab.id) }}>
-                <X className="size-2.5" />
-              </span>
-            </button>
-          )
-          return (
-            <ContextMenu key={tab.id}>
-              <ContextMenuTrigger asChild>{tabButton}</ContextMenuTrigger>
-              <ContextMenuContent className="z-[9999] w-40 min-w-0 p-0.5">
-                <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => moveToMain(tab.id)}>
-                  <ArrowLeftToLine size={14} />
-                  移到主区
-                </ContextMenuItem>
-                <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => requestClose(tab.id)}>
-                  <X size={14} />
-                  关闭
-                </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>
-          )
-        })}
-        </ScrollRegion>
+            : undefined}
+          selectedTabRef={selectedTabRef}
+          onSelect={(tab) => {
+            selectRightWorkspace(store, tab.id)
+            store.set(rightWorkspaceFocusAtom, tab.id)
+          }}
+          onClose={requestClose}
+          onMoveToMain={moveToMain}
+        />
         <div className="flex shrink-0 items-center gap-0.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

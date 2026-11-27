@@ -19,4 +19,14 @@ describe('思考块渲染', () => {
     expect(html).toContain('思考摘要')
     expect(html).not.toContain('本轮没有正文')
   })
+
+  test('思考块默认折叠成一行：不强制展开时正文不进入 DOM', () => {
+    const html = renderToStaticMarkup(
+      <ContentBlock block={thinkingBlock('先确认存储路径，再改渲染层。')} allMessages={[]} />,
+    )
+
+    expect(html).toContain('思考摘要')
+    expect(html).not.toContain('先确认存储路径')
+    expect(html).toContain('aria-expanded="false"')
+  })
 })

@@ -490,6 +490,15 @@ export function createCoreServer(options: CoreServerOptions): Server {
         sendJson(response, 201, runtime.saveAttachment(sessionId, body.filename, body.base64))
         return
       }
+      // 会话文件区导入：直接落会话工作台根目录，与消息附件（attachments/<上传ID>/）区分。
+      if (request.method === 'POST' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/files/import')) {
+        const sessionId = sessionIdFromPath(url.pathname, '/files/import')
+        if (!sessionId || !runtime.sessions.getMeta(sessionId)) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        const body = await readBoundedJson(request, CORE_ATTACHMENT_BODY_MAX_BYTES, 'SessionFile')
+        if (typeof body.filename !== 'string' || typeof body.base64 !== 'string') throw new Error('invalid session file')
+        sendJson(response, 201, runtime.importSessionFile(sessionId, body.filename, body.base64))
+        return
+      }
       if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/detail')) {
         const sessionId = sessionIdFromPath(url.pathname, '/detail')
         const session = sessionId ? runtime.sessions.getMeta(sessionId) : undefined

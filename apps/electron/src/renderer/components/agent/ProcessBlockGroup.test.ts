@@ -38,7 +38,7 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given intermediate text between tool runs when grouping then keeps only final output outside process group', () => {
+  test('given intermediate text between tool runs when grouping then folds it into the process group', () => {
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
       text('中间说明'),
@@ -46,6 +46,7 @@ describe('Agent 过程块折叠分组', () => {
       text('最终输出'),
     ])
 
+    // 过程说明属于过程：只有尾部「最终输出」外置，中间说明随工具一起折叠。
     expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
     if (items[0]?.type === 'process-group') {
       expect(items[0].items.map((item) => item.index)).toEqual([0, 1, 2])
@@ -55,14 +56,14 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given streaming turn with trailing text when grouping then keeps the whole turn inside process group', () => {
+  test('given streaming turn with pending tool when grouping then keeps trailing text inside the process group', () => {
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
       text('可能还是中间说明'),
     ], { isStreaming: true })
 
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('process-group')
+    // 工具结果未到，尾部 text 仍可能是过程说明：先收在过程组里。
+    expect(items.map((item) => item.type)).toEqual(['process-group'])
     if (items[0]?.type === 'process-group') {
       expect(items[0].items.map((item) => item.index)).toEqual([0, 1])
     }
@@ -118,24 +119,26 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given streaming turn with only thinking before trailing text when grouping then keeps the whole turn inside process group', () => {
-    // 仅有 thinking + 尾部 text 时，工具调用可能稍后才出现，
-    // 不应把这段尾部 text 提前外置——避免后续完成瞬间从外部又跳回过程组。
-    const items = buildAssistantTurnRenderItems([
+  test('given streaming turn with only thinking before trailing text when grouping then keeps text inside until completion', () => {
+    // 过程阶段的正文不提前外置；本轮完成后才作为最终回复展示。
+    const streaming = buildAssistantTurnRenderItems([
       thinking(),
       text('暂时的回答片段'),
-    ], { isStreaming: true, completedToolResultIds: new Set() })
+    ], { isStreaming: true })
 
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('process-group')
-    if (items[0]?.type === 'process-group') {
-      expect(items[0].items.map((item) => item.index)).toEqual([0, 1])
+    expect(streaming.map((item) => item.type)).toEqual(['process-group'])
+    if (streaming[0]?.type === 'process-group') {
+      expect(streaming[0].items.map((item) => item.index)).toEqual([0, 1])
     }
+
+    const completed = buildAssistantTurnRenderItems([
+      thinking(),
+      text('暂时的回答片段'),
+    ])
+    expect(completed.map((item) => item.type)).toEqual(['process-group', 'block'])
   })
 
-  test('given streaming multi-tool turn with only the last tool result pending when grouping then keeps final text outside process group', () => {
-    // 修复「最终回复被折叠」：多工具长序列中最后一个工具结果晚到时，
-    // 末尾 text 几乎可确定是最终回复，应外置而非整组折叠。
+  test('given streaming multi-tool turn with only the last result pending when grouping then keeps final text outside process group', () => {
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
       tool('tool-2'),
@@ -143,6 +146,7 @@ describe('Agent 过程块折叠分组', () => {
       text('最终回复'),
     ], { isStreaming: true, completedToolResultIds: new Set(['tool-1', 'tool-2']) })
 
+    // 前置工具都已出结果，最后一个工具在途时模型已开始收尾输出。
     expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
     if (items[0]?.type === 'process-group') {
       expect(items[0].items.map((item) => item.index)).toEqual([0, 1, 2])
@@ -152,57 +156,58 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given streaming multi-tool turn with a non-last tool result pending when grouping then keeps the whole turn inside process group', () => {
-    // 中间工具未完成：末尾 text 仍可能是给后续工具看的中间说明，保持折叠。
+  test('given intermediate narration between tool steps when grouping then folds it into the process group', () => {
+    // 「我先只做检查……」属于过程；只有整轮收尾的正文留在外面。
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
-      tool('tool-2'),
       text('可能的中间说明'),
-    ], { isStreaming: true, completedToolResultIds: new Set(['tool-2']) })
+      tool('tool-2'),
+    ], { isStreaming: true })
 
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('process-group')
+    expect(items.map((item) => item.type)).toEqual(['process-group'])
     if (items[0]?.type === 'process-group') {
       expect(items[0].items.map((item) => item.index)).toEqual([0, 1, 2])
     }
   })
 
   test('given final answer followed by a trailing thinking block when grouping then keeps the answer outside the process group', () => {
-    // 修复「最终回复被折叠」：真实流式数据里同一条 assistant 消息可能是 [text, thinking]
-    // （reasoning 晚于正文到达），旧实现因末块不是 text 而把整段回复折叠成「执行过程」。
+    // 真实流式数据里同一条 assistant 消息可能是 [text, thinking]（reasoning 晚于正文到达）。
+    // 正文按原顺序展示，末尾思考单独成组。
     const items = buildAssistantTurnRenderItems([
       text('这是最终回复'),
       thinking('收尾思考'),
     ])
 
-    expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
-    if (items[0]?.type === 'process-group') {
-      expect(items[0].items.map((item) => item.index)).toEqual([1])
+    expect(items.map((item) => item.type)).toEqual(['block', 'process-group'])
+    if (items[0]?.type === 'block') {
+      expect(items[0].item.index).toBe(0)
     }
-    if (items[1]?.type === 'block') {
-      expect(items[1].item.index).toBe(0)
+    if (items[1]?.type === 'process-group') {
+      expect(items[1].items.map((item) => item.index)).toEqual([1])
     }
   })
 
-  test('given final answer between steps and a trailing thinking block when grouping then only folds the process blocks', () => {
-    // turn 内聚合后以 thinking 收尾时，正文仍然必须外置。
+  test('given final answer between steps and a trailing thinking block when grouping then renders the answer in place', () => {
     const items = buildAssistantTurnRenderItems([
       thinking('开工思考'),
       text('最终回复'),
       thinking('收尾思考'),
     ])
 
-    expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'process-group'])
     if (items[0]?.type === 'process-group') {
-      expect(items[0].items.map((item) => item.index)).toEqual([0, 2])
+      expect(items[0].items.map((item) => item.index)).toEqual([0])
     }
     if (items[1]?.type === 'block') {
       expect(items[1].item.index).toBe(1)
     }
+    if (items[2]?.type === 'process-group') {
+      expect(items[2].items.map((item) => item.index)).toEqual([2])
+    }
   })
 
-  test('given intermediate text with later tools and a trailing thinking block when grouping then keeps the whole turn folded', () => {
-    // 正文之后仍有 tool_use：这段 text 是给工具看的中间说明，继续整组折叠。
+  test('given intermediate text with later tools and a trailing thinking block when grouping then folds it into the process group', () => {
+    // 正文之后还有工具调用：这段 text 是给工具看的中间说明，随过程折叠。
     const items = buildAssistantTurnRenderItems([
       text('中间说明'),
       thinking('中间思考'),
@@ -210,11 +215,35 @@ describe('Agent 过程块折叠分组', () => {
       thinking('还在干活'),
     ])
 
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('process-group')
+    expect(items.map((item) => item.type)).toEqual(['process-group'])
     if (items[0]?.type === 'process-group') {
       expect(items[0].items.map((item) => item.index)).toEqual([0, 1, 2, 3])
     }
+  })
+
+  test('given 任务工具 when grouping then 不进过程组，由顶部任务进度卡常驻展示', () => {
+    const items = buildAssistantTurnRenderItems([
+      tool('task-1', 'TaskCreate'),
+      tool('task-2', 'TaskUpdate'),
+      tool('work-1', 'Read'),
+      text('最终输出'),
+    ])
+
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
+    const processGroup = items[0]
+    if (processGroup?.type === 'process-group') {
+      // 任务工具不参与过程折叠，也不计入「N 次工具调用」。
+      expect(processGroup.items.map((item) => (item.block as { name?: string }).name)).toEqual(['Read'])
+    }
+  })
+
+  test('given 只有任务工具 when grouping then 不生成过程组（卡片仍由 turn 顶部渲染）', () => {
+    const items = buildAssistantTurnRenderItems([
+      tool('task-1', 'TaskCreate'),
+      tool('task-2', 'TaskUpdate'),
+    ])
+
+    expect(items).toEqual([])
   })
 
   test('given trailing thinking before final answer when grouping then folds thinking and keeps answer outside', () => {
@@ -312,7 +341,8 @@ describe('过程窗口子项身份', () => {
         return ProcessBlockGroup({
           blocks: group.items.map((item) => item.block),
           isStreaming: true,
-          keepExpandedAfterComplete: false,
+          // 展开基线：这段用例验证手动折叠后窗口前移仍保留折叠状态。
+          keepExpandedAfterComplete: true,
           children: [
             window.foldedProcessItems.length > 0 && React.createElement('span', { key: 'folded' }),
             group.items.map((item) => React.createElement('span', { key: item.index, 'data-block': item.index })),

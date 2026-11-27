@@ -149,6 +149,8 @@ export default {
         lg: 'var(--radius)',
         xl: 'calc(var(--radius) + var(--radius-xl-extra, 2px))',
         '2xl': 'calc(var(--radius) + var(--radius-2xl-extra, 4px))',
+        // 外侧壳层（左侧栏、主区+右栏工作台卡片）：比内层控件大一档，但不跟着 rounded-2xl 膨胀。
+        shell: 'var(--radius-shell)',
       },
       // ===== 阴影：覆写 Tailwind 内置的 sm/md/lg/xl/DEFAULT =====
       // 现有 78 处 shadow-md / shadow-lg 等代码无需改动，自动吃多层柔阴影 + 主题自适应

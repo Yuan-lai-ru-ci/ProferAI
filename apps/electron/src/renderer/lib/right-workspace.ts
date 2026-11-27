@@ -111,7 +111,9 @@ export function changeWorkSurface(store: WorkspaceStore, tabId: string, workSurf
       store.set(activeTabIdAtom, tabs.find(tab => tab.type === 'agent' && tab.sessionId === target.sessionId)?.id ?? null)
     }
   }
-  if (store.get(rightWorkspaceFocusAtom) === tabId) store.set(rightWorkspaceFocusAtom, null)
+  // 迁移后该 id 已不属于原栏：清掉焦点与最近访问记录。
+  // 否则工作页以后在右栏重建时会命中陈旧 MRU，让后台同路径文件重新抢占选中项。
+  forgetRightWorkTabs(store, [tabId])
   store.set(tabsAtom, tabs.map(tab => tab.id === tabId ? { ...tab, workSurface } : tab))
   return true
 }

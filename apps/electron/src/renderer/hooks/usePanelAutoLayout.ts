@@ -24,7 +24,7 @@ import {
 } from '@/atoms/panel-layout-atoms'
 import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { sidebarCollapsedAtom, activeTabIdAtom } from '@/atoms/tab-atoms'
-import { findTabGroup, tabGroupsAtom } from '@/atoms/tab-group-atoms'
+import { findTabGroup, groupPaneCount, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { appModeAtom } from '@/atoms/app-mode'
 import {
   computeVisibility,
@@ -44,14 +44,13 @@ function getCurrentLayout(source = store, open = source.get(agentSidePanelOpenAt
   const appMode = source.get(appModeAtom)
   const sessionId = source.get(currentAgentSessionIdAtom)
   const agentSessionActive = scopeActive && appMode === 'agent' && !!sessionId
-  // 主区栏数：用与 MainArea 相同的纯判定（isGroupActive），
-  // 避免"预算算几栏"和"实际渲染几栏"各写一套。
+  // 主区栏数：用与 MainArea 相同的纯判定（isGroupActive / groupPaneCount），
+  // 避免「预算算几栏」和「实际渲染几栏」各写一套；右栏拖拽上限也复用同一个函数。
   const group = findTabGroup(source.get(tabGroupsAtom), source.get(activeTabIdAtom))
-  const groupViewActive = !!group && (!!group.leftTabId || !!group.rightTabId)
   return {
     sidebar: !source.get(sidebarCollapsedAtom),
     filePanel: agentSessionActive && open,
-    mainPaneCount: groupViewActive ? 2 : 1,
+    mainPaneCount: groupPaneCount(group),
   }
 }
 

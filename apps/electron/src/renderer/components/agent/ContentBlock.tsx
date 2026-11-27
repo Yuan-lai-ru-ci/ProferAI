@@ -11,7 +11,6 @@
 import * as React from 'react'
 import {
   ChevronRight,
-  ChevronDown,
   ChevronUp,
   XCircle,
   Loader2,
@@ -665,7 +664,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
   )
 }
 
-// ===== 思考块（默认展开，Thinking 标签 + 虚线边框） =====
+// ===== 思考块（两层折叠的第二层：默认只有一行，点开才是虚线摘要框） =====
 
 interface ThinkingBlockProps {
   block: SDKThinkingBlock
@@ -675,26 +674,12 @@ interface ThinkingBlockProps {
   forceExpanded?: boolean
 }
 
-/** 思考块折叠行数阈值 */
-const THINKING_COLLAPSE_LINE_THRESHOLD = 4
-
 function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded = false }: ThinkingBlockProps): React.ReactElement {
   const thinkingExpanded = useAtomValue(thinkingExpandedAtom)
   const [isExpanded, setIsExpanded] = React.useState(forceExpanded || thinkingExpanded)
-  const [shouldCollapse, setShouldCollapse] = React.useState(false)
-  const contentRef = React.useRef<HTMLDivElement>(null)
-
-  // 检测内容是否超过阈值行数（useLayoutEffect：在 paint 前同步执行，避免「展开→收起」闪屏）
-  React.useLayoutEffect(() => {
-    if (!contentRef.current) return
-    const el = contentRef.current
-    const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 22
-    const maxHeight = lineHeight * THINKING_COLLAPSE_LINE_THRESHOLD
-    setShouldCollapse(el.scrollHeight > maxHeight + 10)
-  }, [block.thinking])
 
   // forceExpanded 只作挂载初值：流式中它会随首个工具调用或正文出现由 true 翻 false，
-  // 若跟着重算，长思考会在过程正被阅读时被突然夹回 4 行。全局偏好仍然实时生效。
+  // 若跟着重算，长思考会在过程正被阅读时被突然收起。全局偏好仍然实时生效。
   React.useEffect(() => {
     setIsExpanded(thinkingExpanded)
   }, [thinkingExpanded])
@@ -704,58 +689,48 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
   }, [])
 
   return (
-    <div className="relative mb-3">
-      <div className="flex items-center gap-1.5 mb-1.5">
-        <Brain className={cn('size-3.5', dimmed ? 'text-muted-foreground/70' : 'text-muted-foreground')} />
-        <span className={cn('text-[14px] uppercase tracking-wider', dimmed ? 'text-muted-foreground/70' : 'text-muted-foreground')}>
-          思考摘要
-        </span>
-      </div>
-      <div
+    <div className="relative mb-1">
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        onClick={toggleExpand}
         className={cn(
-          'relative rounded-lg px-3.5 py-2.5',
-          dimmed ? 'bg-muted/30' : 'bg-muted/50',
-          shouldCollapse && !isExpanded && 'pb-7',
+          'group flex max-w-full items-center gap-2 py-0.5 text-left text-[14px] transition-opacity hover:opacity-70',
+          dimmed ? 'text-muted-foreground/70' : 'text-muted-foreground',
         )}
-        style={{
-          border: 'none',
-          backgroundImage: `url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='8' ry='8' stroke='${dimmed ? 'rgba(128,128,128,0.3)' : 'rgba(128,128,128,0.5)'}' stroke-width='1.5' stroke-dasharray='8%2c 6' stroke-dashoffset='0' stroke-linecap='round'/%3e%3c/svg%3e")`,
-        }}
       >
-        <div
-          ref={contentRef}
+        <Brain className="size-3.5 shrink-0" />
+        <span className={cn('shrink-0', streaming && 'motion-safe:animate-pulse')}>
+          {streaming ? '思考中…' : '思考摘要'}
+        </span>
+        <ChevronRight
           className={cn(
-            'prose prose-sm dark:prose-invert max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 text-[14px] leading-relaxed [&_.prose]:text-[14px] [&_.prose_strong]:font-medium overflow-hidden transition-[max-height] duration-200',
-            dimmed ? 'text-muted-foreground' : 'text-foreground/90',
-            shouldCollapse && !isExpanded && 'max-h-[5.6em]',
+            'size-3 shrink-0 text-muted-foreground/40 transition-transform duration-150 group-hover:text-muted-foreground',
+            isExpanded && 'rotate-90',
           )}
+        />
+      </button>
+      {isExpanded && (
+        <div
+          className={cn(
+            'relative mt-1.5 rounded-lg px-3.5 py-2.5',
+            dimmed ? 'bg-muted/30' : 'bg-muted/50',
+          )}
+          style={{
+            border: 'none',
+            backgroundImage: `url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='8' ry='8' stroke='${dimmed ? 'rgba(128,128,128,0.3)' : 'rgba(128,128,128,0.5)'}' stroke-width='1.5' stroke-dasharray='8%2c 6' stroke-dashoffset='0' stroke-linecap='round'/%3e%3c/svg%3e")`,
+          }}
         >
-          <MessageResponse enableBlockCopy={(!shouldCollapse || isExpanded) && !streaming}>{block.thinking}</MessageResponse>
-        </div>
-        {shouldCollapse && (
-          <button
-            type="button"
-            onClick={toggleExpand}
+          <div
             className={cn(
-              'flex items-center gap-1 text-xs text-foreground/40 hover:text-foreground/70 transition-colors mt-1',
-              !isExpanded &&
-                'absolute bottom-0 left-0 right-0 px-3.5 pb-2 pt-4 rounded-b-lg bg-gradient-to-t from-muted/80 to-transparent'
+              'prose prose-sm dark:prose-invert max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 text-[14px] leading-relaxed [&_.prose]:text-[14px] [&_.prose_strong]:font-medium',
+              dimmed ? 'text-muted-foreground' : 'text-foreground/90',
             )}
           >
-            {isExpanded ? (
-              <>
-                <ChevronUp className="size-3" />
-                <span>收起</span>
-              </>
-            ) : (
-              <>
-                <ChevronDown className="size-3" />
-                <span>展开摘要</span>
-              </>
-            )}
-          </button>
-        )}
-      </div>
+            <MessageResponse enableBlockCopy={!streaming}>{block.thinking}</MessageResponse>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
