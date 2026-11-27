@@ -347,7 +347,7 @@ export class CoreClient {
   }
 
   async listChannels(): Promise<CoreChannel[]> {
-    const body = await this.request('/channels') as { channels?: CoreChannel[] }
+    const body = await this.request('/channels', { timeoutMs: 15_000 }) as { channels?: CoreChannel[] }
     return body.channels ?? []
   }
 
@@ -382,7 +382,7 @@ export class CoreClient {
   }
 
   async listWorkspaces(): Promise<AgentWorkspace[]> {
-    const body = await this.request('/workspaces') as { workspaces?: AgentWorkspace[] }
+    const body = await this.request('/workspaces', { timeoutMs: 15_000 }) as { workspaces?: AgentWorkspace[] }
     return body.workspaces ?? []
   }
 
@@ -417,7 +417,7 @@ export class CoreClient {
   }
 
   async listSessions(): Promise<CoreSession[]> {
-    const body = await this.request('/sessions') as { sessions?: CoreSession[] }
+    const body = await this.request('/sessions', { timeoutMs: 15_000 }) as { sessions?: CoreSession[] }
     return body.sessions ?? []
   }
 
@@ -537,7 +537,8 @@ export class CoreClient {
   }
 
   async resourceOperation<T>(operation: string, args: unknown[] = []): Promise<T> {
-    const body = await this.request('/resources/operations', { method: 'POST', body: { operation, args } }) as { result: T }
+    // 资源读取不能无限挂起：页面停在“正在加载预设”通常就是这里没有硬顶。
+    const body = await this.request('/resources/operations', { method: 'POST', body: { operation, args }, timeoutMs: 15_000 }) as { result: T }
     return body.result
   }
 

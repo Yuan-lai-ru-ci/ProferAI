@@ -36,11 +36,12 @@ export async function waitForCoreStartupSettled(
       resolve()
     }
     const check = (snapshot: CoreStartupSnapshotLike): void => { if (snapshot.startup !== 'restoring') finish() }
+    const checkSnapshot = (): void => { void probe.listCoreTargets().then(check).catch(() => { /* 瞬时 IPC/Core 失败继续轮询，不能提前放行 */ }) }
     options.signal?.addEventListener('abort', onAbort, { once: true })
     unsubscribe = probe.onCoreTargetChanged(check)
     timeout = setTimeout(finish, timeoutMs)
     // 失败路径不一定广播目标快照；轮询保证应用最终能显示错误态。
-    poll = setInterval(() => { void probe.listCoreTargets().then(check).catch(finish) }, pollMs)
-    void probe.listCoreTargets().then(check).catch(finish)
+    poll = setInterval(checkSnapshot, pollMs)
+    checkSnapshot()
   })
 }

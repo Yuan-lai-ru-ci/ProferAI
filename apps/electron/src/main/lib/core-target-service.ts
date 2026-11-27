@@ -12,7 +12,7 @@ import { projectRemoteGoalState, projectRemoteRunEvent } from './core-run-projec
 import { projectCoreChatEvent } from './core-chat-projection'
 import { observeCoreSessionMirrorPayload } from './core-session-mirror'
 import { pushChatStream } from './chat-stream-bus'
-import { getLocalCoreState } from './core-local-service'
+import { getLocalCoreState, retryLocalCore } from './core-local-service'
 import { discoverPairedCore } from './core-discovery'
 import { CoreClient, CoreClientError, type CoreChatEvent, type CoreConnectionStatus } from './core-client'
 import { configureCoreHostConnection } from './core-host-connection'
@@ -521,6 +521,10 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
   if (previous && previous !== localClient) previous.close()
   publishSnapshot()
+  // 切回本机时若内核尚未拉起，主动走统一恢复入口，而不是把页面永久留在“未连接”。
+  if (!localClient && getLocalCoreState().status !== 'starting') {
+    void retryLocalCore().catch(error => console.error('[Core] 本机内核恢复失败:', error))
+  }
   if (changed) publishConnectedResources()
   if (localClient && changed && localIdentity?.capabilities.includes('chat')) {
     void localClient.refreshSnapshot().catch(error => console.error('[Core] 本机会话刷新失败:', error))

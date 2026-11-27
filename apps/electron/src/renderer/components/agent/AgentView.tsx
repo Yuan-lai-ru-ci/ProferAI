@@ -850,6 +850,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const sessionPresetId = sessionMeta?.presetId
   const sessionPresetReference = sessionMeta?.presetReference
   const presetCacheKey = coreScopedPresetCacheKey(workspaceSlug ?? undefined, coreTarget)
+  const coreConnectionLost = ownsCoreResources(coreTarget) && catalogStatus !== 'connected'
   const workspacePresetList = agentPresetsMap.get(presetCacheKey) ?? []
   const presetsLoaded = loadedPresetCaches.has(presetCacheKey)
   const sessionBoundPreset = React.useMemo(
@@ -3277,7 +3278,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               </div>
             )}
 
-            {showPresetSelectionRequired && (
+            {coreConnectionLost && (
+              <div className="mx-3 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                当前 Core 未连接，正在等待内核恢复；恢复后会自动继续，无需重新选择预设。
+              </div>
+            )}
+            {!coreConnectionLost && showPresetSelectionRequired && (
               <div className="mx-3 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                 当前会话尚未选择可用的 Agent 预设，请先点击工具栏的{' '}
                 <button
@@ -3301,9 +3307,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               onPasteLongText={handlePasteLongText}
               longTextPasteThreshold={longTextPasteAsAttachmentEnabled ? LONG_TEXT_ATTACHMENT_THRESHOLD : undefined}
               placeholder={
-                showPresetSelectionRequired
-                  ? '请先选择 Agent 预设，然后再开始对话'
-                  : isCompacting
+                coreConnectionLost
+                  ? '当前 Core 未连接，正在等待内核恢复...'
+                  : showPresetSelectionRequired
+                    ? '请先选择 Agent 预设，然后再开始对话'
+                    : isCompacting
                     ? '正在压缩上下文，完成后可继续对话...'
                     : agentChannelId && hasAvailableModel
                       ? sendWithCmdEnter
@@ -3317,7 +3325,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                             ? '该会话绑定的渠道已失效，请重新选择模型'
                             : '该会话绑定的模型不可用，请重新选择模型'
               }
-              disabled={!agentChannelId || !hasAvailableModel}
+              disabled={coreConnectionLost || !agentChannelId || !hasAvailableModel}
               autoFocusTrigger={sessionId}
               collapsible
               enableMentions

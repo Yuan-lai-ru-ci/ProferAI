@@ -7,6 +7,7 @@ import {
   agentSettingsReadyAtom, agentEffortAtom, agentSessionsAtom,
 } from '../atoms/agent-atoms'
 import { channelsAtom, channelsLoadedAtom } from '../atoms/chat-atoms'
+import { coreTargetsAtom } from '../atoms/core-target-atoms'
 import { authStatusAtom } from '../atoms/identity-atoms'
 import { initializeAgentSettings } from './agent-settings-initialization'
 
@@ -151,5 +152,14 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     expect(scope.store.get(agentSettingsReadyAtom)).toBe(true)
     expect(scope.store.get(agentModelIdAtom)).toBeNull()
     expect(scope.failures).toHaveLength(1)
+  })
+  test('Given Core 断线重连 When 目标代际变化 Then 重新读取工作区目录', async () => {
+    const scope = setup()
+    scope.catalog([fixture]); scope.resolve(0); await scope.flush()
+    expect(scope.requests).toHaveLength(1)
+    scope.store.set(coreTargetsAtom, { currentId: 'local', generation: 2, targets: [] })
+    await scope.flush()
+    expect(scope.requests).toHaveLength(2)
+    scope.resolve(1); await scope.flush()
   })
 })

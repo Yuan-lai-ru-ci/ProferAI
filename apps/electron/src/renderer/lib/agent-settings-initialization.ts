@@ -30,6 +30,9 @@ export function initializeAgentSettings(
   let settingsLoaded = false
   let reconciling = false
   let defaultsRevision = 0
+  let loadFailures = 0
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let coreTargetKey = `${store.get(coreTargetsAtom).currentId}:${store.get(coreTargetsAtom).generation}`
   const reconcile = (): void => {
     if (!active || !settingsLoaded || !store.get(channelsLoadedAtom) || reconciling) return
     reconciling = true
@@ -92,18 +95,36 @@ export function initializeAgentSettings(
           ? saved.id : getVisibleAgentWorkspaces(currentWorkspaces)[0]?.id ?? null)
       }
       settingsLoaded = true
+      loadFailures = 0
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
       reconcile()
     }).catch((error: unknown) => {
       if (!active || request !== generation) return
       deps.onFailure(error)
       store.set(agentSettingsReadyAtom, true)
+      // Core 瞬时未就绪时，列表加载失败不能等用户重启；退避重试保证目录恢复后能自愈。
+      if (loadFailures < 3) {
+        loadFailures += 1
+        retryTimer = setTimeout(load, 1_500 * loadFailures)
+      }
     })
   }
   subscriptions.push(store.sub(authStatusAtom, load))
+  // 本机 Core 断线重连/切换目标后重新读取目录；仅 generation 或 target 变化才刷新。
+  subscriptions.push(store.sub(coreTargetsAtom, () => {
+    const target = store.get(coreTargetsAtom)
+    const nextKey = `${target.currentId}:${target.generation}`
+    if (nextKey === coreTargetKey) return
+    coreTargetKey = nextKey
+    loadFailures = 0
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
+    load()
+  }))
   load()
   return () => {
     active = false
     generation += 1
+    if (retryTimer) clearTimeout(retryTimer)
     subscriptions.forEach((unsubscribe) => unsubscribe())
   }
 }

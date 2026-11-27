@@ -40,6 +40,20 @@ test('没有广播时由轮询发现失败，最终也会超时放行', async ()
   await waitForCoreStartupSettled(probe({ startup: 'restoring' }), { pollMs: 60_000, timeoutMs: 30 })
 })
 
+test('读取目标瞬时报错时继续轮询，不提前放行', async () => {
+  let calls = 0
+  const flaky = {
+    listCoreTargets: async (): Promise<CoreStartupSnapshotLike> => {
+      calls += 1
+      if (calls < 3) throw new Error('main ipc not ready')
+      return { startup: undefined }
+    },
+    onCoreTargetChanged: () => () => {},
+  }
+  await waitForCoreStartupSettled(flaky, { pollMs: 5, timeoutMs: 1_000 })
+  expect(calls).toBeGreaterThanOrEqual(3)
+})
+
 test('中止信号会立即释放门禁，不保留监听', async () => {
   let unsubscribed = false
   const controller = new AbortController()

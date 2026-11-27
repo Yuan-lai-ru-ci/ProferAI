@@ -2,7 +2,7 @@ import './lib/core-ipc-scope'
 import { windowUsesLocalCore } from './lib/core-target-service'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
 import './lib/core-local-bootstrap'
-import { configureLocalCoreRetry, updateLocalCoreStatus } from './lib/core-local-service'
+import { configureLocalCoreRetry, retryLocalCore, updateLocalCoreStatus } from './lib/core-local-service'
 import { app, BrowserWindow, dialog, Menu, powerMonitor, protocol, screen, shell } from 'electron'
 import { join } from 'path'
 import { createConnection } from 'net'
@@ -1303,6 +1303,25 @@ app.on('window-all-closed', () => {
 
 let localCoreLifecycle: LocalCoreLifecycle | null = null
 let stopLocalCoreResourceSync: (() => void) | undefined
+let localCoreAutoRestartTimer: ReturnType<typeof setTimeout> | undefined
+let localCoreAutoRestartAttempts = 0
+const LOCAL_CORE_AUTO_RESTART_LIMIT = 3
+
+/**
+ * 本机内核异常退出时自动重启，而不是让页面永久停在“未连接”。
+ * 只在本机自有 Core 上生效；连接失败/锁冲突也按有限次数退避重试，避免无限拉起。
+ */
+function scheduleLocalCoreAutoRestart(reason: string): void {
+  if (localCoreAutoRestartTimer || localCoreAutoRestartAttempts >= LOCAL_CORE_AUTO_RESTART_LIMIT || isIndependentLocalCore()) return
+  localCoreAutoRestartAttempts += 1
+  const delay = 1000 * 2 ** (localCoreAutoRestartAttempts - 1)
+  console.warn(`[Core] 本机内核中断（${reason}），${delay}ms 后自动重启（${localCoreAutoRestartAttempts}/${LOCAL_CORE_AUTO_RESTART_LIMIT}）`)
+  localCoreAutoRestartTimer = setTimeout(() => {
+    localCoreAutoRestartTimer = undefined
+    void retryLocalCore().catch(error => console.error('[Core] 本机内核自动重启失败:', error))
+  }, delay)
+  localCoreAutoRestartTimer.unref?.()
+}
 
 async function startLocalCore(): Promise<void> {
   if (!isLocalCoreEnabled() || remoteExitPending || remoteExitComplete) return
@@ -1331,10 +1350,15 @@ async function startLocalCore(): Promise<void> {
     onOutput: line => { if (line) console.log(`[Core] ${line}`) },
     // 生命周期 ready 仅表示握手完成；资源同步与 target 接线完成后才向 UI 报 ready。
     onStatus: (status, error) => {
-      if (status === 'ready') return
+      if (status === 'ready') {
+        localCoreAutoRestartAttempts = 0
+        if (localCoreAutoRestartTimer) { clearTimeout(localCoreAutoRestartTimer); localCoreAutoRestartTimer = undefined }
+        return
+      }
       updateLocalCoreStatus(status === 'error' ? 'failed' : status, error)
       if (status === 'error' || status === 'stopped') clearLocalCoreTargetClient()
       else publishCoreTargetsSnapshot()
+      if (status === 'error') scheduleLocalCoreAutoRestart(error ?? 'unknown')
     },
   })
   const { setLocalCorePublisher } = await import('./lib/core-local-bridge')
