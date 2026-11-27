@@ -7,7 +7,8 @@
  */
 
 import { atom } from 'jotai'
-import { atomFamily, atomWithStorage } from 'jotai/utils'
+import { atomFamily } from 'jotai/utils'
+import { createWindowSidebarCollapsedAtom } from './window-sidebar-layout'
 import {
   streamingConversationIdsAtom,
 } from './chat-atoms'
@@ -94,17 +95,7 @@ export const activeTabIdAtom = atom<string | null>(null)
 /** 标签页 MRU（最近使用）顺序，最近使用的 ID 排在前面 */
 export const tabMruAtom = atom<string[]>([])
 
-/**
- * 侧边栏是否收起（持久化）。
- * 启动时同步读取 localStorage，避免先按默认展开态渲染、随后才收起，
- * 造成刷新首帧将完整侧栏内容裁进 60px 窄轨道的闪烁。
- */
-export const sidebarCollapsedAtom = atomWithStorage<boolean>(
-  'profer-sidebar-collapsed',
-  false,
-  undefined,
-  { getOnInit: true },
-)
+export const sidebarCollapsedAtom = createWindowSidebarCollapsedAtom(globalThis.location?.search ?? '')
 
 /** Tab 迷你地图缓存（每个 Tab 的消息预览列表，在消息组件中填充） */
 export interface TabMinimapItem {

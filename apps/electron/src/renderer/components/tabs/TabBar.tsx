@@ -739,11 +739,15 @@ function TabBarInner({
     ).setAgentBrowserForeground;
     if (typeof setForeground === "function")
       setForeground(activeAgentSessionId);
-    const intent = captureBrowserOpenIntent(activeAgentSessionId);
-    const state = await open(activeAgentSessionId);
-    // 显式点击入口才激活网页，普通状态推送只登记页签。
-    openBrowserTabManually(activeAgentSessionId, state, undefined, intent);
-  }, [activeAgentSessionId]);
+    const intent = captureBrowserOpenIntent(store, activeAgentSessionId);
+    try {
+      const state = await open(activeAgentSessionId);
+      // 显式点击入口才激活网页，普通状态推送只登记页签。
+      openBrowserTabManually(store, activeAgentSessionId, state, undefined, intent);
+    } catch (error) {
+      toast.error("打开受管浏览器失败", { description: error instanceof Error ? error.message : undefined });
+    }
+  }, [activeAgentSessionId, store]);
 
   // 浏览器图标在浏览器 Tab 未展示时出现：存在后台浏览器 Tab → 点击聚焦；不存在 → 打开。
   const toggleBrowser = React.useCallback(() => {

@@ -12,6 +12,7 @@
 import { useCallback } from 'react'
 import { useAtomValue, useSetAtom, useStore } from 'jotai'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { windowBootstrapAtom } from '@/atoms/app-windows'
 import { appModeAtom } from '@/atoms/app-mode'
 import { currentConversationIdAtom } from '@/atoms/chat-atoms'
 import {
@@ -87,7 +88,7 @@ export function useSyncActiveTabSideEffects(): SyncActiveTabSideEffects {
       const session = agentSessions.find((s) => s.id === newActiveTab.sessionId)
       if (session?.workspaceId) {
         setCurrentAgentWorkspaceId(session.workspaceId)
-        if (store.get(coreTargetsAtom).currentId === 'local') window.electronAPI.updateSettings({
+        if (store.get(coreTargetsAtom).currentId === 'local' && store.get(windowBootstrapAtom)?.isPrimary !== false) window.electronAPI.updateSettings({
           agentWorkspaceId: session.workspaceId,
         }).catch(console.error)
       }

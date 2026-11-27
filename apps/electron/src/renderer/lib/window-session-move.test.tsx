@@ -6,15 +6,18 @@ import type { AppWindowSession, MainWindowTabPayload, WindowMoveResult } from '@
 import { appWindowsAtom, windowBootstrapAtom, windowSessionKeysAtom } from '../atoms/app-windows'
 import { activeTabIdAtom, tabsAtom } from '../atoms/tab-atoms'
 import { coreSessionNavigationPhaseAtom, coreTargetsAtom } from '../atoms/core-target-atoms'
-import { agentSessionDraftsAtom, agentSessionDraftHtmlAtom } from '../atoms/agent-atoms'
+import { agentSessionDraftsAtom, agentSessionDraftHtmlAtom, agentWorkspacesAtom } from '../atoms/agent-atoms'
 import { activeViewAtom } from '../atoms/active-view'
 import { conversationDraftsAtom } from '../atoms/chat-atoms'
 import { useOpenSession } from '../hooks/useOpenSession'
 import { moveTabToNewWindow } from '../hooks/useMoveTabToNewWindow'
 import { receiveHandoff } from './window-tab-handoff'
+import { useNavigateSearchResult } from '../components/app-shell/SearchDialog'
+import { searchDialogOpenAtom } from '../atoms/search-atoms'
+import { useLeftSidebar } from '../components/app-shell/left-sidebar/use-left-sidebar'
 import { openExplorationBranchTab } from './exploration-tab'
 import { prepareWindowSessionMove } from './window-session-move'
-import { acceptWindowSessionMove, applyInitialWindowTab, releaseWindowSessionMove, requestSessionMoveHere } from './app-windows'
+import { handleWindowSessionNavigation, acceptWindowSessionMove, applyInitialWindowTab, releaseWindowSessionMove, requestSessionMoveHere } from './app-windows'
 import { agentWindowListenersReadyAtom } from './confirm-window-handoff'
 
 const oldWindow = globalThis.window
@@ -35,10 +38,10 @@ function setApi(api: object) { globalThis.window = { electronAPI: api } as unkno
 for (const isPrimary of [true, false]) test(`真实导航：${isPrimary ? '主' : '次'}窗口点已分窗的探索/委派子会话，前往其 owner 而非复制或切走父会话`, async () => {
   const store = ready('own', isPrimary)
   applyInitialWindowTab(store, parent)
-  store.set(appWindowsAtom, [{ windowId: 'other', isPrimary: !isPrimary, sessions: [child] }])
+  store.set(appWindowsAtom, []) // missing/stale directory snapshot
   store.set(activeViewAtom, 'planning')
   const calls: AppWindowSession[] = []
-  setApi({ focusSessionWindow: async (session: AppWindowSession) => { calls.push(session); return true } })
+  setApi({ focusSessionWindow: async (session: AppWindowSession) => { calls.push(session); return 'other' } })
   let open!: ReturnType<typeof useOpenSession>
   function Entry() { open = useOpenSession(); return null }
   renderToStaticMarkup(<Provider store={store}><Entry /></Provider>)
@@ -46,11 +49,12 @@ for (const isPrimary of [true, false]) test(`真实导航：${isPrimary ? '主' 
   openExplorationBranchTab(store, parent.sessionId, child, { autoGroup: true })
   await Promise.resolve()
   expect(calls).toEqual([{ type: 'agent', sessionId: 'c' }, { type: 'agent', sessionId: 'c' }])
-  expect(store.get(windowSessionKeysAtom).has('agent:c')).toBe(true)
+  expect(store.get(windowSessionKeysAtom).has('agent:c')).toBe(false)
   expect(store.get(activeTabIdAtom)).toBe('p')
   expect(store.get(tabsAtom).some(tab => tab.id === 'c')).toBe(false)
   expect(store.get(activeViewAtom)).toBe('planning')
-  setApi({ focusSessionWindow: async () => false })
+  setApi({ focusSessionWindow: async (session: AppWindowSession, intentId: string) =>
+    handleWindowSessionNavigation(store, {action:'open-local', handoffId:'h', intentId, session, core}, sync) ? 'local' : 'blocked' })
   openExplorationBranchTab(store, 'p', child)
   await Promise.resolve(); await Promise.resolve()
   expect(store.get(tabsAtom).find(item => item.id === 'c')?.parentSessionId).toBe('p')
@@ -132,4 +136,61 @@ test('代际改变后源端 prepare 拒绝，未经请求的 accept 拒绝', asy
   store.set(coreTargetsAtom,{...store.get(coreTargetsAtom),generation:1})
   expect(prepareWindowSessionMove(store,{handoffId:'h',session:child,core})).toHaveProperty('error')
   expect((await acceptWindowSessionMove(store,{handoffId:'h',tab:parent,core})).ok).toBe(false)
+})
+
+test('owner activation selects the exact (type, session) tab, not the active parent or preview; cannot fabricate a tab', () => {
+  const store = ready('owner',false)
+  store.set(tabsAtom, [parent, {...child,id:'work',type:'preview'}, {...child,id:'exact-child-tab'}])
+  store.set(activeTabIdAtom,parent.id)
+  store.set(activeViewAtom,'planning')
+  const synced: string[] = []
+  const ask = (action: 'activate'|'probe', session: AppWindowSession) => handleWindowSessionNavigation(store,
+    {intentId:'click', handoffId:'r', action, session, core}, tab => { if(tab) synced.push(tab.id) })
+  expect(ask('probe',child)).toBe(true)
+  expect(store.get(activeTabIdAtom)).toBe('p')
+  expect(ask('activate',{...child,type:'chat'})).toBe(false)
+  expect(ask('activate',child)).toBe(true)
+  expect(store.get(activeTabIdAtom)).toBe('exact-child-tab')
+  expect(synced).toEqual(['exact-child-tab'])
+  expect(store.get(activeViewAtom)).toBe('conversations')
+  expect(store.get(tabsAtom)).toHaveLength(3)
+})
+
+test('sidebar chat, delegated child and project click use arbitration with empty directory; IPC failure never opens locally', async () => {
+  const store = ready('primary',true)
+  applyInitialWindowTab(store,parent)
+  store.set(activeViewAtom,'planning')
+  store.set(agentWorkspacesAtom,[{id:'project',name:'Project',slug:'project',type:'personal',createdAt:1,updatedAt:1}])
+  const routed: AppWindowSession[] = []
+  setApi({ ensureProjectDraftAgentSession: async () => child, focusSessionWindow: async (session: AppWindowSession) => {
+    routed.push(session)
+    if (session.type === 'chat') throw new Error('no IPC')
+    return 'other'
+  } })
+  let sidebar!: ReturnType<typeof useLeftSidebar>
+  function Sidebar(){sidebar = useLeftSidebar(); return null}
+  renderToStaticMarkup(<Provider store={store}><Sidebar /></Provider>)
+  sidebar.handleSelectConversation('chat','Chat')
+  sidebar.handleSelectAgentSession('c','Child')
+  await sidebar.handleSelectProject('project')
+  expect(routed).toEqual([{type:'chat',sessionId:'chat'},{type:'agent',sessionId:'c'},{type:'agent',sessionId:'c'}])
+  expect(store.get(tabsAtom).some(tab=>tab.id==='chat' || tab.id==='c')).toBe(false)
+  expect(store.get(activeTabIdAtom)).toBe('p')
+  expect(store.get(activeViewAtom)).toBe('planning')
+})
+
+test('archived search result without local metadata routes to owner, closes search and leaves the sender on its existing tab', async () => {
+  const store = ready('source',true)
+  applyInitialWindowTab(store,parent)
+  store.set(searchDialogOpenAtom,true)
+  let lookup: AppWindowSession | undefined
+  setApi({focusSessionWindow: async (s: AppWindowSession) => { lookup = s; return 'other' }})
+  let navigate!: ReturnType<typeof useNavigateSearchResult>
+  function SearchEntry() { navigate = useNavigateSearchResult(); return null }
+  renderToStaticMarkup(<Provider store={store}><SearchEntry /></Provider>)
+  expect(await navigate({type:'chat',id:'archived',title:'Old chat'})).toBe('other')
+  expect(lookup).toEqual({type:'chat',sessionId:'archived'})
+  expect(store.get(searchDialogOpenAtom)).toBe(false)
+  expect(store.get(activeTabIdAtom)).toBe('p')
+  expect(store.get(tabsAtom).some(tab => tab.sessionId === 'archived')).toBe(false)
 })

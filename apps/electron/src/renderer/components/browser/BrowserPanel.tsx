@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useStore } from 'jotai'
 import type { BrowserStartPageState, BrowserViewState } from '@profer/shared'
 import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe2, Languages, LoaderCircle, Plus, RefreshCw, Search, ShieldAlert, Square, Star, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -41,6 +42,7 @@ interface BrowserPanelProps {
 }
 
 export function BrowserPanel({ sessionId, state, visible, active = false, avoidWindowControls = false, layoutKey = '', onClose }: BrowserPanelProps): React.ReactElement {
+  const store = useStore()
   const isWindows = React.useMemo(() => detectIsWindows(), [])
   // 只有 Windows 自定义窗口按钮实际存在时，才需要给它们预留右侧空间。
   const shouldAvoidWindowControls = avoidWindowControls && isWindows
@@ -315,25 +317,25 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
   const selectPage = React.useCallback(async (tabId: string) => {
     const select = (window.electronAPI as Partial<typeof window.electronAPI>).selectAgentBrowserTab
     if (typeof select !== 'function') return
-    const intent = captureBrowserOpenIntent(sessionId, state?.activeTabId)
+    const intent = captureBrowserOpenIntent(store, sessionId, state?.activeTabId)
     try {
       const next = await select({ sessionId, tabId })
-      openBrowserTabManually(sessionId, next, tabId, intent)
+      openBrowserTabManually(store, sessionId, next, tabId, intent)
     } catch (error) {
       toast.error('打开页面失败', { description: error instanceof Error ? error.message : '页面可能已关闭' })
     }
-  }, [sessionId, state?.activeTabId])
+  }, [store, sessionId, state?.activeTabId])
 
   /** 推送登记新页签；只有用户显式新建才在此主动展示。 */
   const createPage = React.useCallback(async () => {
     const create = (window.electronAPI as Partial<typeof window.electronAPI>).createAgentBrowserTab
     if (typeof create !== 'function') return
-    const intent = captureBrowserOpenIntent(sessionId, state?.activeTabId)
+    const intent = captureBrowserOpenIntent(store, sessionId, state?.activeTabId)
     try {
       const next = await create({ sessionId })
-      openBrowserTabManually(sessionId, next, next.activeTabId, intent)
+      openBrowserTabManually(store, sessionId, next, next.activeTabId, intent)
     } catch (error) { console.error('[受管浏览器] 新建标签失败:', error) }
-  }, [sessionId, state?.activeTabId])
+  }, [store, sessionId, state?.activeTabId])
 
   // OFV 本地预览会复用受管浏览器标签，但不应把用户困在文件页面里。
   // 有历史记录先后退，保留 Agent 工作标签；没有历史时才关闭预览标签。

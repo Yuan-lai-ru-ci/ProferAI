@@ -40,6 +40,7 @@ import {
   selectedModelAtom,
 } from '@/atoms/chat-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
+import { useOpenSession } from '@/hooks/useOpenSession'
 import { useCreateSession } from '@/hooks/useCreateSession'
 import { useSwitchAppMode } from '@/hooks/useSwitchAppMode'
 import { useShortcut } from '@/hooks/useShortcut'
@@ -67,6 +68,7 @@ export function GlobalShortcuts(): null {
   const shortcutOverrides = useAtomValue(shortcutOverridesAtom)
   const setSendWithCmdEnter = useSetAtom(sendWithCmdEnterAtom)
   const { createChat, createAgent } = useCreateSession()
+  const openSession = useOpenSession()
   const switchAppMode = useSwitchAppMode()
 
   // Tab 管理（用于关闭标签页）
@@ -426,25 +428,7 @@ export function GlobalShortcuts(): null {
         if (!session) return
 
         store.set(agentSessionsAtom, sessions)
-        store.set(appModeAtom, 'agent')
-        store.set(activeViewAtom, 'conversations')
-        store.set(currentAgentSessionIdAtom, session.id)
-
-        if (session.workspaceId) {
-          store.set(currentAgentWorkspaceIdAtom, session.workspaceId)
-          window.electronAPI.updateSettings({
-            agentWorkspaceId: session.workspaceId,
-          }).catch(console.error)
-        }
-
-        const currentTabs = store.get(tabsAtom)
-        const result = openTab(currentTabs, {
-          type: 'agent',
-          sessionId: session.id,
-          title: session.title || data.title,
-        })
-        store.set(tabsAtom, result.tabs)
-        store.set(activeTabIdAtom, result.activeTabId)
+        await openSession('agent', session.id, session.title || data.title)
       } catch (error) {
         console.error('[菜单栏] 打开 Agent 会话失败:', error)
       }
@@ -464,6 +448,6 @@ export function GlobalShortcuts(): null {
       cleanupOpen()
       cleanupCreate()
     }
-  }, [store, createAgent, createChat])
+  }, [store, openSession, createAgent, createChat])
   return null
 }

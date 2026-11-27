@@ -16,7 +16,7 @@
  */
 
 import * as React from 'react'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { Search, X, MessageSquare, Bot, Archive, Loader2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogPortal, DialogTitle } from '@profer/ui/primitives/dialog'
 import { cn } from '@/lib/utils'
@@ -217,6 +217,18 @@ function SearchResultRow({
   )
 }
 
+/** Click and Enter share the same route; catalog/archived search results need not have an open local tab. */
+export function useNavigateSearchResult() {
+  const store = useStore()
+  const openSession = useOpenSession()
+  return React.useCallback((result: Pick<SearchResult, 'type' | 'id' | 'title'>) => {
+    store.set(searchDialogOpenAtom, false)
+    const catalog = result.type === 'chat' ? store.get(conversationsAtom) : store.get(agentSessionsAtom)
+    const title = catalog.find(item => item.id === result.id)?.title ?? result.title
+    return openSession(result.type, result.id, title)
+  }, [store, openSession])
+}
+
 export function SearchDialog(): React.ReactElement {
   const [open, setOpen] = useAtom(searchDialogOpenAtom)
   const conversations = useAtomValue(conversationsAtom)
@@ -227,7 +239,7 @@ export function SearchDialog(): React.ReactElement {
   const currentAgentChannelId = useAtomValue(agentChannelIdAtom)
   const setAgentPendingPrompt = useSetAtom(agentPendingPromptAtom)
   const setActiveView = useSetAtom(activeViewAtom)
-  const openSession = useOpenSession()
+  const navigateToResult = useNavigateSearchResult()
   const { createAgent } = useCreateSession()
 
   const workspaceNameMap = React.useMemo(() => {
@@ -420,21 +432,6 @@ export function SearchDialog(): React.ReactElement {
     () => [...titleResults, ...contentResults],
     [titleResults, contentResults]
   )
-
-  // 导航到对话/会话
-  const navigateToResult = React.useCallback((result: TitleResult | ContentResult) => {
-    setOpen(false)
-
-    if (result.type === 'chat') {
-      const conv = conversations.find((c) => c.id === result.id)
-      const title = conv?.title ?? result.title
-      openSession('chat', result.id, title)
-    } else {
-      const session = agentSessions.find((s) => s.id === result.id)
-      const title = session?.title ?? result.title
-      openSession('agent', result.id, title)
-    }
-  }, [setOpen, openSession, conversations, agentSessions])
 
   /**
    * Enter 键语义：

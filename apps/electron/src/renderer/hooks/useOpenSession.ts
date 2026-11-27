@@ -6,7 +6,7 @@
  */
 
 import * as React from 'react'
-import { promoteMru } from '@profer/shared'
+import { promoteMru, type WindowNavigationResult } from '@profer/shared'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import {
   tabsAtom,
@@ -34,9 +34,9 @@ import { shouldAutoClearUnreadOnView } from '@/lib/agent-unread-gate'
 import { upsertAgentSession } from '@/lib/agent-session-list'
 import { isAgentWorkspaceIdVisible } from '@/lib/product-feature-flags'
 
-type OpenSessionFn = (type: TabType, sessionId: string, title: string, parentSessionId?: string) => void
+type OpenSessionFn = (type: TabType, sessionId: string, title: string, parentSessionId?: string) => Promise<WindowNavigationResult>
 
-export function useOpenSession(options?: { localOnly?: boolean }): OpenSessionFn {
+export function useOpenSession(options?: { routing?: 'skip-other' | 'reattach' }): OpenSessionFn {
   const store = useStore()
   const [, setTabs] = useAtom(tabsAtom)
   const setActiveTabId = useSetAtom(activeTabIdAtom)
@@ -55,7 +55,7 @@ export function useOpenSession(options?: { localOnly?: boolean }): OpenSessionFn
   const manualReadConfirmEnabled = useAtomValue(manualReadConfirmEnabledAtom)
 
   return React.useCallback(
-    (type: TabType, sessionId: string, title: string, parentSessionId?: string): void => {
+    async (type: TabType, sessionId: string, title: string, parentSessionId?: string): Promise<WindowNavigationResult> => {
       const openLocal = (): void => {
         const target = store.get(coreTargetsAtom)
         const isCurrentTarget = (): boolean => {
@@ -142,10 +142,12 @@ export function useOpenSession(options?: { localOnly?: boolean }): OpenSessionFn
           setCurrentAgentSessionId(null)
         }
       }
-      if (!options?.localOnly && (type === 'chat' || type === 'agent')) {
-        navigateWindowSession(store, { type, sessionId }, openLocal)
-      } else openLocal()
+      if (options?.routing !== 'reattach' && (type === 'chat' || type === 'agent')) {
+        return navigateWindowSession(store, { type, sessionId }, openLocal, options?.routing !== 'skip-other')
+      }
+      openLocal()
+      return 'local'
     },
-    [options?.localOnly, store, setTabs, setActiveTabId, setTabMru, setAutomationForm, setActiveView, setAppMode, setCurrentConversationId, setCurrentAgentSessionId, agentSessions, agentWorkspaces, setCurrentAgentWorkspaceId, setUnviewedCompleted, setAgentSessions, manualReadConfirmEnabled],
+    [options?.routing, store, setTabs, setActiveTabId, setTabMru, setAutomationForm, setActiveView, setAppMode, setCurrentConversationId, setCurrentAgentSessionId, agentSessions, agentWorkspaces, setCurrentAgentWorkspaceId, setUnviewedCompleted, setAgentSessions, manualReadConfirmEnabled],
   )
 }

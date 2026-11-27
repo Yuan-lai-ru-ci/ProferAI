@@ -43,7 +43,11 @@ function takeRemoteTerminal(sessionId: string, eventId: unknown): boolean {
 
 type CoreIdentity = Awaited<ReturnType<CoreClient['identity']>>
 
+/** 窗口切换 Core 前撤销与旧 Core 关联的原生子页面，不向进程外暴露此钩子。 */
+let onWindowCoreChanged: ((sender: WebContents) => void) | undefined
+export function setWindowCoreChangedHandler(handler: typeof onWindowCoreChanged): void { onWindowCoreChanged = handler }
 function createCoreContext(windowId?: number) {
+  let lastPublishedTarget: string | undefined
   let disposed = false
   function recipientWindows() { return disposed ? [] : BrowserWindow.getAllWindows().filter(window => windowId === undefined ? !windowContexts.has(window.webContents.id) : window.webContents.id === windowId) }
 const LOCAL_TARGET_ID = 'local'
@@ -83,8 +87,12 @@ function serialize<T>(fn: () => Promise<T> | T): Promise<T> {
 function publishSnapshot(): void {
   revision += 1
   const snapshot = listCoreTargets()
+  const targetChanged = lastPublishedTarget !== snapshot.currentId
+  lastPublishedTarget = snapshot.currentId
   for (const window of recipientWindows()) {
-    if (!window.isDestroyed()) window.webContents.send('core-target:changed', snapshot)
+    if (window.isDestroyed()) continue
+    if (targetChanged) onWindowCoreChanged?.(window.webContents)
+    window.webContents.send('core-target:changed', snapshot)
   }
 }
 

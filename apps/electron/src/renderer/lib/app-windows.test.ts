@@ -1,7 +1,7 @@
 import { appWindowsAtom, windowBootstrapAtom, windowSessionKeysAtom } from '../atoms/app-windows'
 import { expect, test } from 'bun:test'
 import { createStore } from 'jotai/vanilla'
-import { focusSessionOrOpenLocal, applyInitialWindowTab, collectWindowSessions, hasOtherSessionWindow } from './app-windows'
+import { applyInitialWindowTab, collectWindowSessions } from './app-windows'
 import { SCRATCH_PAD_ID, ensureScratchPadTab, activeTabIdAtom, tabsAtom } from '../atoms/tab-atoms'
 import { agentSessionDraftsAtom, agentSessionDraftHtmlAtom } from '../atoms/agent-atoms'
 import { conversationDraftsAtom } from '../atoms/chat-atoms'
@@ -39,31 +39,10 @@ test('Chat initialTab 恢复草稿且空引导不覆盖已有 Tab', () => {
   expect(store.get(conversationDraftsAtom).get('c')).toBe('hello')
 })
 
-test('聚焦路由对称匹配主次窗口，不拦截自身', () => {
-  const session = {type:'agent' as const,sessionId:'a'}
-  const windows = [{windowId:'own',isPrimary:false,sessions:[session]},{windowId:'primary',isPrimary:true,sessions:[session]}]
-  expect(hasOtherSessionWindow(windows,'own',session)).toBe(true)
-  expect(hasOtherSessionWindow([windows[0]!],'own',session)).toBe(false)
-  expect(hasOtherSessionWindow([...windows,{windowId:'other',isPrimary:false,sessions:[session]}],'own',session)).toBe(true)
-  expect(hasOtherSessionWindow(windows,'own',{type:'chat',sessionId:'a'})).toBe(false)
-  expect(hasOtherSessionWindow([], 'own', session)).toBe(false)
-})
-
 test('窗口标记位于置顶和 Goal 之间并参与三枚容量折叠', () => {
   const markers = resolveSessionLeadingMarkers({pinnable:true,pinned:true,showPinIcon:true,inWindow:true,goalStatus:'active',hasBrowser:true,regeneratingTitle:false})
   expect(markers).toEqual(['pin','window','goal','browser'])
   expect(limitSessionLeadingMarkers(markers)).toEqual({visible:['pin','window','goal'],overflow:['browser']})
-})
-
-test('聚焦成功不创建本地 Tab，目标关闭或 IPC 失败均本地回退', async () => {
- let opened = 0
- const local = () => { opened += 1 }
- await focusSessionOrOpenLocal(async () => true, local)
- expect(opened).toBe(0)
- await focusSessionOrOpenLocal(async () => false, local)
- expect(opened).toBe(1)
- await focusSessionOrOpenLocal(async () => { throw new Error('closed') }, local)
- expect(opened).toBe(2)
 })
 
 test('后台交接创建承载 Tab 和草稿，不抢活动选择', () => {

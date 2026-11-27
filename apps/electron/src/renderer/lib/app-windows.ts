@@ -6,11 +6,13 @@ import { automationFormAtom } from '../atoms/automation-atoms'
 import { useSyncActiveTabSideEffects } from '../hooks/useSyncActiveTabSideEffects'
 import { sameMovedSnapshot, consumePreparedMove, matchesMoveCore, prepareWindowSessionMove, readMoveDraft, snapshotSessionForMove, detachMovedTab, clearMovedDraft, type SyncMovedTab } from './window-session-move'
 import type { AcceptWindowSessionMove, WindowTabHandoffEvent, WindowMoveResult } from '@profer/shared'
+import { promoteMru } from '@profer/shared'
+import { toast } from 'sonner'
 import { useStore } from 'jotai'
 import type { createStore } from 'jotai/vanilla'
-import type { AppWindowSession, AppWindowSummary, MainWindowBootstrap } from '@profer/shared'
+import type { AppWindowSession, WindowNavigationResult, WindowSessionNavigation, MainWindowBootstrap } from '@profer/shared'
 import { appWindowsAtom, windowBootstrapAtom } from '../atoms/app-windows'
-import { tabsAtom, activeTabIdAtom, openTab, type TabItem } from '../atoms/tab-atoms'
+import { tabsAtom, activeTabIdAtom, tabMruAtom, openTab, type TabItem } from '../atoms/tab-atoms'
 import { coreTargetsAtom, coreSessionNavigationPhaseAtom } from '../atoms/core-target-atoms'
 import { agentSessionDraftsAtom, agentSessionDraftHtmlAtom, agentSessionsAtom, currentAgentSessionIdAtom, currentAgentWorkspaceIdAtom } from '../atoms/agent-atoms'
 import { conversationDraftsAtom, currentConversationIdAtom } from '../atoms/chat-atoms'
@@ -24,29 +26,44 @@ export function collectWindowSessions(tabs: TabItem[]): AppWindowSession[] {
     ? [{ type: tab.type, sessionId: tab.sessionId }] : [])
 }
 
-export function hasOtherSessionWindow(windows: AppWindowSummary[], ownId: string | undefined, session: AppWindowSession): boolean {
-  return windows.some(window => ownId !== undefined && window.windowId !== ownId
-    && window.sessions.some(item => item.type === session.type && item.sessionId === session.sessionId))
-}
-
-/** 已关闭或聚焦失败时恢复本地导航，调用方不必吞掉打开意图。 */
-export async function focusSessionOrOpenLocal(focus: () => Promise<boolean>, openLocal: () => void): Promise<void> {
-  try { if (await focus()) return } catch { /* 目标窗口消失时按本地打开处理。 */ }
-  openLocal()
-}
-
-/** 以本窗口真实 Tab 为先；远端快照仅用于导航，不将父子会话视作同一个 owner。 */
-export function navigateWindowSession(store: Store, session: AppWindowSession, openLocal: () => void): void {
-  if (store.get(tabsAtom).some(tab => tab.type === session.type && tab.sessionId === session.sessionId)
-    || !hasOtherSessionWindow(store.get(appWindowsAtom), store.get(windowBootstrapAtom)?.windowId, session)) {
-    openLocal()
-    return
-  }
+// The local callback carries entry-specific behavior (e.g. parent/branch grouping).
+// It can only run for its original store, intent, session and Core generation.
+const localIntents = new Map<string, { store: Store; session: AppWindowSession; open: () => void; core: { targetId: string; generation: number } }>()
+export async function navigateWindowSession(store: Store, session: AppWindowSession, openLocal: () => void, focusOther = true): Promise<WindowNavigationResult> {
+  const intentId = crypto.randomUUID()
   const origin = store.get(coreTargetsAtom)
-  void focusSessionOrOpenLocal(() => window.electronAPI.focusSessionWindow(session), () => {
-    const current = store.get(coreTargetsAtom)
-    if (origin.currentId === current.currentId && origin.generation === current.generation) openLocal()
-  })
+  localIntents.set(intentId, { store, session, open: openLocal, core: { targetId: origin.currentId, generation: origin.generation } })
+  try {
+    const result = await window.electronAPI.focusSessionWindow(session, intentId, focusOther)
+    if (result === 'blocked' && focusOther) toast.info('会话正在交接或归属未确认，请稍后重试')
+    return result
+  } catch (error) {
+    console.error('[会话导航] 未能确认窗口归属:', error)
+    if (focusOther) toast.error('无法确认会话所在窗口，请稍后重试')
+    return 'blocked'
+  } finally { localIntents.delete(intentId) }
+}
+
+export function handleWindowSessionNavigation(store: Store, request: WindowSessionNavigation, sync: SyncMovedTab): boolean {
+  if (!matchesMoveCore(store, request.core)) throw new Error('窗口 Core 尚未就绪或已变化')
+  const { session } = request
+  const find = () => store.get(tabsAtom).find(tab => tab.type === session.type && tab.sessionId === session.sessionId)
+  if (request.action === 'open-local') {
+    const intent = localIntents.get(request.intentId)
+    if (!intent || intent.store !== store || intent.session.type !== session.type || intent.session.sessionId !== session.sessionId
+      || intent.core.targetId !== request.core.targetId || intent.core.generation !== request.core.generation) return false
+    localIntents.delete(request.intentId)
+    intent.open()
+    return !!find()
+  }
+  const tab = find()
+  if (request.action === 'probe' || !tab) return !!tab
+  store.set(activeTabIdAtom, tab.id)
+  store.set(tabMruAtom, prev => promoteMru(prev, session.sessionId))
+  store.set(activeViewAtom, 'conversations')
+  store.set(automationFormAtom, { open: false, draft: null })
+  sync(tab)
+  return true
 }
 
 /** 目录恢复完成后再注入交接；不走跨窗口聚焦路由。 */
@@ -159,6 +176,7 @@ export function AppWindowsInitializer(): null {
       if (event.existingWindowMove) releaseWindowSessionMove(store, event, syncRef.current)
       else receiveHandoff(store, event)
     })
+    const stopNavigation = window.electronAPI.onWindowSessionNavigation(request => handleWindowSessionNavigation(store, request, syncRef.current))
     const stopPrepare = window.electronAPI.onPrepareWindowSessionMove(request => prepareWindowSessionMove(store, request))
     const stopAccept = window.electronAPI.onAcceptWindowSessionMove(request => acceptWindowSessionMove(store, request))
     let receivedSnapshot = false
@@ -179,7 +197,7 @@ export function AppWindowsInitializer(): null {
     const stopRecovery = subscribeHandoffRecovery(store)
     const stops = [tabsAtom, windowBootstrapAtom, coreSessionNavigationPhaseAtom].map(item => store.sub(item, report))
     report()
-    return () => { disposed = true; stopHandoffs(); stopPrepare(); stopAccept(); stopRecovery(); unsubscribe(); stops.forEach(stop => stop()) }
+    return () => { disposed = true; stopHandoffs(); stopNavigation(); stopPrepare(); stopAccept(); stopRecovery(); unsubscribe(); stops.forEach(stop => stop()) }
   }, [store])
   return null
 }

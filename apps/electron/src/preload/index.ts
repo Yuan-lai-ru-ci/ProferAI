@@ -1,6 +1,6 @@
 import { CORE_CHAT_CHANNELS } from '../lib/core-chat-channels'
 import { CORE_RESOURCE_OPERATIONS } from '../lib/core-resource-channels'
-import type { AcceptWindowSessionMove, AppWindowSession, PrepareWindowSessionMove, PrepareWindowSessionMoveResult, WindowMoveResult } from '@profer/shared'
+import type { WindowSessionNavigation, WindowNavigationResult, AcceptWindowSessionMove, AppWindowSession, PrepareWindowSessionMove, PrepareWindowSessionMoveResult, WindowMoveResult } from '@profer/shared'
 import type { CoreResourceScope } from '../lib/core-resource-channels'
 import type { ProferPluginPagePlacement, ProferPluginPagePlacementPreference, ProferPluginTaskReference, ProferPluginRoutingState } from '@profer/plugin-api'
 /**
@@ -399,7 +399,8 @@ export interface ElectronAPI {
   onWindowMaximizeChanged: (callback: (isMaximized: boolean) => void) => () => void
   /** 读取当前主应用窗口的引导信息（窗口 ID、是否主窗口、初始 Tab） */
   reportWindowSessions: (sessions: import('@profer/shared').AppWindowSession[]) => Promise<void>
-  focusSessionWindow: (session: import('@profer/shared').AppWindowSession) => Promise<boolean>
+  focusSessionWindow: (session: AppWindowSession, intentId: string, focusOther: boolean) => Promise<WindowNavigationResult>
+  onWindowSessionNavigation: (callback: (request: WindowSessionNavigation) => boolean) => () => void
   moveSessionToThisWindow: (session: AppWindowSession) => Promise<WindowMoveResult>
   onPrepareWindowSessionMove: (callback: (request: PrepareWindowSessionMove) => PrepareWindowSessionMoveResult | Promise<PrepareWindowSessionMoveResult>) => () => void
   onAcceptWindowSessionMove: (callback: (request: AcceptWindowSessionMove) => WindowMoveResult | Promise<WindowMoveResult>) => () => void
@@ -1902,7 +1903,7 @@ let _settingsPromise: Promise<AppSettings> | null = null
 
 /** 不向 renderer 暴露任意通道或 Electron 事件，回复仅绑定 main 提供的 handoffId。 */
 function listenForWindowMove<T extends { handoffId: string }>(
-  channel: typeof IPC_CHANNELS.WINDOW_MOVE_PREPARE | typeof IPC_CHANNELS.WINDOW_MOVE_ACCEPT,
+  channel: typeof IPC_CHANNELS.WINDOW_SESSION_NAVIGATION | typeof IPC_CHANNELS.WINDOW_MOVE_PREPARE | typeof IPC_CHANNELS.WINDOW_MOVE_ACCEPT,
   callback: (request: T) => unknown,
 ): () => void {
   const listener = async (_event: Electron.IpcRendererEvent, request: T): Promise<void> => {
@@ -2109,7 +2110,8 @@ const electronAPI: ElectronAPI = {
   },
 
   reportWindowSessions: (sessions: import('@profer/shared').AppWindowSession[]) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REPORT_SESSIONS, sessions),
-  focusSessionWindow: (session: import('@profer/shared').AppWindowSession) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_FOCUS_SESSION, session),
+  focusSessionWindow: (session, intentId, focusOther) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_FOCUS_SESSION, session, intentId, focusOther),
+  onWindowSessionNavigation: callback => listenForWindowMove(IPC_CHANNELS.WINDOW_SESSION_NAVIGATION, callback),
   moveSessionToThisWindow: session => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MOVE_SESSION_HERE, session),
   onPrepareWindowSessionMove: callback => listenForWindowMove(IPC_CHANNELS.WINDOW_MOVE_PREPARE, callback),
   onAcceptWindowSessionMove: callback => listenForWindowMove(IPC_CHANNELS.WINDOW_MOVE_ACCEPT, callback),

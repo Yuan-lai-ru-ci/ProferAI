@@ -10,12 +10,13 @@
  */
 
 import * as React from 'react'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtomValue, useStore } from 'jotai'
 import { Loader2 } from 'lucide-react'
 import { appModeAtom } from '@/atoms/app-mode'
 import { currentAgentWorkspaceIdAtom, agentSettingsReadyAtom } from '@/atoms/agent-atoms'
 import { tabsAtom, activeTabIdAtom, openTab } from '@/atoms/tab-atoms'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
+import { navigateWindowSession } from '@/lib/app-windows'
 import { useCreateSession } from '@/hooks/useCreateSession'
 
 export function WelcomeView(): React.ReactElement {
@@ -23,28 +24,21 @@ export function WelcomeView(): React.ReactElement {
   const currentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
   const agentSettingsReady = useAtomValue(agentSettingsReadyAtom)
   const draftSessionIds = useAtomValue(draftSessionIdsAtom)
-  const [tabs, setTabs] = useAtom(tabsAtom)
-  const setActiveTabId = useSetAtom(activeTabIdAtom)
+  const store = useStore()
   const { createChat, createAgent } = useCreateSession()
   const initRef = React.useRef<string | null>(null)
 
   // 将高频变化的值收集到 ref 中，避免污染 useEffect 依赖数组（否则 tabs/draftSessionIds
   // 引用变化会导致重复触发，而 createChat/createAgent 每次渲染都是新引用）
   const latestRef = React.useRef({
-    tabs,
     draftSessionIds,
     currentWorkspaceId,
-    setTabs,
-    setActiveTabId,
     createChat,
     createAgent,
   })
   latestRef.current = {
-    tabs,
     draftSessionIds,
     currentWorkspaceId,
-    setTabs,
-    setActiveTabId,
     createChat,
     createAgent,
   }
@@ -60,16 +54,21 @@ export function WelcomeView(): React.ReactElement {
     let cancelled = false
     initRef.current = mode
 
+    const restore = (type: 'chat' | 'agent', item: { id: string; title: string }) =>
+      navigateWindowSession(store, { type, sessionId: item.id }, () => {
+        if (cancelled || initRef.current !== currentMode) return
+        const result = openTab(store.get(tabsAtom), { type, sessionId: item.id, title: item.title })
+        store.set(tabsAtom, result.tabs)
+        store.set(activeTabIdAtom, result.activeTabId)
+      }, false)
+
     // 从后端 IPC 拿最新数据，避免 HMR 导致 atoms 重置为空时重复创建会话
     if (currentMode === 'chat') {
-      window.electronAPI.listConversations().then((freshConversations) => {
+      window.electronAPI.listConversations().then(async (freshConversations) => {
         // 如果 mode 已切换，丢弃过期回调
         if (cancelled || initRef.current !== currentMode) return
         const {
-          tabs: currentTabs,
           draftSessionIds: currentDrafts,
-          setTabs: currentSetTabs,
-          setActiveTabId: currentSetActiveTabId,
           createChat: currentCreateChat,
         } = latestRef.current
 
@@ -77,29 +76,18 @@ export function WelcomeView(): React.ReactElement {
         const existing = freshConversations.find(
           (c) => !c.archived && !currentDrafts.has(c.id),
         )
-        if (existing) {
-          const result = openTab(currentTabs, {
-            type: 'chat',
-            sessionId: existing.id,
-            title: existing.title,
-          })
-          currentSetTabs(result.tabs)
-          currentSetActiveTabId(result.activeTabId)
-          return
-        }
+        if (existing && await restore('chat', existing) !== 'other') return
+        if (cancelled || initRef.current !== currentMode) return
         // 2. 持久化 draft 不自动恢复；没有可见会话时创建新的内存 draft。
         currentCreateChat({ draft: true })
       }).catch(console.error)
     } else {
-      window.electronAPI.listAgentSessions().then((freshSessions) => {
+      window.electronAPI.listAgentSessions().then(async (freshSessions) => {
         // 如果 mode 已切换，丢弃过期回调
         if (cancelled || initRef.current !== currentMode) return
         const {
-          tabs: currentTabs,
           draftSessionIds: currentDrafts,
           currentWorkspaceId: currentWs,
-          setTabs: currentSetTabs,
-          setActiveTabId: currentSetActiveTabId,
           createAgent: currentCreateAgent,
         } = latestRef.current
 
@@ -108,22 +96,14 @@ export function WelcomeView(): React.ReactElement {
         const existing = freshSessions.find(
           (s) => !s.archived && !s.draft && s.workspaceId === currentWs && !currentDrafts.has(s.id),
         )
-        if (existing) {
-          const result = openTab(currentTabs, {
-            type: 'agent',
-            sessionId: existing.id,
-            title: existing.title,
-          })
-          currentSetTabs(result.tabs)
-          currentSetActiveTabId(result.activeTabId)
-          return
-        }
+        if (existing && await restore('agent', existing) !== 'other') return
+        if (cancelled || initRef.current !== currentMode) return
         // 2. 持久化项目 draft 只能由项目入口显式打开，不能在此自动恢复。
         currentCreateAgent({ draft: true })
       }).catch(console.error)
     }
     return () => { cancelled = true; initRef.current = null }
-  }, [mode, agentSettingsReady])
+  }, [mode, agentSettingsReady, store])
 
   // 短暂的过渡状态（通常几十毫秒内就会被 TabContent 替换）
   return (
