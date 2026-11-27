@@ -621,15 +621,11 @@ function buildTaskProgressData(
   turnMessages: SDKMessage[],
 ): {
   taskActivities: ToolActivity[]
-  firstTaskIndex: number
 } {
   const taskBlocks: SDKToolUseBlock[] = []
-  let firstTaskIndex = -1
 
-  for (let i = 0; i < topLevelBlocks.length; i++) {
-    const block = topLevelBlocks[i]!
+  for (const block of topLevelBlocks) {
     if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) {
-      if (firstTaskIndex === -1) firstTaskIndex = i
       taskBlocks.push(block as SDKToolUseBlock)
     }
   }
@@ -662,7 +658,7 @@ function buildTaskProgressData(
     done: true,
   }))
 
-  return { taskActivities, firstTaskIndex }
+  return { taskActivities }
 }
 
 /**
@@ -909,13 +905,12 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   )
 
   // Task 聚合数据（useMemo 防止每次渲染重算）
-  const { taskActivities, firstTaskIndex } = React.useMemo(() => {
+  const { taskActivities } = React.useMemo(() => {
     return buildTaskProgressData(topLevelBlocks, turn.turnMessages)
   }, [topLevelBlocks, turn.turnMessages])
-  const completedToolResultIds = React.useMemo(() => {
-    return buildCompletedToolResultIds(turn.turnMessages)
-  }, [turn.turnMessages])
   const imageOutputsByToolUseId = React.useMemo(() => collectTurnImageOutputs(turn.turnMessages), [turn.turnMessages])
+  // 流式期判断尾部正文能否提前外置：前置工具都已出结果时，这段 text 基本可确认是收尾回复。
+  const completedToolResultIds = React.useMemo(() => buildCompletedToolResultIds(turn.turnMessages), [turn.turnMessages])
   const visualizationRecords = useAtomValue(visualizationsAtom)
   const turnVisualizations = React.useMemo(() => visualizationsForTurn(visualizationRecords.get(sessionId ?? '') ?? [], turn.turnMessages, allMessages), [visualizationRecords, sessionId, turn.turnMessages, allMessages])
   const renderItems = React.useMemo(() => {
@@ -932,22 +927,33 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   // 流式中每来一段就回收一段，用户看到的就是过程列表持续重排/闪动（而这些段早已挂载过，
   // 裁掉省不到创建成本）。边界只在过程内容未挂载时推进，收益落在重新展开与加载历史轮。
   const processSegmentCount = React.useMemo(() => {
+    let count = 0
     for (const item of renderItems) {
-      if (item.type === 'process-group') return item.items.length
+      if (item.type === 'process-group') count += item.items.length
     }
-    return 0
+    return count
   }, [renderItems])
   const processFoldGate = useProcessFoldGate(processSegmentCount, DEFAULT_RENDER_WINDOW.processSegments)
+  // 折叠摘要按「本组完整过程段」计数：渲染窗口只裁 DOM，不应让摘要少算被窗口折叠的
+  // 思考/工具/过程正文。窗口后的组是完整组的后缀，用末段原始 index 反查完整列表。
+  const fullProcessBlocksByLastIndex = React.useMemo(() => {
+    const map = new Map<string, SDKContentBlock[]>()
+    for (const item of renderItems) {
+      if (item.type !== 'process-group' || item.items.length === 0) continue
+      const last = item.items[item.items.length - 1]!
+      map.set(String(last.index), item.items.map(entry => entry.block))
+    }
+    return map
+  }, [renderItems])
   const { items: windowedItems, foldedProcessItems, foldedReplyRenderItems } = React.useMemo(
     () => applyRenderWindow(renderItems, DEFAULT_RENDER_WINDOW, { processFoldCount: processFoldGate.foldCount }),
     [renderItems, processFoldGate.foldCount],
   )
-  const summaryProcessBlocks = React.useMemo(() => {
-    const processItem = renderItems.find((item) => item.type === 'process-group')
-    return processItem?.type === 'process-group'
-      ? processItem.items.map((item) => item.block)
-      : []
-  }, [renderItems])
+  // 折叠段只在第一个可见过程组里渲染一次（展开时由 FoldedSegmentsRegion 补全更早的段）。
+  const firstVisibleProcessGroupIndex = React.useMemo(
+    () => windowedItems.findIndex((item) => item.type === 'process-group'),
+    [windowedItems],
+  )
   const firstReplyIndex = React.useMemo(
     () => windowedItems.findIndex((item) => item.type !== 'process-group'),
     [windowedItems],
@@ -974,26 +980,10 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   if (enrichedBlocks.length === 0 && turnVisualizations.length === 0 && !hasError) return null
   // 块都在但全部不可渲染（典型：只剩空白思考、或被过滤掉的 goal 更新工具）时，
   // 不再挂一个「头像 + 时间 + 空内容」的空壳消息。流式中不早退，避免首帧闪烁。
-  if (!isStreaming && renderItems.length === 0 && turnVisualizations.length === 0 && !hasError) return null
+  if (!isStreaming && renderItems.length === 0 && turnVisualizations.length === 0 && taskActivities.length === 0 && !hasError) return null
 
   const renderTopLevelBlock = (item: StableContentBlock): React.ReactNode => {
     const { block, index: i, identity } = item
-    // Task 工具块：聚合为卡片，此处用索引定位首个任务工具
-    if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) {
-      if (i === firstTaskIndex) {
-        return (
-          <TaskProgressCard
-            key={identity}
-            activities={taskActivities}
-            streamEnded={!isStreaming}
-            stoppedByUser={stoppedByUser}
-            historicalTaskSubjects={historicalTaskSubjects}
-          />
-        )
-      }
-      return null
-    }
-
     const isAgentTool = block.type === 'tool_use'
       && ((block as { name: string }).name === 'Agent' || (block as { name: string }).name === 'Task')
     const childBlocks = isAgentTool
@@ -1037,6 +1027,18 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         <TurnFileMapProvider map={turnFileMap}>
           <div className={cn('space-y-2')}>
             <ExternalizedContentNotice sessionId={sessionId ?? undefined} messages={turn.turnMessages} />
+            {/* 任务清单常驻在过程折叠之外：即使过程收成一行摘要，用户也能看到任务在跑、
+                每一步的状态和顺序。完成后保留为方案记录，不随过程折叠。 */}
+            {taskActivities.length > 0 && (
+              <TaskProgressCard
+                key={`${getGroupId(turn)}:task-progress`}
+                activities={taskActivities}
+                animate={!!isStreaming}
+                streamEnded={!isStreaming}
+                stoppedByUser={stoppedByUser}
+                historicalTaskSubjects={historicalTaskSubjects}
+              />
+            )}
             {windowedItems.map((item, itemIndex) => {
               if (item.type !== 'process-group') {
                 const identity = item.type === 'block' ? item.item.identity : item.identity
@@ -1058,19 +1060,21 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
               }
 
               const groupBlocks = item.items.map((groupItem) => groupItem.block)
+              const groupLast = item.items[item.items.length - 1]
+              const summaryBlocks = groupLast ? fullProcessBlocksByLastIndex.get(String(groupLast.index)) : undefined
               return (
                 <ProcessBlockGroup
-                  key="process-group"
+                  key={`${getGroupId(turn)}:process:${itemIndex}`}
                   blocks={groupBlocks}
-                  summaryBlocks={summaryProcessBlocks}
-                  scrollAnchorId={`${getGroupId(turn)}:process`}
+                  summaryBlocks={summaryBlocks}
+                  scrollAnchorId={`${getGroupId(turn)}:process:${itemIndex}`}
                   isStreaming={isStreaming}
                   keepExpandedAfterComplete={processGroupsKeepExpanded}
                   isMessageTail={itemIndex === windowedItems.length - 1}
                   onContentVisibilityChange={processFoldGate.reportContentVisibility}
                 >
-                  {/* 折叠占位符随过程组隐藏，展开状态仍由 turn 保留。 */}
-                  {foldedProcessItems.length > 0 && (
+                  {/* 折叠占位符只渲染一次（第一个可见过程组），随过程组隐藏，展开状态仍由 turn 保留。 */}
+                  {itemIndex === firstVisibleProcessGroupIndex && foldedProcessItems.length > 0 && (
                     <FoldedSegmentsRegion
                       count={foldedProcessItems.length}
                       expanded={expandedProcessSegments}
@@ -1116,7 +1120,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         // 否则最新一轮没有正文的会话会连按钮一起消失。
         if (!hasDuration && !hasActions && !showConfirmReadButton && !showStoppedBadge) return null
         return (
-          <MessageActions className="agent-turn-actions pl-[46px] mt-0.5 min-h-[28px] justify-start">
+          <MessageActions className="agent-turn-actions mt-0.5 min-h-[28px] justify-start">
             {hasDuration && <DurationBadge durationMs={durationMs!} usage={usage} />}
             {sessionId && typeof lastUuid === 'string' && <PluginMessageActions reference={{ kind: 'agent', sessionId, messageId: lastUuid }} />}
             {textContent && <CopyButton content={textContent} />}
@@ -1586,7 +1590,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
           </div>
         )}
         <div className="flex flex-col justify-between h-[35px] group-[.user-message-right]:items-end">
-          <span className="text-sm font-semibold text-foreground/60 leading-none">{authorLabel}</span>
+          <span className="text-sm font-medium text-foreground/60 leading-none">{authorLabel}</span>
           {meta.createdAt !== undefined && <span className="message-time text-[10px] text-foreground/[0.38]">{formatMessageTime(meta.createdAt)}</span>}
         </div>
       </div>
@@ -1630,7 +1634,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
         ))}
       </MessageContent>
       {text && !isEditing && (
-        <MessageActions revealOnHover className="pl-[46px] mt-0.5 group-[.user-message-right]:pl-0 group-[.user-message-right]:pr-[46px]">
+        <MessageActions revealOnHover className="mt-0.5">
           <CopyButton content={text} copyAsPlainText />
           {/* 修改重发：每一条用户消息都可进入原地编辑（对齐 Chat）；编辑框就在消息里，不进 composer */}
           {onEdit && typeof message.uuid === 'string' && message.uuid.length > 0 && (
@@ -1843,7 +1847,7 @@ function ErrorMessage({ message, onRetry, onRetryInNewSession, onCompact }: Erro
           </div>
         )}
       </MessageContent>
-      <MessageActions className="pl-[46px] mt-0.5">
+      <MessageActions className="mt-0.5">
         <CopyButton content={displayContentText} />
       </MessageActions>
     </Message>

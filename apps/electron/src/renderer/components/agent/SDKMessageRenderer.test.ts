@@ -318,6 +318,34 @@ describe('用户消息操作入口渲染（修改重发）', () => {
     )
   }
 
+  test('turn 有任务工具时任务进度卡常驻在过程折叠之外', () => {
+    const create = taskCreateMessage('tu1', { subject: '定位浏览器链路' })
+    const update = {
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'tu2', name: 'TaskUpdate', input: { taskId: 'tu1', status: 'in_progress' } }], model: 'test-model' },
+      parent_tool_use_id: null,
+    } as unknown as SDKMessage
+    const work = {
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'work-1', name: 'Read', input: { file_path: '/tmp/a.ts' } }], model: 'test-model' },
+      parent_tool_use_id: null,
+    } as unknown as SDKMessage
+    const groups = groupIntoTurns([userText('跑一遍'), create, update, work, assistantText('完成')])
+    const turn = groups.find((group) => group.type === 'assistant-turn')!
+    const markup = renderToStaticMarkup(
+      React.createElement(Provider, { store: createStore() }, React.createElement(MessageGroupRenderer, {
+        group: turn,
+        allMessages: [work],
+        historicalTaskSubjects: new Map<string, string>(),
+      })),
+    )
+
+    // 任务清单常驻：即使过程组收成一行摘要，任务名与状态也直接可见。
+    expect(markup).toContain('任务进度')
+    expect(markup).toContain('定位浏览器链路')
+    expect(markup.indexOf('任务进度')).toBeLessThan(markup.indexOf('执行过程'))
+  })
+
   test('普通 assistant 回复保留模型标题，不额外展示作者或内部标识', () => {
     const provenanceMessage = {
       ...assistantText('来自执行 Agent 的回复'),

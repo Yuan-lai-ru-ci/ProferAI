@@ -16,7 +16,7 @@ import { SplitViewCloseButton } from '../src/renderer/components/tabs/SplitViewC
 
 initShortcutRegistry()
 const store = createStore()
-type FixtureOptions = { panels?: boolean; scale?: number; dark?: boolean; errorTab?: string }
+type FixtureOptions = { panels?: boolean; scale?: number; dark?: boolean; errorTab?: string; reversePanes?: boolean }
 const root = document.getElementById('root')
 if (!root) throw new Error('缺少 fixture root')
 
@@ -61,14 +61,14 @@ function Fixture(): React.ReactElement {
       <div id="fixture-host" className="bg-content-area text-foreground" style={options.panels
         ? { position: 'absolute', left: 140, top: 90, width: 720, height: 540, transform: `scale(${scale})`, transformOrigin: 'top left', borderRadius: 20 }
         : { position: 'relative', width: '100%', height: '100%' }}>
-        <div id="fixture-panes" style={{ position: 'absolute', top: options.panels ? 0 : 80, left: options.panels ? 0 : 80, right: options.panels ? 0 : 80, bottom: options.panels ? 0 : 80, display: 'flex', gap: 20, borderRadius: 20, overflow: 'hidden' }}>
+        <div id="fixture-panes" style={{ position: 'absolute', top: options.panels ? 0 : 80, left: options.panels ? 0 : 80, right: options.panels ? 0 : 80, bottom: options.panels ? 0 : 80, display: 'flex', flexDirection: options.reversePanes ? 'row-reverse' : 'row', gap: 20, borderRadius: 20, overflow: 'hidden' }}>
           {pages.map(tabId => options.panels
             ? <section key={tabId} data-fixture-panel={tabId} style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%', borderRadius: 20 }}>
                 <BrowserPanel sessionId="s1" state={options.errorTab === tabId && state
                   ? { ...browserPageState(state, tabId)!, loading: false, loadError: '模拟主框架加载失败，请重试' }
                   : browserPageState(state, tabId)} visible active={state?.activeTabId === tabId} onClose={() => setPages(previous => previous.filter(page => page !== tabId))} />
               </section>
-            : <div key={tabId} id={browserGuestSlotId('s1', tabId)} data-browser-guest-slot data-browser-guest-visible="true" style={{ flex: 1, height: '100%', borderRadius: 20 }} />)}
+            : <div key={tabId} id={browserGuestSlotId('s1', tabId)} data-fixture-slot={tabId} data-browser-guest-slot data-browser-guest-visible="true" style={{ flex: 1, height: '100%', borderRadius: 20 }} />)}
           {options.panels && pages.length > 1 && <SplitViewCloseButton onClose={() => setPages(previous => previous.slice(0, 1))} />}
         </div>
         <BrowserGuestHost />

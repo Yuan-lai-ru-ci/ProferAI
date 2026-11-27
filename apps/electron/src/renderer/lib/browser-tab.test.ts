@@ -3,9 +3,12 @@ import { getDefaultStore } from 'jotai'
 import type { BrowserViewState } from '@profer/shared'
 import { activeTabIdAtom, reorderTabs, tabsAtom, type TabItem } from '@/atoms/tab-atoms'
 import { appModeAtom } from '@/atoms/app-mode'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
-import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { tabGroupsAtom } from '@/atoms/tab-group-atoms'
+import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
+import { changeWorkSurface, resetRightWorkspace, rightWorkspaceSelectionAtom } from './right-workspace'
 import { captureBrowserOpenIntent, openBrowserTabFromPush, openBrowserTabManually, planBrowserTabReconcile } from './browser-tab'
 
 const agentTab = (id: string): TabItem => ({ id, type: 'agent', sessionId: id, title: id })
@@ -47,7 +50,7 @@ function openFromUser(snapshot: BrowserViewState): void {
   openBrowserTabManually(snapshot.sessionId, snapshot, undefined, intent)
 }
 
-test('首次推送：每个浏览器页生成一个顶栏 Tab，挂在会话 Tab 之后', () => {
+test('首次推送：每个浏览器页只注册一次，默认归右侧工作区', () => {
   const tabs = [agentTab('s1')]
   const next = planBrowserTabReconcile(tabs, 's1', state({
     sessionId: 's1',
@@ -58,6 +61,7 @@ test('首次推送：每个浏览器页生成一个顶栏 Tab，挂在会话 Tab
   expect(browserTabs.map((t) => t.browserTabId)).toEqual(['t1', 't2'])
   expect(browserTabs[0]?.sessionId).toBe('s1')
   expect(browserTabs[0]?.title).toBe('页面一')
+  expect(browserTabs.every(tab => tab.workSurface === 'right')).toBe(true)
 })
 
 test('页面被关闭时移除对应顶栏 Tab，保留其他页', () => {
@@ -123,7 +127,7 @@ test('无变化时返回引用相同的数组', () => {
   expect(again).toBe(next)
 })
 
-test('Given Agent 首次推送 When 用户未打开浏览器 Then 每页有顶栏页签但不激活、不分屏', () => {
+test('Given Agent 首次推送 When 用户未打开浏览器 Then 只登记右栏工作页，不激活、不分屏', () => {
   const store = getDefaultStore()
   store.set(appModeAtom, 'agent')
   store.set(currentAgentSessionIdAtom, 's1')
@@ -202,6 +206,7 @@ test('页面内新开并激活的页接管原分屏栏，不抢正在看的会�
 
   const first = state({ sessionId: 's1', activeTabId: 't1', tabs: [page('t1', '页面一')] })
   openFromUser(first)
+  changeWorkSurface(store, '__browser__:s1:t1', 'main')
   store.set(activeTabIdAtom, 's1')
   store.set(tabGroupsAtom, [{
     leftTabId: 's1',
@@ -238,6 +243,7 @@ test('页面内新页接管时，如果原浏览器页是焦点成员，焦点�
 
   const first = state({ sessionId: 's1', activeTabId: 't1', tabs: [page('t1', '页面一')] })
   openFromUser(first)
+  changeWorkSurface(store, '__browser__:s1:t1', 'main')
   // 用户显式打开补齐 t1 顶栏 Tab；组合与激活状态保持不变
   store.set(tabGroupsAtom, [{
     leftTabId: 's1',
@@ -335,9 +341,11 @@ test('Given 主进程推送先接管了新建页 When 手动打开结果稍后�
   const intent = captureBrowserOpenIntent('s1', 't1')
   const next = state({ sessionId: 's1', activeTabId: 't2', tabs: [page('t1', '原页'), page('t2', '新页')] })
   openBrowserTabFromPush(next, first)
-  expect(store.get(activeTabIdAtom)).toBe('__browser__:s1:t2')
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe('__browser__:s1:t2')
+  expect(store.get(activeTabIdAtom)).toBe('s1')
   openBrowserTabManually('s1', next, 't2', intent)
-  expect(store.get(activeTabIdAtom)).toBe('__browser__:s1:t2')
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe('__browser__:s1:t2')
+  expect(store.get(activeTabIdAtom)).toBe('s1')
 })
 
 test('Given 用户已切换到其他会话或模式 When 旧打开结果返回 Then 不抢回浏览器', () => {
@@ -412,6 +420,10 @@ afterEach(() => {
   store.set(tabsAtom, [])
   store.set(activeTabIdAtom, null)
   store.set(tabGroupsAtom, [])
+  store.set(windowWidthAtom, 1200)
+  store.set(panelVisibilityAtom, { filePanel: true })
+  store.set(agentSidePanelOpenAtom, false)
+  resetRightWorkspace(store)
 })
 
 test('正在看的页被关闭时回到会话，不留下空白内容区', () => {
@@ -419,6 +431,8 @@ test('正在看的页被关闭时回到会话，不留下空白内容区', () =>
   store.set(tabsAtom, [agentTab('s1')])
   store.set(appModeAtom, 'agent')
   store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 600)
+  store.set(panelVisibilityAtom, { filePanel: false })
   openFromUser(state({ sessionId: 's1', activeTabId: 't1', tabs: [page('t1', '一')] }))
   expect(store.get(activeTabIdAtom)).toBe('__browser__:s1:t1')
   openBrowserTabFromPush(state({ sessionId: 's1', activeTabId: '', tabs: [] }))
@@ -439,4 +453,45 @@ test('用户打开网页的回包晚于关页推送时，不重建页签或抢�
   openBrowserTabManually('s1', first, 't1', intent)
   expect(store.get(tabsAtom).some(tab => tab.type === 'browser')).toBe(false)
   expect(store.get(activeTabIdAtom)).toBe('s1')
+})
+
+test('用户收起右栏或 Core generation 变化后，旧手动打开结果不能重新展开', () => {
+  const store = getDefaultStore()
+  store.set(tabsAtom, [agentTab('s1')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(agentSidePanelOpenAtom, true)
+  const initialCore = store.get(coreTargetsAtom)
+  const snapshot = state({ sessionId: 's1', activeTabId: 't1', tabs: [page('t1', '网页')] })
+  const intent = captureBrowserOpenIntent('s1')
+  try {
+    store.set(agentSidePanelOpenAtom, false)
+    openBrowserTabFromPush(snapshot)
+    openBrowserTabManually('s1', snapshot, undefined, intent)
+    expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+    expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+    store.set(agentSidePanelOpenAtom, true)
+    store.set(coreTargetsAtom, { ...initialCore, generation: initialCore.generation + 1 })
+    openBrowserTabManually('s1', snapshot, undefined, intent)
+    expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+    expect(store.get(activeTabIdAtom)).toBe('s1')
+  } finally {
+    store.set(coreTargetsAtom, initialCore)
+  }
+})
+
+test('异步打开期间切到别的会话再回来，也不应用旧打开意图', () => {
+  const store = getDefaultStore()
+  store.set(tabsAtom, [agentTab('s1'), agentTab('s2')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  const snapshot = state({ sessionId: 's1', activeTabId: 't1', tabs: [page('t1', '网页')] })
+  const intent = captureBrowserOpenIntent('s1')
+  store.set(currentAgentSessionIdAtom, 's2')
+  store.set(currentAgentSessionIdAtom, 's1')
+  openBrowserTabFromPush(snapshot)
+  openBrowserTabManually('s1', snapshot, undefined, intent)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
 })

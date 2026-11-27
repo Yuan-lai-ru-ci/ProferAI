@@ -1,4 +1,4 @@
-import { app, Menu, shell, BrowserWindow } from 'electron'
+import { app, Menu, shell, BrowserWindow, type WebContents } from 'electron'
 import { AGENT_IPC_CHANNELS } from '@profer/shared'
 import { DEFAULT_MAIN_WINDOW_ZOOM_FACTOR, resetWindowZoom } from './lib/mac-traffic-light'
 import { focusSessionWindow, getSessionWindowSummaries } from './lib/main-app-windows'
@@ -70,7 +70,9 @@ export function setQuoteableSelection(webContentsId: number, enabled: boolean): 
 let textContextMenusInstalled = false
 
 /** 为 Profer 创建的所有 WebContents 安装通用复制/粘贴右键菜单。 */
-export function installTextContextMenus(): void {
+export function installTextContextMenus(
+  linkSaveItem?: (contents: WebContents, params: Electron.ContextMenuParams, owner: BrowserWindow | null) => Electron.MenuItemConstructorOptions | undefined,
+): void {
   if (textContextMenusInstalled) return
   textContextMenusInstalled = true
 
@@ -79,6 +81,12 @@ export function installTextContextMenus(): void {
       const template = createTextContextMenuTemplate(params, process.platform, {
         quoteSelectionEnabled: quoteableSelections.has(webContents.id),
       })
+      const ownerWindow = BrowserWindow.fromWebContents(webContents) ?? BrowserWindow.getFocusedWindow()
+      const save = linkSaveItem?.(webContents, params, ownerWindow)
+      if (save) {
+        if (template.length) template.push({ type: 'separator' })
+        template.push(save)
+      }
       if (template.length === 0) return
       // 「引用到输入框」由渲染进程完成（它才知道选区落在哪条消息上），
       // 主进程只负责把点击转成事件；原生菜单不会清掉 DOM 选区。
@@ -91,7 +99,6 @@ export function installTextContextMenus(): void {
         }
       }
 
-      const ownerWindow = BrowserWindow.fromWebContents(webContents) ?? BrowserWindow.getFocusedWindow()
       const popupOptions: Electron.PopupOptions = {
         sourceType: params.menuSourceType,
       }

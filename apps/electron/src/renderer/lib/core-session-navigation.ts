@@ -4,9 +4,12 @@ import type { AgentSessionMeta, AgentWorkspace, ConversationMeta } from '@profer
 import type { AppSettings, CoreTabSettings, CoreTargetsSnapshot } from '../../types/settings'
 import { activeTabIdAtom, ensureScratchPadTab, getPersistableTabState, SCRATCH_PAD_ID, tabMruAtom, tabsAtom, type TabItem } from '../atoms/tab-atoms'
 import { fromPersistedTabGroup, fromPersistedTabGroups, reconcileTabGroups, tabGroupsAtom, toPersistedTabGroups } from '../atoms/tab-group-atoms'
-import { agentSDKMessagesCacheAtom, agentSessionsAtom, agentWorkspacesAtom, currentAgentSessionIdAtom, currentAgentWorkspaceIdAtom, resolvedBlobMessagesAtom } from '../atoms/agent-atoms'
+import { agentSDKMessagesCacheAtom, fileBrowserAutoRevealAtom, agentSessionsAtom, agentWorkspacesAtom, currentAgentSessionIdAtom, currentAgentWorkspaceIdAtom, resolvedBlobMessagesAtom } from '../atoms/agent-atoms'
 import { conversationsAtom, currentConversationIdAtom } from '../atoms/chat-atoms'
 import { coreChannelsAtom, coreChannelsLoadedAtom, coreSessionNavigationPhaseAtom, coreTargetsAtom, mergeWindowCoreSnapshot } from '../atoms/core-target-atoms'
+import { browserStateMapAtom } from '../atoms/browser-atoms'
+import { previewFilesByTabAtom, previewFileMapAtom } from '../atoms/preview-atoms'
+import { resetRightWorkspace } from './right-workspace'
 import { appModeAtom } from '../atoms/app-mode'
 import { activeViewAtom } from '../atoms/active-view'
 import { windowBootstrapAtom } from '../atoms/app-windows'
@@ -148,6 +151,11 @@ export function initializeCoreSessionNavigation(store: Store, deps: NavigationDe
     applying = true
     store.set(coreSessionNavigationPhaseAtom, 'loading')
     store.set(applyNavigationAtom, { state: {tabs:[],activeTabId:null}, sessions:[], conversations:[], workspaces:[] })
+    store.set(browserStateMapAtom, new Map())
+    store.set(previewFilesByTabAtom, new Map())
+    store.set(previewFileMapAtom, new Map())
+    store.set(fileBrowserAutoRevealAtom, null)
+    resetRightWorkspace(store)
     store.set(coreChannelsAtom, [])
     store.set(coreChannelsLoadedAtom, null)
     store.set(agentSDKMessagesCacheAtom, new Map())

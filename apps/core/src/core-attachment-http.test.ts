@@ -132,3 +132,25 @@ test('附件HTTP上传读回与会话隔离、删除守卫和链接拒绝；跨c
   expect(runtime.deletions.snapshot().find(record => record.id === deletion.requestId)?.status).toBe('completed')
   expect((await fetch(api(session.id), { method: 'POST', headers, body: JSON.stringify(payload) })).status).toBe(404)
 }), 20000)
+
+test('会话文件导入HTTP直接落工作台根目录，同名避让且不进入附件批次目录', async () => fixture(async ({ runtime, base }) => {
+  const workspace = runtime.workspaces.createManaged('Fixture')
+  const session = runtime.sessions.create({ title: 'Import', workspaceId: workspace.id })
+  const headers = { authorization: 'Bearer fixture-only', 'content-type': 'application/json' }
+  const payload = { filename: 'data.csv', base64: Buffer.from('column_a,column_b\n1,2\n').toString('base64') }
+  const url = `${base}/sessions/${session.id}/files/import`
+  const first = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) })
+  expect(first.status).toBe(201)
+  const firstBody = await first.json() as { filename: string; path: string; size: number }
+  expect(firstBody.filename).toBe('data.csv')
+  expect(firstBody.path).toContain('session-workspaces')
+  expect(firstBody.path).toContain(session.id)
+  expect(firstBody.path).not.toContain('attachments')
+  expect(firstBody.path.endsWith(join('data.csv'))).toBe(true)
+  expect(await readFile(firstBody.path, 'utf8')).toBe('column_a,column_b\n1,2\n')
+  const second = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) })
+  expect(second.status).toBe(201)
+  expect((await second.json() as { filename: string }).filename).toBe('data-1.csv')
+  expect((await fetch(`${base}/sessions/missing/files/import`, { method: 'POST', headers, body: JSON.stringify(payload) })).status).toBe(404)
+  expect((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...payload, filename: '../escape.txt' }) })).status).toBe(400)
+}), 20000)

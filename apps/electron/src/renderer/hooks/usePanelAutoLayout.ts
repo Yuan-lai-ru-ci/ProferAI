@@ -24,7 +24,7 @@ import {
 } from '@/atoms/panel-layout-atoms'
 import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { sidebarCollapsedAtom, activeTabIdAtom } from '@/atoms/tab-atoms'
-import { findTabGroup, tabGroupsAtom } from '@/atoms/tab-group-atoms'
+import { findTabGroup, groupPaneCount, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { appModeAtom } from '@/atoms/app-mode'
 import {
   computeVisibility,
@@ -39,20 +39,24 @@ const store = getDefaultStore()
  * 从 store 派生当前布局（sidebar 为实际展开；filePanel 为展开意图 A）。
  * 文件面板仅在 agent 个人视图（layoutScopeActive）参与判定。
  */
-function getCurrentLayout(): PanelLayoutState {
-  const scopeActive = store.get(layoutScopeActiveAtom)
-  const appMode = store.get(appModeAtom)
-  const sessionId = store.get(currentAgentSessionIdAtom)
+function getCurrentLayout(source = store, open = source.get(agentSidePanelOpenAtom)): PanelLayoutState {
+  const scopeActive = source.get(layoutScopeActiveAtom)
+  const appMode = source.get(appModeAtom)
+  const sessionId = source.get(currentAgentSessionIdAtom)
   const agentSessionActive = scopeActive && appMode === 'agent' && !!sessionId
-  // 主区栏数：用与 MainArea 相同的纯判定（isGroupActive），
-  // 避免"预算算几栏"和"实际渲染几栏"各写一套。
-  const group = findTabGroup(store.get(tabGroupsAtom), store.get(activeTabIdAtom))
-  const groupViewActive = !!group && (!!group.leftTabId || !!group.rightTabId)
+  // 主区栏数：用与 MainArea 相同的纯判定（isGroupActive / groupPaneCount），
+  // 避免「预算算几栏」和「实际渲染几栏」各写一套；右栏拖拽上限也复用同一个函数。
+  const group = findTabGroup(source.get(tabGroupsAtom), source.get(activeTabIdAtom))
   return {
-    sidebar: !store.get(sidebarCollapsedAtom),
-    filePanel: agentSessionActive && store.get(agentSidePanelOpenAtom),
-    mainPaneCount: groupViewActive ? 2 : 1,
+    sidebar: !source.get(sidebarCollapsedAtom),
+    filePanel: agentSessionActive && open,
+    mainPaneCount: groupPaneCount(group),
   }
+}
+
+/** 用同一布局预算预测展开，不把「窗口不够」当成「用户收起」。 */
+export function canRevealRightPanel(source: typeof store): boolean {
+  return computeVisibility(source.get(windowWidthAtom), getCurrentLayout(source, true), source.get(panelVisibilityAtom)).filePanel
 }
 
 /**

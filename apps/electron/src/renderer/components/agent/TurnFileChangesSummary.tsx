@@ -213,7 +213,7 @@ export function TurnFileChangesSummary({
   const visiblePaths = resolveVisibleFileChanges(paths, draftRoot)
 
   return (
-    <div className="file-changes-summary pl-[46px] mt-3">
+    <div className="file-changes-summary mt-3">
       <div className="pt-3 border-t-2 border-dashed border-border/60">
         {visiblePaths.length > 0 && (
           <div className="flex flex-wrap gap-1.5">

@@ -4741,16 +4741,20 @@ export function registerIpcHandlers(): void {
 
   // ===== Agent 附件 =====
 
-  // 保存文件到 Agent session 工作目录
+  // 保存文件到 Agent session 工作目录。
+  // destination=session 是会话文件区导入（工作台根目录）；默认 attachment 是消息附件。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.SAVE_FILES_TO_SESSION,
     async (event, input: AgentSaveFilesInput): Promise<AgentSavedFile[]> => {
       assertSensitiveAgentIpcSender(event)
+      const destination = input.destination === 'session' ? 'session' : 'attachment'
       const route = captureCoreNativeRoute(input.sessionId)
       if (route) {
         const results: AgentSavedFile[] = []
         for (const file of input.files) {
-          const saved = await route.client.saveAttachment(route.sessionId, file.filename, file.data)
+          const saved = destination === 'session'
+            ? await route.client.importSessionFile(route.sessionId, file.filename, file.data)
+            : await route.client.saveAttachment(route.sessionId, file.filename, file.data)
           route.assertCurrent()
           results.push({ filename: saved.filename, targetPath: saved.path })
         }

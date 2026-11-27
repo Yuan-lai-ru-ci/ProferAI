@@ -2200,6 +2200,12 @@ export interface AgentSaveFilesInput {
   workspaceSlug: string
   sessionId: string
   files: Array<{ filename: string; data: string }>
+  /**
+   * 落点语义：
+   * - attachment（默认）：随消息发送的附件，放会话附件目录，按上传批次隔离；
+   * - session：会话文件区导入，直接放会话文件夹根目录，用户与 Agent 都能直接看到。
+   */
+  destination?: 'attachment' | 'session'
 }
 
 /** Agent 已保存文件信息 */
@@ -2684,7 +2690,7 @@ export const AGENT_IPC_CHANNELS = {
   /** 用户面板显式触发：把当前页面交给系统默认浏览器打开（地址由主进程按 tab 读取）。 */
   OPEN_BROWSER_IN_SYSTEM: 'agent:open-browser-in-system',
   /** 主进程 → 渲染进程：受管网页的下载被安全拦截，携带脱敏文件名与来源 URL。 */
-  BROWSER_DOWNLOAD_BLOCKED: 'agent:browser-download-blocked',
+  BROWSER_DOWNLOAD_STATUS: 'agent:browser-download-status',
   BROWSER_LOCAL_FILE_SELECTION: 'agent:browser-local-file-selection',
   REFRESH_BROWSER_PREVIEW_THEME: 'agent:refresh-browser-preview-theme',
   /** 将浏览器原生视图的可见性所有权切换到当前前台 Agent 会话。 */

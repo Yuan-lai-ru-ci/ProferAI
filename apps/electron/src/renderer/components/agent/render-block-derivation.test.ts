@@ -102,13 +102,25 @@ describe('窗口与分组保留派生身份', () => {
     const derived = derive([message('m1', [tool('tool-1'), text('最终输出')])])
     const streaming = buildAssistantTurnRenderItems(derived.topLevelItems, { isStreaming: true })
     const completed = buildAssistantTurnRenderItems(derived.topLevelItems)
-    const process = streaming[0]!
-    const reply = completed[1]!
-    expect(process.type).toBe('process-group')
-    expect(reply.type).toBe('block')
-    if (process.type === 'process-group' && reply.type === 'block') {
-      expect(reply.item.identity).toBe(process.items[1]!.identity)
+    // 流式期工具结果未到：尾部 text 仍可能是过程说明，先收在过程组里；
+    // 完成后再外置为正文。移动前后身份一致，不会重挂载。
+    expect(streaming.map((item) => item.type)).toEqual(['process-group'])
+    expect(completed.map((item) => item.type)).toEqual(['process-group', 'block'])
+    const streamingProcess = streaming[0]!
+    const completedReply = completed[1]!
+    if (streamingProcess.type === 'process-group' && completedReply.type === 'block') {
+      const streamedText = streamingProcess.items.find((item) => item.block.type === 'text')!
+      expect(completedReply.item.identity).toBe(streamedText.identity)
     }
+  })
+
+  test('流式期前置工具都已出结果时，尾部正文提前外置，不因收尾抖动', () => {
+    const derived = derive([message('m1', [tool('tool-1'), text('最终输出')])])
+    const streaming = buildAssistantTurnRenderItems(derived.topLevelItems, {
+      isStreaming: true,
+      completedToolResultIds: new Set(['tool-1']),
+    })
+    expect(streaming.map((item) => item.type)).toEqual(['process-group', 'block'])
   })
 })
 
@@ -203,7 +215,7 @@ describe('隐藏 thinking 时过程组不空占位', () => {
     expect(items[2]?.type === 'block' && items[2].item.block.type).toBe('text')
   })
 
-  test('与图片之间隔着工具调用的文字仍留在过程组', () => {
+  test('与图片之间隔着工具调用的文字按原顺序归入过程组', () => {
     const derived = derive([message('m1', [text('我先看看'), tool('bash-1', 'Bash'), tool('image-1', 'send_local_image'), text('结果如下')])])
     const image = { localPath: '/tmp/a.png', filename: 'a.png', mediaType: 'image/png' as const }
     const items = buildAssistantTurnRenderItems(derived.topLevelItems, {
@@ -245,20 +257,36 @@ describe('空白思考块', () => {
     }
   })
 
-  test('流式中正文不因空白思考先外置再被工具收回过程组', () => {
-    // 空白思考只说明思考内容还没到，不代表本轮没有过程阶段：正文应全程留在过程组，
-    // 避免「正文跳到正文区 → 首个工具到达又缩回折叠行」的跳动。
+  test('流式中过程阶段的正文留在过程组，只有收尾正文才外置', () => {
+    // 过程说明（「我先查一下」「改用命令行」）属于过程，流式期先收进过程组；
+    // 尾部连续正文在完成时才外置为最终回复。只有纯正文流不产生过程组。
     const onlyText = buildAssistantTurnRenderItems(deriveBlocks([thinking(' '), text('正在输出的正文')]), {
       isStreaming: true,
-      completedToolResultIds: new Set(),
     })
     const withTool = buildAssistantTurnRenderItems(deriveBlocks([thinking(' '), text('正在输出的正文'), tool('tool-1')]), {
       isStreaming: true,
-      completedToolResultIds: new Set(),
     })
 
     expect(onlyText.map((item) => item.type)).toEqual(['process-group'])
     expect(withTool.map((item) => item.type)).toEqual(['process-group'])
+  })
+
+  test('完成态的中间说明折叠，最终正文外置', () => {
+    const items = buildAssistantTurnRenderItems(deriveBlocks([
+      text('我用浏览器查一下这两个事件的公开信息。'),
+      text('浏览器不可用，我改用命令行试试网络检索。'),
+      thinking('先确认事件时间线'),
+      tool('bash-1', 'Bash'),
+      thinking('核对官方通报'),
+      tool('read-1', 'Read'),
+      text('查清楚了，比我预想的更严重。'),
+      text('一、事实核对'),
+    ]))
+
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'block'])
+    expect(items[0]?.type === 'process-group' && items[0].items.map((item) => item.block.type))
+      .toEqual(['text', 'text', 'thinking', 'tool_use', 'thinking', 'tool_use'])
+    expect(items.slice(1).every((item) => item.type === 'block' && item.item.block.type === 'text')).toBe(true)
   })
 
   test('showThinking=false 与空白思考叠加时过程组仍不空占位', () => {

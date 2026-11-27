@@ -223,6 +223,24 @@ export type UserMessagePosition = 'left' | 'right'
 /** 用户消息默认显示在右侧 */
 export const DEFAULT_USER_MESSAGE_POSITION: UserMessagePosition = 'right'
 
+/**
+ * 对话内容列宽度（px，默认 46rem = 736px）
+ *
+ * 输入区与消息、代码块、表格共用同一条列；用户拖动列边缘时改这个值，
+ * 数据写入 settings.json，重启后保持。
+ */
+export const DEFAULT_CHAT_CONTENT_WIDTH = 736
+/** 最小列宽（px）：再窄中文正文每行不足 30 字，阅读节奏崩掉 */
+export const MIN_CHAT_CONTENT_WIDTH = 560
+/** 最大列宽（px）：仅供超宽屏自定义，超过窗口时由 CSS 的 100% 兜底 */
+export const MAX_CHAT_CONTENT_WIDTH = 1400
+
+/** 列宽归一：非法值回落默认，越界收进区间并取整 */
+export function normalizeChatContentWidth(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_CHAT_CONTENT_WIDTH
+  return Math.min(Math.max(Math.round(value), MIN_CHAT_CONTENT_WIDTH), MAX_CHAT_CONTENT_WIDTH)
+}
+
 /** 界面缩放档位（默认标准，见 atoms/ui-scale.ts） */
 export type UiScale = 'standard' | 'large' | 'xlarge' | 'huge' | 'massive' | 'max'
 
@@ -358,6 +376,8 @@ export interface AppSettings {
   stickyUserMessageEnabled?: boolean
   /** 用户消息与头像的显示位置（默认右侧） */
   userMessagePosition?: UserMessagePosition
+  /** 对话内容列宽度（px，默认 736）。拖动输入区所在列的边缘调整，输入框、消息、代码块共用 */
+  chatContentWidth?: number
   /** 粘贴超过阈值的长文本时是否自动转为附件（默认 false） */
   longTextPasteAsAttachmentEnabled?: boolean
   /** 输入框是否渲染 Markdown 富文本格式（默认 false，关闭后为纯文本模式，仍保留 Mention 引用） */

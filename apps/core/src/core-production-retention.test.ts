@@ -50,3 +50,18 @@ test('Core GC drops abandoned attachment pins only behind a completed deletion a
     expect(existsSync(file)).toBe(false)
   } finally { rmSync(configDir, { recursive: true, force: true }) }
 })
+
+test('Session file retention writer only owns its own workspace root file and import batch backup', () => {
+  const configDir = mkdtempSync(join(realpathSync(tmpdir()), 'core-session-file-policy-'))
+  const session = '041bd330-a0c3-4ecf-92d7-917a3302766e', batch = 'import-6f1c0e2a-6b1e-4d5c-9f60-2f1f6b7a8c9d'
+  const sha256 = createHash('sha256').update('text').digest('hex')
+  const accept = (path: string) => assertOwnedFile(configDir, { objectId: path, path, sha256, bytes: 4 }, { kind: 'agent', id: session }, FILE_WRITERS.agentSessionFile)
+  try {
+    expect(() => accept(join(configDir, 'session-workspaces', session, 'data.csv'))).not.toThrow()
+    expect(() => accept(join(configDir, 'agent-attachment-backups', session, batch, 'data.csv'))).not.toThrow()
+    expect(() => accept(join(configDir, 'session-workspaces', session, 'attachments', batch, 'data.csv'))).toThrow('RETENTION_FILE_NOT_OWNED')
+    expect(() => accept(join(configDir, 'agent-attachment-backups', session, 'not-import', 'data.csv'))).toThrow('RETENTION_FILE_NOT_OWNED')
+    expect(() => accept(join(configDir, 'session-workspaces', 'other-session', 'data.csv'))).toThrow('RETENTION_FILE_NOT_OWNED')
+    expect(() => assertOwnedFile(configDir, { objectId: 'data.csv', path: join(configDir, 'session-workspaces', session, 'data.csv'), sha256, bytes: 4 }, { kind: 'agent', id: session }, FILE_WRITERS.agentSessionFile)).toThrow('RETENTION_FILE_NOT_OWNED')
+  } finally { rmSync(configDir, { recursive: true, force: true }) }
+})

@@ -732,3 +732,31 @@ test('Given SDK 更新及回滚均失败 When 本轮仍有效 Then 停止权限�
   await expect(update(session.id, 'bypassPermissions')).rejects.toThrow('SDK failed')
   expect(stops).toEqual([session.id])
 })
+
+test('会话文件导入按 destination 分流：默认消息附件，session 落会话文件根目录', async () => {
+  const calls: string[] = []
+  const route = { sessionId: 'core-session', assertCurrent: () => {}, client: {
+    importSessionFile: async (_sid: string, filename: string) => { calls.push(`import:${filename}`); return { filename, path: `/session-root/${filename}`, size: 1 } },
+    saveAttachment: async (_sid: string, filename: string) => { calls.push(`attachment:${filename}`); return { filename, path: `/attachments/${filename}`, size: 1 } },
+  } }
+  const save = handler('SAVE_FILES_TO_SESSION', {
+    captureCoreNativeRoute: () => route,
+    saveFilesToAgentSession: noDesktop,
+    assertLocalWorkspaceFiles: () => {},
+  })
+  const baseInput = { workspaceSlug: 'default', sessionId: 'core-session', files: [{ filename: 'data.csv', data: 'YQ==' }] }
+  expect(await save({ ...baseInput, destination: 'session' })).toEqual([{ filename: 'data.csv', targetPath: '/session-root/data.csv' }])
+  expect(await save(baseInput)).toEqual([{ filename: 'data.csv', targetPath: '/attachments/data.csv' }])
+  expect(calls).toEqual(['import:data.csv', 'attachment:data.csv'])
+})
+
+test('非 Core 会话仍走桌面会话目录保存', async () => {
+  const saved: unknown[] = []
+  const save = handler('SAVE_FILES_TO_SESSION', {
+    captureCoreNativeRoute: () => null,
+    saveFilesToAgentSession: (input: unknown) => { saved.push(input); return [{ filename: 'a.txt', targetPath: '/s/a.txt' }] },
+    assertLocalWorkspaceFiles: () => {},
+  })
+  expect(await save({ workspaceSlug: 'w', sessionId: 's', files: [], destination: 'session' })).toEqual([{ filename: 'a.txt', targetPath: '/s/a.txt' }])
+  expect(saved).toHaveLength(1)
+})

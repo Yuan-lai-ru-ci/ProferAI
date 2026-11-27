@@ -43,9 +43,10 @@ const TAB_VIEW_INSTANCE = { kind: 'tab' as const }
 
 export interface TabContentProps {
   tabId: string
+  surface?: 'main' | 'right'
 }
 
-export function TabContent({ tabId }: TabContentProps): React.ReactElement {
+export function TabContent({ tabId, surface = 'main' }: TabContentProps): React.ReactElement {
   const tabs = useAtomValue(tabsAtom)
   const tab = tabs.find((t) => t.id === tabId)
 
@@ -90,12 +91,18 @@ export function TabContent({ tabId }: TabContentProps): React.ReactElement {
     )
   }
 
+  if ((tab.workSurface ?? 'main') !== surface) return LAZY_TAB_FALLBACK
+
   if (tab.type === 'preview') {
     return (
       <TabErrorBoundary key={tab.id} sessionId={tab.sessionId}>
-        <React.Suspense fallback={LAZY_TAB_FALLBACK}>
-          <PreviewTabContent tabId={tab.id} sessionId={tab.sessionId} filePath={tab.filePath ?? ''} />
-        </React.Suspense>
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="min-h-0 flex-1">
+            <React.Suspense fallback={LAZY_TAB_FALLBACK}>
+              <PreviewTabContent tabId={tab.id} sessionId={tab.sessionId} filePath={tab.filePath ?? ''} surface={surface} />
+            </React.Suspense>
+          </div>
+        </div>
       </TabErrorBoundary>
     )
   }
@@ -103,9 +110,13 @@ export function TabContent({ tabId }: TabContentProps): React.ReactElement {
   if (tab.type === 'browser') {
     return (
       <TabErrorBoundary key={tab.id} sessionId={tab.sessionId}>
-        <React.Suspense fallback={LAZY_TAB_FALLBACK}>
-          <BrowserTabContent tabId={tab.id} sessionId={tab.sessionId} browserTabId={tab.browserTabId ?? ''} />
-        </React.Suspense>
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="min-h-0 flex-1">
+            <React.Suspense fallback={LAZY_TAB_FALLBACK}>
+              <BrowserTabContent surface={surface} tabId={tab.id} sessionId={tab.sessionId} browserTabId={tab.browserTabId ?? ''} />
+            </React.Suspense>
+          </div>
+        </div>
       </TabErrorBoundary>
     )
   }

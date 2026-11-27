@@ -9,6 +9,7 @@ import {
   computeVisibility,
   layoutNeed,
   mainAreaNeed,
+  rightPanelWidthBudget,
   type PanelLayoutState,
   type PanelVisibility,
 } from './panel-layout'
@@ -90,6 +91,23 @@ describe('mainAreaNeed 按主区栏数计算', () => {
 
   test('given pane split gap then matches group atoms (防止只改一边)', () => {
     expect(PANE_SPLIT_GAP).toBe(GROUP_SPLIT_GAP)
+  })
+})
+
+describe('rightPanelWidthBudget 与显隐预算同源', () => {
+  test('given 分屏两栏 then 右栏上限为窗口减去两栏最小宽', () => {
+    // 1600 − 左栏 300 − 848 − 边距 16 = 436
+    expect(rightPanelWidthBudget(1600, 300, 2, 16)).toBe(436)
+  })
+
+  test('given 单栏 then 上限多出一栏 + 分栏缝', () => {
+    expect(rightPanelWidthBudget(1600, 300, 1, 16)).toBe(864)
+    expect(rightPanelWidthBudget(1600, 300, 1, 16) - rightPanelWidthBudget(1600, 300, 2, 16))
+      .toBe(CONVERSATION_MIN_WIDTH + PANE_SPLIT_GAP)
+  })
+
+  test('given 窗口不足 then 预算可为负，由调用方保底到面板最小宽', () => {
+    expect(rightPanelWidthBudget(700, 300, 2, 16)).toBeLessThan(0)
   })
 })
 

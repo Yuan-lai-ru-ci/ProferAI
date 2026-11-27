@@ -102,8 +102,8 @@ export const GROUP_MAX_RATIO = 0.75
 // ===== 纯函数 =====
 
 /** 是否可以参与组合 */
-export function isGroupEligibleTab(tab: { type: string } | null | undefined): boolean {
-  return !!tab && GROUP_ELIGIBLE_TAB_TYPES.includes(tab.type)
+export function isGroupEligibleTab(tab: { type: string; workSurface?: 'main' | 'right' } | null | undefined): boolean {
+  return !!tab && tab.workSurface !== 'right' && GROUP_ELIGIBLE_TAB_TYPES.includes(tab.type)
 }
 
 /** 非空成员 id 列表（左、右顺序） */
@@ -211,6 +211,15 @@ export function removeTabGroup(
 /** 组合是否处于激活态（焦点标签是组内成员） */
 export function isGroupActive(group: TabGroupState | null, activeTabId: string | null | undefined): boolean {
   return isGroupMember(group, activeTabId)
+}
+
+/**
+ * 激活标签所在组合占用的主区栏数。
+ * 组内任一侧有成员就按两栏布局（空栏也保留宽度），必须与 MainArea 的渲染判定一致；
+ * 文件面板的可见性预算与右栏拖拽上限都从这里取栏数。
+ */
+export function groupPaneCount(group: TabGroupState | null): number {
+  return group && (group.leftTabId || group.rightTabId) ? 2 : 1
 }
 
 /** 标签在组内的位置 */

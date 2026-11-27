@@ -88,6 +88,7 @@ import {
   richTextRenderingEnabledAtom,
   composerCompactModeAtom,
   previewOpenModeAtom,
+  chatContentWidthAtom,
   initializeUiPreferences,
 } from './atoms/ui-preferences'
 import {
@@ -611,6 +612,7 @@ function UiPreferencesInitializer(): null {
   const setPreviewOpenMode = useSetAtom(previewOpenModeAtom)
   const setSmoothScrollEnabled = useSetAtom(smoothScrollEnabledAtom)
   const setSmoothScrollForce = useSetAtom(smoothScrollForceAtom)
+  const setChatContentWidth = useSetAtom(chatContentWidthAtom)
 
   useEffect(() => {
     initializeUiPreferences(
@@ -622,9 +624,10 @@ function UiPreferencesInitializer(): null {
       setComposerCompactMode,
       setPreviewOpenMode,
       setSmoothScrollEnabled,
-      setSmoothScrollForce
+      setSmoothScrollForce,
+      setChatContentWidth
     )
-  }, [setShowCreditsInSidebar, setStickyUserMessageEnabled, setUserMessagePosition, setLongTextPasteAsAttachmentEnabled, setRichTextRenderingEnabled, setComposerCompactMode, setPreviewOpenMode, setSmoothScrollEnabled, setSmoothScrollForce])
+  }, [setShowCreditsInSidebar, setStickyUserMessageEnabled, setUserMessagePosition, setLongTextPasteAsAttachmentEnabled, setRichTextRenderingEnabled, setComposerCompactMode, setPreviewOpenMode, setSmoothScrollEnabled, setSmoothScrollForce, setChatContentWidth])
 
   return null
 }

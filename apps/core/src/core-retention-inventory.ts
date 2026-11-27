@@ -223,7 +223,8 @@ export function createCoreRetentionInventory(input: {
       walk(join(configDir, name), (path, bytes) => {
         const parts = relative(join(configDir, name), path).split(sep)
         const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
-        if ((name === 'agent-attachment-backups' && parts.length === 3 && uuid.test(parts[1]!)) || (name === 'session-workspaces' && parts.length === 4 && parts[1] === 'attachments' && uuid.test(parts[2]!))) return
+        // 上传批次（附件与一次导入一个批次）是受pin账本保护的原样副本，不参与引用扫描。
+        if ((name === 'agent-attachment-backups' && parts.length === 3 && (uuid.test(parts[1]!) || /^import-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(parts[1]!))) || (name === 'session-workspaces' && parts.length === 4 && parts[1] === 'attachments' && uuid.test(parts[2]!))) return
         track(path, 'core-config', 'upload', bytes)
       })
     }

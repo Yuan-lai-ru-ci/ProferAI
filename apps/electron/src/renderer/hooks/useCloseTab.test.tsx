@@ -3,7 +3,9 @@ import * as React from 'react'
 import { Provider, createStore } from 'jotai'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { useCloseTab } from './useCloseTab'
-import { tabsAtom, activeTabIdAtom, createBrowserTabId, type TabItem } from '../atoms/tab-atoms'
+import { tabsAtom, activeTabIdAtom, createBrowserTabId, createPreviewTabId, type TabItem } from '../atoms/tab-atoms'
+import { rightWorkspaceSelectionAtom, selectRightWorkspace } from '@/lib/right-workspace'
+import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 
 const previousWindow = globalThis.window
 afterEach(() => { globalThis.window = previousWindow })
@@ -55,4 +57,26 @@ test('关闭 owner 等待中打开的同会话新页不被连带隐藏', async (
   store.set(tabsAtom, [owner, a, b, c])
   requests.get('a')!.resolve(); requests.get('b')!.resolve(); await tick()
   expect(store.get(tabsAtom)).toEqual([owner, c])
+})
+
+test('主区关闭先前在右栏选中的预览，不残留 MRU', () => {
+  const { store, api } = harness()
+  const preview: TabItem = {
+    id: createPreviewTabId('owner', '/tmp/a.md'),
+    type: 'preview',
+    sessionId: 'owner',
+    title: 'a.md',
+    filePath: '/tmp/a.md',
+    workSurface: 'right',
+  }
+  store.set(tabsAtom, [owner, preview])
+  store.set(currentAgentSessionIdAtom, 'owner')
+  selectRightWorkspace(store, preview.id)
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(preview.id)
+  // 模拟「迁到主区但 MRU 未清」的历史状态：关闭时也必须按工作页 id 清掉记录。
+  store.set(tabsAtom, [owner, { ...preview, workSurface: 'main' }])
+  api.requestClose(preview.id)
+  expect(store.get(tabsAtom)).toEqual([owner])
+  store.set(tabsAtom, [owner, { ...preview, workSurface: 'right' }])
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
 })

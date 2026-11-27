@@ -33,6 +33,7 @@ import { useCompletionTransition } from '@/hooks/useCompletionTransition'
 import { formatMessageTime } from '@/components/chat/ChatMessageItem'
 import { getModelLogo, resolveModelDisplayName, resolveModelProvider } from '@/lib/model-logo'
 import { userProfileAtom } from '@/atoms/user-profile'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { tabMinimapCacheAtom, writeTabMinimapCache } from '@/atoms/tab-atoms'
 import { channelsAtom } from '@/atoms/chat-atoms'
 import { resolvedBlobMessagesAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
@@ -585,6 +586,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     return () => { cancelled = true }
   }, [isRemoteSession, sessionId, store])
   const userProfile = useAtomValue(userProfileAtom)
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   const setMinimapCache = useSetAtom(tabMinimapCacheAtom)
   const channels = useAtomValue(channelsAtom)
   /** 淡入控制：切换会话时先隐藏，等布局完成后再显示。 */
@@ -1016,7 +1018,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
         historyLoadingEarlier={historyLoadingEarlier}
       />
       <ConversationFollowTrigger sessionId={sessionId} loaded={messagesLoaded !== false && ready} />
-      <ConversationContent>
+      <ConversationContent className="px-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {onLoadEarlierHistory && hasContent && (
           <div className="flex justify-center py-3">
             <ConversationHistoryButton
@@ -1125,7 +1127,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             {/* 历史还在加载时（切回大会话）allGroups 为空，不能据此认为“本轮没有内容”，
                 先只画不带头像的运行行，避免加载完成后同一轮再画一次头像。 */}
             {(hasLiveAssistantContent || messagesLoaded === false) && !suppressAgentRunning && (showAgentRunningIndicator || retrying) && (
-              <div className="pl-[56px] min-h-[28px]">
+              <div className="pl-2.5 min-h-[28px]">
                 {retrying && <RetryingNotice retrying={retrying} />}
                 {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} />}
               </div>
@@ -1177,7 +1179,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             {streamState?.isCompacting && <CompactingIndicator />}
 
             {!activityUnconfirmed && showRuntimeStatus && !suppressAgentRunning && (
-              <div className="pl-[56px] min-h-[28px]">
+              <div className="pl-2.5 min-h-[28px]">
                 <AgentRuntimeStatus display={runtimeDisplay} />
               </div>
             )}

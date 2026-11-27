@@ -583,16 +583,16 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
         <SettingsCard divided>
           <SettingsToggle
             label="自动预览修改中文件"
-            description="Agent 编辑文件时自动在右侧打开预览"
+            description="Agent 编辑文件时在右侧工作区登记预览，不切换当前页面"
             checked={autoPreviewEnabled}
             onCheckedChange={setAutoPreviewEnabled}
           />
           <SettingsSegmentedControl
             label="预览打开方式"
-            description="「独立标签页」把文件预览开成一个单独的标签页；「与对话分屏」让预览标签自动与所属会话左右并排，边看文件边对话。仅影响你主动打开的预览；Agent 自动预览的跟随行为不变。"
+            description="默认在右侧工作区打开，窄窗回退到主区；「与对话分屏」在主区并排显示。仅影响主动打开的普通预览。"
             value={previewOpenMode}
             onValueChange={handlePreviewOpenModeChange}
-            options={[{ value: 'tab', label: '独立标签页' }, { value: 'split', label: '与对话分屏' }]}
+            options={[{ value: 'tab', label: '右侧工作区' }, { value: 'split', label: '与对话分屏' }]}
             disabled={settingsLoading || Boolean(settingsError)}
           />
           <SettingsToggle

@@ -5,13 +5,14 @@
 /* ===== 全局字体与渲染优化 =====
  * 优先 Inter Variable（自托管，见 main.tsx 引入） → SF Pro Text（macOS 系统） → system-ui；
  * 数字使用 tabular-nums，配合 cv11/ss01/ss03 让字形接近 Vercel / Linear 的现代感。
+ * 基准字重取 400：450 会让中文命中 PingFang Medium(500)，界面与正文整体偏重。
  */
 :root {
   font-family:
     'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont,
     'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei',
     system-ui, sans-serif;
-  font-weight: 450;
+  font-weight: 400;
   font-feature-settings: 'cv11', 'ss01', 'ss03', 'tnum';
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -82,6 +83,8 @@
     --radius: 0.625rem;
     --radius-xl-extra: 4px;
     --radius-2xl-extra: 8px;
+    /* 外侧壳层圆角：左侧栏与工作台卡片共用。变量独立，避免调外层时连带放大对话框/卡片。 */
+    --radius-shell: 14px;
     --shadow-xs: 0 1px 1px 0 rgb(0 0 0 / 0.04);
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05), 0 1px 1px 0 rgb(0 0 0 / 0.04);
     --shadow-md: 0 4px 8px -2px rgb(0 0 0 / 0.08), 0 2px 4px -1px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.04);
@@ -2323,6 +2326,65 @@
   content: none;
 }
 
+/* ===== 对话正文排版：以字号与留白建立层级，整体字重偏轻 =====
+ * Tailwind Typography 默认 strong 600、h1 800/h2 700/h3 600，叠在中文上会命中
+ * PingFang Semibold/Bold，正文再被根字重抬到 Medium；对话区因此显得厚重。
+ * 这里把正文压到 400，强调与标题最高 500(Medium)，靠字号、间距和颜色区分层级。
+ * 仅作用于消息正文，不波及设置页、编辑器和其他 prose 预览。 */
+.message-content .prose {
+  font-weight: 400;
+}
+.message-content .prose :is(p, li) {
+  line-height: 1.72;
+  letter-spacing: 0.01em;
+}
+.message-content .prose :is(strong, b) {
+  font-weight: 500;
+}
+.message-content .prose :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+.message-content .prose :is(h1, h2, h3, h4, h5, h6) :is(strong, b) {
+  font-weight: 500;
+}
+.message-content .prose code {
+  font-weight: 450;
+}
+.message-content .prose :is(thead th, dt) {
+  font-weight: 500;
+}
+.message-content .prose a {
+  font-weight: 450;
+}
+.message-content .prose blockquote {
+  font-weight: 400;
+  /* 中文斜体是合成倾斜，长时间阅读反而更吃力。 */
+  font-style: normal;
+}
+/* 助手正文独占一整块，给段落和列表更松的呼吸；用户气泡保持紧凑。
+ * 段间节奏由 Markdown 块外壳（my-1.5/1.25em）承担，这里只补块内留白，
+ * 首末段清掉内边距，避免消息顶部/底部多出一截空白。 */
+.message-item.is-assistant .message-content .prose p {
+  margin-block: 0.3em;
+  text-wrap: pretty;
+}
+.message-item.is-assistant .message-content .prose > :first-child p:first-child {
+  margin-top: 0;
+}
+.message-item.is-assistant .message-content .prose > :last-child p:last-child {
+  margin-bottom: 0;
+}
+.message-item.is-assistant .message-content .prose :is(ul, ol) > li {
+  margin-block: 0.28em;
+}
+.message-content .prose :is(h1, h2, h3, h4) {
+  text-wrap: balance;
+}
+.message-content .prose :is(ul, ol) > li::marker {
+  font-weight: 400;
+}
+
 /* ===== KaTeX 块级公式：窄消息区横向滚动，避免长公式撑破气泡 =====
  * rehype-katex 输出 .katex-display（display: block），默认既不换行也不滚动；
  * 长公式在消息气泡里会溢出。这里只约束块级公式，行内公式保持随文排版。 */
@@ -3198,33 +3260,6 @@
   animation: workspace-highlight 1.2s ease-out;
 }
 
-
-/* ===== 窄屏 Agent：消息内容向头像侧收拢 =====
- * 消息头部仍保留头像、模型名/用户名和时间；正文、思考/执行过程、复制操作栏以及
- * 文件改动汇总不再为头像额外预留 46px，避免窄窗口下内容整体被推到右侧。
- * 使用容器查询而不是 viewport 查询，兼容右侧面板打开后主对话区变窄的桌面布局。
- */
-.agent-conversation {
-  container-type: inline-size;
-}
-
-@container (max-width: 720px) {
-  .agent-conversation .sticky-user-banner {
-    margin-left: 6px;
-  }
-
-  .agent-conversation .message-item .message-content,
-  .agent-conversation .message-item .file-changes-summary,
-  .agent-conversation .message-item .agent-turn-actions,
-  .agent-conversation .message-item > .message-actions {
-    padding-left: 6px;
-  }
-
-  .agent-conversation .message-item > .message-content + .file-changes-summary,
-  .agent-conversation .message-item > .message-content + .file-changes-summary + .agent-turn-actions {
-    padding-left: 6px;
-  }
-}
 
 /* ===== 对话节点树悬停浮层入场动画 =====
  * 用 @keyframes 而不是 transition，保证在 React 18 自动批处理 + portal 双阶段

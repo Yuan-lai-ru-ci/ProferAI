@@ -334,8 +334,8 @@ export interface ElectronAPI {
   pasteAgentBrowserClipboard: (input: import('@profer/shared').BrowserTabInput) => Promise<import('@profer/shared').BrowserTranslateResult>
   /** 用户面板显式触发：把当前页面交给系统默认浏览器打开。 */
   openBrowserInSystemBrowser: (input: import('@profer/shared').BrowserTabInput) => Promise<void>
-  /** 订阅受管网页下载被拦截的脱敏事件。 */
-  onAgentBrowserDownloadBlocked: (callback: (event: import('@profer/shared').BrowserDownloadBlockedEvent) => void) => () => void
+  /** 订阅受管浏览器的下载状态（仅主进程推送，无下载命令）。 */
+  onAgentBrowserDownloadStatus: (callback: (event: import('@profer/shared').BrowserDownloadEvent) => void) => () => void
   /**
    * 订阅「用户在浏览器列的文件预览里划词」。
    * 选区本身发生在无 preload 的沙箱 viewer 页，只能由主进程转投过来。
@@ -2026,10 +2026,10 @@ const electronAPI: ElectronAPI = {
   translateAgentBrowser: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.TRANSLATE_BROWSER, input),
   pasteAgentBrowserClipboard: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.PASTE_BROWSER_CLIPBOARD, input),
   openBrowserInSystemBrowser: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.OPEN_BROWSER_IN_SYSTEM, input),
-  onAgentBrowserDownloadBlocked: (callback: (event: import('@profer/shared').BrowserDownloadBlockedEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, payload: import('@profer/shared').BrowserDownloadBlockedEvent) => callback(payload)
-    ipcRenderer.on(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_BLOCKED, listener)
-    return () => ipcRenderer.removeListener(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_BLOCKED, listener)
+  onAgentBrowserDownloadStatus: (callback: (event: import('@profer/shared').BrowserDownloadEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: import('@profer/shared').BrowserDownloadEvent) => callback(payload)
+    ipcRenderer.on(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_STATUS, listener)
+    return () => ipcRenderer.removeListener(AGENT_IPC_CHANNELS.BROWSER_DOWNLOAD_STATUS, listener)
   },
   onAgentBrowserLocalFileSelection: (
     callback: (event: import('@profer/shared').BrowserLocalFileSelectionEvent) => void,

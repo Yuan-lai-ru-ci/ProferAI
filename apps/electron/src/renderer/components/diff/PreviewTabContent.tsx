@@ -28,9 +28,11 @@ interface PreviewTabContentProps {
   tabId: string
   sessionId: string
   filePath: string
+  /** 展示在右栏时不给目录侧栏留位置，正文优先。 */
+  surface?: 'main' | 'right'
 }
 
-export function PreviewTabContent({ tabId, sessionId, filePath }: PreviewTabContentProps): React.ReactElement {
+export function PreviewTabContent({ tabId, sessionId, filePath, surface = 'main' }: PreviewTabContentProps): React.ReactElement {
   const filesByTab = useAtomValue(previewFilesByTabAtom)
   const sessionPathMap = useAtomValue(agentSessionPathMapAtom)
   // 与顶栏 Tab 的 ×、Cmd+W 走同一条关闭路径：连带清理该预览 Tab 的文件元数据。
@@ -66,7 +68,7 @@ export function PreviewTabContent({ tabId, sessionId, filePath }: PreviewTabCont
 
   if (!currentFile) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-content-area">
+      <div data-preview-tab-id={tabId} className="flex h-full flex-col overflow-hidden bg-content-area">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/30 px-3">
           <div className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
             {fileName}
@@ -88,7 +90,7 @@ export function PreviewTabContent({ tabId, sessionId, filePath }: PreviewTabCont
   const ext = filePath.includes('.') ? filePath.slice(filePath.lastIndexOf('.')).toLowerCase() : ''
   const isImagePreview = IMAGE_PREVIEW_EXTS.has(ext)
   return (
-    <div className={cn('flex h-full flex-col overflow-hidden', !isImagePreview && 'bg-content-area')}>
+    <div data-preview-tab-id={tabId} className={cn('flex h-full flex-col overflow-hidden', !isImagePreview && 'bg-content-area')}>
       <div className="flex h-[34px] shrink-0 items-center gap-2 border-b border-border/30 px-3 titlebar-no-drag">
         <span className="min-w-0 max-w-[30%] truncate text-xs font-medium text-muted-foreground" title={currentFile.filePath}>
           {fileName}
@@ -129,7 +131,8 @@ export function PreviewTabContent({ tabId, sessionId, filePath }: PreviewTabCont
             </TooltipTrigger>
             <TooltipContent side="bottom"><p>在文件管理器中显示</p></TooltipContent>
           </Tooltip>
-          {closePreviewButton}
+          {/* 右栏里关闭入口在顶部标签带上，头部不再重复一个 × */}
+          {surface !== 'right' && closePreviewButton}
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
@@ -145,6 +148,7 @@ export function PreviewTabContent({ tabId, sessionId, filePath }: PreviewTabCont
           baseRef={currentFile.baseRef}
           agentPreviewSession={currentFile.previewRequestId && currentFile.previewRevision ? { requestId: currentFile.previewRequestId, revision: currentFile.previewRevision } : undefined}
           hideToolbar
+          hideToc={surface === 'right'}
           headerSlot={headerSlot}
         />
       </div>

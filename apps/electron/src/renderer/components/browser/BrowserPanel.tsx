@@ -3,7 +3,7 @@ import { useAtomValue, useStore } from 'jotai'
 import { agentSessionStreamingStateAtomFamily } from '@/atoms/agent-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import type { BrowserStartPageState, BrowserViewState } from '@profer/shared'
-import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe2, Languages, LoaderCircle, Plus, RefreshCw, Search, ShieldAlert, Square, Star, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe2, Languages, LoaderCircle, RefreshCw, Search, ShieldAlert, Square, Star, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { Input } from '@profer/ui/primitives/input'
@@ -25,7 +25,6 @@ import { BrowserStartPage } from './BrowserStartPage'
 import { BrowserFindBar } from './BrowserFindBar'
 import { BrowserScriptDialogCard } from './BrowserScriptDialogCard'
 import { useShortcut } from '@/hooks/useShortcut'
-import { BrowserPageMenu } from './BrowserPageMenu'
 import { shouldNavigateDefaultHome } from './browser-start-page-navigation'
 import { captureBrowserOpenIntent, openBrowserTabManually } from '@/lib/browser-tab'
 
@@ -96,22 +95,6 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
     autoNavigatedTabRef.current = null
     setUrl(state?.url ?? '')
     setFindOpen(false)
-  }, [sessionId, state?.activeTabId])
-
-  // 订阅“下载被拦截”事件：受管浏览器不放行下载，但给用户可见反馈。
-  React.useEffect(() => {
-    const unsubscribe = (window.electronAPI as Partial<typeof window.electronAPI>).onAgentBrowserDownloadBlocked
-      ?.((payload) => {
-        if (payload.sessionId !== sessionId) return
-        toast.warning('已拦截下载，受管浏览器不向本地保存文件', {
-          description: payload.fileName,
-          action: payload.url ? {
-            label: '在系统浏览器打开',
-            onClick: () => void window.electronAPI.openExternal(payload.url),
-          } : undefined,
-        })
-      })
-    return unsubscribe
   }, [sessionId, state?.activeTabId])
 
   const toggleTranslate = React.useCallback(async () => {
@@ -320,19 +303,6 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
     setExpanded((p) => (p === type ? null : p))
   }, [])
 
-  /** 用户显式选择后台页，主进程展示目标与顶栏同步，但不改 Agent 默认操作页。 */
-  const selectPage = React.useCallback(async (tabId: string) => {
-    const select = (window.electronAPI as Partial<typeof window.electronAPI>).selectAgentBrowserTab
-    if (typeof select !== 'function') return
-    const intent = captureBrowserOpenIntent(sessionId, state?.activeTabId)
-    try {
-      const next = await select({ sessionId, tabId })
-      openBrowserTabManually(sessionId, next, tabId, intent)
-    } catch (error) {
-      toast.error('打开页面失败', { description: error instanceof Error ? error.message : '页面可能已关闭' })
-    }
-  }, [sessionId, state?.activeTabId])
-
   /** 推送登记新页签；只有用户显式新建才在此主动展示。 */
   const createPage = React.useCallback(async () => {
     const create = (window.electronAPI as Partial<typeof window.electronAPI>).createAgentBrowserTab
@@ -448,7 +418,6 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
             </span>
           </div>
           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label="在网页中查找" onClick={openFind}><Search className="size-3.5" /></Button>
-          <BrowserPageMenu pages={state.tabs} activeTabId={activeTabId} agentTabId={state.agentTabId} disabled={tabInteractionBlocked} onSelect={(tabId) => void selectPage(tabId)} />
         </div>
       ) : (
         <div data-browser-toolbar className={cn('relative flex items-center h-[40px] gap-1 px-2 border-b border-surface-border/40 bg-surface-raised/20', shouldAvoidWindowControls && 'pr-[126px]')}>
@@ -534,8 +503,6 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
           <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-7 text-amber-600 hover:text-amber-700" onClick={() => void stopBackgroundRun()} aria-label="停止当前后台 Agent"><Square className="size-3.5 fill-current" /></Button></TooltipTrigger><TooltipContent>停止当前{state?.executionSource === 'automation' ? '自动任务' : '委派'}运行</TooltipContent></Tooltip>
         )}
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" aria-label="在网页中查找" disabled={riskBlocked || !state?.url || !!state?.dialog} onClick={openFind}><Search className="size-3.5" /></Button>
-        <BrowserPageMenu pages={state?.tabs ?? []} activeTabId={activeTabId} agentTabId={state?.agentTabId ?? null} disabled={riskBlocked} onSelect={(tabId) => void selectPage(tabId)} />
-        <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" disabled={riskBlocked} onClick={() => void createPage()} aria-label="新建标签页"><Plus className="size-3.5" /></Button></TooltipTrigger><TooltipContent>新建标签页</TooltipContent></Tooltip>
         </div>
       )}
       {findOpen && visible && !tabInteractionBlocked && !state?.dialog && <BrowserFindBar key={activeTabId} state={state?.find ?? null} onFind={findPage} onClose={closeFind} inputRef={findInputRef} />}

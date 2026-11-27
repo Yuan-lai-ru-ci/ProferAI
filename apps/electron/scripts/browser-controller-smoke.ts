@@ -151,7 +151,10 @@ async function run(): Promise<void> {
   // 同一测试进程里的另一窗口模拟用户正在别处工作；不激活/读取用户其它应用。
   guardWindow = new BrowserWindow({ show: false, width: 400, height: 200 })
   await guardWindow.loadURL('data:text/html,<h1>用户当前工作窗口 fixture</h1>')
+  // macOS 可以异步派发 show；先消费测试自身触发的事件，再开始统计产品操作。
+  const ownerShown = new Promise<void>(resolve => owner!.once('show', resolve))
   owner.showInactive()
+  await ownerShown
   guardWindow.show()
   guardWindow.focus()
   const focusBefore = focusEvents
@@ -163,6 +166,23 @@ async function run(): Promise<void> {
   await owner.webContents.executeJavaScript(`dispatchEvent(new CustomEvent('smoke-pages',{detail:${JSON.stringify([display.activeTabId, work.tabId])}}))`)
   await new Promise(resolve => setTimeout(resolve, 300))
   check('two-guests-visible', await owner.webContents.executeJavaScript("[...document.querySelectorAll('webview')].filter(node=>getComputedStyle(node).opacity==='1').length") === 2)
+  // 同一资源从左侧宿主位置迁到右侧再移回，只改 slot 几何；不换 guest 或重载表单。
+  const workSlotSelector = JSON.stringify(`[data-fixture-slot=${JSON.stringify(work.tabId)}]`)
+  const workGuestExpression = `Array.from(document.querySelectorAll('webview[data-browser-guest-key]')).find(node=>JSON.parse(node.dataset.browserGuestKey)[1]===${JSON.stringify(work.tabId)})`
+  const readWorkSlotX = `document.querySelector(${workSlotSelector}).getBoundingClientRect().left`
+  const originalSlotX = await js<number>(readWorkSlotX)
+  const originalWorkGuest = await js<number>(`(${workGuestExpression}).getWebContentsId()`)
+  const setPaneOrder = (reversePanes: boolean): Promise<unknown> => js(`dispatchEvent(new CustomEvent('smoke-options',{detail:{reversePanes:${reversePanes}}}))`)
+  const guestFollows = `Math.abs((${workGuestExpression}).getBoundingClientRect().left - ${readWorkSlotX})<1`
+  await controller.domAction('s1', { action: 'fill', selector: '#field', text: 'retained-on-slot-move' }, work.tabId)
+  await setPaneOrder(true)
+  await wait(`Math.abs(${readWorkSlotX}-${originalSlotX})>40 && ${guestFollows}`)
+  const movedId = await js<number>(`(${workGuestExpression}).getWebContentsId()`)
+  await setPaneOrder(false)
+  await wait(`Math.abs(${readWorkSlotX}-${originalSlotX})<1 && ${guestFollows}`)
+  check('slot-roundtrip-retains-guest-and-form', movedId === originalWorkGuest
+    && await js<number>(`(${workGuestExpression}).getWebContentsId()`) === originalWorkGuest
+    && (await controller.evaluate('s1', "document.querySelector('#field').value", work.tabId)).result === 'retained-on-slot-move')
   writeFileSync(join(artifacts, 'two-guest-panes.png'), (await owner.webContents.capturePage()).toPNG())
   const identityBefore = await owner.webContents.executeJavaScript("[...document.querySelectorAll('webview')].map(node=>node.getWebContentsId())")
   await owner.webContents.executeJavaScript("dispatchEvent(new CustomEvent('smoke-pages',{detail:[]}))")

@@ -17,7 +17,7 @@ import { registerOwnedSessionLayout, mirrorProjectSessionIndexes, restoreProject
 import { configuredSessionInput, type CoreConfiguredSessionInput } from './configured-session'
 import { searchCoreFiles, readCoreFile, describeCoreFileRoots, listCoreFolderEntries, createSessionFilePolicy } from './core-file-service'
 import { copyEntry, moveEntry, readEntryPreview, renameEntry, trashEntry } from './core-fs-ops'
-import { saveCoreAttachment, type CoreSavedAttachment } from './core-attachment-service'
+import { saveCoreAttachment, saveCoreSessionFile, type CoreSavedAttachment } from './core-attachment-service'
 import { createCoreNativeOperations, type CoreNativeOperations } from './native-operations'
 import { resolveCoreProjectContext } from './project-context'
 import { createCoreTaskGraphService } from './task-graph-service'
@@ -152,6 +152,7 @@ export interface CoreAgentRuntime {
   updateChannel(id: string, patch: Partial<CoreChannelConfig>): CoreChannelConfig
   deleteChannel(id: string): void
   saveAttachment(sessionId: string, filename: string, base64: string): CoreSavedAttachment
+  importSessionFile(sessionId: string, filename: string, base64: string): CoreSavedAttachment
   searchFiles(sessionId: string, query: string, limit?: number): import('@profer/shared').FileSearchResult
   readFile(sessionId: string, filePath: string): import('./core-file-service').CoreFileContent | null
   describeFileRoots(sessionId: string): import('@profer/shared').CoreSessionFileRoots
@@ -1743,6 +1744,11 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除，不能写入附件')
       if (!sessions.getMeta(sessionId)) throw new Error('Agent会话不存在')
       return saveCoreAttachment(config.configDir, sessionId, filename, base64, payloadHost.fileWriter('agentUpload'))
+    },
+    importSessionFile: (sessionId, filename, base64) => {
+      if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除，不能导入文件')
+      if (!sessions.getMeta(sessionId)) throw new Error('Agent会话不存在')
+      return saveCoreSessionFile(config.configDir, sessionId, filename, base64, payloadHost.fileWriter('agentSessionFile'))
     },
     searchFiles: (sessionId, query, limit) => {
       if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除')

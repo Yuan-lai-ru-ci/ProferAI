@@ -77,7 +77,7 @@ export function LeftSidebar({
             ? "transition-[width] will-change-[width] contain-layout"
             : "transition-[width] duration-300 will-change-[width] contain-layout"),
         // rail 与顶部共用外壳底面；列表单独着色，不能再给 rail 重复铺底。
-        "bg-sidebar rounded-2xl shadow-xl dark:shadow-md",
+        "bg-sidebar rounded-shell shadow-xl dark:shadow-md",
         // isolate + -z-10：着色层压在 stacking context 底部，位于外壳底色之上、所有内容之下。
         "isolate before:absolute before:inset-0 before:-z-10 before:bg-foreground/[0.035] before:content-['']",
       )}
