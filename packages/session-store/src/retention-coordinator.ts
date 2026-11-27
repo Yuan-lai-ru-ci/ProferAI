@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { syncDirectoryBestEffortSync } from './atomic-write'
 
 export type RetentionOwner = {
   kind: 'agent' | 'chat'; id: string
@@ -151,21 +152,33 @@ export function createRetentionPinStore(options: {
     validate?.()
     mkdirSync(root, { recursive: true, mode: 0o700 }); checkRoot()
     rootIdentity ??= `${lstatSync(root).dev}:${lstatSync(root).ino}`
-    if (!existsSync(enrollment)) {
-      const marker = openSync(enrollment, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-      try { writeFileSync(marker, '1'); fsyncSync(marker) } finally { closeSync(marker) }
-    }
     const temporary = join(root, `retention-pins.${randomUUID()}.tmp`)
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-    try { writeFileSync(fd, JSON.stringify({ version: 1, pins })); fsyncSync(fd) } finally { closeSync(fd) }
-    validate?.()
-    // 首次创建仅允许之前确认absent；enrollment建立后不能把初始化与ledger丢失混为一谈。
-    if (expected === digest('absent') && !observedLedger) {
-      if (existsSync(path) && current(false).revision !== expected) throw new RetentionError('CONFLICT', 'pin ledger 提交冲突')
-    } else if (current(false).revision !== expected) throw new RetentionError('CONFLICT', 'pin ledger 提交冲突')
-    renameSync(temporary, path)
+    let committed = false
+    try {
+      try { writeFileSync(fd, JSON.stringify({ version: 1, pins })); fsyncSync(fd) } finally { closeSync(fd) }
+      validate?.()
+      // 首次创建仅允许之前确认absent；enrollment建立后不能把初始化与ledger丢失混为一谈。
+      if (expected === digest('absent') && !observedLedger) {
+        if (existsSync(path) && current(false).revision !== expected) throw new RetentionError('CONFLICT', 'pin ledger 提交冲突')
+      } else if (current(false).revision !== expected) throw new RetentionError('CONFLICT', 'pin ledger 提交冲突')
+      renameSync(temporary, path)
+      committed = true
+    } finally {
+      if (!committed) { try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
+    }
     observedLedger = true
-    const directory = openSync(root, 'r'); try { fsyncSync(directory) } finally { closeSync(directory) }
+    // ledger 先提交、enrollment 后写：反过来会在两次写入之间留下“有标记无 ledger”，
+    // 让下一次启动把首次初始化误判为 ledger 丢失并永久拒绝所有 pin 写入。
+    if (!existsSync(enrollment)) {
+      try {
+        const marker = openSync(enrollment, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+        try { writeFileSync(marker, '1'); fsyncSync(marker) } finally { closeSync(marker) }
+      } catch {
+        // ledger 已提交；enrollment 只是首次初始化标记，读取路径可从 ledger 自身证明存在。
+      }
+    }
+    syncDirectoryBestEffortSync(root)
   }
   function verify(pin: RetentionPin, evidence: { sourceId: string; revision: string }): void {
     try {

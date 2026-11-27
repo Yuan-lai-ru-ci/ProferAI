@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { assertOperablePath, copyEntry, moveEntry, readEntryPreview, renameEntry, trashEntry } from './core-fs-ops'
@@ -135,4 +135,15 @@ test('Given final destination does not exist When policy denies basename target 
   expect(() => copyEntry(source, destination, config, false, undefined, assertPath)).toThrow()
   expect(() => moveEntry(source, destination, config, false, undefined, assertPath)).toThrow()
   expect(readFileSync(source, 'utf8')).toBe('keep')
+})
+
+test('Given 目录含悬空符号链接 When 回收整棵树 Then 不再整体失败', () => {
+  const { config, workbench } = fixture()
+  const tree = join(workbench, 'tree')
+  mkdirSync(tree)
+  writeFileSync(join(tree, 'ok.txt'), 'ok')
+  symlinkSync(join(tree, 'missing-target'), join(tree, 'dangling'))
+  const trashed = trashEntry(tree, config, workbench).path
+  expect(lstatSync(join(trashed, 'dangling')).isSymbolicLink()).toBe(true)
+  expect(readFileSync(join(trashed, 'ok.txt'), 'utf8')).toBe('ok')
 })

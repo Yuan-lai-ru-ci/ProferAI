@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { ChatMessage } from '@profer/shared'
-import { validateSessionBlobRefs, parseSessionBlobPath } from '@profer/shared'
+import { CHAT_INLINE_PAYLOAD_MAX_LENGTH, validateSessionBlobRefs, parseSessionBlobPath } from '@profer/shared'
 import { createChatPayloadCodec, type PayloadWriteContext, type SessionPayloadCodec } from '../../../packages/session-store/src/payload-codec'
 import { RetentionError, type CoreRetentionWritePorts, type RetentionCoordinator, type RetentionPin, type RetentionPinStore, type RetentionToken } from '../../../packages/session-store/src/retention-coordinator'
 import { blobPath, readBlob, readBlobSync, writeBlobSync } from '../../../packages/session-store/src/blob-store'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 
 export const CHAT_PAYLOAD_WRITER_ID = 'core-chat-payload'
 export const CHAT_CONVERSATION_WRITER_ID = 'core-chat-conversation'
@@ -79,7 +80,8 @@ export function createCoreChatPayloadHost(options: {
       if (owner.kind !== 'chat' || !UUID.test(owner.id)) throw new RetentionError('PIN_BLOCKED', 'invalid Chat payload owner')
       return (options.readBlob ?? (hash => readBlob({ blobsDir: blobRoot }, hash)))(ref.hash)
     },
-  })
+    // Chat 目前没有 payload resolve 通道；保持行内写入，已有引用仍可被显式 hydrate。
+  }, { maxLength: CHAT_INLINE_PAYLOAD_MAX_LENGTH })
   function begin(writerId: typeof CHAT_CONVERSATION_WRITER_ID | typeof CHAT_REQUEST_WRITER_ID, conversationId: string, parent?: PayloadWriteContext): CoreChatPayloadOperation {
     if (!UUID.test(conversationId)) throw new Error('Chat对话身份无效')
     if (parent?.retentionToken) {
@@ -161,11 +163,16 @@ export function createCoreChatPayloadHost(options: {
     const directory = join(root, 'chat-requests', operation.conversationId)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const temporary = `${file}.tmp`
-    const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-    try { writeFileSync(fd, bytes, 'utf8'); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, file)
-    const directoryFd = openSync(directory, 'r')
-    try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
+    let committed = false
+    try {
+      const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+      try { writeFileSync(fd, bytes, 'utf8'); fsyncSync(fd) } finally { closeSync(fd) }
+      renameSync(temporary, file)
+      committed = true
+    } finally {
+      if (!committed) { try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
+    }
+    syncDirectoryBestEffortSync(directory)
   }
   function retireAdmission(conversationId: string, runId: string, retire: (context: PayloadWriteContext) => void): void {
     if (!runId || runId.length > 200) throw new RetentionError('PIN_BLOCKED', 'invalid Chat runId')

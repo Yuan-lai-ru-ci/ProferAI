@@ -12,6 +12,13 @@
 /** 消息顶层的引用表字段名 */
 export const SESSION_BLOB_REFS_FIELD = '_proferBlobs'
 
+/**
+ * Chat 写入当前不做外部化：Chat 还没有 payload resolve /「加载全文」通道，
+ * 一旦把正文换成预览，普通读取、搜索、迁移和后续模型历史都会静默丢内容。
+ * Agent 有 hydrate 读路径，继续按各自预算外部化。
+ */
+export const CHAT_INLINE_PAYLOAD_MAX_LENGTH = Number.MAX_SAFE_INTEGER
+
 /** 还原失败时记录缺失引用的字段名（渲染层据此提示「原文不可用」） */
 export const SESSION_BLOB_MISSING_FIELD = '_proferBlobsMissing'
 

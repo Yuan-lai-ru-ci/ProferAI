@@ -56,6 +56,8 @@ export function createChatRequestService(options: {
     terminal(record, { status: 'interrupted', errorCode: 'chat_request_interrupted', ...(assistantMessageId ? { messageId: assistantMessageId } : {}) }, context)
   }
   function prepare(input: DurableChatSendInput, attachmentDigests: Array<{ localPath: string; sha256: string }>, context?: PayloadWriteContext): ChatRequestRecord {
+    // 先清掉上次崩溃/写盘失败留下的 .tmp，避免一条残留让所有新请求被拒。
+    records.sweepTemporary()
     const found = lookup(input)
     if (found) return found
     if (records.list().some(record => record.conversationId === input.conversationId && record.phase !== 'terminal')) throw new Error('Chat请求尚未恢复，拒绝新准入')
@@ -120,6 +122,7 @@ export function createChatRequestService(options: {
     running: (record: ChatRequestRecord) => write(record.conversationId, context => running(record, context)),
     terminal: (record: ChatRequestRecord, result: Omit<ChatRequestTerminal, 'finishedAt'>) => write(record.conversationId, context => terminal(record, result, context)),
     recover: () => {
+      records.sweepTemporary()
       for (const record of records.list()) {
         if (record.phase !== 'terminal') write(record.conversationId, context => recoverOne(record, context))
       }

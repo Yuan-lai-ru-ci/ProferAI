@@ -73,6 +73,8 @@ import { CoreGoalStore } from './goal-store'
 import { CoreGoalService } from './goal-service'
 import { AgentAskUserService } from '@profer/agent-runtime/ask-user-service'
 import { createCoreChat, type CoreChat } from './chat'
+import { createCorePdfTextPort } from './chat-pdf-port'
+import { extractCorePdfText } from './chat-pdf-parser'
 import { createCoreChatTools } from './chat-tools'
 import { createCoreChatPayloadHost, CHAT_PAYLOAD_WRITER_ID } from './chat-payload-host'
 import { loadCoreMcpServers } from './mcp-resources'
@@ -772,7 +774,10 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const identity = usageRuns.get(event.sessionId)
         const active = identity && runLedger.get(identity.runId)
         if (identity && event.runId === identity.runId && active && ['running', 'waiting'].includes(active.status) && !deletions.isWriteBlocked(event.sessionId)) {
-          const reading = contextUsage.observe(identity, event.message, runtimeWindows.get(event.sessionId))
+          // 用量是非权威元数据：写盘失败不能阻断消息发布，更不能阻断 coordinator 随后的权威落盘。
+          let reading: ReturnType<typeof contextUsage.observe> = undefined
+          try { reading = contextUsage.observe(identity, event.message, runtimeWindows.get(event.sessionId)) }
+          catch (error) { console.error('[Core] 上下文用量持久化失败，已跳过：', error) }
           // 已为 wire payload；gateway 对无 type 的 payload 原样转发，客户端无需借桌面 store。
           publish({ type: 'message', sessionId: event.sessionId, payload: { kind: 'sdk_message', message: event.message, contextUsage: reading, runId: identity.runId, startedAt: identity.startedAt } })
           return
@@ -1421,13 +1426,19 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     payloadHost.coordinator.assertWriter(token, CHAT_DELETION_WRITER_ID)
     hide(id)
   } })
+  // PDF 默认使用内置 PDF.js 提取文本；管理员可显式改用 poppler pdftotext，配置无效时回退内置解析器。
+  let pdfTextParser: (bytes: Uint8Array) => Promise<string> = extractCorePdfText
+  if (config.pdfTextExecutable) {
+    try { pdfTextParser = createCorePdfTextPort(config.pdfTextExecutable) }
+    catch (error) { console.error('[Core] 外部 PDF 解析器配置无效，改用内置 PDF.js：', error) }
+  }
   const chat = createCoreChat({
     // Chat 工具由 Core 自持：联网搜索使用本 Core 的 Tavily 配置，桌面宿主导出的工具暂不装配。
     tools: createCoreChatTools(config.configDir),
     conversationHooks: { isConversationDeleted: chatDeletion.isDeleted, assertConversationWritable: chatDeletion.assertWritable },
     recoverDeletedConversations: hide => chatDeletion.recover(withChatHide(hide)),
     deleteConversation: (id, hide) => chatDeletion.requestConversation(id, withChatHide(() => hide())),
-    payloadHost: chatPayloadHost, fetch: dependencies.chatFetch, withRequestWrite: chatPayloadHost.withRequestWrite, account, attachmentRetention: { write: payloadHost.fileWriter('chatAttachment') }, defaultSelection: () => ({ channelId: account?.defaultChannelId, modelId: account?.defaultModelId }), configDir: config.configDir, listChannels: () => channels, emit: (sessionId, channel, payload) => publish({ type: 'chat', sessionId, payload: { channel, payload } }) })
+    payloadHost: chatPayloadHost, pdfTextParser, fetch: dependencies.chatFetch, withRequestWrite: chatPayloadHost.withRequestWrite, account, attachmentRetention: { write: payloadHost.fileWriter('chatAttachment') }, defaultSelection: () => ({ channelId: account?.defaultChannelId, modelId: account?.defaultModelId }), configDir: config.configDir, listChannels: () => channels, emit: (sessionId, channel, payload) => publish({ type: 'chat', sessionId, payload: { channel, payload } }) })
   let closing = false
   let shutdownPromise: Promise<void> | undefined
   const assertAcceptingRuns = (): void => {
@@ -1496,13 +1507,13 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
    * Chat → Agent 迁移：只把 user/assistant 文本复制成展示历史，与桌面旧链一致。
    * 不复制附件/工具活动，也不伪造原生 resume 状态（下一轮仍由 Pi/Claude 原生会话决定）。
    */
-  const migrateChatToSession = (conversationId: string, sessionId: string): number => {
+  const migrateChatToSession = async (conversationId: string, sessionId: string): Promise<number> => {
     // 对话 id 非法与不存在都按「对话不存在」处理，不把索引错误伪装成 404。
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(conversationId) || !chat.getConversationMeta(conversationId)) throw new Error('CHAT_NOT_FOUND')
     if (!sessions.getMeta(sessionId)) throw new Error('SESSION_NOT_FOUND')
     if (sessionBusy(sessionId)) throw new Error('SESSION_MIGRATION_BUSY')
     const entries: SDKMessage[] = []
-    for (const message of chat.getConversationMessages(conversationId)) {
+    for (const message of await chat.getConversationMessagesFull(conversationId)) {
       if (message.role !== 'user' && message.role !== 'assistant') continue
       const content = message.content.trim()
       if (!content) continue
@@ -1520,6 +1531,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   // 交接要起一轮模型撰写；工厂延迟到首次调用，避免在 runtime 常量初始化前引用自身。
   let handoffService: ReturnType<typeof createCoreSessionHandoff> | undefined
   const createHandoffSession = async (sessionId: string): Promise<AgentSessionHandoffResult> => {
+    // 交接会起一轮模型撰写；并发运行会让“本轮产物”无法与其它回复区分。
+    if (sessionBusy(sessionId)) throw new Error('SESSION_MIGRATION_BUSY')
     handoffService ??= createCoreSessionHandoff({
       configDir: config.configDir,
       getMeta: id => sessions.getMeta(id),

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, openSync, closeSync, fsyncSync } from 'node:fs'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { AgentSessionMeta, Automation, AutomationTriggerRecord, AgentWorkspace } from '@profer/shared'
@@ -73,8 +74,7 @@ export class CoreWorkspaceOperationStore {
       try { writeFileSync(fd, JSON.stringify({ version: 1, operations: next }, null, 2)); fsyncSync(fd) }
       finally { closeSync(fd) }
       renameSync(temp, this.path)
-      const directory = openSync(dirname(this.path), 'r')
-      try { fsyncSync(directory) } finally { closeSync(directory) }
+      syncDirectoryBestEffortSync(dirname(this.path))
     }
     finally { if (existsSync(temp)) unlinkSync(temp) }
     this.operations = structuredClone(next)

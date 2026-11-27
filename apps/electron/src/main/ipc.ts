@@ -138,14 +138,14 @@ import {
   listConversations,
   createConversation,
   appendMessage,
-  getConversationMessages,
+  getConversationMessagesFull,
   getConversationBranch,
   setActivePath,
   getBranchTree,
   forkBranchAt,
   appendBranchTail,
-  getMessageContent,
-  getRecentMessages,
+  getMessageContentFull,
+  getRecentMessagesFull,
   updateConversationMeta,
   deleteConversation,
   deleteMessage,
@@ -1578,7 +1578,7 @@ export function registerIpcHandlers(): void {
     CHAT_IPC_CHANNELS.GET_MESSAGES,
     async (_, id: string): Promise<ChatMessage[]> => {
       if (getCurrentCoreTargetId() !== 'local') throw new Error('当前远程内核尚不支持 Chat 消息，请切回本机内核')
-      return getConversationMessages(id)
+      return getConversationMessagesFull(id)
     }
   )
 
@@ -1586,7 +1586,7 @@ export function registerIpcHandlers(): void {
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.GET_RECENT_MESSAGES,
     async (_, id: string, limit: number): Promise<RecentMessagesResult> => {
-      return getRecentMessages(id, limit)
+      return getRecentMessagesFull(id, limit)
     }
   )
 
@@ -1795,7 +1795,7 @@ export function registerIpcHandlers(): void {
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.GET_MESSAGE_CONTENT,
     async (_, conversationId: string, messageId: string): Promise<string | null> => {
-      return getMessageContent(conversationId, messageId)
+      return getMessageContentFull(conversationId, messageId)
     }
   )
 
@@ -2859,10 +2859,10 @@ export function registerIpcHandlers(): void {
       // Chat 与 Agent 会话都由 Core 持有时，复制发生在 Core 内部；桌面不写目标端副本。
       const route = captureCoreDomainRoute([conversationId, agentSessionId, ...scope])
       if (route) {
-        await route.dispatch('migrateChatToSession', [conversationId, route.rawSessionId(agentSessionId)])
+        await route.dispatch('migrateChatToSession', [route.rawChatId(conversationId), route.rawSessionId(agentSessionId)])
         return
       }
-      migrateChatToAgentSession(conversationId, agentSessionId)
+      await migrateChatToAgentSession(conversationId, agentSessionId)
     }
   )
 

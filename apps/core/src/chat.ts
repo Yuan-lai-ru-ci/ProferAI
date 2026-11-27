@@ -12,6 +12,7 @@ import * as titlePolicy from '@profer/agent-runtime/session-title-policy'
 import type { CoreAccountService } from './account-service'
 import type { CoreChannelConfig } from './config'
 import { createHash } from 'node:crypto'
+import { createCoreChatAttachmentParser, isCoreChatAttachmentType } from './chat-attachment-parser'
 import { normalizedChatRequest, createChatRequestService, type DurableChatSendInput } from './chat-request-service'
 import type { CoreChatPayloadHost } from './chat-payload-host'
 import { assertChatId, createCoreChatAttachments, type ChatAttachmentRetentionPorts } from './chat-attachments'
@@ -34,6 +35,8 @@ export interface CoreChatOptions {
   payloadCodec?: SessionPayloadCodec<ChatMessage>
   payloadHost?: CoreChatPayloadHost
   attachmentRetention?: ChatAttachmentRetentionPorts
+  /** 管理员配置的 PDF 文本提取器；未配置时 PDF 明确报错，绝不把二进制当正文。 */
+  pdfTextParser?: (bytes: Uint8Array) => Promise<string>
   conversationHooks?: Pick<ConversationStorePorts, 'isConversationDeleted' | 'assertConversationWritable' | 'withConversationWrite'>
   /** C-owned durable deletion host: persist intent before invoking hide. */
   deleteConversation?: (id: string, hide: () => void) => unknown
@@ -67,6 +70,7 @@ export function createCoreChat(options: CoreChatOptions) {
     deleteConversationAttachments: () => {}, deleteAttachment: () => {},
   })
   const attachments = createCoreChatAttachments(options.configDir, id => Boolean(store.getConversationMeta(id)), options.attachmentRetention)
+  const parseAttachmentText = createCoreChatAttachmentParser(attachments, options.pdfTextParser)
   const channels = (): Channel[] => options.listChannels().map(channel => ({ ...channel, baseUrl: channel.baseUrl ?? '', enabled: channel.enabled ?? true, models: channel.models ?? [], createdAt: 0, updatedAt: 0 }))
   const unsupported = (): never => { throw new Error('Core Chat未装配桌面工具、插件或系统对话框能力') }
   const engine = createChatRuntime({
@@ -76,7 +80,7 @@ export function createCoreChat(options: CoreChatOptions) {
     decryptApiKey: id => { const channel = options.listChannels().find(item => item.id === id); if (!channel) throw new Error('渠道不存在'); return channel.apiKey },
     readAttachmentAsBase64: attachments.readBase64,
     isImageAttachment: type => type.startsWith('image/'), isDocumentAttachment: type => !type.startsWith('image/'),
-    extractTextFromAttachment: attachments.extractText,
+    extractTextFromAttachment: parseAttachmentText,
     getEffectiveProxyUrl: async () => undefined, getFetchFn: () => options.fetch ?? globalThis.fetch,
     getEnabledTools: ids => options.tools ? options.tools.getEnabledTools(ids) : (ids?.length ? unsupported() : { tools: [] }),
     executeToolCalls: async (calls, context) => options.tools ? await options.tools.executeToolCalls(calls, context) : unsupported(),
@@ -105,7 +109,7 @@ export function createCoreChat(options: CoreChatOptions) {
     if (value === undefined) return
     if (!Array.isArray(value) || value.length > 20) throw new Error('Chat附件参数无效')
     for (const file of value) {
-      if (!file || typeof file !== 'object' || typeof file.localPath !== 'string' || !file.localPath.startsWith(`${conversationId}/`) || typeof file.mediaType !== 'string' || !/^(image\/(png|jpeg|gif|webp)|text\/|application\/(json|xml))/.test(file.mediaType)) throw new Error('Chat附件归属或类型无效')
+      if (!file || typeof file !== 'object' || typeof file.localPath !== 'string' || !file.localPath.startsWith(`${conversationId}/`) || !isCoreChatAttachmentType(file.mediaType)) throw new Error('Chat附件归属或类型无效')
       if (typeof file.id !== 'string' || typeof file.filename !== 'string' || !file.filename || typeof file.size !== 'number' || !Number.isInteger(file.size) || file.size < 0) throw new Error('Chat附件元数据无效')
       attachments.validate(file.localPath)
     }
@@ -154,11 +158,11 @@ export function createCoreChat(options: CoreChatOptions) {
     switch (operation) {
       case C.LIST_CONVERSATIONS: if (a !== undefined && typeof a !== 'boolean') throw new Error('Chat归档参数无效'); return store.listConversations(a ?? false)
       case C.CREATE_CONVERSATION: if (b !== undefined || c !== undefined) model(c ?? defaults().channelId, b ?? defaults().modelId); return store.createConversation(a === undefined ? undefined : text(a), b as string | undefined ?? defaults().modelId, c as string | undefined ?? defaults().channelId)
-      case C.GET_MESSAGES: return store.getConversationMessages(id(a))
-      case C.GET_RECENT_MESSAGES: if (!Number.isInteger(b) || Number(b) < 1 || Number(b) > 10000) throw new Error('Chat分页参数无效'); return store.getRecentMessages(id(a), Number(b))
+      case C.GET_MESSAGES: return store.getConversationMessagesFull(id(a))
+      case C.GET_RECENT_MESSAGES: if (!Number.isInteger(b) || Number(b) < 1 || Number(b) > 10000) throw new Error('Chat分页参数无效'); return store.getRecentMessagesFull(id(a), Number(b))
       case C.GET_BRANCH: return store.getConversationBranch(id(a))
       case C.GET_BRANCH_TREE: return store.getBranchTree(id(a))
-      case C.GET_MESSAGE_CONTENT: return store.getMessageContent(id(a), text(b))
+      case C.GET_MESSAGE_CONTENT: return store.getMessageContentFull(id(a), text(b))
       case C.UPDATE_TITLE: return store.updateConversationMeta(id(a), { title: text(b), titleLockedAt: Date.now() })
       case C.UPDATE_MODEL: { const key = id(a); const meta = store.getConversationMeta(key)!; if (b !== undefined) text(b); if (c !== undefined) text(c); if (b !== undefined || c !== undefined) model(c ?? meta.channelId, b ?? meta.modelId); return store.updateConversationMeta(key, { modelId: b as string | undefined, channelId: c as string | undefined }) }
       case C.TOGGLE_PIN: { const key = id(a); const meta = store.getConversationMeta(key)!; return store.updateConversationMeta(key, { pinned: !meta.pinned, ...(!meta.pinned ? { archived: false } : {}) }, { touchUpdatedAt: false }) }
@@ -289,6 +293,7 @@ export function createCoreChat(options: CoreChatOptions) {
     /** 领域操作（Chat 归档、工作区绑定、迁移到 Agent）使用的对话索引入口，必须与 Chat 本体共用同一 store。 */
     getConversationMeta: (conversationId: string) => store.getConversationMeta(conversationId),
     getConversationMessages: (conversationId: string): ChatMessage[] => store.getConversationMessages(conversationId),
+    getConversationMessagesFull: (conversationId: string): Promise<ChatMessage[]> => store.getConversationMessagesFull(conversationId),
     bindConversationWorkspace: (conversationId: string, workspaceId: string, expectedWorkspaceId: string | null): ConversationMeta =>
       store.bindConversationWorkspace(conversationId, workspaceId, expectedWorkspaceId),
     publishImportedConversation: (meta: ConversationMeta): void => store.publishImportedConversation(meta),

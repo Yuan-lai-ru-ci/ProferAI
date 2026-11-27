@@ -144,13 +144,15 @@ describe('Chat codec and deletion hooks', () => {
     const { createHash } = await import('node:crypto')
     const codec = createChatPayloadCodec({ write: (_owner,content) => { const hash=`sha256:${createHash('sha256').update(content).digest('hex')}`;blobs.set(hash,content);return {hash,bytes:Buffer.byteLength(content)} }, read:async (_owner,ref)=>blobs.get(ref.hash)??null })
     const store=createConversationStore({...ports,payloadCodec:codec})
-    const meta=store.createConversation();const original='full😀'.repeat(70_000)
+    const meta=store.createConversation();const original='full😀'.repeat(70_000)+'SEARCH_TAIL_MARKER'
     const message=store.appendBranchTail(meta.id,{role:'user',content:original})
     const raw=readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')
     expect(raw.trimEnd().length).toBeLessThanOrEqual(256*1024)
     expect(message.content).toBe(original)
     const full=await store.getConversationBranchFull(meta.id)
     expect(full[0]?.content).toBe(original)
+    const hits=await store.searchConversationMessages('SEARCH_TAIL_MARKER')
+    expect(hits.some(hit=>hit.messageId===message.id)).toBe(true)
     expect(readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')).toBe(raw)
   })
   test('tombstone hides stale index and blocks lazy migration and all late write paths', () => {
@@ -246,4 +248,17 @@ test('hide rejects stale and foreign C parents without index changes or leaked l
     }
   } finally { other.release() }
   expect(foreign.snapshot().activeWriters).toBe(0)
+})
+
+test('Given 超大 Chat 消息 When 使用默认存储与普通读取 Then 保持全文而不是预览', () => {
+  const { store, ports } = fixture()
+  const meta = store.createConversation('大消息')
+  const full = '长文本'.repeat(40_000) + 'TAIL_MARKER'
+  store.appendBranchTail(meta.id, { role: 'user', content: full })
+  expect(readFileSync(ports.getConversationMessagesPath(meta.id), 'utf8')).toContain('TAIL_MARKER')
+  const flat = store.getConversationMessages(meta.id)
+  expect(flat[0]?.content).toBe(full)
+  expect(store.getConversationBranch(meta.id)[0]?.content).toBe(full)
+  expect(store.getRecentMessages(meta.id, 10).messages[0]?.content).toBe(full)
+  expect(store.getMessageContent(meta.id, flat[0]!.id)).toBe(full)
 })

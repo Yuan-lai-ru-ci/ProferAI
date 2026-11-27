@@ -46,7 +46,7 @@ export interface ComposerPreloadApi {
   }
   tools: {
     list: () => Promise<ChatToolInfo[]>
-    updateState: (toolId: string, state: ChatToolState) => Promise<void>
+    updateState: (toolId: string, state: ChatToolState, scope?: { targetId: string; generation: number }) => Promise<void>
   }
   voice: {
     getSettings: () => Promise<VoiceDictationSettings>
@@ -80,7 +80,7 @@ export function createComposerApi(ipcRenderer: Pick<IpcRenderer, 'invoke'>, invo
     },
     tools: {
       list: () => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.GET_ALL_TOOLS),
-      updateState: (toolId, state) => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state),
+      updateState: (toolId, state, scope) => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state, scope),
     },
     voice: {
       getSettings: () => ipcRenderer.invoke(VOICE_DICTATION_IPC_CHANNELS.GET_SETTINGS),

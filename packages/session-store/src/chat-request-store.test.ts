@@ -86,3 +86,13 @@ test('exact missing WAL不扫描无关损坏record；临时文件仍不可当作
   expect(() => store.read(record.conversationId, record.runId)).toThrow('Chat请求临时文件待恢复')
   expect(pathImage(root)).toEqual(withTemp)
 })
+
+test('sweepTemporary removes residual commit temps and makes the ledger readable again', () => {
+  const { store, record, file } = fixture()
+  store.write(record)
+  writeFileSync(`${file}.tmp`, 'incomplete')
+  expect(() => store.list()).toThrow()
+  expect(store.sweepTemporary()).toBe(1)
+  expect(store.sweepTemporary()).toBe(0)
+  expect(store.list()).toEqual([record])
+})

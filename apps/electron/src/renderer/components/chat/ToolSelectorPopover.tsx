@@ -26,6 +26,7 @@ import { listComposerTools, updateComposerToolState } from '@/domains/composer/c
 import { Wrench, Brain, Globe, Settings, ImagePlus } from 'lucide-react'
 import { chatToolsUnavailableReasonAtom, chatToolsAtom, hasActiveToolsAtom } from '@/atoms/chat-tool-atoms'
 import { settingsTabAtom, settingsOpenAtom } from '@/atoms/settings-tab'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 
 /** 工具 ID 到图标的映射 */
 function getToolIcon(iconName?: string): React.ReactElement {
@@ -49,6 +50,7 @@ export function ToolSelectorPopover({ composerTool = false }: { composerTool?: b
   const hasActiveTools = useAtomValue(hasActiveToolsAtom)
   const setSettingsOpen = useSetAtom(settingsOpenAtom)
   const setSettingsTab = useSetAtom(settingsTabAtom)
+  const coreTarget = useAtomValue(coreTargetsAtom)
 
   /** 切换工具开关（通过 IPC 更新后端配置，再刷新 atom） */
   const toggleTool = async (
@@ -59,7 +61,7 @@ export function ToolSelectorPopover({ composerTool = false }: { composerTool?: b
     try {
       await updateComposerToolState(toolId, {
         enabled: !currentEnabled,
-      })
+      }, { targetId: coreTarget.currentId, generation: coreTarget.generation })
       const updated = await listComposerTools()
       setChatTools(updated)
     } catch (err) {

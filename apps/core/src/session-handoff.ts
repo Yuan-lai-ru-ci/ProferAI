@@ -36,6 +36,14 @@ function captureAgentDocument(turns: TranscriptTurn[]): string | null {
   return null
 }
 
+/** 只保留本次撰写开始后产生的消息；没有时间戳的旧消息不能当作本轮产物。 */
+function messagesSince(messages: SDKMessage[], since: number): SDKMessage[] {
+  return messages.filter(message => {
+    const createdAt = (message as { _createdAt?: unknown })._createdAt
+    return typeof createdAt === 'number' && createdAt >= since
+  })
+}
+
 /** 确定性兜底：把最近若干轮渲染成 Markdown，质量低于模型撰写但不会失败。 */
 function buildTranscriptDocument(sessionId: string, turns: TranscriptTurn[]): string {
   const recent = selectTurns(turns, { tail: HANDOFF_FALLBACK_TURNS })
@@ -92,9 +100,14 @@ export function createCoreSessionHandoff(ports: {
     let body: string | null = null
     // 没有可用渠道时直接走转录兜底；模型撰写失败也绝不阻塞交接按钮。
     if (source.channelId) {
+      const startedAt = Date.now()
       try {
         await ports.writeDocument(source)
-        body = captureAgentDocument(toTranscript(groupIntoTurns(await ports.readTail(sessionId))))
+        // 运行终态不代表最后一条回复已落盘：短窗口重试，且只认本轮开始后的消息。
+        for (let attempt = 0; attempt < 4 && !body; attempt++) {
+          if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 250))
+          body = captureAgentDocument(toTranscript(groupIntoTurns(messagesSince(await ports.readTail(sessionId), startedAt))))
+        }
       } catch (error) {
         console.warn('[会话交接] 模型撰写交接文档失败，改用转录摘要:', error)
       }

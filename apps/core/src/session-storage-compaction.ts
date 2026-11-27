@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { readSessionBlobRefs, type AgentSessionMeta } from '@profer/shared'
 import { createAgentPayloadCodec } from '../../../packages/session-store/src/payload-codec'
 import type { CoreAgentPayloadHost } from './core-agent-payload-host'
+import { syncDirectoryBestEffortSync as syncDirectory } from '../../../packages/session-store/src/atomic-write'
 import { assertResourcePath } from './resource-paths'
 
 const digest = (raw: Buffer | string) => createHash('sha256').update(raw).digest('hex')
@@ -79,10 +80,6 @@ export function createCoreSessionCompaction(ports: {
   return { preview: () => compact(false), apply: () => compact(true) }
 }
 
-function syncDirectory(path: string): void {
-  const fd = openSync(path, 'r')
-  try { fsyncSync(fd) } finally { closeSync(fd) }
-}
 function createBackupDirectory(configDir: string): string {
   const root = assertResourcePath(join(configDir, 'migrations'))
   mkdirSync(root, { mode: 0o700, recursive: true })

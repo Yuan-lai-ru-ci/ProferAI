@@ -1,6 +1,6 @@
 {
   "name": "@profer/core-daemon",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "license": "AGPL-3.0-only",
   "description": "Profer 的无界面、宿主无关核心进程入口。",
   "type": "module",
@@ -27,6 +27,7 @@
     "selfsigned": "5.5.0",
     "typebox": "1.1.38",
     "zod": "^4.0.0",
+    "pdfjs-dist": "^4.10.38",
     "@earendil-works/pi-coding-agent": "0.86.1"
   },
   "devDependencies": {

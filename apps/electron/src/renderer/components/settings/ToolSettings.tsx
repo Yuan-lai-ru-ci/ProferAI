@@ -54,6 +54,7 @@ async function refreshChatTools(
 
 /** 联网搜索工具设置区域 */
 function WebSearchSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
   const [apiKey, setApiKey] = React.useState('')
   const [showApiKey, setShowApiKey] = React.useState(false)
   const [enabled, setEnabled] = React.useState(false)
@@ -132,7 +133,7 @@ function WebSearchSettings(): React.ReactElement {
     try {
       await window.electronAPI.updateChatToolState('web-search', {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       setEnabled(checked)
       await refreshChatTools(setChatTools)
     } catch (error) {
@@ -273,6 +274,7 @@ const IMAGE_PROVIDER_OPTIONS: Array<{ value: GptImageProvider; label: string }> 
 
 /** AI 图片生成工具设置区域 */
 function GptImageSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
   // 官方生图走 Profer 团队账号扣积分，属于商业版能力；开源版只保留「自带 API Key」。
   const canUseOfficial = isCommercialBuild()
   const [provider, setProvider] = React.useState<GptImageProvider>('openai')
@@ -459,7 +461,7 @@ function GptImageSettings(): React.ReactElement {
     try {
       await window.electronAPI.updateChatToolState('gpt-image', {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       setEnabled(checked)
       await refreshChatTools(setChatTools)
     } catch (error) {
@@ -663,6 +665,7 @@ function GptImageSettings(): React.ReactElement {
 
 /** 自定义工具列表区域 */
 function CustomToolsSection(): React.ReactElement | null {
+  const target = useAtomValue(coreTargetsAtom)
   const tools = useAtomValue(chatToolsAtom)
   const setChatTools = useSetAtom(chatToolsAtom)
   const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; name: string } | null>(null)
@@ -679,7 +682,7 @@ function CustomToolsSection(): React.ReactElement | null {
     try {
       await window.electronAPI.updateChatToolState(toolId, {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       await refreshChatTools(setChatTools)
     } catch (error) {
       console.error('[自定义工具] 切换失败:', error)

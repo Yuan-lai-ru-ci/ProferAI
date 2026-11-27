@@ -180,7 +180,7 @@ export async function shutdownIndependentCore(configDir: string, options: LocalC
 export function pickLocalCoreEnvironment(source: NodeJS.ProcessEnv, platform = process.platform, foldCase = platform === 'win32'): NodeJS.ProcessEnv {
   const windowsShell = ['CLAUDE_CODE_SHELL', 'PROFER_WINDOWS_SHELL', 'PROFER_WSL_DISTRO']
   // 数据位置（工作区根 / 桌面工作区索引 / 自动化时区）不是业务配置：独立 Core 必须与桌面指向同一份数据。
-  const dataLocation = ['PROFER_CORE_WORKSPACE_ROOT', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE', 'PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE']
+  const dataLocation = ['PROFER_CORE_WORKSPACE_ROOT', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE', 'PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE', 'PROFER_CORE_PDF_TEXT_EXECUTABLE']
   const allowed = platform === 'win32'
     ? ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', ...windowsShell, ...dataLocation]
     : ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'PROFER_ANTHROPIC_API_KEY', ...dataLocation]

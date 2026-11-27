@@ -5,7 +5,7 @@ import { pushChatStream } from './chat-stream-bus'
 import { routePluginModel } from './plugins/plugin-routing'
 import { resolveEditionBearerToken } from '@profer/edition-contract'
 import { listChannels, decryptApiKey } from './channel-manager'
-import { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationMeta, DEFAULT_CONVERSATION_TITLE } from './conversation-manager'
+import { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationBranchFull, getConversationMeta, DEFAULT_CONVERSATION_TITLE } from './conversation-manager'
 import { readAttachmentAsBase64, isImageAttachment } from './attachment-service'
 import { extractTextFromAttachment, isDocumentAttachment } from './document-parser'
 import { getFetchFn } from './proxy-fetch'
@@ -28,7 +28,7 @@ const runtime = createChatRuntime({
   executeToolCalls: (calls, context) => executeToolCalls(calls, { ...context, webContents: targets.get(`${context.conversationId}:${context.runId}`) ?? null }),
   editionProviders, normalizeChatStreamError,
   resolveEditionBearerToken, titlePolicy,
-  conversations: { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationMeta, DEFAULT_CONVERSATION_TITLE },
+  conversations: { appendBranchTail, updateConversationMeta, getConversationBranch, getConversationBranchFull, getConversationMeta, DEFAULT_CONVERSATION_TITLE },
   syncRecoveredChannels: async (baseUrl, token) => { await editionProviders.channels.syncFromServer?.(channelStore, baseUrl, token) },
 } satisfies ChatRuntimePorts)
 

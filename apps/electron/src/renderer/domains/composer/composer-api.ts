@@ -65,8 +65,8 @@ export function listComposerTools(): Promise<ChatToolInfo[]> {
   return host().tools.list()
 }
 
-export function updateComposerToolState(toolId: string, state: ChatToolState): Promise<void> {
-  return host().tools.updateState(toolId, state)
+export function updateComposerToolState(toolId: string, state: ChatToolState, scope?: { targetId: string; generation: number }): Promise<void> {
+  return host().tools.updateState(toolId, state, scope)
 }
 
 export function getComposerVoiceSettings(): ReturnType<ComposerHostApi['voice']['getSettings']> {

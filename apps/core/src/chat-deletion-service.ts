@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { RetentionError, type RetentionCoordinator, type RetentionToken, type RetentionWriteContext } from '../../../packages/session-store/src/retention-coordinator'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 export const CHAT_DELETION_WRITER_ID = 'core-chat-deletion'
 export interface ChatTombstoneHooks { isDeleted(conversationId: string): boolean; assertWritable(conversationId: string): void }
 export interface ChatDeletionPorts { hideConversation(conversationId: string, token: RetentionToken): void }
@@ -44,16 +45,28 @@ export function createChatDeletionService(options: { configDir: string; coordina
     read()
     mkdirSync(options.configDir, { recursive: true, mode: 0o700 }); checkRoot()
     rootIdentity ??= `${realpathSync(options.configDir)}:${lstatSync(options.configDir).dev}:${lstatSync(options.configDir).ino}`
-    if (!existsSync(enrollment)) {
-      const marker = openSync(enrollment, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-      try { writeFileSync(marker, '1'); fsyncSync(marker) } finally { closeSync(marker) }
-    }
     const temporary = `${path}.${randomUUID()}.tmp`
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-    try { writeFileSync(fd, JSON.stringify({ version: 1, records })); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, path)
+    let committed = false
+    try {
+      try { writeFileSync(fd, JSON.stringify({ version: 1, records })); fsyncSync(fd) } finally { closeSync(fd) }
+      renameSync(temporary, path)
+      committed = true
+    } finally {
+      if (!committed) { try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
+    }
     observedLedger = true
-    const directory = openSync(options.configDir, 'r'); try { fsyncSync(directory) } finally { closeSync(directory) }
+    // ledger 先提交、enrollment 后写：反过来会在两次写入之间留下“有标记无 ledger”，
+    // 启动时被 read() 误判为墓碑丢失，Core 直接起不来。
+    if (!existsSync(enrollment)) {
+      try {
+        const marker = openSync(enrollment, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+        try { writeFileSync(marker, '1'); fsyncSync(marker) } finally { closeSync(marker) }
+      } catch {
+        // ledger 已提交；enrollment 只是首次初始化标记，读取路径可从 ledger 自身证明存在。
+      }
+    }
+    syncDirectoryBestEffortSync(options.configDir)
   }
   const hooks: ChatTombstoneHooks = {
     isDeleted(id) { if (!chatId(id)) throw new RetentionError('INCOMPLETE', 'Chat ID无效'); return read().some(record => record.conversationId === id) },

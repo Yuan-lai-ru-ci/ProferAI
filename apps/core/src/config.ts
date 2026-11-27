@@ -44,6 +44,8 @@ export interface CoreConfig {
   /** Core所属网页搜索凭据与启用状态；密钥也可独立保存在 configDir/web-search.json。 */
   webSearch?: { apiKey?: string; enabled?: boolean }
   browser?: { executablePath?: string }
+  /** 管理员配置的 poppler pdftotext 绝对路径；未配置时使用内置 PDF.js 文本提取。 */
+  pdfTextExecutable?: string
   /** 临时调试开关：挂载 /debug/* 路由。 */
   debug?: boolean
   /** 临时调试开关：用合成回复替代真实模型调用。 */
@@ -163,6 +165,7 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
     ...(env.PROFER_CORE_API_KEY ? { apiKey: env.PROFER_CORE_API_KEY } : {}),
     ...(env.PROFER_CORE_ID ? { coreId: env.PROFER_CORE_ID } : {}),
     ...(env.PROFER_CORE_BROWSER_EXECUTABLE ? { browser: { executablePath: env.PROFER_CORE_BROWSER_EXECUTABLE } } : {}),
+    ...(env.PROFER_CORE_PDF_TEXT_EXECUTABLE?.trim() ? { pdfTextExecutable: env.PROFER_CORE_PDF_TEXT_EXECUTABLE.trim() } : {}),
     ...(channels.length > 0 ? { channels } : {}),
     ...(env.PROFER_CORE_TAVILY_API_KEY || env.PROFER_CORE_WEB_SEARCH_ENABLED !== undefined ? {
       webSearch: {

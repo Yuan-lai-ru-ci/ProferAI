@@ -1685,7 +1685,7 @@ export async function handleRemoteCommand(
       }
       if (!getAgentSessionMeta(agentSessionId)) return { ok: false, error: 'Agent 会话不存在' }
       try {
-        migrateChatToAgentSession(conversationId, agentSessionId)
+        await migrateChatToAgentSession(conversationId, agentSessionId)
         return { ok: true, data: { migrated: true } }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }

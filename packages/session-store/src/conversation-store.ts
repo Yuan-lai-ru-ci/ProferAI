@@ -21,8 +21,10 @@ import { dirname, resolve, relative, isAbsolute, join } from 'node:path'
 import { mkdirSync, renameSync, realpathSync, openSync, closeSync, fsyncSync, constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { canonicalChatValue, type ChatRequestAdmission } from './chat-request-store'
+import { CHAT_INLINE_PAYLOAD_MAX_LENGTH } from '@profer/shared'
 import { createChatPayloadCodec, type SessionPayloadCodec, type PayloadWriteContext } from './payload-codec'
 import { readBlob, writeBlobSync } from './blob-store'
+import { syncDirectoryBestEffortSync } from './atomic-write'
 import type {
   ConversationMeta,
   ChatMessage,
@@ -60,7 +62,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
   const codec = ports.payloadCodec ?? createChatPayloadCodec({
     write: (_owner, content) => writeBlobSync({ blobsDir: join(dirname(getConversationsDir()), 'blobs') }, content),
     read: (_owner, ref) => readBlob({ blobsDir: join(dirname(getConversationsDir()), 'blobs') }, ref.hash),
-  })
+  }, { maxLength: CHAT_INLINE_PAYLOAD_MAX_LENGTH })
   const serialize = (id: string, message: ChatMessage, context?: PayloadWriteContext): string => codec.serialize({ kind: 'chat', id }, message, context)
   function parseMessage(id: string, line: string): ChatMessage {
     const parsed = codec.parseStored({ kind: 'chat', id }, line)
@@ -108,8 +110,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
     try { writeFileSync(fd, content, 'utf8'); fsyncSync(fd) } finally { closeSync(fd) }
     renameSync(temp, path)
-    const directoryFd = openSync(dirname(path), 'r')
-    try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
+    syncDirectoryBestEffortSync(dirname(path))
   }
   const writeJsonFileAtomic = ports.writeJsonFileAtomic ?? ((path: string, data: object): void => writeTextAtomic(path, JSON.stringify(data, null, 2)))
   /**
@@ -297,6 +298,26 @@ export function createConversationStore(ports: ConversationStorePorts) {
     }
   }
 
+  /** 读取路径的 hydrate：缺失/损坏的 blob 保留预览并标记，不让整页读取失败。 */
+  async function hydrateForRead(id: string, message: ChatMessage): Promise<ChatMessage> {
+    const hydrated = await codec.hydrate({ kind: 'chat', id }, message)
+    return hydrated.issues.length
+      ? ({ ...hydrated.message, _proferBlobsMissing: hydrated.issues.map(issue => issue.path) } as ChatMessage)
+      : hydrated.message
+  }
+
+  /** 兼容旧的外部化 Chat 行：返回全部消息的完整正文。 */
+  async function getConversationMessagesFull(id: string, context?: PayloadWriteContext): Promise<ChatMessage[]> {
+    const messages = getConversationMessages(id, context)
+    return Promise.all(messages.map(message => hydrateForRead(id, message)))
+  }
+
+  /** 单条消息的完整正文（BranchTree hover 等只读入口）。 */
+  async function getMessageContentFull(conversationId: string, messageId: string, context?: PayloadWriteContext): Promise<string | null> {
+    const messages = await getConversationMessagesFull(conversationId, context)
+    return messages.find(message => message.id === messageId)?.content ?? null
+  }
+
   /**
    * 按消息 ID 取单条消息的完整 content（不返回附件等大字段）
    *
@@ -346,6 +367,12 @@ export function createConversationStore(ports: ConversationStorePorts) {
       console.error(`[对话管理] 读取最近消息失败 (${id}):`, error)
       return { messages: [], total: 0, hasMore: false }
     }
+  }
+
+  /** 分页读取的完整正文版本；分页窗口与 getRecentMessages 完全一致。 */
+  async function getRecentMessagesFull(id: string, limit: number, context?: PayloadWriteContext): Promise<RecentMessagesResult> {
+    const result = getRecentMessages(id, limit, context)
+    return { ...result, messages: await Promise.all(result.messages.map(message => hydrateForRead(id, message))) }
   }
 
   /**
@@ -648,7 +675,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       // 1) 主消息流
       const mainPath = getConversationMessagesPath(conv.id)
       if (existsSync(mainPath)) {
-        const mainHits = await findMatchesInJsonl(mainPath, queryLower, query.length, 'main')
+        const mainHits = await findMatchesInJsonl(mainPath, conv.id, queryLower, query.length, 'main')
         for (const hit of mainHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -669,7 +696,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       // 2) sidecar 历史段
       const discardedPath = getConversationDiscardedPath(conv.id)
       if (existsSync(discardedPath)) {
-        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, queryLower, query.length)
+        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, conv.id, queryLower, query.length)
         for (const hit of discardedHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -703,6 +730,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   async function findMatchesInJsonl(
     filePath: string,
+    conversationId: string,
     queryLower: string,
     queryLength: number,
     _fileLabel: 'main',
@@ -728,7 +756,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
         if (!line.trim()) continue
         let msg: ChatMessage
         try {
-          msg = JSON.parse(line) as ChatMessage
+          // 旧的外部化消息只落预览；搜索前 hydrate，避免正文后半段永远搜不到。
+          msg = await hydrateForRead(conversationId, parseMessage(conversationId, line))
         } catch {
           continue
         }
@@ -766,6 +795,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   async function findMatchesInDiscardedSegments(
     filePath: string,
+    conversationId: string,
     queryLower: string,
     queryLength: number,
   ): Promise<Array<{
@@ -797,7 +827,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
         } catch {
           continue
         }
-        for (const msg of record.segment) {
+        for (const stored of record.segment) {
+          const msg = await hydrateForRead(conversationId, stored)
           if (!msg.content) continue
           const hit = makeSnippet(msg.content, queryLower, queryLength)
           if (hit) {
@@ -1429,7 +1460,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     }
   }
 
-  const methods = { normalizeMessageForStorage, hideConversation, getConversationBranchFull, commitRequestAssistant, getAuthoritativeBranch, commitRequestAdmission, getConversationMeta, listConversations, countArchivedConversations, createConversation, getConversationMessages, getMessageContent, getRecentMessages, appendMessage, saveConversationMessages, updateConversationMeta, deleteConversation, deleteMessage, truncateMessagesFrom, updateContextDividers, autoArchiveConversations, searchConversationMessages, getConversationBranch, setActivePath, ensureActivePath, forkBranchAt, appendBranchTail, getBranchTree, isOnActiveBranch, deleteMessageFromTree, listDiscardedSegments, deleteDiscardedSegments }
+  const methods = { normalizeMessageForStorage, hideConversation, getConversationBranchFull, commitRequestAssistant, getAuthoritativeBranch, commitRequestAdmission, getConversationMeta, listConversations, countArchivedConversations, createConversation, getConversationMessages, getConversationMessagesFull, getMessageContent, getMessageContentFull, getRecentMessages, getRecentMessagesFull, appendMessage, saveConversationMessages, updateConversationMeta, deleteConversation, deleteMessage, truncateMessagesFrom, updateContextDividers, autoArchiveConversations, searchConversationMessages, getConversationBranch, setActivePath, ensureActivePath, forkBranchAt, appendBranchTail, getBranchTree, isOnActiveBranch, deleteMessageFromTree, listDiscardedSegments, deleteDiscardedSegments }
   // Explicit context is passed through each synchronous writer/migration; no ambient token.
   const wrap = <T extends (...args: never[]) => unknown>(method: T, owner: (args: Parameters<T>) => string | undefined, contextIndex?: number): T => ((...args: Parameters<T>) => {
     const parent = contextIndex === undefined ? undefined : args[contextIndex] as PayloadWriteContext | undefined

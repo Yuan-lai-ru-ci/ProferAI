@@ -13,6 +13,7 @@ const maintenanceMethods: Record<string, string> = {
   migrationGetExportPreview: 'migration:getExportPreview', migrationGetShareExportPreview: 'migration:getShareExportPreview',
   migrationInspectImportFile: 'migration:inspectImportFile', migrationExport: 'migration:export', migrationExportV2: 'migration:exportV2',
   migrationCancelExport: 'migration:cancelExport', migrationParseImportFile: 'migration:parseImportFile', migrationConfirmImport: 'migration:confirmImport',
+  previewCoreGc: 'core-domain:storage-gc-preview', prepareCoreGc: 'core-domain:storage-gc-prepare', purgeCoreGc: 'core-domain:storage-gc-purge',
 }
 interface Snapshot { currentId: string; generation: number }
 function fixture(list: () => Promise<Snapshot>, result: () => Promise<unknown> = async () => 'ok') {
@@ -45,7 +46,7 @@ function fixture(list: () => Promise<Snapshot>, result: () => Promise<unknown> =
   return { calls, api, changed: (snapshot: Snapshot) => listener?.({}, snapshot) }
 }
 
-test('14 个真实 maintenance preload 入口捕获并附带目标 scope；可选参数不变', async () => {
+test('maintenance preload 入口捕获并附带目标 scope；可选参数不变', async () => {
   const f = fixture(async () => ({ currentId: 'remote-a', generation: 4 }))
   for (const [name, channel] of Object.entries(maintenanceMethods)) {
     await f.api[name]!('fixture', undefined)

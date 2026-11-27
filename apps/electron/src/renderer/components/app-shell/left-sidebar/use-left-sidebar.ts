@@ -1053,11 +1053,11 @@ export function useLeftSidebar() {
       try {
         const receipt = await window.electronAPI.deleteAgentSession(pendingDeleteId, { targetId: target.currentId, generation: target.generation })
         if (!isCurrent()) return
+        // 会话列表由 Core 投影决定；标签、草稿与消息缓存是纯客户端状态，受理后即可清理。
+        removeDeletedClientState()
         if (receipt) {
-          // Core 墓碑和状态事件负责投影，不将受理冒充清理完成。
+          // 不把受理冒充磁盘清理完成；Core 墓碑与投影负责列表与最终状态。
           toast.info('删除请求已受理，等待 Core 清理')
-        } else {
-          removeDeletedClientState()
         }
         refreshArchivedCounts()
       } catch (error) {

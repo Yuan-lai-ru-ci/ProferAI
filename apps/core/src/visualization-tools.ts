@@ -66,8 +66,8 @@ function enabled(context: CoreVisualizationToolContext, name: CoreVisualizationT
 
 async function execute(context: CoreVisualizationToolContext, name: CoreVisualizationToolName, input: unknown, toolCallId: string) {
   context.signal.throwIfAborted()
-  context.assertCanPresent?.()
   if (name === 'present_visualization') {
+    context.assertCanPresent?.()
     const args = schemas.present_visualization.parse(input) as PresentVisualizationInput
     const normalized = args.chart === undefined && args.format === undefined ? { ...args, format: 'fragment' as const } : args
     const record = await presentVisualization(normalized, context.context, toolCallId, () => {

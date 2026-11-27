@@ -109,7 +109,7 @@ import {
 } from '@profer/shared'
 import { DEFAULT_AGENT_RUNTIME, resolveEffectivePermissionMode } from '@profer/shared'
 import { resolveSessionDelegationPermissionCap } from './agent-session-permission-policy'
-import { getConversationMessages } from './conversation-manager'
+import { getConversationMessagesFull } from './conversation-manager'
 import { isUserInputMessage } from '@profer/session-core'
 
 const activeForkSessionIds = new Set<string>()
@@ -2219,9 +2219,9 @@ export function moveSessionToWorkspace(
  * 仅迁移 user 和 assistant 角色的消息文本内容，
  * 工具活动、推理、附件等 Chat 特有字段不迁移。
  */
-export function migrateChatToAgentSession(conversationId: string, agentSessionId: string): void {
+export async function migrateChatToAgentSession(conversationId: string, agentSessionId: string): Promise<void> {
   assertDesktopSessionWriteAllowed()
-  const chatMessages = getConversationMessages(conversationId)
+  const chatMessages = await getConversationMessagesFull(conversationId)
 
   if (chatMessages.length === 0) {
     console.log(`[Agent 会话] Chat 对话无消息，跳过迁移 (${conversationId})`)

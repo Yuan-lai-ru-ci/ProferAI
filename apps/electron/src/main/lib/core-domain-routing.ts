@@ -5,6 +5,7 @@ import { localCoreOwnsBusinessData } from './core-business-ownership'
 import { getLocalCoreClient } from './core-local-bridge'
 import type { CoreClient } from './core-client'
 import { getActiveCoreClient, listCoreTargets, namespaceCoreSessionId, parseCoreSessionId } from './core-target-service'
+import { parseCoreChatId } from './core-chat-projection'
 
 interface DomainTransport { domainOperation<T>(operation: string, args: unknown[], assertCurrent?: () => void): Promise<T> }
 function hasDomainTransport(client: CoreClient): client is CoreClient & DomainTransport {
@@ -32,6 +33,13 @@ export function captureCoreDomainRoute(rawArgs: unknown[]) {
       const parsed = parseCoreSessionId(id)
       if (local ? !!parsed : !parsed || parsed.coreId !== coreId) throw new Error('会话不属于当前 Core')
       return parsed?.sessionId ?? id
+    },
+    /** Chat 在前端使用 core-chat:<coreId>:<uuid>；领域操作只接受核内裸 UUID。 */
+    rawChatId(id: string) {
+      const parsed = parseCoreChatId(id)
+      if (!parsed) return id
+      if (parsed.coreId !== coreId) throw new Error('对话不属于当前 Core')
+      return parsed.conversationId
     },
     async dispatch<T>(operation: string, input: unknown[]): Promise<T> {
       assertCurrent()

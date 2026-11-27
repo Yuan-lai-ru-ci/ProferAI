@@ -10,6 +10,7 @@
 - `PROFER_CORE_WORKSPACE_ROOT`：本 Core 的工作区根目录。
 - `PROFER_CORE_LISTEN`：建议保持 `127.0.0.1:7788`。
 - `PROFER_CORE_API_KEY`：自行生成的高强度连接密钥；它不是模型 API Key。
+- `PROFER_CORE_PDF_TEXT_EXECUTABLE`（可选）：管理员安装的 poppler `pdftotext` 绝对路径；未设置时 Chat 附件使用 Core 内置 PDF.js 提取文本，配置无效会自动回退内置解析器。
 
 执行 `./profer-core`；前台收到 SIGINT/SIGTERM 后关闭。不要把连接密钥写进命令参数或公开日志。
 

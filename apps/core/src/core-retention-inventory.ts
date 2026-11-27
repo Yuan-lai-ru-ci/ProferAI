@@ -195,6 +195,8 @@ export function createCoreRetentionInventory(input: {
         return
       }
       if (/\.jsonl$/i.test(name)) track(path, 'core-config', 'migration', bytes)
+      // 内容寻址 blob 本体被隔离后没有行内引用表可读；它不属于 live 候选，也不应阻断后续 GC。
+      else if (/^[a-f0-9]{64}$/i.test(name)) return
       else if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\.[a-z0-9]{1,12})?$/i.test(name)) graph.blockers.push(`unclassified-reclaim-quarantine:${path}`)
     })
     tree('core-config', 'deletion', ['core-session-deletions.json', 'core-chat-deletions.json', 'core-workspace-operations.json'])

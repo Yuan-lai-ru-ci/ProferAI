@@ -41,7 +41,7 @@
     },
     "apps/core": {
       "name": "@profer/core-daemon",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "bin": {
         "profer-core": "./src/index.ts",
       },
@@ -54,6 +54,7 @@
         "@profer/core": "workspace:*",
         "@profer/session-store": "workspace:*",
         "@profer/shared": "workspace:*",
+        "pdfjs-dist": "^4.10.38",
         "selfsigned": "5.5.0",
         "typebox": "1.1.38",
         "ws": "8.21.1",
@@ -260,7 +261,7 @@
     },
     "packages/core": {
       "name": "@profer/core",
-      "version": "0.2.16",
+      "version": "0.2.17",
       "dependencies": {
         "@profer/shared": "workspace:*",
         "highlight.js": "^11.11.1",
@@ -325,7 +326,7 @@
     },
     "packages/session-store": {
       "name": "@profer/session-store",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "dependencies": {
         "@profer/agent-runtime": "workspace:*",
         "@profer/project-core": "workspace:*",
@@ -340,7 +341,7 @@
     },
     "packages/shared": {
       "name": "@profer/shared",
-      "version": "0.1.53",
+      "version": "0.1.54",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
       },

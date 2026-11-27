@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { SkillFileContent, SkillFileNode, WorkspaceMemorySummary } from '@profer/shared'
 import { assertResourcePath, coreWorkspaceDirectory, type CoreResourceOperationContext } from './resource-paths'
 import { searchMemoryArchive } from './memory-archive-search'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 
 const MAX_FILE_BYTES = 2_000_000
 function markdownPath(root: string, input: unknown): string {
@@ -51,8 +52,7 @@ export function writeCoreWorkspaceText(path: string, value: unknown): void {
     try { writeFileSync(fd, value, 'utf8'); fsyncSync(fd) } finally { closeSync(fd) }
     renameSync(tmp, assertResourcePath(path))
   } finally { if (existsSync(tmp)) unlinkSync(tmp) }
-  const parent = openSync(directory, 'r')
-  try { fsyncSync(parent) } finally { closeSync(parent) }
+  syncDirectoryBestEffortSync(directory)
 }
 export const CORE_WORKSPACE_MEMORY_OPERATIONS = [
   'getWorkspaceMemorySummary', 'getWorkspaceProfileContent', 'saveWorkspaceProfileContent',

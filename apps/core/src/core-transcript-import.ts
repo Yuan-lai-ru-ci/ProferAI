@@ -6,12 +6,12 @@ import { resolveOwnedSessionLayout } from '../../../packages/session-store/src/o
 import type { AgentSessionMeta, AgentWorkspace, SDKMessage } from '@profer/shared'
 import type { CoreAgentPayloadHost } from './core-agent-payload-host'
 import { assertResourcePath } from './resource-paths'
+import { syncDirectoryBestEffortSync as syncDirectory } from '../../../packages/session-store/src/atomic-write'
 
 type ImportInput = { workspaceId: string; importId: string; title: string; runtime: 'pi' | 'claude'; messages: SDKMessage[]; checksum: string }
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 interface RecordV1 { version: 1; identity: string; status: 'pending' | 'completed'; meta: AgentSessionMeta }
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-function syncDirectory(path: string) { const fd = openSync(path, 'r'); try { fsyncSync(fd) } finally { closeSync(fd) } }
 function read(path: string): string | undefined {
   try {
     const st = lstatSync(assertResourcePath(path))

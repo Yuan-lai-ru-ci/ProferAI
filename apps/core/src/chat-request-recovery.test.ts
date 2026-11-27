@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createCoreChat } from './chat'
@@ -108,13 +108,32 @@ describe('durable request crash boundaries',()=>{
   })
 })
 
-test('large complete history reaches provider after explicit hydration, stored lines remain bounded',async()=>{
+test('RTF document attachments reach the provider as parsed text, not UTF-8 binary',async()=>{
+  const f=fixture();const {chat,meta,input}=await base(f)
+  const data=Buffer.from('{\\rtf1 First\\par second}').toString('base64')
+  const attachment=(await chat.operation(C.SAVE_ATTACHMENT,[{conversationId:meta.id,filename:'doc.rtf',mediaType:'application/rtf',data}]) as {attachment:unknown}).attachment
+  await chat.operation(C.SEND_MESSAGE,[{...input,attachments:[attachment]}]);await settle(chat)
+  expect(f.bodies[0]).toContain('First\\nsecond')
+  expect(f.bodies[0]).not.toContain('rtf1')
+})
+
+test('residual commit temp is swept instead of bricking Chat startup and admission',async()=>{
+  const f=fixture();const {chat,meta,input}=await base(f)
+  await chat.shutdown()
+  const directory=join(f.configDir,'chat-requests',meta.id);mkdirSync(directory,{recursive:true})
+  writeFileSync(join(directory,`${'a'.repeat(64)}.json.tmp`),'incomplete')
+  const restored=f.create()
+  expect(restored.requestStatus(meta.id,input.runId)).toBeUndefined()
+  await restored.operation(C.SEND_MESSAGE,[input]);await settle(restored)
+  expect(f.fetches()).toBe(1)
+})
+
+test('large complete history is stored inline and reaches provider intact',async()=>{
   const f=fixture();const {chat,meta,input}=await base(f)
   const full='history😀'.repeat(45_000)+'FINAL_HISTORY_MARKER'
   await chat.operation(C.SEND_MESSAGE,[{...input,userMessage:full}]);await settle(chat)
   const file=join(f.configDir,'conversations',`${meta.id}.jsonl`)
-  expect(readFileSync(file,'utf8').trimEnd().split('\n').every(line=>line.length<=256*1024)).toBe(true)
-  // The first user is now stored as a preview; the second request must not fail on its refs.
+  expect(readFileSync(file,'utf8')).toContain('FINAL_HISTORY_MARKER')
   await chat.operation(C.SEND_MESSAGE,[{...input,runId:'large-history-next'}]);await settle(chat)
   expect(f.fetches()).toBe(2)
   expect(f.bodies[1]).toContain('FINAL_HISTORY_MARKER')
@@ -223,14 +242,14 @@ test('request lease explicitly nests conversation codec writes under same C issu
   expect(coordinator.snapshot().activeWriters).toBe(0)
 })
 
-test('pending large full content matches stored hash, preview-only input cannot authorize pending message',async()=>{
+test('pending large content stays inline, mismatched input cannot authorize the pending message',async()=>{
   const f=fixture();const {chat,meta,input}=await base(f);await chat.operation(C.SEND_MESSAGE,[input]);await settle(chat)
   const branch=await chat.operation(C.GET_BRANCH,[meta.id]) as ChatMessage[]
   const full='pending full😀'.repeat(30_000)
   const pending=await chat.operation(C.FORK_BRANCH_AT,[meta.id,branch[0]!.id,{role:'user',content:full}]) as ChatMessage
   const stored=await chat.operation(C.GET_BRANCH,[meta.id]) as ChatMessage[]
-  expect(stored[0]!.content.length).toBeLessThan(full.length)
-  await expect(chat.operation(C.SEND_MESSAGE,[{...input,runId:'preview-only',pendingUserMessageId:pending.id,userMessage:stored[0]!.content}])).rejects.toThrow('一致')
+  expect(stored[0]!.content).toBe(full)
+  await expect(chat.operation(C.SEND_MESSAGE,[{...input,runId:'mismatched',pendingUserMessageId:pending.id,userMessage:full.slice(0,2000)}])).rejects.toThrow('一致')
   await chat.operation(C.SEND_MESSAGE,[{...input,runId:'pending-full',pendingUserMessageId:pending.id,userMessage:full}]);await settle(chat)
   expect(f.fetches()).toBe(2);expect(chat.requestStatus(meta.id,'pending-full')?.terminal?.status).toBe('completed')
 })

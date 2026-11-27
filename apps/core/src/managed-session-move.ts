@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { constants, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 import { dirname, join } from 'node:path'
 import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 import { assertResourcePath } from './resource-paths'
@@ -47,7 +48,7 @@ export function createCoreManagedSessionMove(input: {
       const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
       try { writeFileSync(fd, JSON.stringify(record)); fsyncSync(fd) } finally { closeSync(fd) }
       renameSync(tmp, path)
-      const dfd = openSync(folder, 'r'); try { fsyncSync(dfd) } finally { closeSync(dfd) }
+      syncDirectoryBestEffortSync(folder)
     } finally { try { unlinkSync(tmp) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
   }
   function checkWorkspace(id: string): void {

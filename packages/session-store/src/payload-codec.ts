@@ -136,6 +136,6 @@ export function createSessionPayloadCodec<T extends object>(ports: PayloadBlobPo
 export function createAgentPayloadCodec(ports: PayloadBlobPorts): SessionPayloadCodec<SDKMessage> {
   return createSessionPayloadCodec(ports, { isMessage: (value): value is SDKMessage => record(value) && typeof value.type === 'string' })
 }
-export function createChatPayloadCodec(ports: PayloadBlobPorts): SessionPayloadCodec<ChatMessage> {
-  return createSessionPayloadCodec(ports, { isMessage: (value): value is ChatMessage => record(value) && typeof value.id === 'string' && ['user', 'assistant', 'system'].includes(String(value.role)) && typeof value.content === 'string' && (value.parentId === null || typeof value.parentId === 'string') && typeof value.createdAt === 'number' && Number.isFinite(value.createdAt) })
+export function createChatPayloadCodec(ports: PayloadBlobPorts, options: { maxLength?: number } = {}): SessionPayloadCodec<ChatMessage> {
+  return createSessionPayloadCodec(ports, { isMessage: (value): value is ChatMessage => record(value) && typeof value.id === 'string' && ['user', 'assistant', 'system'].includes(String(value.role)) && typeof value.content === 'string' && (value.parentId === null || typeof value.parentId === 'string') && typeof value.createdAt === 'number' && Number.isFinite(value.createdAt), ...(options.maxLength === undefined ? {} : { maxLength: options.maxLength }) })
 }

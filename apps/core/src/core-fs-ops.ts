@@ -53,19 +53,32 @@ export function assertOperablePath(input: string, configDir: string, mode: 'sour
  * Validate linked directory trees too (cycle-safe), but never copy/delete through links. Reject the
  * whole operation instead of silently omitting private files and losing data. */
 function assertTreeAllowed(path: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath, mode: 'source' | 'destination' = 'source', visited = new Set<string>()): void {
-  assertOperablePath(path, configDir, mode, sessionWorkbench)
   assertPath?.(path)
   let stat
   try { stat = lstatSync(path) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw error
   }
+  if (stat.isSymbolicLink()) {
+    let target: ReturnType<typeof statSync> | undefined
+    try { target = statSync(path, { throwIfNoEntry: false }) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    // 悬空链接只作为链接条目移动/复制/删除；realpath 无目标可用，不能因此拒绝整棵树。
+    if (!target) return
+    assertOperablePath(path, configDir, mode, sessionWorkbench)
+    if (!target.isDirectory()) return
+    const real = canonicalFilePath(path)
+    if (visited.has(real)) return
+    visited.add(real)
+    for (const name of readdirSync(real)) assertTreeAllowed(join(real, name), configDir, sessionWorkbench, assertPath, mode, visited)
+    return
+  }
+  assertOperablePath(path, configDir, mode, sessionWorkbench)
   const real = canonicalFilePath(path)
   if (visited.has(real)) return
   visited.add(real)
-  if (stat.isDirectory() || (stat.isSymbolicLink() && statSync(path).isDirectory())) {
-    for (const name of readdirSync(real)) assertTreeAllowed(join(real, name), configDir, sessionWorkbench, assertPath, mode, visited)
-  }
+  if (stat.isDirectory()) for (const name of readdirSync(real)) assertTreeAllowed(join(real, name), configDir, sessionWorkbench, assertPath, mode, visited)
 }
 
 function assertTargetOutsideConfig(target: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath): string {

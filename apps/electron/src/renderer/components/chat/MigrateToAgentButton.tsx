@@ -25,6 +25,7 @@ import { tabsAtom, activeTabIdAtom, openTab } from '@/atoms/tab-atoms'
 import { conversationsAtom } from '@/atoms/chat-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { appModeAtom } from '@/atoms/app-mode'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 
 interface MigrateToAgentButtonProps {
   /** 当前对话 ID */
@@ -58,6 +59,8 @@ export function MigrateToAgentButton({ conversationId }: MigrateToAgentButtonPro
     }
 
     setMigrating(true)
+    let createdSessionId: string | undefined
+    let migrated = false
     try {
       const workspaces = store.get(agentWorkspacesAtom)
       // 不能用 workspaces[0]：索引首项可能是已收纳工作区，会话建完会因不可见而打不开。
@@ -72,9 +75,11 @@ export function MigrateToAgentButton({ conversationId }: MigrateToAgentButtonPro
         agentChannelId,
         defaultWorkspaceId ?? undefined,
       )
+      createdSessionId = session.id
 
       // 2. 迁移 Chat 对话记录到新 Agent 会话
       await window.electronAPI.migrateChatToAgent(conversationId, session.id)
+      migrated = true
 
       // 3. 刷新会话列表
       const sessions = await window.electronAPI.listAgentSessions()
@@ -110,6 +115,12 @@ export function MigrateToAgentButton({ conversationId }: MigrateToAgentButtonPro
       })
     } catch (error) {
       console.error('[MigrateToAgentButton] 迁移失败:', error)
+      // 迁移没成功时回滚刚建的空会话，避免目标 Core 上留下孤儿。
+      if (createdSessionId && !migrated) {
+        const target = store.get(coreTargetsAtom)
+        void window.electronAPI.deleteAgentSession(createdSessionId, { targetId: target.currentId, generation: target.generation })
+          .catch((rollbackError: unknown) => console.warn('[MigrateToAgentButton] 回滚空会话失败:', rollbackError))
+      }
       toast.error('切换到 Agent 模式失败')
     } finally {
       setMigrating(false)

@@ -252,7 +252,7 @@ export interface ElectronAPI {
     }
     tools: {
       list: () => Promise<ChatToolInfo[]>
-      updateState: (toolId: string, state: ChatToolState) => Promise<void>
+      updateState: (toolId: string, state: ChatToolState, scope?: CoreResourceScope) => Promise<void>
     }
     voice: {
       getSettings: () => Promise<VoiceDictationSettings>
@@ -1773,6 +1773,10 @@ export interface ElectronAPI {
   previewSessionCompaction: () => Promise<unknown>
   /** 执行历史会话整理：就地收敛超限行，不删除任何会话 */
   applySessionCompaction: () => Promise<unknown>
+  /** Core 安全回收：预览/退役/永久回收（仅 Core 拥有业务数据时可见）。 */
+  previewCoreGc: () => Promise<{ complete: boolean; blockers: string[]; revision: string; eligibleCount: number; eligibleBytes: number }>
+  prepareCoreGc: () => Promise<{ admissions: number; draftPins: number }>
+  purgeCoreGc: (revision: string, confirmation: 'permanent') => Promise<{ freedBytes: number; deletedCount: number; errors: string[] }>
   /** 按需取回被外部化的会话消息完整内容 */
   resolveSessionMessageBlobs: (message: unknown) => Promise<unknown>
   /** 取消迁移导入（清理临时解压目录） */
@@ -4117,6 +4121,15 @@ const electronAPI: ElectronAPI = {
 
   applySessionCompaction: () => {
     return invokeScopedCoreResource(STORAGE_IPC_CHANNELS.SESSION_COMPACTION_APPLY)
+  },
+  previewCoreGc: () => {
+    return invokeScopedCoreResource('core-domain:storage-gc-preview')
+  },
+  prepareCoreGc: () => {
+    return invokeScopedCoreResource('core-domain:storage-gc-prepare')
+  },
+  purgeCoreGc: (revision: string, confirmation: 'permanent') => {
+    return invokeScopedCoreResource('core-domain:storage-gc-purge', revision, confirmation)
   },
 
   resolveSessionMessageBlobs: (message: unknown) => {

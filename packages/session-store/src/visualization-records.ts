@@ -262,7 +262,12 @@ export async function presentVisualization(input: PresentVisualizationInput, con
   if (input.format !== undefined && input.format !== 'html' && input.format !== 'fragment') throw new Error('可视化输入格式无效')
   const format = chart ? 'chart' : input.format === undefined ? 'html' : contentFormat(input.format)
   const visualizationKind = kind(input.kind === undefined ? (chart ? 'data' : 'explanation') : input.kind)
-  const objects = chart ? chart.data.map((row, index) => ({ id: `row-${index}`, label: String(row[chart.nameKey ?? chart.xKey ?? ''] ?? index + 1), text: Object.entries(row).map(([key, value]) => `${key}: ${value}`).join('；').slice(0, 2000) })) : validateObjects(input.objects)
+  const objects = chart ? validateObjects(chart.data.map((row, index) => {
+    const raw = row[chart.nameKey ?? chart.xKey ?? '']
+    // 空分类值会让记录写入成功却永远过不了读取校验；写侧先归一为非空标签。
+    const label = String(raw ?? '').trim() || `第 ${index + 1} 项`
+    return { id: `row-${index}`, label, text: Object.entries(row).map(([key, value]) => `${key}: ${value}`).join('；').slice(0, 2000) }
+  })) : validateObjects(input.objects)
   const sourceMessageId = optionalText(input.sourceMessageId, 'sourceMessageId', 256)
   const sourceText = optionalText(input.sourceText, 'sourceText', MAX_SOURCE_TEXT_CHARS)
   boundedText(toolCallId, 'toolCallId', 256)

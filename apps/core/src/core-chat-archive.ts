@@ -6,6 +6,7 @@ import { SESSION_BLOB_REFS_FIELD, validateSessionBlobRefs } from '@profer/shared
 import { RetentionError, type CoreRetentionWritePorts } from '../../../packages/session-store/src/retention-coordinator'
 import type { SessionPayloadCodec } from '../../../packages/session-store/src/payload-codec'
 import { assertResourcePath } from './resource-paths'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 
 // The existing bounded JSON route caps the complete wire request at ~2 MiB.
 const LIMIT = 1_800_000
@@ -33,7 +34,7 @@ function write(path: string, raw: string | Buffer, replace = false) {
     try { writeFileSync(fd, raw); fsyncSync(fd) } finally { closeSync(fd) }
     if (replace) renameSync(staging, path)
     else { linkSync(staging, path); unlinkSync(staging) }
-    for (const parent of [dir, dirname(dir)]) { const dirFd = openSync(parent, 'r'); try { fsyncSync(dirFd) } finally { closeSync(dirFd) } }
+    for (const parent of [dir, dirname(dir)]) syncDirectoryBestEffortSync(parent)
   } finally { try { unlinkSync(staging) } catch (e) { if (!absent(e)) throw e } }
 }
 type Asset = { file: string; sha256: string; base64: string }

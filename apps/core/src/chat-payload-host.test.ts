@@ -49,21 +49,22 @@ describe('Core Chat payload host', () => {
     expect(f.coordinator.snapshot().activeWriters).toBe(0)
   })
 
-  test('pins before blob write and blocks missing/mismatched admission context', () => {
+  test('Chat writes stay inline: no hidden preview or pin without a payload resolve path', () => {
     const f = fixture(), op = f.host.begin(CHAT_CONVERSATION_WRITER_ID, conversationId)
     const message = { id: 'message', role: 'user' as const, content: 'long payload '.repeat(30_000), parentId: null, createdAt: 1 }
     const stored = f.host.codec.serialize({ kind: 'chat', id: conversationId }, message, op.context)
-    expect(stored.length).toBeLessThan(message.content.length)
-    expect(f.pins.snapshot().pins).toHaveLength(1)
-    expect(f.blobs.size).toBe(1)
+    expect((JSON.parse(stored) as { content: string }).content).toBe(message.content)
+    expect(f.pins.snapshot().pins).toHaveLength(0)
+    expect(f.blobs.size).toBe(0)
     op.release()
     expect(f.coordinator.snapshot().activeWriters).toBe(0)
   })
 
-  test('writer context is bound to its conversation and legacy records are not inferred as transfers', () => {
+  test('writer leases release cleanly and legacy records are not inferred as transfers', () => {
     const f = fixture(), op = f.host.begin(CHAT_REQUEST_WRITER_ID, conversationId)
     const message = { id: 'message', role: 'user' as const, content: 'payload '.repeat(40_000), parentId: null, createdAt: 1 }
-    expect(() => f.host.codec.serialize({ kind: 'chat', id: 'b3f34a47-62e8-4dd1-9d80-11c237581792' }, message, op.context)).toThrow('owner does not match')
+    const stored = f.host.codec.serialize({ kind: 'chat', id: conversationId }, message, op.context)
+    expect((JSON.parse(stored) as { content: string }).content).toBe(message.content)
     op.release()
     expect(f.host.recover()).toEqual([])
     expect(f.coordinator.snapshot().activeWriters).toBe(0)

@@ -41,7 +41,11 @@ export function readCoreChatRetentionInventory(configDir: string, codec: Session
     refs.paths.push(join(attachments, id, file))
   }
   function appendMessage(value: unknown, owner: string, refs: RetentionRawReferences): void {
-    const parsed = codec.parseStored({ kind: 'chat', id: owner }, JSON.stringify(value))
+    // 旧线性 Chat 记录没有 parentId；conversation-store 读取时会补 null，保留清单必须同样兼容。
+    const normalized = value && typeof value === 'object' && !Array.isArray(value) && !Object.hasOwn(value, 'parentId')
+      ? { ...value, parentId: null }
+      : value
+    const parsed = codec.parseStored({ kind: 'chat', id: owner }, JSON.stringify(normalized))
     if (!parsed.ok || parsed.issues.length) throw new Error('CHAT_RETENTION_MESSAGE_INVALID')
     const hashes = validateSessionBlobRefs(parsed.message)
     if (!hashes.ok) throw new Error('CHAT_RETENTION_BLOB_REFS_INVALID')

@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SDKMessage } from '@profer/shared'
+import type { SDKMessage, AgentSessionMeta } from '@profer/shared'
 import { createCoreAgentRuntime } from './runtime'
+import { createCoreSessionHandoff } from './session-handoff'
 
 test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前提', async () => {
   const root = mkdtempSync(join(tmpdir(), 'profer-core-handoff-'))
@@ -52,4 +53,54 @@ test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前
     await runtime.shutdown()
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+function handoffFixture(onWrite: (messages: SDKMessage[]) => void) {
+  const root = mkdtempSync(join(tmpdir(), 'profer-handoff-anchor-'))
+  const source = {
+    id: 'source', title: '源会话', workspaceId: 'workspace', channelId: 'channel', modelId: 'model', agentRuntime: 'claude',
+  } as AgentSessionMeta
+  const created = { ...source, id: 'created', title: '源会话 · 交接' } as AgentSessionMeta
+  const messages: SDKMessage[] = [{
+    type: 'assistant', uuid: 'old-document', _createdAt: 100,
+    message: { role: 'assistant', content: [{ type: 'text', text: `## 旧文档\n${'旧内容'.repeat(200)}` }] },
+  } as unknown as SDKMessage]
+  const handoff = createCoreSessionHandoff({
+    configDir: root,
+    getMeta: id => id === 'source' ? source : undefined,
+    readTail: async () => messages.slice(),
+    writeDocument: async () => { onWrite(messages) },
+    createSession: () => created,
+    updateMeta: (_id, patch) => ({ ...created, ...patch }),
+  })
+  return { root, handoff }
+}
+
+test('Core 会话交接只认本轮撰写产生的文档，旧回复不能顶替', async () => {
+  const { root, handoff } = handoffFixture(messages => {
+    messages.push({
+      type: 'assistant', uuid: 'new-document', _createdAt: Date.now(),
+      message: { role: 'assistant', content: [{ type: 'text', text: `## 新交接\n${'新内容'.repeat(200)}` }] },
+    } as unknown as SDKMessage)
+  })
+  try {
+    const result = await handoff.handoff('source')
+    expect(result.handoffSource).toBe('agent')
+    expect(readFileSync(result.handoffPath, 'utf8')).toContain('## 新交接')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Core 会话交接在本轮没有合格文档时回落转录，不会抓取更早的 assistant 回复', async () => {
+  const { root, handoff } = handoffFixture(messages => {
+    messages.push({
+      type: 'assistant', uuid: 'short-reply', _createdAt: Date.now(),
+      message: { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+    } as unknown as SDKMessage)
+  })
+  try {
+    const result = await handoff.handoff('source')
+    expect(result.handoffSource).toBe('transcript')
+    const document = readFileSync(result.handoffPath, 'utf8')
+    expect(document).toContain('转录自动摘要（兜底）')
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

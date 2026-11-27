@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, openSync, closeSync, fsyncSync, constants } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, lstatSync, openSync, closeSync, fsyncSync, unlinkSync, constants } from 'node:fs'
 import { join } from 'node:path'
 import type { PayloadWriteContext } from './payload-codec'
+import { syncDirectoryBestEffortSync } from './atomic-write'
 import type { ChatMessage } from '@profer/shared'
 
 export interface ChatRequestAdmission {
@@ -122,12 +123,43 @@ export function createChatRequestStore(root: string, options: { write?: (path: s
     const bytes = canonicalChatValue(record)
     if (options.write) options.write(file, bytes, context)
     else {
-      const fd = openSync(`${file}.tmp`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-      try { writeFileSync(fd, bytes); fsyncSync(fd) } finally { closeSync(fd) }
-      renameSync(`${file}.tmp`, file)
-      const directoryFd = openSync(directory(record.conversationId), 'r')
-      try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
+      const temporary = `${file}.tmp`
+      let committed = false
+      try {
+        const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+        try { writeFileSync(fd, bytes); fsyncSync(fd) } finally { closeSync(fd) }
+        renameSync(temporary, file)
+        committed = true
+      } finally {
+        if (!committed) { try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } }
+      }
+      syncDirectoryBestEffortSync(directory(record.conversationId))
     }
+  }
+
+  /**
+   * 启动/准入前清理固定名临时记录：崩溃、ENOSPC 或 fsync 失败留下的 .tmp 不能永久阻断整个 Chat。
+   * 只删除 <uuid>/<64hex>.json.tmp 的普通文件，不跟随符号链接。
+   */
+  function sweepTemporary(): number {
+    if (!checkedPath(root, 'directory')) return 0
+    let removed = 0
+    for (const id of readdirSync(root)) {
+      if (!UUID.test(id)) continue
+      const dir = join(root, id)
+      let dirStat
+      try { dirStat = lstatSync(dir) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error }
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) continue
+      for (const name of readdirSync(dir)) {
+        if (!/^[a-f0-9]{64}\.json\.tmp$/.test(name)) continue
+        const path = join(dir, name)
+        const stat = lstatSync(path)
+        if (!stat.isFile() || stat.isSymbolicLink()) continue
+        unlinkSync(path)
+        removed++
+      }
+    }
+    return removed
   }
   function list(): ChatRequestRecord[] {
     if (!checkedPath(root, 'directory')) return []
@@ -153,5 +185,5 @@ export function createChatRequestStore(root: string, options: { write?: (path: s
     const { admission: _, ...tombstone } = record
     write(tombstone, context)
   }
-  return { read, write, list, retireAdmission }
+  return { read, write, list, sweepTemporary, retireAdmission }
 }

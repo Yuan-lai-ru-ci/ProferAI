@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { collectRetentionGraph, type RetentionCollectorPorts, type RetentionGraph } from './retention-collector'
 import { assertResourcePath } from './resource-paths'
 import { RetentionError } from '../../../packages/session-store/src/retention-coordinator'
+import { syncDirectoryBestEffortSync as syncDirectory } from '../../../packages/session-store/src/atomic-write'
 
 /** Move loose, unreferenced objects into a Core-owned quarantine, not an irreversible unlink. */
 export function createCoreStorageRetention(ports: RetentionCollectorPorts & {
@@ -113,8 +114,4 @@ export function scheduleCoreStorageRetention(service: ReturnType<typeof createCo
   }, intervalMs)
   timer.unref()
   return () => clearInterval(timer)
-}
-function syncDirectory(path: string): void {
-  const fd = openSync(path, 'r')
-  try { fsyncSync(fd) } finally { closeSync(fd) }
 }

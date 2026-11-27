@@ -39,3 +39,27 @@ test('reclaim requires both deletion intent and complete graph without surviving
     expect(existsSync(noIntent)).toBe(true)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('legacy linear Chat records without parentId do not block retention inventory', () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'retention-legacy-chat-'))
+  try {
+    mkdirSync(join(root, 'conversations'))
+    const id = '041bd330-a0c3-4ecf-92d7-917a3302766e'
+    writeFileSync(join(root, 'conversations', `${id}.jsonl`), JSON.stringify({ id: 'legacy-message', role: 'user', content: 'legacy', createdAt: 1 }) + '\n')
+    const codec = createChatPayloadCodec({ write: () => { throw new Error('read only') }, read: async () => null })
+    const inventory = readCoreChatRetentionInventory(root, codec)
+    expect(inventory.blockers).toEqual([])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('quarantined content-addressed blobs do not block the retention inventory', () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'retention-quarantine-blob-'))
+  try {
+    const quarantine = join(root, 'retention', 'reclaim-quarantine', 'run-1')
+    mkdirSync(quarantine, { recursive: true })
+    writeFileSync(join(quarantine, 'a'.repeat(64)), 'blob')
+    const codec = createChatPayloadCodec({ write: () => { throw new Error('read only') }, read: async () => null })
+    const inventory = readCoreChatRetentionInventory(root, codec)
+    expect(inventory.blockers).toEqual([])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
