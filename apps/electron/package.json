@@ -1,6 +1,6 @@
 {
   "name": "@profer/electron",
-  "version": "0.17.5",
+  "version": "0.17.6",
   "description": "Profer",
   "homepage": "https://profer.cn",
   "main": "dist/main.cjs",

@@ -41,7 +41,7 @@ profer/
 │   ├── office-engine/         # DOCX/PPTX/XLSX 双平面版式解析引擎 (v0.1.0)
 │   └── plugin-api/            # 第三方插件公开契约 (v0.1.1)
 └── apps/
-    ├── electron/              # Electron 桌面应用 (v0.17.5)
+    ├── electron/              # Electron 桌面应用 (v0.17.6)
     │   └── src/
     │       ├── main/          # 主进程 + 服务层 (main/lib/)
     │       ├── preload/       # IPC 上下文桥接
@@ -123,7 +123,7 @@ profer/
 - **导出模块**：`.`
 - **依赖**：无运行时依赖
 
-#### @profer/electron (v0.17.5)
+#### @profer/electron (v0.17.6)
 - **职责**：Electron 桌面应用主体，集成所有包
 - **关键依赖**：
   - `@anthropic-ai/claude-agent-sdk@0.3.201` - Agent SDK

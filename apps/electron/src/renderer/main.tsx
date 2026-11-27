@@ -22,6 +22,7 @@ import { coreSessionNavigationPhaseAtom } from './atoms/core-target-atoms'
 import { coreTargetsAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
+import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
 import { SmoothWheelInitializer } from './hooks/useSmoothWheel'
 import {
   themeModeAtom,
@@ -1218,7 +1219,8 @@ if (isQuickTaskWindow) {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ThemeInitializer />
-      <AgentSettingsInitializer />
+      <CoreStartupGate>
+        <AgentSettingsInitializer />
       <NotificationsInitializer />
       <AgentUnreadSettingsInitializer />
       <SessionPreviewSettingsInitializer />
@@ -1251,6 +1253,7 @@ if (isQuickTaskWindow) {
       <App />
       <UpdateDialog />
       <ProferToaster position="top-right" offset={96} />
+      </CoreStartupGate>
     </React.StrictMode>
   )
 }
