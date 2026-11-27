@@ -20,6 +20,7 @@ import {
   fromPersistedTabGroup,
   fromPersistedTabGroups,
   groupSessionId,
+  groupPaneCount,
   groupSideOf,
   groupTabIds,
   isGroupComplete,
@@ -93,6 +94,13 @@ test('组合激活 = 焦点标签属于组内成员（点第三个标签不劫�
   expect(isGroupActive(group, 'b')).toBe(true)
   expect(isGroupActive(group, 'c')).toBe(false)
   expect(isGroupActive(null, 'a')).toBe(false)
+})
+
+test('组合占两栏：单侧已就位也按两栏算（空栏保留宽度）', () => {
+  expect(groupPaneCount(createGroup('a', 'b'))).toBe(2)
+  expect(groupPaneCount(createGroup('a', null))).toBe(2)
+  expect(groupPaneCount(createGroup(null, 'b'))).toBe(2)
+  expect(groupPaneCount(null)).toBe(1)
 })
 
 test('切换组内焦点成员；非成员不改变状态', () => {

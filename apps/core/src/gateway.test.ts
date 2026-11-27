@@ -216,3 +216,61 @@ test('活跃会话的桌面宿主不能被另一连接改派', async () => {
     } finally { spy.mockRestore() }
   } finally { detachA(); detachB(); runtime.dispose(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('会话列表与快照剔除 Pi 旁路状态，聚合待处理请求单次返回', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-session-transport-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces') })
+  const server = createCoreServer({ version: 'test', runtime, apiKey: 'test-only' })
+  await listenCoreServer(server, '127.0.0.1', 0)
+  const port = (server.address() as AddressInfo).port
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['profer.v1'], { headers: { authorization: 'Bearer test-only' } })
+  try {
+    const workspace = runtime.workspaces.createManaged('projection')
+    const session = runtime.sessions.create({ title: '带 Pi 状态的会话', workspaceId: workspace.id })
+    runtime.sessions.updateMeta(session.id, { piEntryBindings: { message: 'entry' }, piFileCheckpoints: { message: 'checkpoint' } })
+
+    await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject) })
+    const command = async (payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const id = crypto.randomUUID()
+      const received = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => { socket.off('message', onMessage); reject(new Error('WS command timeout')) }, 5_000)
+        function onMessage(raw: unknown): void {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          if (frame.kind !== 'command_result' || frame.commandId !== id) return
+          clearTimeout(timer); socket.off('message', onMessage); resolve(frame)
+        }
+        socket.on('message', onMessage)
+      })
+      socket.send(JSON.stringify({ ...payload, _cmdId: id }))
+      return received
+    }
+
+    const snapshot = await command({ type: 'core_snapshot' }) as { ok: boolean; data: { sessions: Array<Record<string, unknown>> } }
+    expect(snapshot.ok).toBe(true)
+    const fromSnapshot = snapshot.data.sessions.find(item => item.id === session.id)!
+    expect(fromSnapshot.title).toBe('带 Pi 状态的会话')
+    expect(fromSnapshot.piEntryBindings).toBeUndefined()
+    expect(fromSnapshot.piFileCheckpoints).toBeUndefined()
+
+    const list = await command({ type: 'list_sessions' }) as { ok: boolean; data: Array<Record<string, unknown>> }
+    const fromList = list.data.find(item => item.id === session.id)!
+    expect(fromList.piEntryBindings).toBeUndefined()
+    expect(fromList.piFileCheckpoints).toBeUndefined()
+
+    const pending = await command({ type: 'pending_requests' }) as { ok: boolean; data: Record<string, unknown> }
+    expect(pending.ok).toBe(true)
+    expect(pending.data).toEqual({ permissions: [], askUsers: [], exitPlans: [], goalProposals: [] })
+
+    const response = await fetch(`http://127.0.0.1:${port}/sessions`, { headers: { authorization: 'Bearer test-only' } })
+    const body = await response.json() as { sessions: Array<Record<string, unknown>> }
+    const fromHttp = body.sessions.find(item => item.id === session.id)!
+    expect(fromHttp.title).toBe('带 Pi 状态的会话')
+    expect(fromHttp.piEntryBindings).toBeUndefined()
+    expect(fromHttp.piFileCheckpoints).toBeUndefined()
+  } finally {
+    socket.terminate()
+    await closeCoreServer(server)
+    runtime.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})

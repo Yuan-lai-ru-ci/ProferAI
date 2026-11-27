@@ -301,7 +301,12 @@ export function ChannelSettings(): React.ReactElement {
     setEditingChannel(null)
   }
 
-  if (independent) {
+  React.useEffect(() => {
+    setViewMode('list')
+    setEditingChannel(null)
+  }, [coreTargets.currentId, coreTargets.generation])
+
+  if (independent && !activeCoreTarget?.capabilities?.includes('channels.oauth')) {
     return (
       <SettingsSection title="模型配置" description="模型和 Key 由本机 Core 保存。配置完成后，点「刷新目录」即可在 Agent 中选用。"
         action={<Button size="sm" variant="outline" disabled={loading} onClick={() => { void loadChannels() }}>刷新目录</Button>}>
@@ -331,6 +336,7 @@ export function ChannelSettings(): React.ReactElement {
   if (viewMode === 'create' || viewMode === 'edit') {
     return (
       <ChannelForm
+        key={`${coreTargets.currentId}:${coreTargets.generation}:${editingChannel?.id ?? 'new'}`}
         channel={editingChannel}
         remoteCore={remoteCore}
         onSaved={handleFormSaved}
@@ -347,7 +353,7 @@ export function ChannelSettings(): React.ReactElement {
       <SettingsSection
         title="模型配置"
         description={remoteCore
-          ? `配置保存在当前远程内核：${activeCoreTarget?.name ?? '远程 Core'}。凭据由该内核持有。`
+          ? `配置保存在所属内核：${activeCoreTarget?.name ?? 'Core'}。凭据由该内核持有。`
           : '管理 AI 供应商连接，配置 API Key 和可用模型。支持 Agent 的渠道会显示对应标签'}
         action={
           <Button size="sm" disabled={loading || Boolean(loadError)} onClick={() => setViewMode('create')}>

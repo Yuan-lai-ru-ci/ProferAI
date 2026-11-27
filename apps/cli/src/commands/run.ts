@@ -18,9 +18,13 @@ type Interaction = { type: 'permission_request'; request: PermissionRequest }
   | { type: 'ask_user_request'; request: AskUserRequest }
   | { type: 'exit_plan_mode_request'; request: ExitPlanModeRequest }
 type InteractionResolution = { type: 'permission_resolved' | 'ask_user_resolved' | 'exit_plan_mode_resolved'; requestId: string }
+type RuntimePayloadEvent = {
+  type?: string; triggerId?: string; sessionId?: string; runId?: string; requestId?: string; request?: { requestId?: string; runId?: string }
+  outcomeStatus?: string; stopReason?: string; resultErrors?: string[]; backgroundTasksPending?: boolean
+}
 type RuntimeFrame = {
-  type?: string; triggerId?: string; runId?: string
-  event?: Interaction | InteractionResolution
+  type?: string; kind?: string; triggerId?: string; runId?: string
+  event?: Interaction | InteractionResolution | RuntimePayloadEvent
   message?: { type?: string; uuid?: string; _partial?: boolean; _provenance?: { messageId?: string; runId?: string }; message?: { content?: Array<{ type: string; text?: string }> } }
   outcome?: { status?: string; error?: string; stopReason?: string }
 }
@@ -89,7 +93,7 @@ async function* coreEvents(body: ReadableStream<Uint8Array>) {
   }
 }
 
-async function runTurn(core: LocalCore, sessionId: string, prompt: string | undefined, format: 'text' | 'json' | 'stream-json', terminal?: Terminal): Promise<number> {
+export async function runTurn(core: Pick<LocalCore, 'json' | 'request' | 'command'>, sessionId: string, prompt: string | undefined, format: 'text' | 'json' | 'stream-json', terminal?: Terminal): Promise<number> {
   const disconnect = terminal?.signal
   const path = `/sessions/${encodeURIComponent(sessionId)}`
   const uuid = randomUUID()
@@ -142,6 +146,7 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
       const snapshot = await core.command({ type: 'core_snapshot' }, signal) as CoreRunSnapshot
       const runs = snapshot.runs?.filter(item => item.sessionRef === sessionId) ?? []
       const active = runs.findLast(item => item.status === 'running' || item.status === 'waiting')
+        ?? runs.findLast(item => item.status === 'queued')
       // 如在订阅/查快照期间已结束，直接用这一轮终态，避免错过最后一帧后卡住或显示旧轮。
       const finished = active ? undefined : runs.filter(item => (item.finishedAt ?? 0) >= attachingSince
         && ['completed', 'failed', 'stopped'].includes(item.status)).at(-1)
@@ -164,8 +169,12 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
         authorization: { kind: 'direct', sourceRef: { type: 'message', id: uuid } },
       } } }, submissionSignal)
     }
+    const disconnected = (cause?: unknown) => new Error(`Core 事件流已断开，运行结果未确认；可用 --resume ${sessionId} 接续，不会自动重发`, { cause })
     const read = () => {
-      if (!terminalFromSnapshot) return events.next().then(value => ({ kind: 'event' as const, value }))
+      if (!terminalFromSnapshot) return events.next().then(
+        value => ({ kind: 'event' as const, value }),
+        (cause: unknown) => ({ kind: 'disconnect' as const, cause }),
+      )
       const payload = terminalFromSnapshot
       terminalFromSnapshot = undefined
       return Promise.resolve({ kind: 'event' as const, value: { done: false as const, value: { type: 'runtime', sessionId, payload } } })
@@ -192,36 +201,52 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
         if (incoming.error) throw incoming.error
         continue
       }
+      if (incoming.kind === 'disconnect') throw disconnected(incoming.cause)
       if (incoming.value.done) break
       const frame = incoming.value.value
       const event = frame.payload
       // 保留唯一的在途读取；审批时仍能看到其他端解决请求或本轮结束。
       if (frame.sessionId !== sessionId || !event) { next = read(); continue }
-      if (prompt !== undefined && !runId && event.triggerId === triggerId && event.runId) {
-        runId = event.runId
+      // 新版 Core 将 runtime.ts 的消息包装为 kind=sdk_message；旧 Core 直接发送 type=message。
+      // 统一取出消息、交互和运行标识，保证筛选与终态处理沿用同一条路径。
+      const message = event.kind === 'sdk_message' ? event.message : event.type === 'message' ? event.message : undefined
+      const payloadEvent: RuntimePayloadEvent = event.kind === 'profer_event' && event.event ? event.event as RuntimePayloadEvent : event
+      const eventType = event.kind === 'sdk_message' ? 'message' : payloadEvent.type === 'run_completed' ? 'runtime_finished' : payloadEvent.type
+      const eventRunId = event.runId ?? payloadEvent.runId ?? payloadEvent.request?.runId
+      if ((payloadEvent.sessionId !== undefined && payloadEvent.sessionId !== sessionId)
+        || (runId && eventRunId && eventRunId !== runId)) { next = read(); continue }
+      const eventTriggerId = event.triggerId ?? payloadEvent.triggerId
+      const interaction = event.event?.type === 'permission_request' || event.event?.type === 'ask_user_request' || event.event?.type === 'exit_plan_mode_request'
+        ? event.event as Interaction : event.event?.type?.endsWith('_resolved') ? event.event as InteractionResolution : undefined
+      if (prompt !== undefined && !runId && eventTriggerId === triggerId && eventRunId) {
+        runId = eventRunId
         stream('start')
       }
-      const interaction = event.event
       if (interaction?.type === 'permission_request' || interaction?.type === 'ask_user_request' || interaction?.type === 'exit_plan_mode_request') enqueue(interaction)
-      if (interaction && 'requestId' in interaction && interaction.type.endsWith('_resolved')) {
-        seen.add(interaction.requestId)
-        queue.delete(interaction.requestId)
-        if (asking?.id === interaction.requestId) asking.cancel.abort()
+      if (interaction && 'requestId' in interaction && typeof interaction.requestId === 'string' && interaction.type.endsWith('_resolved')) {
+        const requestId = interaction.requestId
+        seen.add(requestId)
+        queue.delete(requestId)
+        if (asking?.id === requestId) asking.cancel.abort()
       }
-      if (!runId || event.runId !== runId) { next = read(); continue }
-      if (event.type === 'message' && event.message?.type === 'assistant') {
-        const message = event.message
-        const text = textOf(message)
+      if (!runId || eventRunId !== runId) { next = read(); continue }
+      if (eventType === 'message' && message?.type === 'assistant') {
+        const assistant = message
+        const text = textOf(assistant)
         if (!text) { next = read(); continue }
-        const messageId = message._provenance?.messageId ?? message.uuid
-        if (message._partial) showPreview(text)
+        const messageId = assistant._provenance?.messageId ?? assistant.uuid
+        if (assistant._partial) showPreview(text)
         else {
           clearPreview()
+          if (messageId && finalText.get(messageId) === text) { next = read(); continue }
           if (messageId) finalText.set(messageId, text)
         }
-        stream('assistant', { messageId, partial: message._partial === true, text })
+        stream('assistant', { messageId, partial: assistant._partial === true, text })
       }
-      if (event.type !== 'runtime_finished') { next = read(); continue }
+      if (eventType !== 'runtime_finished' || payloadEvent.backgroundTasksPending === true) { next = read(); continue }
+      const outcome = payloadEvent.type === 'run_completed'
+        ? { status: payloadEvent.outcomeStatus, error: payloadEvent.resultErrors?.[0], stopReason: payloadEvent.stopReason }
+        : event.outcome
       if (asking) { asking.cancel.abort(); await asking.done; asking = undefined }
       if (prompt === undefined) {
         const { messages } = await core.json<{ messages: Array<NonNullable<RuntimeFrame['message']>> }>(`${path}/messages`, undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
@@ -237,9 +262,9 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
         finalText.clear()
         for (const [id, text] of persisted) finalText.set(id, text)
       }
-      const status = event.outcome?.status
+      const status = outcome?.status
       if (status !== 'completed' && status !== 'stopped' && status !== 'failed') throw new Error('Core 返回了未知运行终态')
-      const error = event.outcome?.error ?? event.outcome?.stopReason
+      const error = outcome?.error ?? outcome?.stopReason
       const result = { status, text: [...finalText.values()].join('\n'), ...(error ? { error } : {}) }
       clearPreview()
       if (format === 'json') emitJson({ sessionId, runId, ...result })
@@ -248,7 +273,7 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
       if (status !== 'completed') info(error ? terminalText(error) : `运行已${status === 'stopped' ? '停止' : '失败'}`)
       return status === 'completed' ? EXIT_OK : EXIT_ERROR
     }
-    throw new Error(`Core 事件流已断开，运行结果未确认；可用 --resume ${sessionId} 接续，不会自动重发`)
+    throw disconnected()
   } finally {
     if (asking) { asking.cancel.abort(); await asking.done }
     clearPreview()
@@ -257,7 +282,7 @@ async function runTurn(core: LocalCore, sessionId: string, prompt: string | unde
   }
 }
 
-async function answerInteraction(core: LocalCore, interaction: Interaction, ask: Terminal['ask'], signal: AbortSignal) {
+async function answerInteraction(core: Pick<LocalCore, 'command'>, interaction: Interaction, ask: Terminal['ask'], signal: AbortSignal) {
   const { requestId, sessionId, runId } = interaction.request
   const scope = { requestId, sessionId, runId }
   let command: object

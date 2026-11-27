@@ -17,9 +17,14 @@
 
 import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync, createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { dirname, resolve, relative, isAbsolute } from 'node:path'
-import { mkdirSync, renameSync, realpathSync } from 'node:fs'
+import { dirname, resolve, relative, isAbsolute, join } from 'node:path'
+import { mkdirSync, renameSync, realpathSync, openSync, closeSync, fsyncSync, constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { canonicalChatValue, type ChatRequestAdmission } from './chat-request-store'
+import { CHAT_INLINE_PAYLOAD_MAX_LENGTH } from '@profer/shared'
+import { createChatPayloadCodec, type SessionPayloadCodec, type PayloadWriteContext } from './payload-codec'
+import { readBlob, writeBlobSync } from './blob-store'
+import { syncDirectoryBestEffortSync } from './atomic-write'
 import type {
   ConversationMeta,
   ChatMessage,
@@ -33,6 +38,11 @@ import type {
 export interface ConversationStorePorts {
   /** 最终写权由宿主裁定；读取旧消息所需的 lazy migration 也受此约束。 */
   assertWritable?(): void
+  payloadCodec?: SessionPayloadCodec<ChatMessage>
+  isConversationDeleted?(id: string): boolean
+  assertConversationWritable?(id: string): void
+  /** C-owned short synchronous writer boundary; caller supplies the lease/token policy. */
+  withConversationWrite?<T>(id: string | undefined, write: (context?: PayloadWriteContext) => T, parent?: PayloadWriteContext): T
   getConversationsIndexPath(): string
   getConversationsDir(): string
   getConversationMessagesPath(id: string): string
@@ -49,12 +59,39 @@ export type ConversationStore = ReturnType<typeof createConversationStore>
 /** 宿主注入路径与附件能力；每个实例持有自己的消息缓存。 */
 export function createConversationStore(ports: ConversationStorePorts) {
   const { getConversationsIndexPath, getConversationsDir, deleteConversationAttachments, deleteAttachment } = ports
+  const codec = ports.payloadCodec ?? createChatPayloadCodec({
+    write: (_owner, content) => writeBlobSync({ blobsDir: join(dirname(getConversationsDir()), 'blobs') }, content),
+    read: (_owner, ref) => readBlob({ blobsDir: join(dirname(getConversationsDir()), 'blobs') }, ref.hash),
+  }, { maxLength: CHAT_INLINE_PAYLOAD_MAX_LENGTH })
+  const serialize = (id: string, message: ChatMessage, context?: PayloadWriteContext): string => codec.serialize({ kind: 'chat', id }, message, context)
+  function parseMessage(id: string, line: string): ChatMessage {
+    const parsed = codec.parseStored({ kind: 'chat', id }, line)
+    if (!parsed.ok || parsed.issues.length) throw new Error('Chat消息或引用损坏')
+    return parsed.message
+  }
+  const normalizeMessageForStorage = (id: string, message: ChatMessage, context?: PayloadWriteContext): ChatMessage => parseMessage(id, serialize(id, message, context))
+  function assertLive(id: string): void {
+    assertId(id)
+    if (ports.isConversationDeleted?.(id)) throw new Error('Chat conversation deleted')
+  }
+  function assertConversationWrite(id: string): void { assertLive(id); ports.assertConversationWritable?.(id); ports.assertWritable?.() }
+  async function getConversationBranchFull(id: string): Promise<ChatMessage[]> {
+    const result: ChatMessage[] = []
+    const branch = ports.withConversationWrite ? ports.withConversationWrite(id, (context) => getAuthoritativeBranch(id, context)) : getAuthoritativeBranch(id)
+    for (const message of branch) {
+      const hydrated = await codec.hydrate({ kind: 'chat', id }, message)
+      if (hydrated.issues.length) throw new Error('Chat完整消息引用不可读取')
+      result.push(hydrated.message)
+    }
+    assertLive(id)
+    return result
+  }
   function assertId(id: string): void {
     // 接受历史 UUID 的所有版本，而非仅当前 randomUUID 生成的 v4。
     if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('非法对话 ID')
   }
   function guardedPath(id: string, discarded = false): string {
-    assertId(id)
+    assertLive(id)
     const path = discarded ? ports.getConversationDiscardedPath(id) : ports.getConversationMessagesPath(id)
     const rel = relative(resolve(getConversationsDir()), resolve(path))
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('对话文件路径越界')
@@ -70,8 +107,10 @@ export function createConversationStore(ports: ConversationStorePorts) {
     ports.assertWritable?.()
     mkdirSync(dirname(path), { recursive: true })
     const temp = `${path}.${randomUUID()}.tmp`
-    writeFileSync(temp, content, 'utf8')
+    const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+    try { writeFileSync(fd, content, 'utf8'); fsyncSync(fd) } finally { closeSync(fd) }
     renameSync(temp, path)
+    syncDirectoryBestEffortSync(dirname(path))
   }
   const writeJsonFileAtomic = ports.writeJsonFileAtomic ?? ((path: string, data: object): void => writeTextAtomic(path, JSON.stringify(data, null, 2)))
   /**
@@ -130,7 +169,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
       for (const meta of index.conversations) {
         if (!meta || typeof meta !== 'object') throw new Error('对话索引条目损坏')
         assertId(meta.id)
-        if (ids.has(meta.id) || typeof meta.title !== 'string' || !Number.isFinite(meta.createdAt) || !Number.isFinite(meta.updatedAt)) throw new Error('对话索引条目损坏')
+        if (ids.has(meta.id) || typeof meta.title !== 'string' || !Number.isFinite(meta.createdAt) || !Number.isFinite(meta.updatedAt)
+          || (meta.workspaceId !== undefined && !validWorkspaceId(meta.workspaceId))) throw new Error('对话索引条目损坏')
         ids.add(meta.id)
       }
       return index
@@ -166,6 +206,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   function getConversationMeta(id: string): ConversationMeta | undefined {
     assertId(id)
+    if (ports.isConversationDeleted?.(id)) return undefined
     return readIndex().conversations.find((c) => c.id === id)
   }
 
@@ -177,7 +218,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
   function listConversations(includeArchived = false): ConversationMeta[] {
     const index = readIndex()
     return index.conversations
-      .filter((c) => includeArchived || !c.archived)
+      .filter((c) => !ports.isConversationDeleted?.(c.id) && (includeArchived || !c.archived))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
@@ -188,7 +229,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     const index = readIndex()
     let count = 0
     for (const c of index.conversations) {
-      if (c.archived) count += 1
+      if (!ports.isConversationDeleted?.(c.id) && c.archived) count += 1
     }
     return count
   }
@@ -205,7 +246,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
     title?: string,
     modelId?: string,
     channelId?: string,
+    workspaceId?: string,
   ): ConversationMeta {
+    if (workspaceId !== undefined && !validWorkspaceId(workspaceId)) throw new Error('INVALID_DOMAIN_REQUEST')
     ports.assertWritable?.()
     const index = readIndex()
     const now = Date.now()
@@ -215,6 +258,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       title: title || DEFAULT_CONVERSATION_TITLE,
       modelId,
       channelId,
+      ...(workspaceId ? { workspaceId } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -238,8 +282,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @param id 对话 ID
    * @returns 消息列表（已保证 parentId 字段）
    */
-  function getConversationMessages(id: string): ChatMessage[] {
-    ensureTreeMigrated(id)
+  function getConversationMessages(id: string, context?: PayloadWriteContext): ChatMessage[] {
+    ensureTreeMigrated(id, context)
 
     const filePath = getConversationMessagesPath(id)
     if (!existsSync(filePath)) return []
@@ -247,11 +291,31 @@ export function createConversationStore(ports: ConversationStorePorts) {
     try {
       const raw = readFileSync(filePath, 'utf-8')
       const lines = raw.split('\n').filter((line) => line.trim())
-      return lines.map((line) => JSON.parse(line) as ChatMessage)
+      return lines.map((line) => parseMessage(id, line))
     } catch (error) {
       console.error(`[对话管理] 读取消息失败 (${id}):`, error)
       return []
     }
+  }
+
+  /** 读取路径的 hydrate：缺失/损坏的 blob 保留预览并标记，不让整页读取失败。 */
+  async function hydrateForRead(id: string, message: ChatMessage): Promise<ChatMessage> {
+    const hydrated = await codec.hydrate({ kind: 'chat', id }, message)
+    return hydrated.issues.length
+      ? ({ ...hydrated.message, _proferBlobsMissing: hydrated.issues.map(issue => issue.path) } as ChatMessage)
+      : hydrated.message
+  }
+
+  /** 兼容旧的外部化 Chat 行：返回全部消息的完整正文。 */
+  async function getConversationMessagesFull(id: string, context?: PayloadWriteContext): Promise<ChatMessage[]> {
+    const messages = getConversationMessages(id, context)
+    return Promise.all(messages.map(message => hydrateForRead(id, message)))
+  }
+
+  /** 单条消息的完整正文（BranchTree hover 等只读入口）。 */
+  async function getMessageContentFull(conversationId: string, messageId: string, context?: PayloadWriteContext): Promise<string | null> {
+    const messages = await getConversationMessagesFull(conversationId, context)
+    return messages.find(message => message.id === messageId)?.content ?? null
   }
 
   /**
@@ -260,8 +324,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * 给 BranchTreeView 的 hover popover 用：避免传输全量 ChatMessage。
    * 找不到时返回 null。
    */
-  function getMessageContent(conversationId: string, messageId: string): string | null {
-    const messages = getConversationMessages(conversationId)
+  function getMessageContent(conversationId: string, messageId: string, context?: PayloadWriteContext): string | null {
+    const messages = getConversationMessages(conversationId, context)
     const target = messages.find((m) => m.id === messageId)
     if (!target) return null
     return target.content ?? ''
@@ -277,7 +341,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @param limit 返回的最大消息数
    * @returns 最近的消息列表 + 总数 + 是否还有更多
    */
-  function getRecentMessages(id: string, limit: number): RecentMessagesResult {
+  function getRecentMessages(id: string, limit: number, context?: PayloadWriteContext): RecentMessagesResult {
     const filePath = getConversationMessagesPath(id)
 
     if (!existsSync(filePath)) {
@@ -291,18 +355,24 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
       // 如果总数不超过 limit，直接返回全部
       if (total <= limit) {
-        const messages = lines.map((line) => JSON.parse(line) as ChatMessage)
+        const messages = lines.map((line) => parseMessage(id, line))
         return { messages, total, hasMore: false }
       }
 
       // 只解析尾部 limit 行
       const recentLines = lines.slice(-limit)
-      const messages = recentLines.map((line) => JSON.parse(line) as ChatMessage)
+      const messages = recentLines.map((line) => parseMessage(id, line))
       return { messages, total, hasMore: true }
     } catch (error) {
       console.error(`[对话管理] 读取最近消息失败 (${id}):`, error)
       return { messages: [], total: 0, hasMore: false }
     }
+  }
+
+  /** 分页读取的完整正文版本；分页窗口与 getRecentMessages 完全一致。 */
+  async function getRecentMessagesFull(id: string, limit: number, context?: PayloadWriteContext): Promise<RecentMessagesResult> {
+    const result = getRecentMessages(id, limit, context)
+    return { ...result, messages: await Promise.all(result.messages.map(message => hydrateForRead(id, message))) }
   }
 
   /**
@@ -313,14 +383,14 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @param id 对话 ID
    * @param message 消息对象
    */
-  function appendMessage(id: string, message: ChatMessage): void {
-    ports.assertWritable?.()
+  function appendMessage(id: string, message: ChatMessage, context?: PayloadWriteContext): void {
+    assertConversationWrite(id)
     const filePath = getConversationMessagesPath(id)
 
     try {
-      const line = JSON.stringify(message) + '\n'
+      const line = serialize(id, message, context) + '\n'
       readIndex()
-      readAllMessagesFresh(id)
+      readAllMessagesFresh(id, context)
       ports.assertWritable?.()
       appendFileSync(filePath, line, 'utf-8')
       invalidateMessagesCache(id)
@@ -348,14 +418,14 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @param id 对话 ID
    * @param messages 完整消息列表
    */
-  function saveConversationMessages(id: string, messages: ChatMessage[]): void {
-    ports.assertWritable?.()
+  function saveConversationMessages(id: string, messages: ChatMessage[], context?: PayloadWriteContext): void {
+    assertConversationWrite(id)
     const filePath = getConversationMessagesPath(id)
     readIndex()
-    readAllMessagesFresh(id)
+    readAllMessagesFresh(id, context)
 
     try {
-      const content = messages.map((msg) => JSON.stringify(msg)).join('\n') + (messages.length > 0 ? '\n' : '')
+      const content = messages.map((msg) => serialize(id, msg, context)).join('\n') + (messages.length > 0 ? '\n' : '')
       writeTextAtomic(filePath, content)
       invalidateMessagesCache(id)
     } catch (error) {
@@ -378,7 +448,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     updates: Partial<Pick<ConversationMeta, 'title' | 'titleAutoGeneratedAt' | 'titleRefineAttempts' | 'titleLockedAt' | 'modelId' | 'channelId' | 'contextDividers' | 'contextLength' | 'pinned' | 'archived' | 'activePath' | 'isWelcome'>>,
     options: { touchUpdatedAt?: boolean } = {},
   ): ConversationMeta {
-    ports.assertWritable?.()
+    assertConversationWrite(id)
     assertId(id)
     const index = readIndex()
     const idx = index.conversations.findIndex((c) => c.id === id)
@@ -404,15 +474,45 @@ export function createConversationStore(ports: ConversationStorePorts) {
     return updated
   }
 
-  /**
-   * 删除对话
-   *
-   * 同时删除索引条目和消息文件。
-   *
-   * @param id 对话 ID
-   */
-  function deleteConversation(id: string): void {
-    ports.assertWritable?.()
+  function validWorkspaceId(value: unknown): value is string {
+    return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.endsWith('.')
+  }
+
+  /** Archive restore publishes only after the host durably stages all branch and attachment bytes. */
+  function publishImportedConversation(meta: ConversationMeta): void {
+    assertConversationWrite(meta.id)
+    if (meta.workspaceId !== undefined && !validWorkspaceId(meta.workspaceId)) throw new Error('INVALID_DOMAIN_REQUEST')
+    const index = readIndex()
+    if (index.conversations.some(item => item.id === meta.id)) throw new Error('CHAT_ARCHIVE_CONFLICT')
+    index.conversations.push(structuredClone(meta))
+    writeIndex(index)
+  }
+
+  /** Compare and set explicit workspace ownership without touching messages or archive state. */
+  function bindConversationWorkspace(id: string, workspaceId: string, expectedWorkspaceId: string | null): ConversationMeta {
+    assertConversationWrite(id)
+    const index = readIndex(), meta = index.conversations.find(item => item.id === id)
+    if (!meta) throw new Error('CHAT_NOT_FOUND')
+    if ((meta.workspaceId ?? null) !== expectedWorkspaceId) throw new Error('WORKSPACE_OWNERSHIP_CONFLICT')
+    if (!validWorkspaceId(workspaceId)) throw new Error('INVALID_DOMAIN_REQUEST')
+    meta.workspaceId = workspaceId
+    writeIndex(index)
+    return { ...meta }
+  }
+
+  /** Hide metadata only; leave history and attachments to separately verified retention. */
+  function hideConversation(id: string, context?: PayloadWriteContext): void {
+    assertId(id); ports.assertWritable?.()
+    const index = readIndex()
+    if (index.conversations.some(item => item.id === id)) {
+      index.conversations = index.conversations.filter(item => item.id !== id)
+      writeIndex(index)
+    }
+    invalidateMessagesCache(id)
+  }
+
+  function deleteConversation(id: string, context?: PayloadWriteContext): void {
+    assertConversationWrite(id)
     assertId(id)
     assertId(id)
     const index = readIndex()
@@ -456,9 +556,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @param messageId 要删除的消息 ID
    * @returns 更新后的消息列表
    */
-  function deleteMessage(conversationId: string, messageId: string): ChatMessage[] {
-    ports.assertWritable?.()
-    return deleteMessageFromTree(conversationId, messageId)
+  function deleteMessage(conversationId: string, messageId: string, context?: PayloadWriteContext): ChatMessage[] {
+    assertConversationWrite(conversationId)
+    return deleteMessageFromTree(conversationId, messageId, context)
   }
 
   /**
@@ -475,10 +575,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
   function truncateMessagesFrom(
     conversationId: string,
     messageId: string,
-    preserveFirstMessageAttachments = false,
-  ): ChatMessage[] {
-    ports.assertWritable?.()
-    const messages = getConversationMessages(conversationId)
+    preserveFirstMessageAttachments = false, context?: PayloadWriteContext): ChatMessage[] {
+    assertConversationWrite(conversationId)
+    const messages = getConversationMessages(conversationId, context)
     const startIndex = messages.findIndex((msg) => msg.id === messageId)
 
     if (startIndex === -1) {
@@ -500,7 +599,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       })
     })
 
-    saveConversationMessages(conversationId, kept)
+    saveConversationMessages(conversationId, kept, context)
     console.log(`[对话管理] 已从消息截断: ${messageId} (对话 ${conversationId})`)
     return kept
   }
@@ -513,7 +612,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * @returns 更新后的对话元数据
    */
   function updateContextDividers(conversationId: string, dividers: string[]): ConversationMeta {
-    ports.assertWritable?.()
+    assertConversationWrite(conversationId)
     return updateConversationMeta(conversationId, { contextDividers: dividers })
   }
 
@@ -532,7 +631,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     let count = 0
 
     for (const conv of index.conversations) {
-      if (!conv.pinned && !conv.archived && conv.updatedAt < threshold) {
+      if (!ports.isConversationDeleted?.(conv.id) && !conv.pinned && !conv.archived && conv.updatedAt < threshold) {
         conv.archived = true
         count++
       }
@@ -571,11 +670,12 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
     for (const conv of index.conversations) {
       if (results.length >= maxResults) break
+      if (ports.isConversationDeleted?.(conv.id)) continue
 
       // 1) 主消息流
       const mainPath = getConversationMessagesPath(conv.id)
       if (existsSync(mainPath)) {
-        const mainHits = await findMatchesInJsonl(mainPath, queryLower, query.length, 'main')
+        const mainHits = await findMatchesInJsonl(mainPath, conv.id, queryLower, query.length, 'main')
         for (const hit of mainHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -596,7 +696,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       // 2) sidecar 历史段
       const discardedPath = getConversationDiscardedPath(conv.id)
       if (existsSync(discardedPath)) {
-        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, queryLower, query.length)
+        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, conv.id, queryLower, query.length)
         for (const hit of discardedHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -630,6 +730,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   async function findMatchesInJsonl(
     filePath: string,
+    conversationId: string,
     queryLower: string,
     queryLength: number,
     _fileLabel: 'main',
@@ -655,7 +756,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
         if (!line.trim()) continue
         let msg: ChatMessage
         try {
-          msg = JSON.parse(line) as ChatMessage
+          // 旧的外部化消息只落预览；搜索前 hydrate，避免正文后半段永远搜不到。
+          msg = await hydrateForRead(conversationId, parseMessage(conversationId, line))
         } catch {
           continue
         }
@@ -693,6 +795,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   async function findMatchesInDiscardedSegments(
     filePath: string,
+    conversationId: string,
     queryLower: string,
     queryLength: number,
   ): Promise<Array<{
@@ -724,7 +827,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
         } catch {
           continue
         }
-        for (const msg of record.segment) {
+        for (const stored of record.segment) {
+          const msg = await hydrateForRead(conversationId, stored)
           if (!msg.content) continue
           const hit = makeSnippet(msg.content, queryLower, queryLength)
           if (hit) {
@@ -791,7 +895,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
    *
    * 幂等：重复调用是 no-op。
    */
-  function ensureTreeMigrated(conversationId: string): void {
+  function ensureTreeMigrated(conversationId: string, context?: PayloadWriteContext): void {
+    // A fresh read must not reuse history after a missing/empty source (or a failed parse).
+    messagesCache.delete(conversationId)
     const filePath = getConversationMessagesPath(conversationId)
     if (!existsSync(filePath)) return
 
@@ -806,7 +912,10 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
     for (const line of lines) {
       try {
-        const msg = JSON.parse(line) as ChatMessage & { parentId?: string | null }
+        const legacy: unknown = JSON.parse(line)
+        const missingParent = !!legacy && typeof legacy === 'object' && !Array.isArray(legacy) && !Object.prototype.hasOwnProperty.call(legacy, 'parentId')
+        const msg = parseMessage(conversationId, missingParent ? JSON.stringify({ ...legacy, parentId: null }) : line)
+        if (missingParent) needsRewrite = true
         if (!msg || typeof msg !== 'object' || typeof msg.id !== 'string' || !msg.id || typeof msg.content !== 'string' || !['user', 'assistant', 'system', 'tool'].includes(msg.role) || !Number.isFinite(msg.createdAt)) throw new Error('消息结构损坏')
         if (Object.prototype.hasOwnProperty.call(msg, 'parentId') && msg.parentId !== null && typeof msg.parentId !== 'string') throw new Error('消息父节点损坏')
         if (!Object.prototype.hasOwnProperty.call(msg, 'parentId')) needsRewrite = true
@@ -832,12 +941,12 @@ export function createConversationStore(ports: ConversationStorePorts) {
     }
 
     readIndex()
-    const content = parsed.map((msg) => JSON.stringify(msg)).join('\n') + '\n'
+    const content = parsed.map((msg) => serialize(conversationId, msg, context)).join('\n') + '\n'
     writeTextAtomic(filePath, content)
     messagesCache.set(conversationId, parsed)
 
     // 初始化 activePath：直接是线性链
-    ensureActivePath(conversationId, parsed.map((m) => m.id))
+    ensureActivePath(conversationId, parsed.map((m) => m.id), context)
 
     console.log(`[对话管理] 已将对话 ${conversationId} 迁移到 parentId-tree 模型（${parsed.length} 条）`)
   }
@@ -845,10 +954,10 @@ export function createConversationStore(ports: ConversationStorePorts) {
   /**
    * 读取（+保证已迁移的）对话全量消息，命中 in-memory 缓存
    */
-  function readAllMessagesFresh(conversationId: string): ChatMessage[] {
+  function readAllMessagesFresh(conversationId: string, context?: PayloadWriteContext): ChatMessage[] {
     assertId(conversationId)
     readIndex()
-    ensureTreeMigrated(conversationId)
+    ensureTreeMigrated(conversationId, context)
     const cached = messagesCache.get(conversationId)
     if (cached) return cached
 
@@ -860,7 +969,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     const out: ChatMessage[] = []
     for (const line of lines) {
       try {
-        out.push(JSON.parse(line) as ChatMessage)
+        out.push(parseMessage(conversationId, line))
       } catch {
         throw new Error('对话消息损坏，拒绝修改')
       }
@@ -872,13 +981,13 @@ export function createConversationStore(ports: ConversationStorePorts) {
   /**
    * 把一组 chatMessage 写回主 JSONL，并更新 in-memory 缓存
    */
-  function writeAllMessages(conversationId: string, messages: ChatMessage[]): void {
+  function writeAllMessages(conversationId: string, messages: ChatMessage[], context?: PayloadWriteContext): void {
     ports.assertWritable?.()
     readIndex()
     const filePath = getConversationMessagesPath(conversationId)
-    const content = messages.map((msg) => JSON.stringify(msg)).join('\n') + (messages.length > 0 ? '\n' : '')
+    const content = messages.map((msg) => serialize(conversationId, msg, context)).join('\n') + (messages.length > 0 ? '\n' : '')
     writeTextAtomic(filePath, content)
-    messagesCache.set(conversationId, messages)
+    messagesCache.delete(conversationId)
     touchConversationUpdatedAt(conversationId)
   }
 
@@ -898,8 +1007,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
    *
    * 若 activePath 缺失或指向不存在的消息，回退为首条消息开始的整条最长链。
    */
-  function getConversationBranch(conversationId: string): ChatMessage[] {
-    const messages = readAllMessagesFresh(conversationId)
+  function getConversationBranch(conversationId: string, context?: PayloadWriteContext): ChatMessage[] {
+    const messages = readAllMessagesFresh(conversationId, context)
     if (messages.length === 0) return []
 
     const byId = new Map<string, ChatMessage>()
@@ -944,9 +1053,87 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * 之前的实现允许从中间节点开始（分支展示场景），但 shared/types/chat.ts 的
    * activePath 注释又要求 root→leaf，两边矛盾；本版统一为「严格 root→leaf」语义。
    */
-  function setActivePath(conversationId: string, path: string[]): void {
-    ports.assertWritable?.()
-    const messages = readAllMessagesFresh(conversationId)
+  /** Request admission must use authoritative metadata, never fallback branch heuristics. */
+  function getAuthoritativeBranch(conversationId: string, context?: PayloadWriteContext): ChatMessage[] {
+    const messages = readAllMessagesFresh(conversationId, context)
+    const meta = getConversationMeta(conversationId)
+    if (!meta) throw new Error('Chat对话不存在')
+    const ids = new Set<string>()
+    for (const message of messages) {
+      if (ids.has(message.id)) throw new Error('Chat消息ID重复')
+      ids.add(message.id)
+    }
+    const path = meta.activePath ?? []
+    if (!path.length && messages.length) throw new Error('Chat缺少权威activePath')
+    if (new Set(path).size !== path.length) throw new Error('Chat activePath重复')
+    const branch: ChatMessage[] = []
+    for (const id of path) {
+      const message = messages.find(item => item.id === id)
+      if (!message || message.parentId !== (branch.at(-1)?.id ?? null)) throw new Error('Chat activePath不连续')
+      branch.push(message)
+    }
+    return branch
+  }
+
+  /** Assistant commit remains bound to the original admitted tail, including crash repair. */
+  function commitRequestAssistant(conversationId: string, admission: ChatRequestAdmission, message: ChatMessage, context?: PayloadWriteContext): void {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
+    if (new Set(messages.map(item => item.id)).size !== messages.length) throw new Error('Chat消息ID重复')
+    if (message.id !== admission.assistantMessageId || message.parentId !== admission.userMessage.id || message.role !== 'assistant') throw new Error('Chat assistant身份冲突')
+    const index = readIndex()
+    const meta = index.conversations.find(item => item.id === conversationId)
+    if (!meta) throw new Error('Chat对话不存在')
+    const after = [...admission.afterActivePath, message.id]
+    const same = (a: unknown, b: unknown) => canonicalChatValue(a) === canonicalChatValue(b)
+    if (!same(meta.activePath ?? [], admission.afterActivePath) && !same(meta.activePath, after)) throw new Error('Chat请求尾节点已变化')
+    const existing = messages.find(item => item.id === message.id)
+    if (existing && !same(existing, parseMessage(conversationId, serialize(conversationId, message, context)))) throw new Error('Chat稳定assistant ID内容冲突')
+    if (!existing) {
+      const updated = [...messages, message]
+      writeTextAtomic(getConversationMessagesPath(conversationId), updated.map(item => serialize(conversationId, item, context)).join('\n') + '\n')
+      messagesCache.delete(conversationId)
+    }
+    meta.activePath = after
+    meta.updatedAt = Date.now()
+    writeIndex(index)
+  }
+
+  /** Idempotent local part of a WAL admission; touches only this conversation index item. */
+  function commitRequestAdmission(conversationId: string, admission: ChatRequestAdmission, context?: PayloadWriteContext): void {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
+    if (new Set(messages.map(message => message.id)).size !== messages.length) throw new Error('Chat消息ID重复')
+    const index = readIndex()
+    const meta = index.conversations.find(item => item.id === conversationId)
+    if (!meta) throw new Error('Chat对话不存在')
+    const current = meta.activePath ?? []
+    const same = (a: unknown, b: unknown) => canonicalChatValue(a) === canonicalChatValue(b)
+    if (!same(current, admission.beforeActivePath) && !same(current, admission.afterActivePath)) throw new Error('Chat分支已变化')
+    const existing = messages.find(item => item.id === admission.userMessage.id)
+    if (existing && !same(existing, parseMessage(conversationId, serialize(conversationId, admission.userMessage, context)))) throw new Error('Chat稳定消息ID内容冲突')
+    if (!existing && !admission.ownsUserNode) throw new Error('Chat pending消息已丢失')
+    const updated = existing ? messages : [...messages, admission.userMessage]
+    let parent: string | null = null
+    for (const id of admission.afterActivePath) {
+      const message = updated.find(item => item.id === id)
+      if (!message || message.parentId !== parent) throw new Error('Chat准入路径不连续')
+      parent = id
+    }
+    if (!existing) {
+      const content = updated.map(message => serialize(conversationId, message, context)).join('\n') + '\n'
+      writeTextAtomic(getConversationMessagesPath(conversationId), content)
+      messagesCache.delete(conversationId)
+    }
+    meta.activePath = [...admission.afterActivePath]
+    meta.updatedAt = Date.now()
+    meta.archived = false
+    writeIndex(index)
+  }
+
+  function setActivePath(conversationId: string, path: string[], context?: PayloadWriteContext): void {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
     if (path.length === 0) throw new Error('activePath 不能为空')
 
     const byId = new Map<string, ChatMessage>()
@@ -973,8 +1160,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
   }
 
   /** 兼容写法：返回新的 meta */
-  function ensureActivePath(conversationId: string, fallbackPath: string[]): void {
-    ports.assertWritable?.()
+  function ensureActivePath(conversationId: string, fallbackPath: string[], context?: PayloadWriteContext): void {
+    assertConversationWrite(conversationId)
     const index = readIndex()
     const idx = index.conversations.findIndex((c) => c.id === conversationId)
     if (idx === -1) return
@@ -1005,11 +1192,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
       role: 'user'
       content: string
       attachments?: ChatMessage['attachments']
-      knowledgeReferences?: ChatMessage['knowledgeReferences']
-    },
-  ): ChatMessage {
-    ports.assertWritable?.()
-    const messages = readAllMessagesFresh(conversationId)
+    }, context?: PayloadWriteContext): ChatMessage {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
     const anchor = messages.find((m) => m.id === anchorId)
     if (!anchor) throw new Error(`找不到 anchor 消息: ${anchorId}`)
 
@@ -1020,19 +1205,18 @@ export function createConversationStore(ports: ConversationStorePorts) {
       content: payload.content,
       createdAt: Date.now(),
       attachments: payload.attachments,
-      knowledgeReferences: payload.knowledgeReferences,
     }
 
     // 写回主 JSONL
     const updated = [...messages, newMsg]
-    writeAllMessages(conversationId, updated)
+    writeAllMessages(conversationId, updated, context)
 
     // 重算 activePath：截断到 anchor 之前 + append newMsg
     const meta = readIndex().conversations.find((c) => c.id === conversationId)
     const currentPath: string[] = meta?.activePath && meta.activePath.length > 0 ? meta.activePath : []
     const truncIdx = currentPath.indexOf(anchorId)
     const nextPath = truncIdx >= 0 ? [...currentPath.slice(0, truncIdx), newMsg.id] : [...currentPath, newMsg.id]
-    setActivePath(conversationId, nextPath)
+    setActivePath(conversationId, nextPath, context)
 
     console.log(`[对话管理] forkBranchAt ${anchorId} → 新节点 ${newMsg.id} (parent=${anchor.parentId})`)
     return newMsg
@@ -1048,10 +1232,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
    */
   function appendBranchTail(
     conversationId: string,
-    message: Omit<ChatMessage, 'id' | 'parentId' | 'createdAt'> & { id?: string; parentId?: string | null; createdAt?: number },
-  ): ChatMessage {
-    ports.assertWritable?.()
-    const messages = readAllMessagesFresh(conversationId)
+    message: Omit<ChatMessage, 'id' | 'parentId' | 'createdAt'> & { id?: string; parentId?: string | null; createdAt?: number }, context?: PayloadWriteContext): ChatMessage {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
     const meta = readIndex().conversations.find((c) => c.id === conversationId)
     const activePath = meta?.activePath && meta.activePath.length > 0 ? meta.activePath : []
     const parentId = message.parentId ?? (activePath.length > 0 ? activePath[activePath.length - 1]! : null)
@@ -1068,19 +1251,18 @@ export function createConversationStore(ports: ConversationStorePorts) {
       error: message.error,
       attachments: message.attachments,
       toolActivities: message.toolActivities,
-      knowledgeReferences: message.knowledgeReferences,
     }
 
-    writeAllMessages(conversationId, [...messages, newMsg])
-    setActivePath(conversationId, [...activePath, newMsg.id])
+    writeAllMessages(conversationId, [...messages, newMsg], context)
+    setActivePath(conversationId, [...activePath, newMsg.id], context)
     return newMsg
   }
 
   /**
    * 生成 DAG 的快照，UI 拿去渲染树
    */
-  function getBranchTree(conversationId: string): BranchTreeSnapshot {
-    const messages = readAllMessagesFresh(conversationId)
+  function getBranchTree(conversationId: string, context?: PayloadWriteContext): BranchTreeSnapshot {
+    const messages = readAllMessagesFresh(conversationId, context)
     const meta = readIndex().conversations.find((c) => c.id === conversationId)
     const activePath = meta?.activePath && meta.activePath.length > 0 ? meta.activePath : []
 
@@ -1118,7 +1300,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
   /**
    * 检查传入的 id 是否在 activePath 上
    */
-  function isOnActiveBranch(conversationId: string, messageId: string): boolean {
+  function isOnActiveBranch(conversationId: string, messageId: string, context?: PayloadWriteContext): boolean {
     const meta = readIndex().conversations.find((c) => c.id === conversationId)
     return !!meta?.activePath?.includes(messageId)
   }
@@ -1142,9 +1324,9 @@ export function createConversationStore(ports: ConversationStorePorts) {
    *
    * @returns 更新后的 active path 上的消息（= getConversationBranch 结果），用于前端 setMessages
    */
-  function deleteMessageFromTree(conversationId: string, messageId: string): ChatMessage[] {
-    ports.assertWritable?.()
-    const messages = readAllMessagesFresh(conversationId)
+  function deleteMessageFromTree(conversationId: string, messageId: string, context?: PayloadWriteContext): ChatMessage[] {
+    assertConversationWrite(conversationId)
+    const messages = readAllMessagesFresh(conversationId, context)
     const byId = new Map<string, ChatMessage>()
     for (const m of messages) byId.set(m.id, m)
 
@@ -1183,7 +1365,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
     // 3) 写回 messages
     const remaining = messages.filter((m) => !toDelete.has(m.id))
-    writeAllMessages(conversationId, remaining)
+    writeAllMessages(conversationId, remaining, context)
 
     // 4) 修复 activePath：过滤被删 id + 按链连续性二次截断
     const meta = readIndex().conversations.find((c) => c.id === conversationId)
@@ -1224,7 +1406,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
     console.log(`[对话管理] 已删除子树 (${messageId}, 共 ${toDelete.size} 节点)`)
     // 返回当前 active path 上的消息（让前端直接渲染，不必自己再过滤）
-    return getConversationBranch(conversationId)
+    return getConversationBranch(conversationId, context)
   }
 
   /**
@@ -1249,7 +1431,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
     const records: DiscardedSegmentRecord[] = []
     for (const line of lines) {
       try {
-        records.push(JSON.parse(line) as DiscardedSegmentRecord)
+        const record = JSON.parse(line) as DiscardedSegmentRecord
+        records.push(record)
       } catch (error) {
         console.warn('[对话管理] 丢弃段 JSON 解析失败，已跳过:', error)
       }
@@ -1264,7 +1447,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
    * 在 deleteConversation 时一并清理，避免遗留历史。
    */
   function deleteDiscardedSegments(conversationId: string): void {
-    ports.assertWritable?.()
+    assertConversationWrite(conversationId)
     const filePath = getConversationDiscardedPath(conversationId)
     if (existsSync(filePath)) {
       try {
@@ -1277,5 +1460,46 @@ export function createConversationStore(ports: ConversationStorePorts) {
     }
   }
 
-  return { getConversationMeta, listConversations, countArchivedConversations, createConversation, getConversationMessages, getMessageContent, getRecentMessages, appendMessage, saveConversationMessages, updateConversationMeta, deleteConversation, deleteMessage, truncateMessagesFrom, updateContextDividers, autoArchiveConversations, searchConversationMessages, getConversationBranch, setActivePath, ensureActivePath, forkBranchAt, appendBranchTail, getBranchTree, isOnActiveBranch, deleteMessageFromTree, listDiscardedSegments, deleteDiscardedSegments }
+  const methods = { normalizeMessageForStorage, hideConversation, getConversationBranchFull, commitRequestAssistant, getAuthoritativeBranch, commitRequestAdmission, getConversationMeta, listConversations, countArchivedConversations, createConversation, getConversationMessages, getConversationMessagesFull, getMessageContent, getMessageContentFull, getRecentMessages, getRecentMessagesFull, appendMessage, saveConversationMessages, updateConversationMeta, deleteConversation, deleteMessage, truncateMessagesFrom, updateContextDividers, autoArchiveConversations, searchConversationMessages, getConversationBranch, setActivePath, ensureActivePath, forkBranchAt, appendBranchTail, getBranchTree, isOnActiveBranch, deleteMessageFromTree, listDiscardedSegments, deleteDiscardedSegments }
+  // Explicit context is passed through each synchronous writer/migration; no ambient token.
+  const wrap = <T extends (...args: never[]) => unknown>(method: T, owner: (args: Parameters<T>) => string | undefined, contextIndex?: number): T => ((...args: Parameters<T>) => {
+    const parent = contextIndex === undefined ? undefined : args[contextIndex] as PayloadWriteContext | undefined
+    const run = (context?: PayloadWriteContext) => {
+      const forwarded: unknown[] = [...args]
+      if (contextIndex !== undefined) forwarded[contextIndex] = context ?? parent
+      return method(...forwarded as Parameters<T>)
+    }
+    return ports.withConversationWrite ? ports.withConversationWrite(owner(args), run, parent) : run(parent)
+  }) as T
+  return {
+    ...methods,
+    normalizeMessageForStorage: wrap(normalizeMessageForStorage, args => args[0], 2),
+    createConversation: wrap(createConversation, () => undefined),
+    autoArchiveConversations: wrap(autoArchiveConversations, () => undefined),
+    hideConversation: wrap(hideConversation, args => args[0], 1),
+    bindConversationWorkspace: wrap(bindConversationWorkspace, args => args[0]),
+    publishImportedConversation: wrap(publishImportedConversation, args => args[0].id),
+    getConversationMessages: wrap(getConversationMessages, args => args[0], 1),
+    getMessageContent: wrap(getMessageContent, args => args[0], 2),
+    getRecentMessages: wrap(getRecentMessages, args => args[0], 2),
+    appendMessage: wrap(appendMessage, args => args[0], 2),
+    saveConversationMessages: wrap(saveConversationMessages, args => args[0], 2),
+    deleteMessage: wrap(deleteMessage, args => args[0], 2),
+    truncateMessagesFrom: wrap(truncateMessagesFrom, args => args[0], 3),
+    getConversationBranch: wrap(getConversationBranch, args => args[0], 1),
+    getAuthoritativeBranch: wrap(getAuthoritativeBranch, args => args[0], 1),
+    commitRequestAssistant: wrap(commitRequestAssistant, args => args[0], 3),
+    commitRequestAdmission: wrap(commitRequestAdmission, args => args[0], 2),
+    setActivePath: wrap(setActivePath, args => args[0], 2),
+    ensureActivePath: wrap(ensureActivePath, args => args[0], 2),
+    forkBranchAt: wrap(forkBranchAt, args => args[0], 3),
+    appendBranchTail: wrap(appendBranchTail, args => args[0], 2),
+    getBranchTree: wrap(getBranchTree, args => args[0], 1),
+    isOnActiveBranch: wrap(isOnActiveBranch, args => args[0], 2),
+    deleteMessageFromTree: wrap(deleteMessageFromTree, args => args[0], 2),
+    updateConversationMeta: wrap(updateConversationMeta, args => args[0]),
+    updateContextDividers: wrap(updateContextDividers, args => args[0]),
+    deleteConversation: wrap(deleteConversation, args => args[0], 1),
+    deleteDiscardedSegments: wrap(deleteDiscardedSegments, args => args[0]),
+  }
 }

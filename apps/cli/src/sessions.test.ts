@@ -22,14 +22,15 @@ function writeIndex(content: unknown): string {
 }
 
 describe('CLI 会话索引读取与主进程共用归一', () => {
-  test('缺失 agentRuntime 与遗留 knowledgeReferences 与主进程读取结果一致', () => {
+  test('缺失 agentRuntime 归一为默认值，未知遗留字段原样保留', () => {
     writeIndex({
       version: 1,
       sessions: [{ id: 's1', title: 't', createdAt: 1, updatedAt: 1, knowledgeReferences: [{ id: 'k' }] }],
     })
     const [session] = readSessionIndex({ configDir })
     expect(session?.agentRuntime).toBe(normalizeAgentRuntime(undefined))
-    expect(Object.prototype.hasOwnProperty.call(session, 'knowledgeReferences')).toBe(false)
+    // 知识库已整体移除：遗留字段不再解释，也不主动改写；读取方按未知字段忽略。
+    expect(Object.prototype.hasOwnProperty.call(session, 'knowledgeReferences')).toBe(true)
   })
 
   test('CLI 只读：读取后不回写磁盘上的遗留字段', () => {

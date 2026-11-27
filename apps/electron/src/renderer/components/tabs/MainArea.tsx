@@ -1,19 +1,21 @@
 /**
  * MainArea — 主内容区域
  *
- * 组合 TabBar + TabContent。文件预览与受管浏览器都是顶栏的工作 Tab：
+ * 组合 TabBar + TabContent。只承载归主区的工作页：
  * - 每文件一个预览 Tab，每个网页一个浏览器 Tab；
- * - 并排统一走 Tab 组合（左侧组内成员 + 右侧组内成员）；Agent 推送只同步页签，
+ * - 并排统一走 Tab 组合（左侧组内成员 + 右侧组内成员）；Agent 推送只同步登记，
  *   不隐式打开浏览器或改变用户的组合。
  */
 
 import * as React from 'react'
 import { useAtomValue, useSetAtom, useAtom, useStore } from 'jotai'
-import { coreSessionNavigationPhaseAtom } from '@/atoms/core-target-atoms'
+import { coreSessionNavigationPhaseAtom, coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { WelcomeEmptyState } from '@/components/welcome/WelcomeEmptyState'
 import { tabsAtom, activeTabIdAtom, activeTabAtom, tabIndicatorMapAtom, createBrowserTabId } from '@/atoms/tab-atoms'
 import { BrowserShortcutBridge } from '@/components/browser/BrowserShortcutBridge'
-import { BrowserGuestHost } from '@/components/browser/BrowserGuestHost'
+import { isWorkTabVisible, rightWorkspaceFocusAtom, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
+import { agentSessionsAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { Panel } from '@/components/app-shell/Panel'
 import { publishBrowserState } from '@/lib/browser-tab'
 import type { BrowserViewState } from '@profer/shared'
@@ -98,9 +100,6 @@ const GROUP_COLLAPSE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)'
 export function MainArea(): React.ReactElement {
   const coreNavigationPhase = useAtomValue(coreSessionNavigationPhaseAtom)
   const tabs = useAtomValue(tabsAtom)
-  // 浏览器订阅只随会话变化；标签排序/标题更新不能重新触发状态恢复。
-  const tabsRef = React.useRef(tabs)
-  tabsRef.current = tabs
   const activeTabId = useAtomValue(activeTabIdAtom)
   const setActiveTabId = useSetAtom(activeTabIdAtom)
   const activeTab = useAtomValue(activeTabAtom)
@@ -117,11 +116,14 @@ export function MainArea(): React.ReactElement {
   const contentTabId = resolveContentTabId(tabs, activeTabId)
 
   // ===== 受管浏览器（Tab 化）=====
+  const core = useAtomValue(coreTargetsAtom)
+  const uncovered = useAtomValue(workSurfacesUncoveredAtom)
   const currentBrowserSessionIdRef = React.useRef<string | null>(null)
-  // 浏览器仅属于 Agent 会话；必须同时满足「激活 tab 绑定了 agent 会话」（agent / 预览 / 浏览器 Tab）
-  // 和「当前处于 agent 模式」。否则 toggle-mode 快捷键（只切 appMode 不切 tab）会造成
+  // 浏览器仅属于 Agent 会话；必须同时满足「激活 tab 绑定了 agent 会话」（agent / 预览 / 浏览器 Tab）、
+  // 「当前处于 agent 模式」和「Core 导航就绪」。否则 toggle-mode 快捷键（只切 appMode 不切 tab）会造成
   // appMode 与 activeTab 撕裂，让浏览器状态在已切到 Chat 的界面上错误残留。
-  const browserSessionId = appMode === 'agent' && activeTab && (activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser')
+  const browserSessionId = appMode === 'agent' && coreNavigationPhase === 'ready' && activeTab
+    && (activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser')
     ? activeTab.sessionId
     : null
   currentBrowserSessionIdRef.current = browserSessionId
@@ -136,7 +138,7 @@ export function MainArea(): React.ReactElement {
   const handleBrowserState = React.useCallback((state: BrowserViewState, followUserLink: boolean) => {
     if (pendingRestore.current === state.sessionId) pendingRestore.current = null
     const previousActive = store.get(activeTabIdAtom)
-    publishBrowserState(store, state, followUserLink)
+publishBrowserState(store, state, followUserLink)
     if (previousActive && !store.get(tabsAtom).some(tab => tab.id === previousActive) && store.get(activeTabIdAtom) !== previousActive) {
       syncBrowserFallback.current(store.get(activeTabAtom))
     }
@@ -149,16 +151,21 @@ export function MainArea(): React.ReactElement {
     // browserSessionId，也要重新断言前台所有权——顶栏激活处理器先行写入的所有权
     // 可能有瞬时值，这里作为最终口径兜底纠正。
     const setForeground = (window.electronAPI as Partial<typeof window.electronAPI>).setAgentBrowserForeground
-    if (typeof setForeground === 'function') setForeground(browserSessionId)
-  }, [activeTabId, browserSessionId])
+    if (typeof setForeground === 'function') setForeground(uncovered ? browserSessionId : null)
+  }, [activeTabId, browserSessionId, uncovered])
 
   React.useEffect(() => {
     // Vite renderer 可在 preload 热重载前先更新；旧 bridge 时浏览器功能不可用，
     // 但绝不能让整个主界面崩溃。完整 Electron preload 就绪后会正常订阅。
     const subscribe = (window.electronAPI as Partial<typeof window.electronAPI>).onAgentBrowserStateChanged
     if (typeof subscribe !== 'function') return
-    return subscribe((state) => handleBrowserState(state, true))
-  }, [handleBrowserState])
+return subscribe(state => {
+      const target = store.get(coreTargetsAtom)
+      if (target.currentId !== core.currentId || target.generation !== core.generation || store.get(coreSessionNavigationPhaseAtom) !== 'ready') return
+      if (!store.get(agentSessionsAtom).some(session => session.id === state.sessionId) && !store.get(browserStateMapAtom).has(state.sessionId)) return
+      handleBrowserState(state, true)
+    })
+  }, [core.currentId, core.generation, handleBrowserState, store])
 
   React.useEffect(() => {
     if (!browserSessionId) return
@@ -168,7 +175,9 @@ export function MainArea(): React.ReactElement {
     pendingRestore.current = browserSessionId
     void getState(browserSessionId)
       .then((state) => {
-        if (!cancelled && state && pendingRestore.current === browserSessionId) {
+        const target = store.get(coreTargetsAtom)
+        if (!cancelled && target.currentId === core.currentId && target.generation === core.generation
+          && store.get(currentAgentSessionIdAtom) === browserSessionId && state?.sessionId === browserSessionId && pendingRestore.current === browserSessionId) {
           // 恢复只对账页签，不跟随链接；迟到的读取不能覆盖更新的推送。
           handleBrowserState(state, false)
         }
@@ -176,7 +185,7 @@ export function MainArea(): React.ReactElement {
       // 后台会话及已删除会话会被主进程拒绝或返回空状态；无需打断当前界面。
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [browserSessionId, handleBrowserState])
+}, [browserSessionId, core.currentId, core.generation, handleBrowserState, store])
 
   // 文件面板可见性由 usePanelAutoLayout 按主区栏数和窗口宽度统一计算；
   // 组合视图不能回写用户的展开意图，否则会与顶栏打开动作冲突。
@@ -306,7 +315,7 @@ export function MainArea(): React.ReactElement {
   React.useEffect(() => {
     // 再叠加「同一会话」边界：跨会话组合（旧持久化或异常状态）直接解散，
     // 顶栏 Tab 属于同一会话，组合只允许同会话成员并排。
-    const reconciled = reconcileTabGroups(tabGroups, new Set(tabs.map((tab) => tab.id)))
+    const reconciled = reconcileTabGroups(tabGroups, new Set(tabs.filter(tab => tab.workSurface !== 'right').map(tab => tab.id)))
       .filter((group) => isSessionConsistentGroup(group, tabs))
     const unchanged = reconciled.length === tabGroups.length
       && reconciled.every((group, index) => group === tabGroups[index])
@@ -332,17 +341,19 @@ export function MainArea(): React.ReactElement {
     const subscribe = (window.electronAPI as Partial<typeof window.electronAPI>).onBrowserGuestFocused
     if (typeof subscribe !== 'function') return
     return subscribe(({ sessionId, tabId }) => {
-      if (sessionId !== currentBrowserSessionIdRef.current || !browserPaneVisible) return
       const targetId = createBrowserTabId(sessionId, tabId)
+      if (!isWorkTabVisible(store, targetId)) return
+      const target = store.get(tabsAtom).find(tab => tab.id === targetId)
+      if (target?.type !== 'browser') return
+      store.set(rightWorkspaceFocusAtom, target.workSurface === 'right' ? targetId : null)
+      if (target.workSurface === 'right') return
       const activeGroup = findTabGroup(store.get(tabGroupsAtom), store.get(activeTabIdAtom))
       if (!activeGroup || !groupTabIds(activeGroup).includes(targetId) || store.get(activeViewAtom) !== 'conversations') return
-      const target = tabsRef.current.find((tab) => tab.id === targetId)
-      if (!target || target.type !== 'browser' || target.sessionId !== sessionId) return
       const focused = focusGroupMember(activeGroup, targetId)
       if (focused && focused !== activeGroup) setTabGroups(previous => replaceTabGroup(previous, activeGroup, focused))
       activateGroupTab(targetId)
     })
-  }, [activateGroupTab, browserPaneVisible, setTabGroups, store])
+  }, [activateGroupTab, setTabGroups, store])
 
   /** 空栏里选中一个标签（会话或工作 Tab）：放进去并把焦点交给它；跨会话标签一律拒绝 */
   const fillGroupPane = React.useCallback((side: TabGroupSide, tabId: string): void => {
@@ -505,10 +516,10 @@ export function MainArea(): React.ReactElement {
   // 的内容区色，缺这层底色时面板会透出外层 .shell-bg 缝隙渐变（比侧栏更深），
   // 云朵舞者等浅色皮肤就会呈现「侧栏与对话区颜色颠倒」。
   return (
-    <div className="relative flex h-full min-w-0">
+    <div className="relative flex h-full min-w-0 flex-1">
       <Panel
         variant="grow"
-        className="main-content-panel relative rounded-2xl bg-content-area shadow-xl dark:shadow-sm"
+        className="main-content-panel relative bg-content-area"
       >
         {/* 通用兜底宿主：凡是 TabBar 不持有窗口按钮的分支（定时任务表单、无 Tab
             空态、以及所有全屏视图）都必须能提供按钮；全屏页由共用骨架
@@ -718,7 +729,6 @@ export function MainArea(): React.ReactElement {
           </div>
         )}
         <BrowserShortcutBridge />
-        <BrowserGuestHost />
       </Panel>
     </div>
   )

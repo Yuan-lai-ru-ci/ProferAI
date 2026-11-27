@@ -35,6 +35,7 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
       getActiveCoreClient: () => client, getCoreTargetGeneration: () => generation, currentCoreId: () => 'linux',
       parseCoreSessionId: () => ({ coreId: 'linux', sessionId: 'session' }),
       registerWebContents() {}, randomUUID: () => 'fixture-uuid',
+      startCoreSessionMirror: async () => {},
       createAgentRunContext: () => ({ traceId: 'fixture' }),
       ipcMain: { handle: (_channel: string, callback: typeof invoke) => { invoke = callback } },
     }
@@ -59,6 +60,7 @@ test('独立本机发送保留本机会话 ID，失败不进入桌面绑定', as
   const deps = {
     AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
     normalizeUserSendInput: (value: object) => value, isIndependentLocalCore: () => true,
+    startCoreSessionMirror: async () => {},
     coordinateAgentSend: () => { throw new Error('unexpected desktop fallback') },
     async runAgent(value: object, owner: object) {
       expect(value).toEqual(input)

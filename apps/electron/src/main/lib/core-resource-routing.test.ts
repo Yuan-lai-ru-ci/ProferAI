@@ -63,3 +63,46 @@ describe('Core resource routing ownership', () => {
     expect(received).toEqual(['ws', undefined, 'optional', true])
   })
 })
+
+const scoped = { __proferCoreResourceScope: { targetId: 'remote-a', generation: 3 } }
+test('版本化能力拒绝未列出的操作，即使具有粗粒度管理权限', async () => {
+  let calls = 0
+  const state = makeSnapshot({ capabilities: ['resources.manage', 'resources.operations.v1', 'resource:getWorkspaceMcpConfig'], client: { resourceOperation: async <T>() => { calls++; return [] as T } } })
+  await expect(routeCoreResource(AGENT_IPC_CHANNELS.GET_SKILLS, ['ws', scoped], () => state)).rejects.toThrow('getAllWorkspaceSkills')
+  expect(calls).toBe(0)
+})
+test('先归一化全局预设操作再检查逐操作能力', async () => {
+  const received: unknown[] = []
+  const state = makeSnapshot({ capabilities: ['resources.manage', 'resources.operations.v1', 'resource:createAgentPreset'], client: { resourceOperation: async <T>(op: string, args: unknown[]) => { received.push(op, args); return {} as T } } })
+  await routeCoreResource(AGENT_PRESET_IPC_CHANNELS.CREATE_GLOBAL_PRESET, [{ name: 'fixture' }, scoped], () => state)
+  expect(received).toEqual(['createAgentPreset', [null, { name: 'fixture' }]])
+})
+test('已明确广告的预设导入可路由；旧Core和未广告Core仍拒绝', async () => {
+  const operation = 'importAgentPresets'
+  const input = ['ws', { presets: [] }, scoped]
+  await expect(routeCoreResource(AGENT_PRESET_IPC_CHANNELS.IMPORT_PRESETS, input, () => makeSnapshot())).rejects.toThrow(operation)
+  await expect(routeCoreResource(AGENT_PRESET_IPC_CHANNELS.IMPORT_PRESETS, input, () => makeSnapshot({ capabilities: ['resources.manage', 'resources.operations.v1'] }))).rejects.toThrow(operation)
+  const state = makeSnapshot({ capabilities: ['resources.manage', 'resources.operations.v1', `resource:${operation}`] })
+  expect(await routeCoreResource(AGENT_PRESET_IPC_CHANNELS.IMPORT_PRESETS, input, () => state)).toEqual({ result: { ok: true } })
+})
+test.each([
+  [AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP, 'listGlobalMcpServers', []],
+  [AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP, 'listWorkspaceGlobalMcpServers', ['ws']],
+  [AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP, 'saveGlobalMcpServer', [{ name: 'fixture' }, 'create']],
+  [AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP, 'deleteGlobalMcpServer', ['fixture']],
+])('全局MCP %s 只有广告的Core操作可用', async (channel, operation, args) => {
+  const received: unknown[] = []
+  const state = makeSnapshot({ capabilities: ['resources.manage', 'resources.operations.v1', `resource:${operation}`], client: { resourceOperation: async <T>(op: string, input: unknown[]) => { received.push(op, input); return [] as T } } })
+  await expect(routeCoreResource(channel, [...args, scoped], () => state)).resolves.toEqual({ result: [] })
+  expect(received).toEqual([operation, args])
+  await expect(routeCoreResource(channel, [...args, scoped], () => makeSnapshot())).rejects.toThrow(operation)
+  await expect(routeCoreResource(channel, [...args, scoped], () => ({ ...state, capabilities: ['sessions.read', `resource:${operation}`, 'resources.operations.v1'] }))).rejects.toThrow('resources.manage')
+})
+
+
+test('同目标迟到响应在管理权限撤销后也必须拒绝', async () => {
+  let state = makeSnapshot()
+  const promise = routeCoreResource(AGENT_IPC_CHANNELS.GET_SKILLS, ['ws', scoped], () => state)
+  state = { ...state, capabilities: ['sessions.read'] }
+  await expect(promise).rejects.toThrow('资源权限已变化')
+})

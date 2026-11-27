@@ -2070,6 +2070,8 @@ export interface AgentRuntimeRestoreSnapshot {
   sessionId: string
   /** renderer 刷新时仍由主进程持有的运行所有权。 */
   active: boolean
+  runId?: string
+  startedAt?: number
   /** 已回放的实时事件窗口是否包含终态。 */
   hasTerminalEvent: boolean
   /** 主进程已知的上下文窗口；缺失时 renderer 保留已有值。 */
@@ -2198,6 +2200,12 @@ export interface AgentSaveFilesInput {
   workspaceSlug: string
   sessionId: string
   files: Array<{ filename: string; data: string }>
+  /**
+   * 落点语义：
+   * - attachment（默认）：随消息发送的附件，放会话附件目录，按上传批次隔离；
+   * - session：会话文件区导入，直接放会话文件夹根目录，用户与 Agent 都能直接看到。
+   */
+  destination?: 'attachment' | 'session'
 }
 
 /** Agent 已保存文件信息 */
@@ -2525,6 +2533,8 @@ export const AGENT_IPC_CHANNELS = {
   ENSURE_PROJECT_DRAFT_SESSION: 'agent:ensure-project-draft-session',
   /** 获取会话 SDKMessage（Phase 4 新格式） */
   GET_SDK_MESSAGES: 'agent:get-sdk-messages',
+  /** 按当前Core权威revision解析单条显示全文；不接受blob路径/hash。 */
+  RESOLVE_MESSAGE_PAYLOAD: 'agent:resolve-message-payload',
   GET_CONTEXT_USAGE_SNAPSHOT: 'agent:get-context-usage-snapshot',
   /** 获取会话「消息导航」的全量轮次索引（一轮一行，覆盖整个会话；只读） */
   GET_NAVIGATION_INDEX: 'agent:get-navigation-index',
@@ -2592,6 +2602,7 @@ export const AGENT_IPC_CHANNELS = {
   REWIND_REFINE: 'agent:rewind-refine',
   REWIND_EXECUTE: 'agent:rewind-execute',
   REWIND_UNDO: 'agent:rewind-undo',
+  REWIND_RECOVERIES: 'agent:rewind-recoveries',
   REWIND_SUBMIT: 'agent:rewind-submit',
   /** 扫描所有会话的孤儿记录和文件系统不一致 */
   FIND_ORPHAN_SESSIONS: 'agent:find-orphan-sessions',
@@ -2679,7 +2690,7 @@ export const AGENT_IPC_CHANNELS = {
   /** 用户面板显式触发：把当前页面交给系统默认浏览器打开（地址由主进程按 tab 读取）。 */
   OPEN_BROWSER_IN_SYSTEM: 'agent:open-browser-in-system',
   /** 主进程 → 渲染进程：受管网页的下载被安全拦截，携带脱敏文件名与来源 URL。 */
-  BROWSER_DOWNLOAD_BLOCKED: 'agent:browser-download-blocked',
+  BROWSER_DOWNLOAD_STATUS: 'agent:browser-download-status',
   BROWSER_LOCAL_FILE_SELECTION: 'agent:browser-local-file-selection',
   REFRESH_BROWSER_PREVIEW_THEME: 'agent:refresh-browser-preview-theme',
   /** 将浏览器原生视图的可见性所有权切换到当前前台 Agent 会话。 */

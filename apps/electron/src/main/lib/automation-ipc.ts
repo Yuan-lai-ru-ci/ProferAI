@@ -6,6 +6,7 @@
  * 入参校验全部为本模块内的局部函数，不对外导出。
  */
 import { ipcMain } from 'electron'
+import { runCoreSender } from './core-window-scope'
 import {
   AUTOMATION_IPC_CHANNELS,
   DEFAULT_AGENT_RUNTIME,
@@ -30,10 +31,11 @@ import { getVisibleChannelById } from './channel-manager'
 import { resolvePresetId, getDefaultPresetId } from './agent-preset-manager'
 import { routeCoreAutomationMaintenance } from './core-automation-routing'
 import { routeAutomationToCore } from './automation-core-routing'
+import { collectRecommendationAutomations } from './automation-recommendation-source'
 import { validateBoundAutomationChannel, validateBoundAutomationSession, withTrustedAutomationPromptAuthor } from './automation-dispatch'
 
 export function registerAutomationIpc(): void {
-  ipcMain.handle(AUTOMATION_IPC_CHANNELS.MAINTENANCE, (_, input: import('@profer/shared').AutomationMaintenanceInput) => routeCoreAutomationMaintenance(input))
+  ipcMain.handle(AUTOMATION_IPC_CHANNELS.MAINTENANCE, (event, input: import('@profer/shared').AutomationMaintenanceInput) => runCoreSender(event, () => routeCoreAutomationMaintenance(input)))
 
   // 渲染进程可能被注入内容污染（XSS via markdown / MCP tool output），主进程必须自己校验入参，
   // 否则 NaN / -Infinity / 越界值会污染 ~/.profer/automations.json，无法回滚。
@@ -145,7 +147,14 @@ export function registerAutomationIpc(): void {
 
   ipcMain.handle(RECOMMENDATION_IPC_CHANNELS.LIST, async () => listRecommendations())
   ipcMain.handle(RECOMMENDATION_IPC_CHANNELS.REFRESH, async () => {
-    refreshAutomationRecommendations(listAutomations())
+    let automations: Automation[] = []
+    try {
+      automations = await collectRecommendationAutomations({ route: routeAutomationToCore, legacy: listAutomations })
+    } catch (error) {
+      // Core 断线/切换时列表本身已由页面展示错误；推荐刷新只跳过派生结果，不再抛未处理异常。
+      console.warn('[定时任务] 无法读取当前任务，跳过推荐刷新:', error)
+    }
+    refreshAutomationRecommendations(automations)
     return listRecommendations()
   })
   ipcMain.handle(RECOMMENDATION_IPC_CHANNELS.FEEDBACK, async (_, input) => {

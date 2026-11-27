@@ -3,6 +3,8 @@ process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
 
 import { afterAll, expect, spyOn, test } from 'bun:test'
 import { ipcMain } from 'electron'
+import * as coreTargets from './core-target-service'
+import type { CoreClient } from './core-client'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -64,4 +66,42 @@ test('通过设置页的四个 IPC 管理引用：仅回收使用旧定义的连
   expect(connected()).toEqual([b.slug])
   expect(getEffectiveWorkspaceMcpConfig(b.slug).servers[name]).toEqual(local)
   expect(contents()).toEqual(initial)
+})
+
+
+test('四个实际注册handler只向所属Core发请求，断连/paired/unsupported绝不触碰桌面store', async () => {
+  const received: Array<{ operation: string; args: unknown[] }> = []
+  const client = { resourceOperation: async (operation: string, args: unknown[]) => { received.push({ operation, args }); return operation === 'listGlobalMcpServers' ? [{ name: 'core-only' }] : undefined } } as unknown as CoreClient
+  const operations = ['listGlobalMcpServers', 'listWorkspaceGlobalMcpServers', 'saveGlobalMcpServer', 'deleteGlobalMcpServer']
+  let capabilities = ['resources.manage', 'resources.operations.v1', ...operations.map(op => `resource:${op}`)]
+  let online = true
+  let generation = 10
+  const snapshot = spyOn(coreTargets, 'listCoreTargets').mockImplementation(() => ({ currentId: 'core-fixture', generation, targets: [{ id: 'core-fixture', name: 'Fixture', kind: 'remote', status: online ? 'connected' : 'disconnected', capabilities }] }))
+  const getClient = spyOn(coreTargets, 'getActiveCoreClient').mockImplementation(() => online ? client : null)
+  const scope = () => ({ __proferCoreResourceScope: { targetId: 'core-fixture', generation } })
+  const before = await import('./global-mcp-store').then(store => store.listGlobalMcpServers())
+  try {
+    expect(await invoke(C.LIST_GLOBAL_MCP, scope())).toEqual([{ name: 'core-only' }])
+    await invoke(C.LIST_WORKSPACE_GLOBAL_MCP, 'owned-ws', scope())
+    await invoke(C.SAVE_GLOBAL_MCP, { name: 'core-definition' }, 'create', scope())
+    await invoke(C.DELETE_GLOBAL_MCP, 'core-definition', scope())
+    expect(received).toEqual([
+      { operation: operations[0]!, args: [] }, { operation: operations[1]!, args: ['owned-ws'] },
+      { operation: operations[2]!, args: [{ name: 'core-definition' }, 'create'] }, { operation: operations[3]!, args: ['core-definition'] },
+    ])
+    for (const channel of [C.LIST_GLOBAL_MCP, C.LIST_WORKSPACE_GLOBAL_MCP, C.SAVE_GLOBAL_MCP, C.DELETE_GLOBAL_MCP]) {
+      online = false
+      await expect(invoke(channel, scope())).rejects.toThrow('未连接')
+      online = true; capabilities = ['sessions.read']
+      await expect(invoke(channel, scope())).rejects.toThrow('resources.manage')
+      capabilities = ['resources.manage', 'resources.operations.v1']
+      await expect(invoke(channel, scope())).rejects.toThrow('不支持资源操作')
+      capabilities = ['resources.manage', 'resources.operations.v1', ...operations.map(op => `resource:${op}`)]
+      await expect(invoke(channel)).rejects.toThrow('缺少目标 scope')
+    }
+    expect(received).toHaveLength(4)
+    expect(await import('./global-mcp-store').then(store => store.listGlobalMcpServers())).toEqual(before)
+    const old = scope(); generation++
+    await expect(invoke(C.LIST_GLOBAL_MCP, old)).rejects.toThrow('过期')
+  } finally { snapshot.mockRestore(); getClient.mockRestore() }
 })

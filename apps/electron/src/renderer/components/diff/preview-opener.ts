@@ -25,6 +25,7 @@ import {
   tabsAtom,
 } from '@/atoms/tab-atoms'
 import { planPreviewSplit, tabGroupsAtom } from '@/atoms/tab-group-atoms'
+import { changeWorkSurface, showRightWorkTab } from '@/lib/right-workspace'
 
 /** Jotai store 类型（从 useStore 推导，避免直接 import 内部 Store 类型） */
 type JotaiStore = ReturnType<typeof useStore>
@@ -72,7 +73,7 @@ function normalizePreviewFile(store: JotaiStore, sessionId: string, file: Previe
  * - 每文件一个 Tab，重复打开同一文件 = 聚焦既有 Tab（元数据仍会刷新）；
  * - 用户主动打开且设置为「与对话分屏」时，额外把该预览与所属会话摆成左右并排。
  *
- * activate 默认 true；后台打开（如自动预览推送）传 false，由调用方决定是否并排组合。
+ * activate 默认 true；普通后台推送传 false，只登记工作页。
  */
 export function openFilePreviewTab(
   store: JotaiStore,
@@ -92,43 +93,49 @@ export function openFilePreviewTab(
     return m
   })
   const tabId = createPreviewTabId(sessionId, normalizedFile.filePath)
-  store.set(previewFilesByTabAtom, (prev) => {
-    const m = new Map(prev)
-    m.set(tabId, normalizedFile)
-    return m
+  const formal = !!(normalizedFile.previewRequestId && normalizedFile.previewRevision)
+  // 正式回执请求应一直在主区。若同一普通预览仍在编辑，不卸载编辑器；由请求方回执 error。
+  if (formal && store.get(tabsAtom).some(tab => tab.id === tabId && tab.workSurface === 'right')
+    && !changeWorkSurface(store, tabId, 'main')) throw new Error('文件仍在编辑，暂不能打开正式预览')
+  const userInitiated = options.activate !== false
+  const split = userInitiated && store.get(previewOpenModeAtom) === 'split'
+  store.set(previewFilesByTabAtom, previous => {
+    // 普通写文件进度不能覆盖同一文件正在使用的正式 viewer/回执元数据。
+    if (!formal && previous.get(tabId)?.previewRequestId) return previous
+    return new Map(previous).set(tabId, normalizedFile)
   })
-  if (!store.get(tabsAtom).some((tab) => tab.id === tabId)) {
+  const existing = store.get(tabsAtom).find(tab => tab.id === tabId)
+  if (!existing) {
     const result = openTab(store.get(tabsAtom), {
       type: 'preview',
       sessionId,
       title: getPreviewTabTitle(normalizedFile.filePath),
       filePath: normalizedFile.filePath,
+      workSurface: formal || split ? 'main' : 'right',
     })
     store.set(tabsAtom, result.tabs)
   }
-  const userInitiated = options.activate !== false
-  if (userInitiated) {
-    store.set(activeTabIdAtom, tabId)
-  }
-  applyPreviewOpenMode(store, sessionId, tabId, userInitiated)
+  if (!userInitiated) return tabId
+  const tab = store.get(tabsAtom).find(item => item.id === tabId)
+  if (!tab) return tabId
+  if (!formal && !split && tab.workSurface === 'right' && showRightWorkTab(store, tab)) return tabId
+  if (!changeWorkSurface(store, tabId, 'main')) return tabId
+  store.set(activeTabIdAtom, tabId)
+  if (split) applyPreviewOpenMode(store, sessionId, tabId)
   return tabId
 }
 
 /**
  * 「与对话分屏」模式：把刚打开的预览 Tab 与所属会话摆成左右并排。
  *
- * 只在用户主动打开时强制成组——自动预览推送沿用既有 planFollowWorkTab 的
- * 「只在用户正看着该会话时跟随」语义，不抢视图。会话入口 Tab 尚未打开、
+ * 仅由明确使用分屏偏好的打开动作调用。会话入口 Tab 尚未打开、
  * 或用户已把会话/预览编进别的组合时保持原样（见 planPreviewSplit）。
  */
 function applyPreviewOpenMode(
   store: JotaiStore,
   sessionId: string,
   previewTabId: string,
-  userInitiated: boolean,
 ): void {
-  if (!userInitiated) return
-  if (store.get(previewOpenModeAtom) !== 'split') return
   const tabs = store.get(tabsAtom)
   if (!tabs.some((tab) => tab.id === sessionId)) return
   const plan = planPreviewSplit({

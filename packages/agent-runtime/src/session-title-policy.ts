@@ -135,10 +135,10 @@ const WINDOW_TITLE_PROMPT = '根据用户在会话最初几轮的消息，生成
  * 这些块是 Profer 自己拼上去的（附件清单、引用片段、探索分支增量说明等），
  * 不属于用户意图；命名前必须剥离，否则会把注入内容当主题。
  */
-const INJECTED_BLOCK = /<(graph_focus|skill_routing|skill|attached_files|quoted_file|exploration_delta|mentioned_tools|session_recovery|knowledge_context|user_browser_context|attached_directories|workspace_state|working_directory)[^>]*>[\s\S]*?<\/\1>/gi
+const INJECTED_BLOCK = /<(graph_focus|skill_routing|skill|attached_files|quoted_file|exploration_delta|mentioned_tools|session_recovery|user_browser_context|attached_directories|workspace_state|working_directory)[^>]*>[\s\S]*?<\/\1>/gi
 
 /** 剥离注入块后可能残留的孤立标签。 */
-const INJECTED_TAG = /<\/?(?:graph_focus|skill_routing|skill|attached_files|quoted_file|exploration_delta|mentioned_tools|session_recovery|knowledge_context|user_browser_context|attached_directories|workspace_state|working_directory|scheduled_run)[^>]*>/gi
+const INJECTED_TAG = /<\/?(?:graph_focus|skill_routing|skill|attached_files|quoted_file|exploration_delta|mentioned_tools|session_recovery|user_browser_context|attached_directories|workspace_state|working_directory|scheduled_run)[^>]*>/gi
 
 /** Profer 动态上下文中的时间行不是用户意图。 */
 const INJECTED_TIME_LINE = /^\*\*当前时间:[^\n]*\*\*\s*$/gim

@@ -10,11 +10,20 @@ describe('AgentView rewind entry contract', () => {
   })
 
   test('rewind actions use the typed client and shared preview dialog', () => {
-    expect(source).toContain('window.electronAPI.prepareRewind(input)')
-    expect(source).toContain('window.electronAPI.executeRewind(input)')
+    expect(source).toContain('window.electronAPI.prepareRewind(input, rewindScope)')
+    expect(source).toContain('window.electronAPI.executeRewind(input, rewindScope)')
     expect(source).toContain('<RewindDialog')
     expect(source).toContain("intent: 'edit-resend'")
     expect(source).toContain("intent: 'regenerate'")
+  })
+
+  test('回退重发等待首条消息期间不按新会话渲染欢迎空态', () => {
+    // 截断到会话起点后、新消息落下前，窗口可以为空；此时若按新会话渲染
+    // 欢迎页与居中输入框，就会闪一帧空态并让输入框跳位。
+    const emptyState = source.slice(source.indexOf('const isEmptySession ='), source.indexOf('const composerStack ='))
+    expect(emptyState).toContain('!rewindAwaitingFirstMessage')
+    const commit = source.slice(source.indexOf('const handleRewindCommitted ='), source.indexOf('const handleRewindError ='))
+    expect(commit).toContain('if (request.resendText) setRewindAwaitingFirstMessage(true)')
   })
 })
 

@@ -60,6 +60,21 @@ describe('宿主图表双路径', () => {
       await expect(readVisualization(context, first.id, second.revision)).rejects.toThrow('损坏')
     } finally { await rm(base, { recursive: true }) }
   })
+  test('空分类值不会写出无法回读的图表记录', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'profer-empty-label-'))
+    const root = join(base, 'session-workspace'), store = join(base, 'agent-visualizations', 's1')
+    await mkdir(root, { recursive: true })
+    try {
+      const context = { sessionId: 's1', agentCwd: root, storageDir: store, allowedRoots: [] }
+      const record = await presentVisualization({
+        chart: { chartType: 'bar', xKey: 'name', series: [{ dataKey: 'value' }], data: [{ name: '', value: 1 }] },
+        title: '空分类', summary: '测试',
+      }, context, 'empty-label')
+      expect(record.objects[0]?.label).toBe('第 1 项')
+      expect((await listVisualizations(context)).map(item => item.id)).toContain(record.id)
+      await expect(readVisualization(context, record.id)).resolves.toMatchObject({ record: { id: record.id } })
+    } finally { await rm(base, { recursive: true }) }
+  })
   test('四种图表使用成熟引擎生成非空SVG，bar负值不会截断', () => {
     const option = buildChartOption(bar, { foreground: '#111', muted: '#777', border: '#ddd', background: '#fff' })
     expect((option.yAxis as { min?: number }).min).toBeUndefined()

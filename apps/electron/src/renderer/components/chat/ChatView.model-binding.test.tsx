@@ -14,7 +14,6 @@ mock.module('./ChatInput', () => ({ ChatInput: () => null }))
 mock.module('./HistoryDrawer', () => ({ BranchTreeView: () => null }))
 mock.module('./AgentRecommendBanner', () => ({ AgentRecommendBanner: () => null }))
 mock.module('./PromptEditorSidebar', () => ({ PromptEditorSidebar: () => null }))
-mock.module('../knowledge-base/KnowledgePreviewPanel', () => ({ KNOWLEDGE_PREVIEW_EVENT: 'fixture-preview', KnowledgePreviewContent: () => null }))
 mock.module('../../hooks/useGlobalChatListeners', () => ({ registerPendingTitle: () => {} }))
 mock.module('../../hooks/useConversationSettings', () => ({
   useConversationModel: () => [store.get(conversationModelAtomFamily('conversation')), () => {}],

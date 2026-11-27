@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { BrowserGuestClaim, BrowserGuestRequest, BrowserGuestVisibility } from '@profer/shared'
 import type { WebviewTag } from 'electron'
+import { browserModalSelector } from '@/lib/right-workspace'
 import { browserGuestHostKey, normalizeBrowserGuestRequests } from './BrowserGuestHost.state'
 
 export interface BrowserGuestHostBridge {
@@ -76,7 +77,7 @@ function Guest({ request, bridge }: { request: BrowserGuestRequest; bridge: Brow
           clipPath: `inset(${Math.max(0, top - rect.top) / scaleY}px ${Math.max(0, rect.right - right) / scaleX}px ${Math.max(0, rect.bottom - bottom) / scaleY}px ${Math.max(0, left - rect.left) / scaleX}px round ${getComputedStyle(slot).borderRadius})`,
         })
       }
-      const guestShown = shown && slot?.dataset.browserGuestBlocked !== 'true'
+      const guestShown = shown && slot?.dataset.browserGuestBlocked !== 'true' && !document.querySelector(browserModalSelector)
       const interactive = guestShown && document.body.dataset.browserGuestDrag !== 'true'
       guest.style.opacity = guestShown ? '1' : '0'
       guest.style.pointerEvents = interactive ? 'auto' : 'none'
@@ -103,7 +104,7 @@ function Guest({ request, bridge }: { request: BrowserGuestRequest; bridge: Brow
       // 忽略自身 opacity/phase 更新，避免 MutationObserver → layout 的常驻自激循环。
       if (records.some(record => !(record.target instanceof Element) || !record.target.closest('[data-browser-guest-host]'))) schedule()
     })
-    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'data-browser-guest-visible', 'data-browser-guest-blocked', 'data-browser-guest-drag'] })
+    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'data-browser-guest-visible', 'data-browser-guest-blocked', 'data-browser-guest-drag', 'data-state', 'aria-modal'] })
     window.addEventListener('resize', schedule)
     window.addEventListener('scroll', schedule, true)
     window.addEventListener('browser-guest-layout', schedule)
@@ -133,9 +134,9 @@ function Guest({ request, bridge }: { request: BrowserGuestRequest; bridge: Brow
   })
 }
 
-export interface BrowserGuestHostProps { bridge?: BrowserGuestHostBridge }
+export interface BrowserGuestHostProps { bridge?: BrowserGuestHostBridge; zIndex?: number }
 
-export function BrowserGuestHost({ bridge: suppliedBridge }: BrowserGuestHostProps): React.ReactElement {
+export function BrowserGuestHost({ bridge: suppliedBridge, zIndex = 1 }: BrowserGuestHostProps): React.ReactElement {
   const bridge = React.useMemo(() => suppliedBridge ?? window.electronAPI, [suppliedBridge])
   const [requests, setRequests] = React.useState<BrowserGuestRequest[]>([])
   const [status, setStatus] = React.useState('connecting')
@@ -155,7 +156,7 @@ export function BrowserGuestHost({ bridge: suppliedBridge }: BrowserGuestHostPro
     }).catch(() => { if (active) setStatus('error') })
     return () => { active = false; unsubscribe() }
   }, [bridge])
-  return <div data-browser-guest-host={status} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
+  return <div data-browser-guest-host={status} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex }}>
     {requests.map(request => <Guest key={`${browserGuestHostKey(request)}:${request.ticket}`} request={request} bridge={bridge} />)}
   </div>
 }

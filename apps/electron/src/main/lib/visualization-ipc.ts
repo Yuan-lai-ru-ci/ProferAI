@@ -15,6 +15,8 @@ import { assertMainWindowSender, type MainWindowGetter } from './ipc-sender-guar
 import { buildVisualizationExport } from './visualization-export'
 import { listVisualizations, readVisualization, readVisualizationViewState, saveVisualizationViewState } from './visualization-records'
 
+export type VisualizationRouteOperation = 'listVisualizations' | 'readVisualization' | 'readVisualizationViewState' | 'saveVisualizationViewState'
+
 interface VisualizationIpcDependencies {
   getMainWindow: MainWindowGetter
   /** 多窗口：任意主应用窗口都允许调用；未提供时退回单主窗口校验。 */
@@ -30,6 +32,11 @@ interface VisualizationIpcDependencies {
   read?: typeof readVisualization
   readViewState?: typeof readVisualizationViewState
   saveViewState?: typeof saveVisualizationViewState
+  /**
+   * Core 路由：返回 `{ result }` 表示数据归当前 Core、已由 Core 作答；
+   * 返回 null 表示桌面自有数据，走本机实现。preload 附带的 scope 原样放在 rawArgs 末尾。
+   */
+  route?: (operation: VisualizationRouteOperation, rawArgs: unknown[]) => Promise<{ result: unknown } | null>
 }
 
 interface MainFrameEvent extends IpcMainInvokeEvent {
@@ -107,29 +114,57 @@ export function createVisualizationIpcHandlers(deps: VisualizationIpcDependencie
     assertMainWindowSender(event, deps.getMainWindow)
   }
 
+  const writeExport = async (
+    event: MainFrameEvent,
+    content: VisualizationContent,
+    state: VisualizationViewState,
+    theme: unknown,
+  ): Promise<string | null> => {
+    if (typeof content.html !== 'string') throw new Error('可视化 HTML 内容无效')
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const options = {
+      title: '导出可视化',
+      defaultPath: safeFilename(content.record.title),
+      filters: [{ name: 'HTML', extensions: ['html'] }],
+    }
+    const result = win ? await saveDialog(win, options) : await saveDialog(options)
+    if (result.canceled || !result.filePath) return null
+    // 主题来自渲染进程当前生效的 token（含皮肤）；buildVisualizationExport 内部再做一次名单与值校验。
+    await write(result.filePath, buildVisualizationExport(content, state, theme), 'utf-8')
+    return basename(result.filePath)
+  }
+
   return {
-    list: (event: MainFrameEvent, sessionId: unknown): Promise<VisualizationRecord[]> => {
+    list: async (event: MainFrameEvent, sessionId: unknown, ...rest: unknown[]): Promise<VisualizationRecord[]> => {
       authorize(event)
+      const routed = await deps.route?.('listVisualizations', [sessionId, ...rest])
+      if (routed) return routed.result as VisualizationRecord[]
       return list(contextFor(sessionId))
     },
-    read: (event: MainFrameEvent, raw: unknown): Promise<VisualizationContent> => {
+    read: async (event: MainFrameEvent, raw: unknown, ...rest: unknown[]): Promise<VisualizationContent> => {
       authorize(event)
+      const routed = await deps.route?.('readVisualization', [raw, ...rest])
+      if (routed) return routed.result as VisualizationContent
       const input = parseRequest(raw)
       const ctx = contextFor(input.sessionId)
       const id = requiredIdentifier(input.id, 'id')
       const revision = parseRevision(input.revision)
       return read(ctx, id, revision)
     },
-    readViewState: (event: MainFrameEvent, raw: unknown): Promise<VisualizationViewState> => {
+    readViewState: async (event: MainFrameEvent, raw: unknown, ...rest: unknown[]): Promise<VisualizationViewState> => {
       authorize(event)
+      const routed = await deps.route?.('readVisualizationViewState', [raw, ...rest])
+      if (routed) return routed.result as VisualizationViewState
       const input = parseRequest(raw)
       const ctx = contextFor(input.sessionId)
       const id = requiredIdentifier(input.id, 'id')
       const revision = requiredString(input.revision, 'revision', 200)
       return readViewState(ctx, id, revision)
     },
-    saveViewState: (event: MainFrameEvent, raw: unknown): Promise<void> => {
+    saveViewState: async (event: MainFrameEvent, raw: unknown, ...rest: unknown[]): Promise<void> => {
       authorize(event)
+      const routed = await deps.route?.('saveVisualizationViewState', [raw, ...rest])
+      if (routed) return
       const input = parseRequest(raw)
       const ctx = contextFor(input.sessionId)
       const id = requiredIdentifier(input.id, 'id')
@@ -137,31 +172,21 @@ export function createVisualizationIpcHandlers(deps: VisualizationIpcDependencie
       if (!input.state || typeof input.state !== 'object' || Array.isArray(input.state)) throw new Error('可视化状态参数非法')
       return saveViewState(ctx, id, revision, input.state as VisualizationViewState)
     },
-    export: async (event: MainFrameEvent, raw: unknown): Promise<string | null> => {
+    export: async (event: MainFrameEvent, raw: unknown, ...rest: unknown[]): Promise<string | null> => {
       authorize(event)
       const input = parseRequest(raw)
+      // Core 接管时记录在 Core 侧：内容与视图状态都从当前 Core 读取，落盘仍在桌面完成。
+      const routedRead = await deps.route?.('readVisualization', [raw, ...rest])
+      if (routedRead) {
+        const routedState = await deps.route?.('readVisualizationViewState', [raw, ...rest])
+        return writeExport(event, routedRead.result as VisualizationContent, (routedState?.result ?? {}) as VisualizationViewState, input.theme)
+      }
       const ctx = contextFor(input.sessionId)
       const id = requiredIdentifier(input.id, 'id')
       const revision = requiredString(input.revision, 'revision', 200)
       const content = await read(ctx, id, revision)
-      if (typeof content.html !== 'string') throw new Error('可视化 HTML 内容无效')
-      const win = BrowserWindow.fromWebContents(event.sender)
-      const result = win
-        ? await saveDialog(win, {
-            title: '导出可视化',
-            defaultPath: safeFilename(content.record.title),
-            filters: [{ name: 'HTML', extensions: ['html'] }],
-          })
-        : await saveDialog({
-            title: '导出可视化',
-            defaultPath: safeFilename(content.record.title),
-            filters: [{ name: 'HTML', extensions: ['html'] }],
-          })
-      if (result.canceled || !result.filePath) return null
       const state = await readViewState(ctx, id, revision)
-      // 主题来自渲染进程当前生效的 token（含皮肤）；buildVisualizationExport 内部再做一次名单与值校验。
-      await write(result.filePath, buildVisualizationExport(content, state, input.theme), 'utf-8')
-      return basename(result.filePath)
+      return writeExport(event, content, state, input.theme)
     },
   }
 }

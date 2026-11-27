@@ -20,6 +20,8 @@ export class CoreAutomationStore {
     if (!existsSync(this.path)) return { version: 4, automations: [], triggers: [] }
     const value = JSON.parse(readFileSync(this.path, 'utf8')) as CoreAutomationIndex
     if (value.version !== 4 || !Array.isArray(value.automations) || !Array.isArray(value.triggers)) throw new Error('Core Automation存储格式无效，拒绝覆盖或调度')
+    if (value.presetBindingRevisions !== undefined && (!value.presetBindingRevisions || typeof value.presetBindingRevisions !== 'object'
+      || Array.isArray(value.presetBindingRevisions) || Object.values(value.presetBindingRevisions).some(revision => !Number.isSafeInteger(revision) || revision < 0))) throw new Error('Core Automation绑定revision损坏')
     const ids = new Set<string>(), triggers = new Set<string>()
     for (const item of value.automations) {
       if (!item || typeof item.id !== 'string' || !item.id || ids.has(item.id) || !Array.isArray(item.runHistory)
@@ -43,11 +45,23 @@ export class CoreAutomationStore {
   }
   write(index: CoreAutomationIndex): void {
     for (const item of index.automations) assertAutomationNotificationTargets(item.notificationTargets)
+    const previous = this.read()
+    // 只信任已持久化水位。manager、恢复及trigger状态写入都经过同一原子文件入口。
+    const revisions: Record<string, number> = { ...previous.presetBindingRevisions }
+    const ids = new Set([...previous.automations, ...index.automations].map(item => item.id))
+    for (const id of ids) {
+      const state = (value: CoreAutomationIndex) => JSON.stringify({ automation: value.automations.find(item => item.id === id), triggers: value.triggers?.filter(item => item.automationId === id) })
+      if (state(previous) === state(index)) continue
+      const next = (Object.hasOwn(revisions, id) ? revisions[id]! : 0) + 1
+      if (!Number.isSafeInteger(next)) throw new Error('Core Automation绑定revision已达上限')
+      Object.defineProperty(revisions, id, { value: next, enumerable: true, configurable: true, writable: true })
+    }
+    const persisted = { ...index, presetBindingRevisions: revisions }
     mkdirSync(dirname(this.path), { recursive: true })
     const temp = `${this.path}.${randomUUID()}.tmp`
     try {
       const fd = openSync(temp, 'wx', 0o600)
-      try { writeFileSync(fd, JSON.stringify(index, null, 2)); fsyncSync(fd) }
+      try { writeFileSync(fd, JSON.stringify(persisted, null, 2)); fsyncSync(fd) }
       finally { closeSync(fd) }
       renameSync(temp, this.path)
     } finally { if (existsSync(temp)) unlinkSync(temp) }

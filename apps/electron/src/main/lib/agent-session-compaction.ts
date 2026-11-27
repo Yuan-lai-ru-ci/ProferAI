@@ -31,8 +31,11 @@
 
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { createSessionPayloadCodec } from '../../../../../packages/session-store/src/payload-codec'
 import { getConfigDir } from './config-paths'
-import { listAllSessionMessageFiles } from './session-data-layout'
+import { listAllSessionMessageFiles, listAllSessionMessageFilesReadOnly } from './session-data-layout'
+import { resolveConfigDirReadOnly } from './config-root'
 import {
   MAX_SDK_MESSAGE_LENGTH,
   externalizeSerializedSessionLine,
@@ -109,8 +112,9 @@ function externalizeLineIntoStats(
   sessionName: string,
   result: SessionCompactionResult,
   seenHashes: Set<string>,
+  transform: (line: string, sessionId: string) => string = externalizeSerializedSessionLine,
 ): string {
-  const compacted = externalizeSerializedSessionLine(line, sessionName)
+  const compacted = transform(line, sessionName)
   if (compacted === line) return line
 
   for (const ref of readSerializedBlobRefs(compacted)) {
@@ -123,6 +127,18 @@ function externalizeLineIntoStats(
   return compacted
 }
 
+// 复用写入 codec 的规划规则，但端口只计算真实 hash/UTF-8 字节，不读写或还原 blob。
+const previewCodec = createSessionPayloadCodec<Record<string, unknown>>({
+  write: (_owner, content) => ({
+    hash: `sha256:${createHash('sha256').update(content, 'utf8').digest('hex')}`,
+    bytes: Buffer.byteLength(content, 'utf8'),
+  }),
+  read: async () => null,
+}, { isMessage: (value): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) })
+
+const planPreviewLine = (line: string, sessionId: string): string =>
+  previewCodec.externalizeLine({ kind: 'agent', id: sessionId }, line)
+
 /**
  * 仅统计不写入：用于先给用户看「整理能省多少」再决定是否执行。
  */
@@ -130,23 +146,37 @@ export async function previewAgentSessionCompaction(): Promise<SessionCompaction
   const result = createEmptyResult()
   const seenHashes = new Set<string>()
 
-  for (const file of listAllSessionMessageFiles()) {
+  for (const file of listAllSessionMessageFilesReadOnly(resolveConfigDirReadOnly())) {
     result.scannedFiles++
     try {
-      if ((await stat(file.path)).size <= MAX_SDK_MESSAGE_LENGTH) continue
-
+      // 只有整份文件验证成功，才合并统计和去重对象；失败文件不污染后续文件。
+      const planned = createEmptyResult()
+      const fileHashes = new Set<string>()
+      const fileBlobs = new Map<string, number>()
       const lines = (await readFile(file.path, 'utf-8')).split('\n')
-      let touched = false
       for (const line of lines) {
-        if (line.length <= MAX_SDK_MESSAGE_LENGTH) continue
-        const compacted = externalizeLineIntoStats(line, file.sessionId, result, seenHashes)
+        if (!line.trim()) continue
+        // 小行也严格校验，损坏/未知引用不能作为成功的预览静默通过。
+        const compacted = externalizeLineIntoStats(line, file.sessionId, planned, fileHashes, planPreviewLine)
         if (compacted === line) continue
-        touched = true
-        result.rewrittenLines++
-        result.charsBefore += line.length
-        result.charsAfter += compacted.length
+        planned.rewrittenLines++
+        planned.charsBefore += line.length
+        planned.charsAfter += compacted.length
+        for (const ref of readSerializedBlobRefs(compacted)) {
+          if (!fileBlobs.has(ref.hash)) fileBlobs.set(ref.hash, ref.bytes || 0)
+        }
       }
-      if (touched) result.rewrittenFiles++
+      if (planned.rewrittenLines) result.rewrittenFiles++
+      result.rewrittenLines += planned.rewrittenLines
+      result.charsBefore += planned.charsBefore
+      result.charsAfter += planned.charsAfter
+      result.blobRefs += planned.blobRefs
+      for (const [hash, bytes] of fileBlobs) {
+        if (seenHashes.has(hash)) continue
+        seenHashes.add(hash)
+        result.blobCount++
+        result.blobBytes += bytes
+      }
     } catch (error) {
       recordError(result, file.sessionId, error)
     }

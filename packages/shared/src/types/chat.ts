@@ -6,7 +6,6 @@
  */
 
 import type { ProviderType } from './channel'
-import type { KnowledgeReference } from './knowledge-base'
 
 // ===== 附件相关 =====
 
@@ -161,8 +160,6 @@ export interface ChatMessage {
   attachments?: FileAttachment[]
   /** 工具活动记录（assistant 消息，工具调用历史） */
   toolActivities?: ChatToolActivity[]
-  /** 资料库轻量引用。独立于附件，删除消息时不得删除资料实体。 */
-  knowledgeReferences?: KnowledgeReference[]
 }
 
 // ===== 对话相关 =====
@@ -194,6 +191,8 @@ export interface Conversation {
  * 不包含消息列表，用于快速加载对话列表。
  */
 export interface ConversationMeta {
+  /** Explicit workspace ownership. Missing means legacy/unassigned, never the default workspace. */
+  workspaceId?: string
   /** 对话唯一标识 */
   id: string
   /** 对话标题 */
@@ -344,8 +343,6 @@ export interface ChatSendInput {
   contextDividers?: string[]
   /** 文件附件列表 */
   attachments?: FileAttachment[]
-  /** 本轮新增的资料库引用，由主进程根据 itemId 重新标准化。 */
-  knowledgeReferences?: KnowledgeReference[]
   /** 是否启用思考模式 */
   thinkingEnabled?: boolean
   /** 本次请求启用的工具 ID 列表（由前端工具选择器决定） */
@@ -355,6 +352,8 @@ export interface ChatSendInput {
    * 为 true 时 sendMessage 不再追加一条重复的 user 消息，且从发送给模型的历史中剔除该节点本身。
    */
   pendingUserMessageId?: string
+  /** Persist a new sibling only if the displayed active branch still has this tail. */
+  fork?: { anchorMessageId: string; expectedActiveTailId: string | null }
 }
 
 // ===== 标题生成 =====
@@ -557,8 +556,10 @@ export const CHAT_IPC_CHANNELS = {
   // 消息发送
   /** 发送消息（触发 AI 流式响应） */
   SEND_MESSAGE: 'chat:send-message',
-  /** 向对话追加一条可见、持久的资料引用消息。 */
-  ADD_KNOWLEDGE_REFERENCES: 'chat:add-knowledge-references',
+  /** 有持久受理回执的Chat请求；与旧SEND返回形状独立。 */
+  SUBMIT_REQUEST: 'chat:submit-request',
+  /** 显式查询原Chat run，不会触发恢复或重发。 */
+  REQUEST_STATUS: 'chat:request-status',
   /** 中止生成 */
   STOP_GENERATION: 'chat:stop-generation',
   /** 删除消息 */

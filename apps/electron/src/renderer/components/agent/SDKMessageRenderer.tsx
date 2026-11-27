@@ -1,3 +1,4 @@
+import { useAgentHistoryContext } from './agent-history-context'
 import { PluginMessageActions } from '@/components/plugins/PluginEntries'
 /**
  * SDKMessageRenderer — 渲染 SDKMessage 对象
@@ -620,15 +621,11 @@ function buildTaskProgressData(
   turnMessages: SDKMessage[],
 ): {
   taskActivities: ToolActivity[]
-  firstTaskIndex: number
 } {
   const taskBlocks: SDKToolUseBlock[] = []
-  let firstTaskIndex = -1
 
-  for (let i = 0; i < topLevelBlocks.length; i++) {
-    const block = topLevelBlocks[i]!
+  for (const block of topLevelBlocks) {
     if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) {
-      if (firstTaskIndex === -1) firstTaskIndex = i
       taskBlocks.push(block as SDKToolUseBlock)
     }
   }
@@ -661,7 +658,7 @@ function buildTaskProgressData(
     done: true,
   }))
 
-  return { taskActivities, firstTaskIndex }
+  return { taskActivities }
 }
 
 /**
@@ -746,46 +743,41 @@ function formatBlobBytes(bytes: number): string {
  * 于是所有下游（工具结果查找、工具卡片的「显示全部」）自动看到完整内容。
  */
 function ExternalizedContentNotice({ sessionId, messages }: { sessionId?: string; messages: SDKMessage[] }): React.ReactElement | null {
-  const setResolvedMessages = useSetAtom(resolvedBlobMessagesAtom)
+  const history = useAgentHistoryContext()
+  const noticeAttempt = React.useRef<object | null>(null)
+  React.useEffect(() => () => { noticeAttempt.current = null }, [history?.controller])
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(0)
 
   const targets = React.useMemo(
     () => messages
       .map((message) => ({ message, refs: readSessionBlobRefs(message) }))
-      .filter((entry) => entry.refs.length > 0 && typeof (entry.message as { uuid?: string }).uuid === 'string'),
+      .filter((entry) => entry.refs.length > 0),
     [messages],
   )
 
   const handleLoadAll = React.useCallback(async (): Promise<void> => {
-    if (!sessionId) return
-    setLoading(true)
-    setFailed(0)
+    if (!sessionId || !history || history.policy === 'unavailable') return
+    const attempt = {}; noticeAttempt.current = attempt
+    const valid = history.controller.captureCurrent()
+    const revision = history.entry?.kind === 'core' ? history.entry.window?.revision : undefined
+    const current = () => noticeAttempt.current === attempt && valid()
+      && (history.controller.getSnapshot().entry?.kind !== 'core' ||
+        (history.controller.getSnapshot().entry as Extract<typeof history.entry, { kind: 'core' }> | undefined)?.window?.revision === revision)
+    setLoading(true); setFailed(0)
     let failures = 0
-    const resolvedEntries: Array<[string, SDKMessage]> = []
     for (const { message } of targets) {
-      const uuid = (message as { uuid?: string }).uuid
-      try {
-        const resolved = await window.electronAPI.resolveSessionMessageBlobs?.(message)
-        if (resolved && uuid) resolvedEntries.push([uuid, resolved as SDKMessage])
-        else failures++
-      } catch (e) {
-        console.error('[会话存储] 取回外置内容失败:', e)
-        failures++
-      }
+      if (!current()) return
+      try { await history.controller.hydrate(message) } catch { if (current()) failures++ }
     }
-    if (resolvedEntries.length > 0) {
-      setResolvedMessages((prev) => {
-        const next = new Map(prev)
-        const sessionMessages = new Map(next.get(sessionId) ?? [])
-        for (const [uuid, resolved] of resolvedEntries) sessionMessages.set(uuid, resolved)
-        next.set(sessionId, sessionMessages)
-        return next
-      })
-    }
-    setFailed(failures)
-    setLoading(false)
-  }, [sessionId, targets, setResolvedMessages])
+    if (current()) { setFailed(failures); setLoading(false) }
+  }, [sessionId, targets, history])
+  const missingIdentity = targets.some(({ message }) => typeof (message as { uuid?: unknown }).uuid !== 'string')
+  const ambiguous = history?.entry?.kind === 'core' && targets.some(({ message }) => {
+    const id = (message as { uuid?: unknown }).uuid
+    return history.entry?.kind === 'core' && history.entry.window?.messages.filter(row => (row as { uuid?: unknown }).uuid === id).length !== 1
+  })
+  const unavailable = !history || history.policy === 'unavailable' || missingIdentity || ambiguous
 
   if (targets.length === 0) return null
 
@@ -799,16 +791,18 @@ function ExternalizedContentNotice({ sessionId, messages }: { sessionId?: string
     <div className="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-[12px] text-muted-foreground/70">
       <PackageOpen className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
-        {segmentCount} 段内容已外置（{formatBlobBytes(totalBytes)}），当前显示前 2000 字片段
+        {segmentCount} 段内容已外置（{formatBlobBytes(totalBytes)}），当前显示预览
       </span>
       <button
         type="button"
         onClick={handleLoadAll}
-        disabled={loading}
+        disabled={loading || unavailable}
+        title={unavailable ? '缺少当前窗口归属或唯一稳定消息标识，无法加载全文' : undefined}
         className="shrink-0 rounded px-2 py-0.5 text-[11px] transition-colors hover:bg-muted/60 disabled:opacity-50"
       >
         {loading ? '加载中…' : '加载全文'}
       </button>
+      {unavailable && <span className="text-muted-foreground">当前窗口无法唯一定位原文</span>}
       {failed > 0 && (
         <span className="shrink-0 text-destructive">{failed} 段原文不可用</span>
       )}
@@ -911,13 +905,12 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   )
 
   // Task 聚合数据（useMemo 防止每次渲染重算）
-  const { taskActivities, firstTaskIndex } = React.useMemo(() => {
+  const { taskActivities } = React.useMemo(() => {
     return buildTaskProgressData(topLevelBlocks, turn.turnMessages)
   }, [topLevelBlocks, turn.turnMessages])
-  const completedToolResultIds = React.useMemo(() => {
-    return buildCompletedToolResultIds(turn.turnMessages)
-  }, [turn.turnMessages])
   const imageOutputsByToolUseId = React.useMemo(() => collectTurnImageOutputs(turn.turnMessages), [turn.turnMessages])
+  // 流式期判断尾部正文能否提前外置：前置工具都已出结果时，这段 text 基本可确认是收尾回复。
+  const completedToolResultIds = React.useMemo(() => buildCompletedToolResultIds(turn.turnMessages), [turn.turnMessages])
   const visualizationRecords = useAtomValue(visualizationsAtom)
   const turnVisualizations = React.useMemo(() => visualizationsForTurn(visualizationRecords.get(sessionId ?? '') ?? [], turn.turnMessages, allMessages), [visualizationRecords, sessionId, turn.turnMessages, allMessages])
   const renderItems = React.useMemo(() => {
@@ -934,22 +927,33 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   // 流式中每来一段就回收一段，用户看到的就是过程列表持续重排/闪动（而这些段早已挂载过，
   // 裁掉省不到创建成本）。边界只在过程内容未挂载时推进，收益落在重新展开与加载历史轮。
   const processSegmentCount = React.useMemo(() => {
+    let count = 0
     for (const item of renderItems) {
-      if (item.type === 'process-group') return item.items.length
+      if (item.type === 'process-group') count += item.items.length
     }
-    return 0
+    return count
   }, [renderItems])
   const processFoldGate = useProcessFoldGate(processSegmentCount, DEFAULT_RENDER_WINDOW.processSegments)
+  // 折叠摘要按「本组完整过程段」计数：渲染窗口只裁 DOM，不应让摘要少算被窗口折叠的
+  // 思考/工具/过程正文。窗口后的组是完整组的后缀，用末段原始 index 反查完整列表。
+  const fullProcessBlocksByLastIndex = React.useMemo(() => {
+    const map = new Map<string, SDKContentBlock[]>()
+    for (const item of renderItems) {
+      if (item.type !== 'process-group' || item.items.length === 0) continue
+      const last = item.items[item.items.length - 1]!
+      map.set(String(last.index), item.items.map(entry => entry.block))
+    }
+    return map
+  }, [renderItems])
   const { items: windowedItems, foldedProcessItems, foldedReplyRenderItems } = React.useMemo(
     () => applyRenderWindow(renderItems, DEFAULT_RENDER_WINDOW, { processFoldCount: processFoldGate.foldCount }),
     [renderItems, processFoldGate.foldCount],
   )
-  const summaryProcessBlocks = React.useMemo(() => {
-    const processItem = renderItems.find((item) => item.type === 'process-group')
-    return processItem?.type === 'process-group'
-      ? processItem.items.map((item) => item.block)
-      : []
-  }, [renderItems])
+  // 折叠段只在第一个可见过程组里渲染一次（展开时由 FoldedSegmentsRegion 补全更早的段）。
+  const firstVisibleProcessGroupIndex = React.useMemo(
+    () => windowedItems.findIndex((item) => item.type === 'process-group'),
+    [windowedItems],
+  )
   const firstReplyIndex = React.useMemo(
     () => windowedItems.findIndex((item) => item.type !== 'process-group'),
     [windowedItems],
@@ -976,26 +980,10 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   if (enrichedBlocks.length === 0 && turnVisualizations.length === 0 && !hasError) return null
   // 块都在但全部不可渲染（典型：只剩空白思考、或被过滤掉的 goal 更新工具）时，
   // 不再挂一个「头像 + 时间 + 空内容」的空壳消息。流式中不早退，避免首帧闪烁。
-  if (!isStreaming && renderItems.length === 0 && turnVisualizations.length === 0 && !hasError) return null
+  if (!isStreaming && renderItems.length === 0 && turnVisualizations.length === 0 && taskActivities.length === 0 && !hasError) return null
 
   const renderTopLevelBlock = (item: StableContentBlock): React.ReactNode => {
     const { block, index: i, identity } = item
-    // Task 工具块：聚合为卡片，此处用索引定位首个任务工具
-    if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) {
-      if (i === firstTaskIndex) {
-        return (
-          <TaskProgressCard
-            key={identity}
-            activities={taskActivities}
-            streamEnded={!isStreaming}
-            stoppedByUser={stoppedByUser}
-            historicalTaskSubjects={historicalTaskSubjects}
-          />
-        )
-      }
-      return null
-    }
-
     const isAgentTool = block.type === 'tool_use'
       && ((block as { name: string }).name === 'Agent' || (block as { name: string }).name === 'Task')
     const childBlocks = isAgentTool
@@ -1039,6 +1027,18 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         <TurnFileMapProvider map={turnFileMap}>
           <div className={cn('space-y-2')}>
             <ExternalizedContentNotice sessionId={sessionId ?? undefined} messages={turn.turnMessages} />
+            {/* 任务清单常驻在过程折叠之外：即使过程收成一行摘要，用户也能看到任务在跑、
+                每一步的状态和顺序。完成后保留为方案记录，不随过程折叠。 */}
+            {taskActivities.length > 0 && (
+              <TaskProgressCard
+                key={`${getGroupId(turn)}:task-progress`}
+                activities={taskActivities}
+                animate={!!isStreaming}
+                streamEnded={!isStreaming}
+                stoppedByUser={stoppedByUser}
+                historicalTaskSubjects={historicalTaskSubjects}
+              />
+            )}
             {windowedItems.map((item, itemIndex) => {
               if (item.type !== 'process-group') {
                 const identity = item.type === 'block' ? item.item.identity : item.identity
@@ -1060,19 +1060,21 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
               }
 
               const groupBlocks = item.items.map((groupItem) => groupItem.block)
+              const groupLast = item.items[item.items.length - 1]
+              const summaryBlocks = groupLast ? fullProcessBlocksByLastIndex.get(String(groupLast.index)) : undefined
               return (
                 <ProcessBlockGroup
-                  key="process-group"
+                  key={`${getGroupId(turn)}:process:${itemIndex}`}
                   blocks={groupBlocks}
-                  summaryBlocks={summaryProcessBlocks}
-                  scrollAnchorId={`${getGroupId(turn)}:process`}
+                  summaryBlocks={summaryBlocks}
+                  scrollAnchorId={`${getGroupId(turn)}:process:${itemIndex}`}
                   isStreaming={isStreaming}
                   keepExpandedAfterComplete={processGroupsKeepExpanded}
                   isMessageTail={itemIndex === windowedItems.length - 1}
                   onContentVisibilityChange={processFoldGate.reportContentVisibility}
                 >
-                  {/* 折叠占位符随过程组隐藏，展开状态仍由 turn 保留。 */}
-                  {foldedProcessItems.length > 0 && (
+                  {/* 折叠占位符只渲染一次（第一个可见过程组），随过程组隐藏，展开状态仍由 turn 保留。 */}
+                  {itemIndex === firstVisibleProcessGroupIndex && foldedProcessItems.length > 0 && (
                     <FoldedSegmentsRegion
                       count={foldedProcessItems.length}
                       expanded={expandedProcessSegments}
@@ -1118,7 +1120,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         // 否则最新一轮没有正文的会话会连按钮一起消失。
         if (!hasDuration && !hasActions && !showConfirmReadButton && !showStoppedBadge) return null
         return (
-          <MessageActions className="agent-turn-actions pl-[46px] mt-0.5 min-h-[28px] justify-start">
+          <MessageActions className="agent-turn-actions mt-0.5 min-h-[28px] justify-start">
             {hasDuration && <DurationBadge durationMs={durationMs!} usage={usage} />}
             {sessionId && typeof lastUuid === 'string' && <PluginMessageActions reference={{ kind: 'agent', sessionId, messageId: lastUuid }} />}
             {textContent && <CopyButton content={textContent} />}
@@ -1588,7 +1590,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
           </div>
         )}
         <div className="flex flex-col justify-between h-[35px] group-[.user-message-right]:items-end">
-          <span className="text-sm font-semibold text-foreground/60 leading-none">{authorLabel}</span>
+          <span className="text-sm font-medium text-foreground/60 leading-none">{authorLabel}</span>
           {meta.createdAt !== undefined && <span className="message-time text-[10px] text-foreground/[0.38]">{formatMessageTime(meta.createdAt)}</span>}
         </div>
       </div>
@@ -1632,7 +1634,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
         ))}
       </MessageContent>
       {text && !isEditing && (
-        <MessageActions revealOnHover className="pl-[46px] mt-0.5 group-[.user-message-right]:pl-0 group-[.user-message-right]:pr-[46px]">
+        <MessageActions revealOnHover className="mt-0.5">
           <CopyButton content={text} copyAsPlainText />
           {/* 修改重发：每一条用户消息都可进入原地编辑（对齐 Chat）；编辑框就在消息里，不进 composer */}
           {onEdit && typeof message.uuid === 'string' && message.uuid.length > 0 && (
@@ -1845,7 +1847,7 @@ function ErrorMessage({ message, onRetry, onRetryInNewSession, onCompact }: Erro
           </div>
         )}
       </MessageContent>
-      <MessageActions className="pl-[46px] mt-0.5">
+      <MessageActions className="mt-0.5">
         <CopyButton content={displayContentText} />
       </MessageActions>
     </Message>

@@ -7,8 +7,23 @@ export interface PresetResolutionStore {
   readWorkspace(slug: string): Pick<AgentPresetConfig, 'presets' | 'disabledGlobalPresetIds' | 'disabledWorkspacePresetIds'>
 }
 
+/** 生效范围账本只属于用户全局预设：内置元预设的开关是每工作区禁用列表。
+ * 历史写入的内置 ID 会让其他/新建工作区被隐式排除（新建会话报「已解除当前工作区生效范围」），读取时丢弃；
+ * 同名全局预设确实存在时该 key 有主，保留。 */
+export function withoutBuiltinScopeLedger(
+  workspaceScopes: Record<string, unknown>,
+  presets: readonly Pick<AgentPreset, 'id'>[],
+): Record<string, string[]> {
+  const builtinIds = new Set(BUILTIN_AGENT_PRESETS.map(preset => preset.id))
+  const ownedIds = new Set(presets.map(preset => preset.id))
+  return Object.fromEntries(
+    Object.entries(workspaceScopes).filter(([id]) => !builtinIds.has(id) || ownedIds.has(id)),
+  ) as Record<string, string[]>
+}
+
 export function normalizeAgentPresetReference(reference: PresetReference, contextWorkspaceSlug?: string): PresetReference {
   if (!reference || typeof reference.presetId !== 'string' || !reference.presetId.trim()) throw new AgentPresetError('PRESET_UNKNOWN_REFERENCE', '预设引用缺少有效 presetId')
+  if (reference.presetVersion !== undefined && (typeof reference.presetVersion !== 'string' || !reference.presetVersion.trim() || reference.presetVersion.length > 512)) throw new AgentPresetError('PRESET_UNKNOWN_REFERENCE', '预设引用版本无效')
   if (!['builtin-meta', 'user-global', 'workspace'].includes(reference.presetScope)) throw new AgentPresetError('PRESET_UNKNOWN_REFERENCE', `未知预设作用域: ${String(reference.presetScope)}`)
   if (reference.presetScope === 'workspace') {
     const workspaceSlug = contextWorkspaceSlug || reference.workspaceSlug
@@ -34,16 +49,24 @@ export function resolveAgentPresetReference(reference: PresetReference, contextW
     const next = new Set(visiting)
     next.add(identity)
     if (enforceAvailability && normalized.presetScope !== 'workspace' && context) {
-      const scopes = store.readGlobal().workspaceScopes?.[normalized.presetId]
+      // 生效范围账本只描述 user-global 预设；内置元预设的开关是每个工作区的 disabledGlobalPresetIds。
+      // 历史账本曾把内置 ID（standard/code/minimal）写进 workspaceScopes，若在这里对它生效，
+      // 名单外的工作区（尤其新建工作区）会被判「已解除生效范围」，新建会话直接失败。
+      const scopes = normalized.presetScope === 'user-global'
+        ? store.readGlobal().workspaceScopes?.[normalized.presetId]
+        : undefined
       if (scopes && !scopes.includes(context)) throw new AgentPresetError('PRESET_UNKNOWN_REFERENCE', `全局预设已解除当前工作区生效范围: ${normalized.presetId}`)
-      if (store.readWorkspace(context).disabledGlobalPresetIds?.includes(normalized.presetId)) throw new AgentPresetError('PRESET_NOT_FOUND', `预设已在当前工作区禁用: ${normalized.presetId}`)
+      if (store.readWorkspace(context).disabledGlobalPresetIds?.includes(normalized.presetId)) throw new AgentPresetError('PRESET_NOT_FOUND', `预设不存在或已在当前工作区禁用: ${normalized.presetId}`)
     }
+    if (enforceAvailability && normalized.presetScope === 'workspace' && store.readWorkspace(normalized.workspaceSlug!).disabledWorkspacePresetIds?.includes(normalized.presetId)) throw new AgentPresetError('PRESET_NOT_FOUND', `预设不存在或已在当前工作区禁用: ${normalized.presetId}`)
     const candidates = normalized.presetScope === 'builtin-meta' ? BUILTIN_AGENT_PRESETS
       : normalized.presetScope === 'user-global' ? store.readGlobal().presets : store.readWorkspace(normalized.workspaceSlug!).presets
     const raw = candidates.find(preset => preset.id === normalized.presetId)
     if (!raw) throw new AgentPresetError('PRESET_NOT_FOUND', `预设不存在: ${normalized.presetScope}/${normalized.presetId}`)
     if (raw.migrationStatus === 'invalid-base') throw new AgentPresetError('PRESET_INVALID_BASE', raw.migrationReason ?? `预设基座无效: ${normalized.presetId}`, { presetId: normalized.presetId })
-    if (normalized.presetScope !== 'builtin-meta' && normalized.presetVersion && raw.version && normalized.presetVersion !== raw.version) throw new AgentPresetError('PRESET_CONCURRENT_UPDATE', `预设版本已变化: ${normalized.presetId}`)
+    // presetVersion 是写入时的快照：用户/工作区预设严格比对（并发写入必须被发现）；
+    // 内置元预设随应用升级改变版本，旧引用若按版本判失败，升级后工作区直接建不了会话，因此只认身份。
+    if (normalized.presetScope !== 'builtin-meta' && normalized.presetVersion !== undefined && normalized.presetVersion !== raw.version) throw new AgentPresetError('PRESET_CONCURRENT_UPDATE', `预设版本已变化: ${normalized.presetId}`)
     const base = raw.basePresetReference ?? (raw.basePresetId ? { presetId: raw.basePresetId, presetScope: 'builtin-meta' as const } : undefined)
     return suppressMapping(base ? mergeAgentPreset(resolve(base, normalized.workspaceSlug, next, false), raw) : raw)
   }

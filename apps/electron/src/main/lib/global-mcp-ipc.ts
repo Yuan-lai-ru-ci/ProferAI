@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { registerCoreResourceHandler } from './core-resource-routing'
 import { isDeepStrictEqual } from 'node:util'
 import { AGENT_IPC_CHANNELS, type GlobalMcpDefinition } from '@profer/shared'
 import { listGlobalMcpServers, saveGlobalMcpServer, deleteGlobalMcpServer } from './global-mcp-store'
@@ -39,17 +39,17 @@ function retireAfterSave(previous: GlobalMcpDefinition | undefined, next?: Globa
 }
 
 export function registerGlobalMcpIpc(): void {
-  ipcMain.handle(AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP, () => {
+  registerCoreResourceHandler(AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP, () => {
     assertDesktopGlobalMcpAvailable()
     const known = new Set(listAgentWorkspaces().filter(ws => !ws.isDeleted).map(ws => ws.id))
     return listGlobalMcpServers().map(row => ({ ...row, workspaceIds: row.workspaceIds.filter(id => known.has(id)) }))
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP, (_, workspaceSlug: string) => {
+  registerCoreResourceHandler(AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP, (_, workspaceSlug: string) => {
     assertDesktopGlobalMcpAvailable()
     assertSafeSkillSegment(workspaceSlug, 'workspaceSlug')
     return listWorkspaceGlobalMcpServers(workspaceSlug)
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP, async (_, definition: GlobalMcpDefinition, mode: 'create' | 'update') => {
+  registerCoreResourceHandler(AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP, async (_, definition: GlobalMcpDefinition, mode: 'create' | 'update') => {
     assertDesktopGlobalMcpAvailable()
     const known = new Set(listAgentWorkspaces().filter(ws => !ws.isDeleted).map(ws => ws.id))
     if (!Array.isArray(definition?.workspaceIds) || !definition.workspaceIds.every(id => known.has(id))) throw new Error('请选择仍然存在的工作区')
@@ -57,7 +57,7 @@ export function registerGlobalMcpIpc(): void {
     saveGlobalMcpServer(definition, mode)
     await retireAfterSave(previous, definition)
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP, async (_, name: string) => {
+  registerCoreResourceHandler(AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP, async (_, name: string) => {
     assertDesktopGlobalMcpAvailable()
     const previous = listGlobalMcpServers().find(row => row.name === name)
     deleteGlobalMcpServer(name)

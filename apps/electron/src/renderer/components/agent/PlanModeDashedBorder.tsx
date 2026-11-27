@@ -5,7 +5,7 @@
  * 使用 ResizeObserver 跟踪父容器尺寸。
  *
  * 几何契约：虚线中心线必须与输入框外边框**同心**。
- * 实测半径一律取自计算样式（宿主可能是 rounded-[17px]、经典界面 --radius、
+ * 实测半径一律取自计算样式（宿主是 rounded-[24px]、经典界面 --radius、
  * 或终端主题的 border-radius: 0），不能再硬编码，否则圆角弧线与宿主错位，
  * 在四个角上表现为「斜切 / 多出一角」的双层轮廓。
  */
@@ -16,7 +16,7 @@ const DASH_LENGTH = 9  // 每段虚线长度
 const DASH_GAP = 7     // 虚线间距
 const STROKE_WIDTH = 2 // 线宽
 const OFFSET = 2       // 虚线中心线向宿主外扩的距离
-const FALLBACK_RADIUS = 17 // 宿主计算样式缺失时与输入框 rounded-[17px] 对齐
+const FALLBACK_RADIUS = 24 // 宿主计算样式缺失时与输入框 rounded-[24px] 对齐
 
 /** 解析宿主圆角：合法的 0（终端主题直角化）必须保留，只对 NaN 回退。 */
 function parseRadius(raw: string): number {

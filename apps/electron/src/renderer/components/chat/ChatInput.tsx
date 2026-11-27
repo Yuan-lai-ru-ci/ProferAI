@@ -14,11 +14,8 @@
 
 import * as React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
-import { CornerDownLeft, Square, Brain, Paperclip, Library, X } from 'lucide-react'
-import { chatKnowledgeUnavailableReasonAtom } from '@/atoms/chat-tool-atoms'
-import type { KnowledgeReference } from '@profer/shared'
-import { KnowledgeReferencePicker } from '@/components/knowledge-base/KnowledgeReferencePicker'
-import { openKnowledgePreview } from '@/components/knowledge-base/KnowledgePreviewPanel'
+import { CornerDownLeft, Square, Brain, Paperclip } from 'lucide-react'
+import { openComposerFileDialog } from '@/domains/composer/composer-api'
 import { createChatComposerToolbarItems } from './chat-composer-toolbar-config'
 import { composerToolbarPreferencesAtom } from '@/atoms/composer-toolbar-preferences'
 import { AttachmentPreviewItem } from './AttachmentPreviewItem'
@@ -44,7 +41,6 @@ import { MAX_ATTACHMENT_SIZE } from '@profer/shared'
 import { sendWithCmdEnterAtom } from '@/atoms/shortcut-atoms'
 import { toast } from 'sonner'
 import { dedupPendingAgainst, formatDuplicateSummary } from './dedup-helpers'
-import { listComposerKnowledgeItems, openComposerFileDialog } from '@/domains/composer/composer-api'
 
 interface ChatInputProps {
   /** 当前对话 ID */
@@ -55,10 +51,6 @@ interface ChatInputProps {
   pendingAttachments: PendingAttachment[]
   /** 设置待发送附件 */
   onSetPendingAttachments: React.Dispatch<React.SetStateAction<PendingAttachment[]>>
-  /** 当前待导入的资料引用 */
-  pendingKnowledgeReferences?: KnowledgeReference[]
-  /** 写入待导入资料引用 */
-  onSetPendingKnowledgeReferences?: React.Dispatch<React.SetStateAction<KnowledgeReference[]>>
   /** 发送消息回调 */
   onSend: (content: string) => void
   /** 停止生成回调 */
@@ -71,7 +63,7 @@ interface ChatInputProps {
   flush?: boolean
 }
 
-export function ChatInput({ conversationId, streaming, pendingAttachments, onSetPendingAttachments, pendingKnowledgeReferences = [], onSetPendingKnowledgeReferences, onSend, onStop, onClearContext, placeholder, flush = false }: ChatInputProps): React.ReactElement {
+export function ChatInput({ conversationId, streaming, pendingAttachments, onSetPendingAttachments, onSend, onStop, onClearContext, placeholder, flush = false }: ChatInputProps): React.ReactElement {
   const sendWithCmdEnter = useAtomValue(sendWithCmdEnterAtom)
   // 从 Map atom 读写草稿
   const draftsMap = useAtomValue(conversationDraftsAtom)
@@ -93,8 +85,6 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   const [thinkingEnabled, setThinkingEnabled] = useConversationThinkingEnabled()
   const setPendingAttachments = onSetPendingAttachments
   const [isDragOver, setIsDragOver] = React.useState(false)
-  const knowledgeUnavailable = useAtomValue(chatKnowledgeUnavailableReasonAtom)
-  const [knowledgePickerOpen, setKnowledgePickerOpen] = React.useState(false)
   const stagedAttachmentDataRef = React.useRef(new Map<string, { base64: string; previewUrl?: string }>())
 
   // 异步准备附件时先暂存资源；只有真正进入 state 的附件才写入全局缓存。
@@ -120,7 +110,7 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
     stagedAttachmentDataRef.current.clear()
   }, [])
 
-  const canSend = (content.trim().length > 0 || pendingAttachments.length > 0 || pendingKnowledgeReferences.length > 0) && selectedModel !== null && !streaming
+  const canSend = (content.trim().length > 0 || pendingAttachments.length > 0) && selectedModel !== null && !streaming
 
   /**
    * 将文件列表添加为附件（race-free 去重）
@@ -382,11 +372,11 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
 
   return (
     <div className={cn(flush ? 'w-full' : 'px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]')} data-input-mode="chat">
-        {/* 卡片式输入容器 — 对标 Cherry Studio: border-radius 17px, 0.5px border */}
+        {/* 卡片式输入容器 — 大尺寸输入泡取 24px 圆角，外壳保持更硬的 14px，形成内外层级 */}
         <div
           ref={composerCardRef}
           className={cn(
-            'agent-input-surface relative rounded-[17px] border-[0.5px] border-surface-border bg-input/70 backdrop-blur-sm transition-all duration-200',
+            'agent-input-surface relative rounded-[24px] border-[0.5px] border-surface-border bg-input/70 backdrop-blur-sm transition-all duration-200',
             'focus-within:border-focus/40 focus-within:ring-2 focus-within:ring-focus/10',
             isDragOver && 'border-[2px] border-dashed border-[#2ecc71] bg-[#2ecc71]/[0.03]'
           )}
@@ -403,10 +393,8 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
           ) : null}
 
           {/* 附件预览区域 — Cherry Studio: padding 5px 15px, flex-wrap, gap 4px */}
-          {knowledgeUnavailable && pendingKnowledgeReferences.length > 0 && <p role="status" className="px-3 text-xs text-muted-foreground">{knowledgeUnavailable}，请移除资料引用后发送</p>}
-          {(pendingAttachments.length > 0 || pendingKnowledgeReferences.length > 0) && (
+          {pendingAttachments.length > 0 && (
             <div className="flex flex-wrap gap-1 px-[15px] pt-[10px] pb-[15px]">
-              {pendingKnowledgeReferences.map((reference) => <span key={reference.itemId} className="inline-flex h-8 max-w-[260px] items-center gap-1 rounded border border-primary/20 bg-primary/5 px-2 text-xs text-primary"><button type="button" disabled={Boolean(knowledgeUnavailable)} title={knowledgeUnavailable ?? undefined} onClick={() => { if (!knowledgeUnavailable) openKnowledgePreview(reference) }} className="inline-flex min-w-0 items-center gap-1 hover:underline"><Library className="size-3.5 shrink-0"/><span className="truncate">{reference.title}</span></button><button type="button" aria-label={`移除资料 ${reference.title}`} onClick={() => onSetPendingKnowledgeReferences?.((items) => items.filter((item) => item.itemId !== reference.itemId))}><X className="size-3.5"/></button></span>)}
               {pendingAttachments.map((att) => (
                 <AttachmentPreviewItem
                   key={att.id}
@@ -434,17 +422,6 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
           {/* Footer 工具栏 — 容器变窄时尾部按钮自动折叠进「更多」Popover */}
           <ComposerToolbar items={toolbarItems} trailing={trailingNode} />
         </div>
-
-        <KnowledgeReferencePicker open={!knowledgeUnavailable && knowledgePickerOpen} onOpenChange={setKnowledgePickerOpen} onConfirm={async (itemIds) => {
-          if (knowledgeUnavailable) return
-          const snapshot = await listComposerKnowledgeItems()
-          const itemsById = new Map(snapshot.map((item) => [item.id, item]))
-          const additions = itemIds.map((itemId) => {
-            const item = itemsById.get(itemId)
-            return item ? { itemId: item.id, title: item.title, kind: item.kind, origin: item.origin, importedAt: Date.now() } : null
-          }).filter((item): item is KnowledgeReference => item !== null)
-          onSetPendingKnowledgeReferences?.((current) => [...new Map([...current, ...additions].map((item) => [item.itemId, item])).values()].slice(0, 10))
-        }} />
 
     </div>
   )

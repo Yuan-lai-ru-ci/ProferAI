@@ -1,6 +1,6 @@
 {
   "name": "@profer/session-store",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "license": "AGPL-3.0-only",
   "description": "Node-side Profer session storage primitives and host-neutral operation contracts.",
   "type": "module",
@@ -11,7 +11,9 @@
     ".": "./src/index.ts",
     "./project-session-paths": "./src/project-session-paths.ts",
     "./remote-workspace-file-search": "./src/remote-workspace-file-search.ts",
-    "./remote-file-access": "./src/remote-file-access.ts"
+    "./remote-file-access": "./src/remote-file-access.ts",
+    "./visualization-records": "./src/visualization-records.ts",
+    "./visualization-validation": "./src/visualization-validation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -21,7 +23,9 @@
     "@profer/agent-runtime": "workspace:*",
     "@profer/project-core": "workspace:*",
     "@profer/session-core": "workspace:*",
-    "@profer/shared": "workspace:*"
+    "@profer/shared": "workspace:*",
+    "postcss": "^8.4.49",
+    "rehype-raw": "^7.0.0"
   },
   "devDependencies": {
     "typescript": "^5.0.0"

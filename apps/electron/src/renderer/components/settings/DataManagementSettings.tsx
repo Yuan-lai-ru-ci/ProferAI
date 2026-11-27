@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { SettingsSection, SettingsCard, SettingsRow, SettingsToggle } from './primitives'
+import { CoreReclaimSettings } from './CoreReclaimSettings'
 import { Button } from '@profer/ui/primitives/button'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -984,6 +985,7 @@ function StorageSection(): React.ReactElement {
 
   return (
     <>
+      <CoreReclaimSettings />
       {/* 存储用量 */}
       <SettingsSection
         title="存储用量"

@@ -127,8 +127,8 @@ export function MessageHeader({
         </div>
       )}
       <div className={cn('flex flex-col', author ? 'min-h-[35px] h-auto justify-start gap-1' : 'justify-between h-[35px]')}>
-        {author && <span className="message-header-author text-sm font-semibold text-foreground/60 leading-none">{author}</span>}
-        {model && <span className="message-header-model text-sm font-semibold text-foreground/60 leading-none">{model}</span>}
+        {author && <span className="message-header-author text-sm font-medium text-foreground/60 leading-none">{author}</span>}
+        {model && <span className="message-header-model text-sm font-medium text-foreground/60 leading-none">{model}</span>}
         {time && <span className="message-time text-[10px] text-foreground/[0.38] leading-none">{time}</span>}
       </div>
       {children}
@@ -142,8 +142,8 @@ type MessageContentProps = HTMLAttributes<HTMLDivElement>
 
 /**
  * 消息内容区域
- * - user 消息：pl-[46px] 与头像对齐 + 浅色气泡背景
- * - assistant 消息：pl-[46px] 与头像对齐
+ * - user 消息：浅色气泡背景，右置时贴内容列右边缘
+ * - assistant 消息：占满内容列宽度，不再为头像预留起始缩进
  */
 export function MessageContent({
   children,
@@ -153,9 +153,9 @@ export function MessageContent({
   return (
     <div
       className={cn(
-        'message-content flex max-w-full min-w-0 flex-col gap-2 overflow-visible pl-[46px]',
+        'message-content flex max-w-full min-w-0 flex-col gap-2 overflow-visible',
         'group-[.is-user]:text-foreground group-[.is-user]:items-start',
-        'group-[.user-message-right]:pl-0 group-[.user-message-right]:pr-[46px] group-[.user-message-right]:items-end',
+        'group-[.user-message-right]:items-end',
         'group-[.is-assistant]:w-full group-[.is-assistant]:text-foreground',
         className
       )}
@@ -187,7 +187,7 @@ export function MessageActions({
     <div
       className={cn(
         'message-actions flex items-center gap-2.5 text-muted-foreground/60 hover:text-muted-foreground/90 transition-[color,opacity] duration-200',
-        'group-[.user-message-right]:justify-end group-[.user-message-right]:pl-0 group-[.user-message-right]:pr-[46px]',
+        'group-[.user-message-right]:justify-end',
         // opacity 只影响可见性、不脱离布局，悬停出现时不会顶动消息
         revealOnHover && 'opacity-0 group-hover:opacity-100 focus-within:opacity-100',
         className

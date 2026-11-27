@@ -9,6 +9,7 @@ import type {
 } from '@profer/shared'
 import { isGoalUpdateToolName } from '@profer/shared'
 import { normalizeThinkTagsInContentBlocks } from './thinking-tag-parser'
+import { isTaskProgressTool } from './task-progress'
 import type { ParsedAgentImageAttachment } from './image-attachment-marker'
 
 export interface StableContentBlock extends IndexedContentBlock {
@@ -119,6 +120,11 @@ export type AssistantTurnRenderItem<T extends IndexedContentBlock = IndexedConte
 
 interface BuildAssistantTurnRenderItemsOptions {
   isStreaming?: boolean
+  /**
+   * 已完成结果的 tool_use id（来自本轮 user 消息里的 tool_result）。
+   * 流式期只有前置工具都已出结果，才把尾部正文当最终回复提前外置；否则收在过程组里，
+   * 避免「正文先跳出来、工具一开又缩回折叠行」的来回抖动。
+   */
   completedToolResultIds?: Set<string>
   /**
    * 已成功产出图片的工具调用 → 图片附件。
@@ -153,8 +159,11 @@ export function buildCompletedToolResultIds(turnMessages: SDKMessage[]): Set<str
   return ids
 }
 
+/** 提升到正文的图片输出项，按其在 visibleBlocks 中的下标索引。 */
+type PromotedImageOutput = Extract<AssistantTurnRenderItem, { type: 'image-output' }>
+
 interface TrailingOutputSplit {
-  /** 最终正文（最后一段连续 text）在原数组中的起始下标 */
+  /** 最终正文（最后一段连续 text）在数组中的起始下标 */
   textStartIndex: number
   /** 最终正文结束下标（含） */
   textEndIndex: number
@@ -163,16 +172,11 @@ interface TrailingOutputSplit {
 /**
  * 定位「最终正文」区间：数组里最后一段连续的 text 块。
  *
- * 旧实现要求数组最后一个块必须是 text，否则整轮（含最终回复）会被整体折叠进「执行过程」。
- * 但真实流式数据里存在 text 之后又追加 thinking 的形态：
- *  - 同一条 assistant 消息里 reasoning 晚于正文到达（`[text, thinking]`）；
- *  - 正文之后紧跟一条只含 thinking 的收尾消息（turn 内聚合后同样以 thinking 结尾）。
- * 这两种情况下正文才是应当直接可见的交付内容，必须外置；末尾 thinking 归入过程组。
- * 若正文之后还跟着 tool_use 等块，说明这段 text 更可能是给工具看的中间说明，保持整组折叠。
- *
- * 注意：部分内核+模型组合下 thinking 块不渲染（Pi 内核上只回摘要的 GPT/Codex 系，
- * 见 shouldShowAgentThinking）。一旦正文被一起折叠，用户会看到整轮只剩「执行过程：N 条消息」
- * 一行、正文彻底看不见。
+ * 过程阶段的中间说明（「我先查一下」「浏览器不可用，改用命令行」）必须随过程折叠；
+ * 只有整轮收尾的那段正文外置。判据沿用旧链路：
+ * - 最后一段 text 之后只允许是 thinking（模型可能先写正文、后补思考）；
+ * - 若正文之后还跟着 tool_use，这段 text 是给工具看的中间说明，不算最终回复；
+ * - 没有 text 时整轮都是过程。
  */
 function getTrailingOutputSplit(blocks: SDKContentBlock[]): TrailingOutputSplit | null {
   let textEndIndex = -1
@@ -210,15 +214,13 @@ function areToolsBeforeIndexCompleted(
     toolIndices.push(index)
   }
   if (toolIndices.length === 0) {
-    // 没有 tool_use 时不认为"工具已完成"——避免流式中只有 thinking + 尾部 text
-    // 时把还可能变成中间过程的 text 提前外置。
+    // 没有 tool_use 时不认为"工具已完成"——流式中只有 thinking + 尾部 text
+    // 时，text 还可能变成下一段过程。
     return false
   }
 
   // 多工具长序列：允许「最后一个工具的 result 还在路上」时也把尾部 text 外置——
-  // 此时 text 几乎可以确定是最终回复（Agent 已开始收尾输出），
-  // 不应因最后一个工具结果晚到而把整段回复折叠进执行过程。
-  // 单工具场景保持保守：仅一个 tool_use 且结果未到，text 仍可能是给工具看的中间说明。
+  // 此时 text 几乎可以确定是最终回复（Agent 已开始收尾输出）。
   for (let i = 0; i < toolIndices.length; i++) {
     const isLastTool = i === toolIndices.length - 1
     if (toolIndices.length > 1 && isLastTool) continue
@@ -229,9 +231,6 @@ function areToolsBeforeIndexCompleted(
   return true
 }
 
-/** 提升到正文的图片输出项，按其在 visibleBlocks 中的下标索引。 */
-type PromotedImageOutput = Extract<AssistantTurnRenderItem, { type: 'image-output' }>
-
 /**
  * 判定哪些图片输出工具的结果算「本轮交付内容」，需要从过程区提升到正文。
  *
@@ -239,7 +238,7 @@ type PromotedImageOutput = Extract<AssistantTurnRenderItem, { type: 'image-outpu
  * 位于过程阶段的图片（后面还有工具调用）留在原地，跟随过程组一起折叠 ——
  * 否则试作图会跳到正文区，看起来像思考里的图跑到了正式输出。
  *
- * 流式期间位置尚未定型，一律不提升：此时过程组默认展开，图片就地可见；
+ * 流式期间位置尚未定型，一律不提升；过程组默认收起，缩略图随过程展开可见。
  * 轮次结束后再按最终形态判定，避免图片先出现在正文、随后又跳回过程区。
  */
 function collectPromotedImageOutputs(
@@ -322,47 +321,51 @@ export function buildAssistantTurnRenderItems(
   const visibleBlocks = mappedBlocks
     .filter(({ block }) => {
       if (block.type === 'tool_use' && isGoalUpdateToolName((block as SDKToolUseBlock).name)) return false
+      // TaskCreate/TaskUpdate/TodoWrite 不参与过程折叠：它们由 turn 顶部的任务进度卡
+      // 常驻展示，保证「任务在跑、按顺序推进」不被过程摘要吞掉。
+      if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) return false
       // 上层已判定不展示思考（Pi 内核上只回摘要的 GPT/Codex 系）时，必须在派生阶段就剔除 thinking：
-      // 否则过程组会把它算进「执行过程：N 条消息」，展开后却什么都渲染不出来。
+      // 否则过程组会把它算进执行过程摘要，展开后却什么都渲染不出来。
       if (block.type === 'thinking' && options.showThinking === false) return false
       // 上游（DeepSeek 系、部分 OpenAI 兼容网关）会回一个只有空白字符的 thinking 块。
       // 它既渲染不出内容，又会被算成「N 段思考」并撑出一个空的虚线框，直接剔除。
       if (block.type === 'thinking' && !hasRenderableThinking(block)) return false
+      // 空白 text 会渲染成一行空内容，外置后还会把过程组切成两段，直接剔除。
+      if (block.type === 'text' && !hasRenderableText(block)) return false
       return true
     })
   if (visibleBlocks.length === 0) return []
-  const renderBlocks = visibleBlocks.map(({ block }) => block)
-
-  // 流式阶段最后的 text 还不稳定，后续工具调用可能会把它变成中间过程。
-  // 只有当前面所有工具都有结果时，才把尾部 text 视作最终输出，降低完成瞬间的跳动。
-  //
-  // 这里特意用「剔除空白思考之前」的块集：空白思考只说明思考内容还没到（或上游就没给），
-  // 不代表本轮没有过程阶段。否则 [空白思考, 正文] 会先把正文外置、等首个 tool_use 到达
-  // 又收回过程组，用户在流式中看到正文先跳到正文区再缩回折叠行。
-  const processBlocks = mappedBlocks
-    .filter(({ block }) => {
-      if (block.type === 'tool_use' && isGoalUpdateToolName((block as SDKToolUseBlock).name)) return false
-      if (block.type === 'thinking' && options.showThinking === false) return false
-      return true
-    })
-    .map(({ block }) => block)
-  const hasProcessBlock = processBlocks.some((block) => block.type === 'tool_use' || block.type === 'thinking')
-  const outputSplit = getTrailingOutputSplit(renderBlocks)
-  const canSplitStreamingFinalOutput = options.isStreaming
-    && hasProcessBlock
-    && outputSplit !== null
-    && outputSplit.textStartIndex > 0
-    && areToolsBeforeIndexCompleted(renderBlocks, outputSplit.textStartIndex, options.completedToolResultIds)
 
   // 只有本轮尾部交付的图片才提升为正文内容块；过程阶段生成的图片留在原位、随过程折叠。
   const imageItems = collectPromotedImageOutputs(visibleBlocks, options.imageOutputsByToolUseId, options.isStreaming)
 
-  const replyTextIndexes = new Set<number>()
-  // 没有过程块时（例如思考被隐藏）尾部 text 始终是正文；流式中只有工具都完成才提前外置。
+  // 过程阶段与最终回复的划分沿用旧链路：只有整轮收尾的最后一段连续正文外置，
+  // 其余 text（「我先查一下」「浏览器不可用，改用命令行」）都并入过程组折叠。
+  //
+  // `processBlocks` 特意用「剔除空白 thinking 之前」的块集：空白思考只说明思考内容
+  // 还没到，不代表本轮没有过程阶段。否则 [空白思考, 正文] 会先把正文外置，等首个
+  // tool_use 到达又收回过程组，用户在流式中看到正文先跳出去再缩回。
+  const processBlocks = mappedBlocks
+    .filter(({ block }) => {
+      if (block.type === 'tool_use' && isGoalUpdateToolName((block as SDKToolUseBlock).name)) return false
+      if (block.type === 'tool_use' && isTaskProgressTool((block as SDKToolUseBlock).name)) return false
+      if (block.type === 'thinking' && options.showThinking === false) return false
+      return true
+    })
+    .map(({ block }) => block)
+  const renderBlocks = visibleBlocks.map(({ block }) => block)
+  const hasProcessBlock = processBlocks.some((block) => block.type === 'tool_use' || block.type === 'thinking')
+  const outputSplit = getTrailingOutputSplit(renderBlocks)
+  const canSplitStreamingFinalOutput = !!options.isStreaming
+    && hasProcessBlock
+    && outputSplit !== null
+    && outputSplit.textStartIndex > 0
+    && areToolsBeforeIndexCompleted(renderBlocks, outputSplit.textStartIndex, options.completedToolResultIds)
   const canTreatTrailingTextAsReply = !options.isStreaming || canSplitStreamingFinalOutput || !hasProcessBlock
+  const replyTextIndexes = new Set<number>()
   if (outputSplit && canTreatTrailingTextAsReply) {
     for (let index = outputSplit.textStartIndex; index <= outputSplit.textEndIndex; index++) {
-      if (renderBlocks[index]?.type === 'text') replyTextIndexes.add(index)
+      if (visibleBlocks[index]?.block.type === 'text') replyTextIndexes.add(index)
     }
   }
   // 图文混排：紧邻图片的连续 text 也算正文，保证「文字 → 图 → 文字」按原顺序呈现。
@@ -370,35 +373,48 @@ export function buildAssistantTurnRenderItems(
   for (const imageIndex of imageItems.keys()) {
     for (const step of [-1, 1]) {
       let index = imageIndex + step
-      while (index >= 0 && index < renderBlocks.length && renderBlocks[index]?.type === 'text') {
+      while (index >= 0 && index < visibleBlocks.length && visibleBlocks[index]?.block.type === 'text') {
         replyTextIndexes.add(index)
         index += step
       }
     }
   }
 
-  const processItems: IndexedContentBlock[] = []
-  const contentItems: AssistantTurnRenderItem[] = []
+  const renderItems: AssistantTurnRenderItem[] = []
+  let pendingProcess: IndexedContentBlock[] = []
+  const flushProcess = (): void => {
+    if (pendingProcess.length === 0) return
+    renderItems.push({ type: 'process-group', items: pendingProcess })
+    pendingProcess = []
+  }
+
   for (const [index, entry] of visibleBlocks.entries()) {
     const imageItem = imageItems.get(index)
     if (imageItem) {
-      contentItems.push(imageItem)
+      flushProcess()
+      renderItems.push(imageItem)
       continue
     }
-    if (replyTextIndexes.has(index)) {
-      contentItems.push({ type: 'block', item: entry })
+    const block = entry.block
+    if (block.type === 'text' && replyTextIndexes.has(index)) {
+      flushProcess()
+      renderItems.push({ type: 'block', item: entry })
       continue
     }
     // 思考是本轮唯一可见产出时提到正文位置：留在过程组里只会被折叠成一行摘要。
-    if (options.promoteThinkingAsReply && renderBlocks[index]?.type === 'thinking') {
-      contentItems.push({ type: 'block', item: entry })
+    if (options.promoteThinkingAsReply && block.type === 'thinking') {
+      flushProcess()
+      renderItems.push({ type: 'block', item: entry })
       continue
     }
-    processItems.push(entry)
+    pendingProcess.push(entry)
   }
+  flushProcess()
+  return renderItems
+}
 
-  return [
-    ...(processItems.length > 0 ? [{ type: 'process-group' as const, items: processItems }] : []),
-    ...contentItems,
-  ]
+/** text 块是否有可展示内容。 */
+function hasRenderableText(block: SDKContentBlock): boolean {
+  const text = (block as { text?: unknown }).text
+  return typeof text === 'string' && text.trim().length > 0
 }

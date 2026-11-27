@@ -2,6 +2,10 @@ import { AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNEL
 
 /** 仅资源业务；会话预设与改绑不在此表。main/preload 共用同一白名单。 */
 export const CORE_RESOURCE_OPERATIONS: Readonly<Record<string, string>> = {
+  [AGENT_IPC_CHANNELS.LIST_GLOBAL_MCP]: 'listGlobalMcpServers',
+  [AGENT_IPC_CHANNELS.LIST_WORKSPACE_GLOBAL_MCP]: 'listWorkspaceGlobalMcpServers',
+  [AGENT_IPC_CHANNELS.SAVE_GLOBAL_MCP]: 'saveGlobalMcpServer',
+  [AGENT_IPC_CHANNELS.DELETE_GLOBAL_MCP]: 'deleteGlobalMcpServer',
   [AGENT_IPC_CHANNELS.GET_CAPABILITIES]: 'getWorkspaceCapabilities',
   [AGENT_IPC_CHANNELS.GET_MCP_CONFIG]: 'getWorkspaceMcpConfig',
   [AGENT_IPC_CHANNELS.SAVE_MCP_CONFIG]: 'saveWorkspaceMcpConfig',

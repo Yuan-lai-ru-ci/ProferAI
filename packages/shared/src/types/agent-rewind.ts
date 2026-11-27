@@ -176,6 +176,13 @@ export interface SubmitAfterRewindInput {
   submissionId: string
   /** 服务端已校验的草稿/原文引用。 */
   draftId: string
+  /** Edited user text. The original user-message identity still binds submission to the rewind. */
+  editedText?: string
+  /** Query the same receipt without claiming a new run when no receipt exists. */
+  statusOnly?: boolean
+  recoveryId?: string
+  channelId?: string
+  modelId?: string
 }
 
 export interface SubmitAfterRewindResult {
@@ -184,6 +191,13 @@ export interface SubmitAfterRewindResult {
   planId: string
   recoveryId?: string
   error?: RewindErrorShape
+}
+
+export interface CoreRewindRecoverySummary {
+  recoveryId: string
+  createdAt: number
+  summary: string
+  undoable: boolean
 }
 
 export interface RewindService {

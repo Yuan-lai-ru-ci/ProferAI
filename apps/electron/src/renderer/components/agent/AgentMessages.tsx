@@ -1,3 +1,4 @@
+import { useAgentHistoryContext } from './agent-history-context'
 /**
  * AgentMessages — Agent 消息列表
  *
@@ -32,6 +33,7 @@ import { useCompletionTransition } from '@/hooks/useCompletionTransition'
 import { formatMessageTime } from '@/components/chat/ChatMessageItem'
 import { getModelLogo, resolveModelDisplayName, resolveModelProvider } from '@/lib/model-logo'
 import { userProfileAtom } from '@/atoms/user-profile'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { tabMinimapCacheAtom, writeTabMinimapCache } from '@/atoms/tab-atoms'
 import { channelsAtom } from '@/atoms/chat-atoms'
 import { resolvedBlobMessagesAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
@@ -584,6 +586,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     return () => { cancelled = true }
   }, [isRemoteSession, sessionId, store])
   const userProfile = useAtomValue(userProfileAtom)
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   const setMinimapCache = useSetAtom(tabMinimapCacheAtom)
   const channels = useAtomValue(channelsAtom)
   /** 淡入控制：切换会话时先隐藏，等布局完成后再显示。 */
@@ -671,8 +674,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     const live = liveMessages ?? []
     const stampStableKey = (message: SDKMessage): SDKMessage => {
       const key = getSDKMessageStableKey(message)
-      ;(message as Record<string, unknown>)._proferStableKey = key
-      return message
+      return { ...message, _proferStableKey: key } as SDKMessage
     }
     const keyOf = (message: SDKMessage): string =>
       (message as Record<string, unknown>)._proferStableKey as string
@@ -713,13 +715,14 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
   // 被外部化的消息在用户点击「加载全文」后会被换成完整版（见 resolvedBlobMessagesAtom）。
   // 覆盖只放在这一层：下游的 turn 分组、工具结果查找、任务映射都会自动看到完整内容，
   // 不需要任何组件知道「外部化」这件事存在。
+  const historyContext = useAgentHistoryContext()
   const resolvedBlobMessagesBySession = useAtomValue(resolvedBlobMessagesAtom)
   const resolvedBlobMessages = resolvedBlobMessagesBySession.get(sessionId)
   const allSDKMessages = React.useMemo(
     () => resolvedBlobMessages
-      ? applyResolvedBlobMessages(allSDKMessagesMerged, resolvedBlobMessages)
+      ? applyResolvedBlobMessages(allSDKMessagesMerged, resolvedBlobMessages, historyContext?.policy ?? 'unavailable')
       : allSDKMessagesMerged,
-    [allSDKMessagesMerged, resolvedBlobMessages],
+    [allSDKMessagesMerged, resolvedBlobMessages, historyContext?.policy],
   )
   // 分组前先归一化：分页 prepend / 实时副本 / 外置覆盖三处拼接都可能让数组乱序或重复，
   // 而分组只看顺序——乱序会让同一轮被拆成两个模型头像（且头图时间是中间某个时刻）。
@@ -1015,7 +1018,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
         historyLoadingEarlier={historyLoadingEarlier}
       />
       <ConversationFollowTrigger sessionId={sessionId} loaded={messagesLoaded !== false && ready} />
-      <ConversationContent>
+      <ConversationContent className="px-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {onLoadEarlierHistory && hasContent && (
           <div className="flex justify-center py-3">
             <ConversationHistoryButton
@@ -1124,7 +1127,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             {/* 历史还在加载时（切回大会话）allGroups 为空，不能据此认为“本轮没有内容”，
                 先只画不带头像的运行行，避免加载完成后同一轮再画一次头像。 */}
             {(hasLiveAssistantContent || messagesLoaded === false) && !suppressAgentRunning && (showAgentRunningIndicator || retrying) && (
-              <div className="pl-[56px] min-h-[28px]">
+              <div className="pl-2.5 min-h-[28px]">
                 {retrying && <RetryingNotice retrying={retrying} />}
                 {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} />}
               </div>
@@ -1176,7 +1179,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             {streamState?.isCompacting && <CompactingIndicator />}
 
             {!activityUnconfirmed && showRuntimeStatus && !suppressAgentRunning && (
-              <div className="pl-[56px] min-h-[28px]">
+              <div className="pl-2.5 min-h-[28px]">
                 <AgentRuntimeStatus display={runtimeDisplay} />
               </div>
             )}

@@ -12,7 +12,7 @@ import { isChannelEnabledForChat } from '@profer/shared'
 import { isOfficialChannel } from '@/lib/channel-model-groups'
 import { authStatusAtom } from './identity-atoms'
 import { getDefaultStore } from 'jotai'
-import type { ConversationMeta, ChatMessage, FileAttachment, ChatToolActivity, Channel, KnowledgeReference } from '@profer/shared'
+import type { ConversationMeta, ChatMessage, FileAttachment, ChatToolActivity, Channel } from '@profer/shared'
 
 /** 全局渠道列表缓存（启动时加载一次，设置变更时刷新） */
 export const channelsAtom = atom<Channel[]>([])
@@ -283,13 +283,6 @@ export interface ChatPendingMessage {
 
 /** 快速任务窗口提交后写入，ChatView 检测到后自动发送并清除 */
 export const chatPendingMessageAtom = atom<ChatPendingMessage | null>(null)
-
-/** 从资料库跳转到 Chat 时注入输入区待发送的资料；不创建消息，也不自动发送。 */
-export interface ChatPendingKnowledgeReferences {
-  conversationId: string
-  references: KnowledgeReference[]
-}
-export const chatPendingKnowledgeReferencesAtom = atom<ChatPendingKnowledgeReferences | null>(null)
 
 /**
  * Chat 消息刷新版本 Map — 以 conversationId 为 key

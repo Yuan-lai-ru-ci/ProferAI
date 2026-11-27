@@ -1,6 +1,9 @@
-import { AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, CHAT_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS } from '@profer/shared'
 import { CORE_CHAT_CHANNELS } from '../lib/core-chat-channels'
 import { CORE_RESOURCE_OPERATIONS } from '../lib/core-resource-channels'
+import { CORE_DOMAIN_CHANNELS } from '../lib/core-domain-channels'
+import { CORE_MAINTENANCE_CHANNELS } from '../lib/core-maintenance-channels'
+import { CORE_PAYLOAD_CHANNELS } from '../lib/core-payload-channels'
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 
@@ -21,7 +24,7 @@ function fixture(list: () => Promise<Snapshot>, result: () => Promise<unknown> =
       calls.push({ channel, args }); return result()
     },
   }
-  const invoke = new Function('ipcRenderer', 'CORE_TARGET_IPC_CHANNELS', 'CORE_RESOURCE_OPERATIONS', 'CORE_CHAT_CHANNELS', `${script}\nreturn invokeScopedCoreResource`)(ipcRenderer, { LIST: 'target:list' }, { 'resource:save': 'save' }, CORE_CHAT_CHANNELS) as (channel: string, ...args: unknown[]) => Promise<unknown>
+  const invoke = new Function('ipcRenderer', 'CORE_TARGET_IPC_CHANNELS', 'CORE_RESOURCE_OPERATIONS', 'CORE_CHAT_CHANNELS', 'CHAT_IPC_CHANNELS', 'CORE_DOMAIN_CHANNELS', 'CORE_MAINTENANCE_CHANNELS', 'CORE_PAYLOAD_CHANNELS', `${script}\nreturn invokeScopedCoreResource`)(ipcRenderer, { LIST: 'target:list' }, { 'resource:save': 'save' }, CORE_CHAT_CHANNELS, CHAT_IPC_CHANNELS, CORE_DOMAIN_CHANNELS, CORE_MAINTENANCE_CHANNELS, CORE_PAYLOAD_CHANNELS) as (channel: string, ...args: unknown[]) => Promise<unknown>
   return { calls, invoke, changed: (scope: Scope) => listener?.({}, { currentId: scope.targetId, generation: scope.generation }) }
 }
 
@@ -113,3 +116,12 @@ test('响应晚到在preload拒绝，捕获原目标和代次不替换请求', a
   await expect(request).rejects.toThrow('Core')
   expect(f.calls[0]?.args).toEqual([{ __proferCoreResourceScope: { targetId: 'local', generation: 0 } }])
  })
+
+test('legacy session preset update carries expectedRevision from preload to the main Core route', () => {
+  const preload = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+  const ipc = readFileSync(new URL('../main/ipc.ts', import.meta.url), 'utf8')
+  expect(preload).toContain('updateAgentSessionPreset: (sessionId: string, presetId: string, expectedRevision?: number) => {')
+  expect(preload).toContain('ipcRenderer.invoke(AGENT_PRESET_IPC_CHANNELS.UPDATE_SESSION_PRESET, sessionId, presetId, expectedRevision)')
+  expect(ipc).toContain('async (event, sessionId: string, presetId: string, expectedRevision?: number)')
+  expect(ipc).toContain('routeSessionMetaToCore(sessionId, { presetId, expectedRevision })')
+})

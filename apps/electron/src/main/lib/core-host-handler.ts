@@ -2,6 +2,7 @@ import { dirname, extname } from 'node:path'
 import { writeClipboardText } from './clipboard-agent-tools'
 import { executeAgentPreviewTool, executeOpenFilePreviewTool, executeInspectFilePreviewTool, type OpenFilePreviewContext } from './agent-preview-tools'
 import { CoreHostContentStore, type CoreHostContent } from './core-host-content'
+import type { CoreBrowserHostPort } from './core-browser-host'
 
 interface HostIdentity { coreId: string; sessionId: string; runId: string; requestId: string }
 export interface CoreHostIncomingRequest extends HostIdentity { operation: string; payload: unknown }
@@ -13,7 +14,12 @@ export interface CoreHostHandlerPorts {
   isBoundRun(sessionId: string, runId: string): boolean
   /** 使用已有正式预览 request/inspect 事件回执，不创建第二套渲染器。 */
   previewContext(sessionId: string): Pick<OpenFilePreviewContext, 'onRequest' | 'onInspectRequest'>
+  /** Core 浏览器工具在桌面内置浏览器中的执行端。 */
+  browser?: CoreBrowserHostPort
 }
+
+/** 桌面浏览器可等待页面稳定或最长 30s 的 Web 条件，宿主回执硬顶需覆盖工具自身超时。 */
+const BROWSER_HOST_DEADLINE_MS = 120_000
 
 /** Core 已审批的宿主 RPC 执行端；响应由父连接通过同一认证 socket 发回。 */
 export class CoreHostHandler {
@@ -38,6 +44,29 @@ export class CoreHostHandler {
         if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text) > 1024 * 1024) throw new Error('剪贴板文本无效或过大')
         assertBound()
         return { ...identity, ok: true, value: writeClipboardText(payload.text) }
+      }
+      if (request.operation === 'browser.invoke' || request.operation === 'browser.preview') {
+        if (!this.ports.browser) throw new Error('桌面内置浏览器宿主未连接')
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), BROWSER_HOST_DEADLINE_MS)
+        try {
+          if (request.operation === 'browser.preview') {
+            const staged = await this.ports.contentStore.stage(request.coreId, request.sessionId, payload.content as CoreHostContent)
+            assertBound()
+            const tabId = typeof payload.tabId === 'string' && payload.tabId.length > 0 && payload.tabId.length <= 200 ? payload.tabId : undefined
+            const value = await this.ports.browser.preview(request.sessionId, staged.filePath, tabId, controller.signal)
+            assertBound()
+            return { ...identity, ok: true, value }
+          }
+          if (typeof payload.tool !== 'string' || !payload.tool || payload.tool.length > 200) throw new Error('浏览器工具名无效')
+          if (!payload.input || typeof payload.input !== 'object' || Array.isArray(payload.input)) throw new Error('浏览器工具参数无效')
+          assertBound()
+          const value = await this.ports.browser.invoke(request.sessionId, payload.tool, payload.input as Record<string, unknown>, controller.signal)
+          assertBound()
+          return { ...identity, ok: true, value }
+        } finally {
+          clearTimeout(timer)
+        }
       }
       if (request.operation !== 'preview.open' && request.operation !== 'preview.inspect') throw new Error('不支持的宿主操作')
       const staged = await this.ports.contentStore.stage(request.coreId, request.sessionId, payload.content as CoreHostContent)

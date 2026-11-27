@@ -3,7 +3,7 @@ import { readFile, appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { SDKMessage } from '@profer/shared'
 import { setBlobRootDirDirect, setBlobRootDirForWorker } from './blob-store'
-import { externalizeSerializedSessionLine } from './session-payload-externalize'
+import { externalizeSerializedSessionLine, sanitizeSerializedSessionLine } from './session-payload-externalize'
 
 interface AppendBatch {
   type: 'append'
@@ -34,7 +34,9 @@ function serializeLine(message: unknown, sessionId: string): string {
   try {
     return externalizeSerializedSessionLine(serialized, sessionId, { strict: true })
   } catch {
-    return externalizeSerializedSessionLine(serialized, sessionId)
+    // 外部化无法收敛（典型形态：整行由大量低于抽取阈值的中等字符串组成）时退回截断兜底；
+    // 否则整批会进入无限重试并卡住同会话 FIFO，后续消息永远写不进去。
+    return sanitizeSerializedSessionLine(serialized, sessionId)
   }
 }
 

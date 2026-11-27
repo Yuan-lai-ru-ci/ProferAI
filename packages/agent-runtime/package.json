@@ -1,6 +1,6 @@
 {
   "name": "@profer/agent-runtime",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "AGPL-3.0-only",
   "description": "Host-independent Agent execution contracts and pure runtime lifecycle utilities.",
   "type": "module",
@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./error-patterns": "./src/error-patterns.ts",
+    "./image-output": "./src/image-output.ts",
     "./runtime-guards": "./src/runtime-guards.ts",
     "./runtime-routing-adapter": "./src/runtime-routing-adapter.ts",
     "./run-ledger": "./src/run-ledger.ts",

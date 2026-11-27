@@ -57,6 +57,8 @@ describe('Core lifecycle launch selection', () => {
       await expect(lifecycle.start()).rejects.toThrow()
       expect(states.at(-1)).toBe('error')
       options.coreBinary = ''
+      // 后续验证真实 Core 冷启动；沿产品默认预算，避免把机器负载当成重试状态失败。
+      options.healthTimeoutMs = 15_000
       const [first, second] = await Promise.all([lifecycle.start(), lifecycle.start()])
       expect(first).toBe(second)
       expect(states.at(-1)).toBe('ready')

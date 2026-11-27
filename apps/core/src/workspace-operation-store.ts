@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, openSync, closeSync, fsyncSync } from 'node:fs'
+import { syncDirectoryBestEffortSync } from '../../../packages/session-store/src/atomic-write'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { AgentSessionMeta, Automation, AutomationTriggerRecord, AgentWorkspace } from '@profer/shared'
@@ -6,6 +7,8 @@ import type { AgentSessionMeta, Automation, AutomationTriggerRecord, AgentWorksp
 export interface CoreWorkspaceOperation {
   operationId: string
   workspace: AgentWorkspace
+  /** Exact Chat ownership selected before any workspace side effects; absent on legacy intents. */
+  chatConversationIds?: string[]
   sessionIds: string[]
   sessionSnapshots: AgentSessionMeta[]
   sessionDeletionRequests: Array<{ rootSessionId: string; requestId: string; sessionIds: string[] }>
@@ -19,6 +22,10 @@ export interface CoreWorkspaceOperation {
 }
 function validId(value: unknown): value is string { return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.endsWith('.') }
 
+function validChatScope(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) && new Set(value).size === value.length
+}
+
 /** workspace删除意图与原始级联范围先持久化；失败保留墓碑和索引，禁止静默扩大范围。 */
 export class CoreWorkspaceOperationStore {
   private operations: CoreWorkspaceOperation[]
@@ -31,6 +38,7 @@ export class CoreWorkspaceOperationStore {
     for (const operation of this.operations) {
       if (!operation || !validId(operation.operationId) || ids.has(operation.operationId) || !operation.workspace || !validId(operation.workspace.id)
         || operation.workspace.storageMode !== 'managed' || !validId(operation.workspace.slug) || operation.workspace.slug === 'default'
+        || (operation.chatConversationIds !== undefined && !validChatScope(operation.chatConversationIds))
         || operation.workspace.rootPath !== undefined || !Array.isArray(operation.sessionIds) || operation.sessionIds.some(id => !validId(id))
         || new Set(operation.sessionIds).size !== operation.sessionIds.length || !Array.isArray(operation.sessionSnapshots)
         || operation.sessionSnapshots.some(meta => !meta || !validId(meta.id) || !operation.sessionIds.includes(meta.id) || meta.workspaceId !== operation.workspace.id)
@@ -66,13 +74,14 @@ export class CoreWorkspaceOperationStore {
       try { writeFileSync(fd, JSON.stringify({ version: 1, operations: next }, null, 2)); fsyncSync(fd) }
       finally { closeSync(fd) }
       renameSync(temp, this.path)
+      syncDirectoryBestEffortSync(dirname(this.path))
     }
     finally { if (existsSync(temp)) unlinkSync(temp) }
     this.operations = structuredClone(next)
   }
-  begin(workspace: AgentWorkspace, sessions: AgentSessionMeta[], automationSnapshots: Automation[], triggerSnapshots: AutomationTriggerRecord[], now = Date.now(), operationId: string = randomUUID()): CoreWorkspaceOperation {
+  begin(workspace: AgentWorkspace, sessions: AgentSessionMeta[], automationSnapshots: Automation[], triggerSnapshots: AutomationTriggerRecord[], now = Date.now(), operationId: string = randomUUID(), chatConversationIds?: readonly string[]): CoreWorkspaceOperation {
     if (workspace.storageMode !== 'managed' || workspace.slug === 'default' || (workspace as AgentWorkspace & { degradedFromProject?: boolean }).degradedFromProject === true) throw new Error('仅允许删除非默认managed工作区')
-    if (!validId(operationId) || !validId(workspace.id) || !validId(workspace.slug) || workspace.rootPath !== undefined
+    if ((chatConversationIds !== undefined && !validChatScope(chatConversationIds)) || !validId(operationId) || !validId(workspace.id) || !validId(workspace.slug) || workspace.rootPath !== undefined
       || sessions.some(item => !validId(item.id) || item.workspaceId !== workspace.id) || new Set(sessions.map(item => item.id)).size !== sessions.length
       || automationSnapshots.some(item => !validId(item.id) || item.workspaceId !== workspace.id)
       || triggerSnapshots.some(item => !automationSnapshots.some(automation => automation.id === item.automationId))) throw new Error('工作区删除快照身份或归属无效')
@@ -81,6 +90,7 @@ export class CoreWorkspaceOperationStore {
     const pending = this.operations.find(operation => operation.workspace.id === workspace.id && operation.status !== 'completed')
     if (pending) throw new Error('工作区已有未完成删除事务，必须先显式重试或解决阻塞')
     const record: CoreWorkspaceOperation = { operationId, workspace: structuredClone(workspace), sessionIds: sessions.map(item => item.id),
+      ...(chatConversationIds !== undefined ? { chatConversationIds: [...chatConversationIds] } : {}),
       sessionSnapshots: structuredClone(sessions), sessionDeletionRequests: [], automationIds, automationSnapshots: structuredClone(automationSnapshots), triggerSnapshots: structuredClone(triggerSnapshots), status: 'pending', requestedAt: now, revision: 1 }
     if (this.operations.some(item => item.operationId === operationId)) throw new Error('工作区删除operationId已存在')
     this.persist([...this.operations, record])

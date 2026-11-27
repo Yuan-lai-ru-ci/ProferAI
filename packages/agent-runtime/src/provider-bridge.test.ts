@@ -56,6 +56,20 @@ describe('runtime provider bridge', () => {
       .resolves.toEqual({ status: 'completed' })
     expect(received).toMatchObject({ provider: 'deepseek', apiKey: 'redacted', sessionId: 'provider-input', prompt: 'fixture' })
   })
+  test('prepared provider variant model wins over the session model id', async () => {
+    // 真实故障：准备阶段按渠道 1M 偏好给出 `[1m]` 变体，被会话模型 ID 覆盖后变成「有 beta 无变体」的伪 1M。
+    let received: AgentQueryInput | undefined
+    const adapter = createAgentRuntimeProviderAdapter('claude', provider(input => {
+      received = input
+      return (async function* () { yield message })()
+    }, () => {}))
+    const coordinator = new AgentRuntimeCoordinator({ adapters: { claude: adapter } })
+    await expect(coordinator.run({ sessionId: 'variant-model', runtime: 'claude', prompt: 'fixture', modelId: 'claude-sonnet-4-5',
+      providerInput: { model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] } }).promise)
+      .resolves.toEqual({ status: 'completed' })
+    expect(received).toMatchObject({ model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] })
+  })
+
   for (const runtime of ['claude', 'pi'] as const) {
     test(`${runtime}: late cleanup of attempt A preserves attempt B for stop`, async () => {
       const releases: Array<() => void> = []

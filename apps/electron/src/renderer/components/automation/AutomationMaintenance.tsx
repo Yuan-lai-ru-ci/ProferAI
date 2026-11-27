@@ -1,30 +1,48 @@
 import { Button } from '@profer/ui/primitives/button'
 import * as React from 'react'
 import { toast } from 'sonner'
-import type { AutomationMaintenanceInput } from '@profer/shared'
+import { useAtomValue } from 'jotai'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import type { AutomationMaintenanceInput, AutomationOutboxEntry } from '@profer/shared'
 
 interface Mirror { workspaceId: string; pending: boolean; error?: string }
-interface Notification { id: string; status: string; error?: string; automation: { name: string } }
 interface Inspection { workspaceId: string; hash: string; count: number; generation: number }
 
 /** 在现有 Automation 列表中显式处理副本冲突及未确认投递。 */
 export function AutomationMaintenance(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
+  return <CoreAutomationMaintenance key={`${target.currentId}:${target.generation}`} />
+}
+
+function CoreAutomationMaintenance(): React.ReactElement {
   const [open, setOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [mirrors, setMirrors] = React.useState<Mirror[]>([])
-  const [outbox, setOutbox] = React.useState<Notification[]>([])
+  const [outbox, setOutbox] = React.useState<AutomationOutboxEntry[]>([])
   const [generation, setGeneration] = React.useState<number>()
   const [inspection, setInspection] = React.useState<Inspection>()
-  const request = async <T,>(input: AutomationMaintenanceInput): Promise<{ result: T; coreGeneration: number }> => {
+  const request = React.useCallback(async <T,>(input: AutomationMaintenanceInput): Promise<{ result: T; coreGeneration: number }> => {
     const value = await window.electronAPI.automationMaintenance(input)
     if (!value || typeof value !== 'object' || !('result' in value) || !('coreGeneration' in value) || typeof value.coreGeneration !== 'number') throw new Error('Core 维护响应无效')
     return value as { result: T; coreGeneration: number }
-  }
+  }, [])
   const refresh = async (): Promise<void> => {
     const a = await request<Mirror[]>({ operation: 'mirrors' })
-    const b = await request<Notification[]>({ operation: 'outbox', coreGeneration: a.coreGeneration })
+    const b = await request<AutomationOutboxEntry[]>({ operation: 'outbox', coreGeneration: a.coreGeneration })
     setMirrors(a.result); setOutbox(b.result); setGeneration(b.coreGeneration); setInspection(undefined)
   }
+  React.useEffect(() => {
+    if (!open) return
+    let live = true
+    let latest = 0
+    const cleanup = window.electronAPI.onAutomationChanged(() => {
+      const version = ++latest
+      void request<AutomationOutboxEntry[]>({ operation: 'outbox', coreGeneration: generation }).then(result => {
+        if (live && latest === version) setOutbox(result.result)
+      }).catch(() => { /* explicit refresh presents errors */ })
+    })
+    return () => { live = false; cleanup() }
+  }, [open, generation, request])
   const perform = async (action: () => Promise<void>): Promise<void> => {
     setBusy(true)
     try { await action() } catch (error) { toast.error(error instanceof Error ? error.message : String(error)) }
@@ -50,7 +68,7 @@ export function AutomationMaintenance(): React.ReactElement {
         }}>{operation === 'mirror_restore' ? '从项目副本恢复' : '以 Core 为准解决冲突'}</Button>)}
       </div>}
       <div>通知队列（{outbox.length}）</div>
-      {outbox.map(item => <div key={item.id} className="space-y-1"><p>{item.automation.name} · {item.status}{item.error ? ` · ${item.error}` : ''}</p>
+      {outbox.map(item => <div key={item.id} className="space-y-1"><p>{item.automationName} · {item.status}{item.error ? ` · ${item.error}` : ''}</p>
         {item.status === 'uncertain' && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
           if (!window.confirm('该通知可能已经送达。重试可能重复发送，确定继续？')) return
           void perform(async () => { await request({ operation: 'notification_retry', id: item.id, coreGeneration: generation }); await refresh() })

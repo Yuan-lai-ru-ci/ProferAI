@@ -178,6 +178,7 @@ export class AgentRuntimeStopTimeoutError extends Error {
 
 /** coordinator 自己的 owner 控制表：执行权归 registry，stop/wait 路由归这里。 */
 interface AgentRunControlEntry {
+  runId?: string
   token: AgentRunOwnershipToken
   /** 已经进入停止流程（stop() 已调用、run 尚未 settle）；只影响拒绝文案。 */
   stopping: boolean
@@ -395,7 +396,7 @@ export class AgentRuntimeCoordinator {
     }
     let markResourcesExited!: () => void
     const resourcesExited = new Promise<void>(resolve => { markResourcesExited = resolve })
-    this.active.set(input.sessionId, { token, stopping: false, stop, drained: resourcesExited })
+    this.active.set(input.sessionId, { token, runId: input.runId, stopping: false, stop, drained: resourcesExited })
     const abort = () => {
       // EventTarget 不等待 async listener；停止失败记录为执行错误，避免未处理 rejection。
       stop(String(input.abortSignal?.reason ?? 'stopped_by_user')).catch(error => {
@@ -762,6 +763,16 @@ export class AgentRuntimeCoordinator {
       if (timer) clearTimeout(timer)
     }
   }
+  captureStop(sessionId: string, runId?: string): (() => Promise<AgentRunOutcome['status'] | undefined>) | undefined {
+    const owner = this.active.get(sessionId)
+    if (!owner || (runId !== undefined && owner.runId !== runId)) return undefined
+    return async () => {
+      if (this.active.get(sessionId) !== owner) return undefined
+      await this.stopWithinDeadline(sessionId, owner, 'stopped_by_user')
+      return (await owner.wait)?.status
+    }
+  }
+
   async stopAndWait(sessionId: string, reason = 'stopped_by_user'): Promise<void> {
     const active = this.active.get(sessionId)
     if (active) await this.stopWithinDeadline(sessionId, active, reason, Date.now() + (this.options.stopDeadlineMs ?? 15_000))

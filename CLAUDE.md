@@ -27,26 +27,26 @@ Bun workspace monorepo：
 ```
 profer/
 ├── packages/
-│   ├── shared/                # 共享类型、IPC 通道常量、配置、工具函数 (v0.1.46)
-│   ├── core/                  # AI Provider 适配器、SSE、代码高亮服务 (v0.2.12)
-│   ├── ui/                    # 共享 UI 组件 (CodeBlock, MermaidBlock) (v0.2.0)
-│   ├── session-core/          # headless session 读取/分组/搜索/渲染 (v0.1.1)
-│   ├── session-store/         # Node-only 会话持久化：索引/消息/事件/工作区存储与操作契约 (v0.1.0)
+│   ├── shared/                # 共享类型、IPC 通道常量、配置、工具函数 (v0.1.54)
+│   ├── core/                  # AI Provider 适配器、SSE、代码高亮服务 (v0.2.17)
+│   ├── ui/                    # 共享 UI 组件 (CodeBlock, MermaidBlock) (v0.2.1)
+│   ├── session-core/          # headless session 读取/分组/搜索/渲染 (v0.1.2)
+│   ├── session-store/         # Node-only 会话持久化：索引/消息/事件/工作区存储与操作契约 (v0.1.8)
 │   ├── project-core/          # headless 项目编排：图构建、状态回放、查询 (v0.1.0)
-│   ├── agent-runtime/         # 宿主无关的 Agent 执行契约与运行时生命周期工具 (v0.1.0)
-│   ├── agent-provider-claude/ # Claude Agent SDK provider：query 流、权限、后台任务 (v0.1.0)
-│   ├── agent-provider-pi/     # Pi Agent SDK provider：完整适配器、消息转换、Pi 工具集成 (v0.1.0)
+│   ├── agent-runtime/         # 宿主无关的 Agent 执行契约与运行时生命周期工具 (v0.1.3)
+│   ├── agent-provider-claude/ # Claude Agent SDK provider：query 流、权限、后台任务 (v0.1.2)
+│   ├── agent-provider-pi/     # Pi Agent SDK provider：完整适配器、消息转换、Pi 工具集成 (v0.1.9)
 │   ├── agent-fabric/          # Agent Node / Task Graph / Capability / Policy 契约与纯函数 (v0.1.0)
 │   ├── edition-contract/      # 发行版能力契约：账号会话/代管凭据路由/发行版标识，不依赖 Electron (v0.1.0)
 │   ├── office-engine/         # DOCX/PPTX/XLSX 双平面版式解析引擎 (v0.1.0)
 │   └── plugin-api/            # 第三方插件公开契约 (v0.1.1)
 └── apps/
-    ├── electron/              # Electron 桌面应用 (v0.16.10)
+    ├── electron/              # Electron 桌面应用 (v0.17.8)
     │   └── src/
     │       ├── main/          # 主进程 + 服务层 (main/lib/)
     │       ├── preload/       # IPC 上下文桥接
     │       └── renderer/      # React UI (Vite + Tailwind + Radix UI)
-    └── cli/                   # 命令行工具：会话渐进式读取 list/info/outline/search/export (v0.1.1)
+    └── cli/                   # 命令行工具：会话渐进式读取 list/info/outline/search/export (v0.1.3)
 ```
 
 **包命名规范**：`@profer/*` 作用域（`@profer/core`、`@profer/shared`、`@profer/ui`、`@profer/electron` 等，共 13 个 `packages/*` + 2 个 `apps/*`）
@@ -55,29 +55,29 @@ profer/
 
 ### 包职责详解
 
-#### @profer/shared (v0.1.46)
+#### @profer/shared (v0.1.54)
 - **导出模块**：`.`、`./types`、`./config`、`./utils`
 - **关键类型**：`AgentMessage`、`ChatMessage`、`Channel`、`PermissionRequest`、`FeishuConfig`
 - **依赖**：无运行时依赖（仅 TypeScript）
 
-#### @profer/core (v0.2.12)
+#### @profer/core (v0.2.17)
 - **导出模块**：`.`、`./providers`、`./highlight`
 - **关键功能**：Provider 适配器注册表、代码高亮（Shiki）
 - **依赖**：`@profer/shared`、`highlight.js`、`shiki`
 - **Peer 依赖**：`@anthropic-ai/claude-agent-sdk`、`@anthropic-ai/sdk`、`@modelcontextprotocol/sdk`
 
-#### @profer/ui (v0.2.0)
+#### @profer/ui (v0.2.1)
 - **关键组件**：共享 React UI 组件库
 - **导出模块**：`.`、`./primitives/*`、`./lib/*`、`./hooks/*`
 - **依赖**：`@profer/core`、`beautiful-mermaid`、`mermaid`、`shiki`、Radix UI 系列
 - **Peer 依赖**：`react@^18.3.0`、`react-dom@^18.3.0`
 
-#### @profer/session-core (v0.1.1)
+#### @profer/session-core (v0.1.2)
 - **职责**：headless 核心——读取、分组、搜索、渲染 Profer Agent 会话。Electron 应用、profer CLI 和未来查询界面的单一事实来源
 - **导出模块**：`.`（`group`、`outline`、`read`、`search`、`select`、`transcript`、`render-markdown`、`thinking-tags`、`tokens`）、`./node`（文件系统读取 + session 列表）
 - **依赖**：`@profer/shared`
 
-#### @profer/session-store (v0.1.0)
+#### @profer/session-store (v0.1.8)
 - **职责**：Node-only 的会话持久化层——会话索引、消息/事件、工作区与 blob 文件的读写契约与操作；不读 Electron `app.getPath`、不持有 provider SDK，运行时路径由宿主（`apps/electron/src/main/lib/session-store-host.ts`）注入
 - **导出模块**：`.`（`contracts`、`paths`、index / message / metadata / blob / event / workspace / file / session store、`operations`）
 - **依赖**：`@profer/project-core`、`@profer/session-core`、`@profer/shared`
@@ -87,17 +87,17 @@ profer/
 - **导出模块**：`.`
 - **依赖**：`@profer/shared`
 
-#### @profer/agent-runtime (v0.1.0)
+#### @profer/agent-runtime (v0.1.3)
 - **职责**：宿主无关的 Agent 执行契约与纯运行时生命周期工具（协调器、运行所有权、重试、错误模式、outcome）
 - **导出模块**：`.`、`./error-patterns`、`./runtime-guards`、`./runtime-routing-adapter`
 - **依赖**：`@profer/shared`
 
-#### @profer/agent-provider-claude (v0.1.0)
+#### @profer/agent-provider-claude (v0.1.2)
 - **职责**：Claude Agent SDK provider——宿主无关的 query 流、权限、后台任务与进程生命周期适配
 - **导出模块**：`.`、`./background-task-manager`、`./task-events`、`./write-target-guard`
 - **依赖**：`@anthropic-ai/claude-agent-sdk@0.3.201`、`@profer/agent-runtime`、`@profer/core`、`@profer/shared`
 
-#### @profer/agent-provider-pi (v0.1.0)
+#### @profer/agent-provider-pi (v0.1.9)
 - **职责**：宿主无关的 Pi Agent SDK provider——完整适配器、消息转换与 Pi 工具集成
 - **导出模块**：`.`、`./pi-agent-adapter`、`./ports`、`./pi/*`、`./host/minimal-pi-host`
 - **依赖**：`@profer/agent-runtime`、`@profer/core`、`@profer/shared`、`typebox`、`undici`
@@ -123,7 +123,7 @@ profer/
 - **导出模块**：`.`
 - **依赖**：无运行时依赖
 
-#### @profer/electron (v0.16.10)
+#### @profer/electron (v0.17.8)
 - **职责**：Electron 桌面应用主体，集成所有包
 - **关键依赖**：
   - `@anthropic-ai/claude-agent-sdk@0.3.201` - Agent SDK
@@ -132,7 +132,7 @@ profer/
   - Radix UI、TipTap、Tailwind CSS
   - 文件解析：`pdf-parse`、`officeparser`、`word-extractor`
 
-#### @profer/cli (v0.1.1)
+#### @profer/cli (v0.1.3)
 - **职责**：命令行工具——面向有限上下文的 Agent 消费者，提供会话的渐进式读取（`list` / `info` / `outline` / `search` / `export`）
 - **依赖**：`@profer/session-core`、`@profer/shared`（bin：`profer`）
 

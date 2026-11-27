@@ -9,7 +9,7 @@
 import { atom } from 'jotai'
 import { atomFamily } from 'jotai/utils'
 import type { AgentPreset } from '@profer/shared'
-import { DEFAULT_PRESET_ID } from '@profer/shared'
+import { resolveSelectableSessionPreset } from '../components/agent/preset-selector-utils'
 import { coreTargetsAtom } from './core-target-atoms'
 
 /** 按工作区缓存的预设列表（预设为工作区级配置） */
@@ -60,6 +60,5 @@ export const workspacePresetsAtom = atomFamily((workspaceSlug: string | undefine
  * 注意：不能用 shared 的 normalizePresetId（只认内置），自定义预设 ID 必须直接匹配。
  */
 export function presetOf(presets: AgentPreset[], presetId: string | undefined): AgentPreset | undefined {
-  if (!presetId) return presets.find((p) => p.id === DEFAULT_PRESET_ID)
-  return presets.find((p) => p.id === presetId) ?? presets.find((p) => p.id === DEFAULT_PRESET_ID)
+  return resolveSelectableSessionPreset(presets, presetId)
 }

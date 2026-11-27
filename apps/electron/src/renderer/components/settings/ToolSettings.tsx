@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from '@profer/ui/primitives/select'
 import { SettingsSection, SettingsCard } from './primitives'
+import { coreTargetsAtom, ownsCoreChat, ownsCoreResources } from '@/atoms/core-target-atoms'
+import type { ChatToolInfo } from '@profer/shared'
 import { chatToolsAtom } from '@/atoms/chat-tool-atoms'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -52,6 +54,7 @@ async function refreshChatTools(
 
 /** 联网搜索工具设置区域 */
 function WebSearchSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
   const [apiKey, setApiKey] = React.useState('')
   const [showApiKey, setShowApiKey] = React.useState(false)
   const [enabled, setEnabled] = React.useState(false)
@@ -130,7 +133,7 @@ function WebSearchSettings(): React.ReactElement {
     try {
       await window.electronAPI.updateChatToolState('web-search', {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       setEnabled(checked)
       await refreshChatTools(setChatTools)
     } catch (error) {
@@ -271,6 +274,7 @@ const IMAGE_PROVIDER_OPTIONS: Array<{ value: GptImageProvider; label: string }> 
 
 /** AI 图片生成工具设置区域 */
 function GptImageSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
   // 官方生图走 Profer 团队账号扣积分，属于商业版能力；开源版只保留「自带 API Key」。
   const canUseOfficial = isCommercialBuild()
   const [provider, setProvider] = React.useState<GptImageProvider>('openai')
@@ -457,7 +461,7 @@ function GptImageSettings(): React.ReactElement {
     try {
       await window.electronAPI.updateChatToolState('gpt-image', {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       setEnabled(checked)
       await refreshChatTools(setChatTools)
     } catch (error) {
@@ -661,6 +665,7 @@ function GptImageSettings(): React.ReactElement {
 
 /** 自定义工具列表区域 */
 function CustomToolsSection(): React.ReactElement | null {
+  const target = useAtomValue(coreTargetsAtom)
   const tools = useAtomValue(chatToolsAtom)
   const setChatTools = useSetAtom(chatToolsAtom)
   const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; name: string } | null>(null)
@@ -677,7 +682,7 @@ function CustomToolsSection(): React.ReactElement | null {
     try {
       await window.electronAPI.updateChatToolState(toolId, {
         enabled: checked,
-      })
+      }, { targetId: target.currentId, generation: target.generation })
       await refreshChatTools(setChatTools)
     } catch (error) {
       console.error('[自定义工具] 切换失败:', error)
@@ -779,7 +784,45 @@ function CustomToolsSection(): React.ReactElement | null {
   )
 }
 
+function CoreToolSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
+  const setTools = useSetAtom(chatToolsAtom)
+  const [tools, setOwnTools] = React.useState<ChatToolInfo[]>([])
+  const [error, setError] = React.useState<string>()
+  const [busy, setBusy] = React.useState(false)
+  const owner = target.targets.find(item => item.id === target.currentId)
+  const supported = owner?.capabilities?.includes('chat.tools.v1') ?? false
+  const writable = owner?.capabilities?.includes('chat.tools.configure.v1') ?? false
+  React.useEffect(() => {
+    if (!supported) return
+    let live = true
+    window.electronAPI.getChatTools().then(next => {
+      if (live) { setOwnTools(next); setTools(next) }
+    }).catch(err => { if (live) setError(String(err)) })
+    return () => { live = false }
+  }, [supported, setTools])
+  return <SettingsSection title="Chat 工具" description={`定义、配置和执行均由 ${owner?.name ?? '当前 Core'} 持有。`}>
+    {!supported && <p className="text-sm text-muted-foreground">当前 Core 版本不支持 Chat 工具管理。</p>}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {tools.map(tool => <div key={tool.meta.id} className="flex items-center justify-between gap-4 py-2">
+      <span>{tool.meta.name}{tool.available ? '' : '（Core 尚未配置凭据）'}</span>
+      <Switch aria-label={tool.meta.name} checked={tool.enabled} disabled={busy || !writable || tool.meta.id.startsWith('chat-')}
+        onCheckedChange={async enabled => {
+          setBusy(true); setError(undefined)
+          try {
+            await window.electronAPI.updateChatToolState(tool.meta.id, { enabled }, { targetId: target.currentId, generation: target.generation })
+            // IPC drops stale replies; never run a follow-up read in a new target.
+            const next = tools.map(item => item.meta.id === tool.meta.id ? { ...item, enabled } : item)
+            setOwnTools(next); setTools(next)
+          } catch (err) { setError(String(err)) } finally { setBusy(false) }
+        }} />
+    </div>)}
+  </SettingsSection>
+}
+
 export function ToolSettings(): React.ReactElement {
+  const target = useAtomValue(coreTargetsAtom)
+  if (ownsCoreChat(target) || ownsCoreResources(target)) return <CoreToolSettings key={`${target.currentId}:${target.generation}`} />
   return (
     <div className="space-y-8">
       {/* 联网搜索工具 */}

@@ -20,6 +20,9 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
   let disconnectAfterSnapshot = false
   const write = (value: unknown) => stream?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`))
   const writeRun = (payload: object) => write({ type: 'runtime', sessionId: session.id, payload })
+  const writeSdkMessage = (runId: string, text: string, uuid: string, partial = false) => write({ type: 'message', sessionId: session.id, payload: {
+    kind: 'sdk_message', runId, message: { type: 'assistant', uuid, _partial: partial, message: { content: [{ type: 'text', text }] } },
+  } })
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, websocket: { message(ws, raw) {
     const { _cmdId, ...input } = JSON.parse(String(raw))
     if (input.type === 'core_snapshot') {
@@ -73,9 +76,14 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
           return Response.json({ accepted: true }, { status: 202 })
         }
         frame({ type: 'runtime', runId: 'other', event: { type: 'permission_request', request: { runId: 'other', sessionId: session.id } } })
-        frame({ type: 'message', runId: `run-${messages}`, message: { type: 'assistant', uuid: `m${messages}`, _partial: true, message: { content: [{ type: 'text', text: 'preview' }] } } })
-        if (prompt === '预览') await Bun.sleep(120)
-        frame({ type: 'message', runId: `run-${messages}`, message: { type: 'assistant', uuid: `m${messages}`, message: { content: [{ type: 'text', text: `reply ${prompt}` }] } } })
+        if (prompt === '第一轮') {
+          writeSdkMessage(`run-${messages}`, 'preview', `m${messages}`, true)
+          writeSdkMessage(`run-${messages}`, `reply ${prompt}`, `m${messages}`)
+        } else {
+          frame({ type: 'message', runId: `run-${messages}`, message: { type: 'assistant', uuid: `m${messages}`, _partial: true, message: { content: [{ type: 'text', text: 'preview' }] } } })
+          if (prompt === '预览') await Bun.sleep(120)
+          frame({ type: 'message', runId: `run-${messages}`, message: { type: 'assistant', uuid: `m${messages}`, message: { content: [{ type: 'text', text: `reply ${prompt}` }] } } })
+        }
         frame({ type: 'runtime_finished', runId: `run-${messages}`, outcome: { status: 'completed' } })
         return Response.json({ accepted: true }, { status: 202 })
       }

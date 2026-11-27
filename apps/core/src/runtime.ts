@@ -1,3 +1,12 @@
+import { createCoreDomainOperations } from './domain-operations'
+import { createCoreSessionCompaction } from './session-storage-compaction'
+import { createCoreProductionRetention } from './core-production-retention'
+import { createCoreManagedSessionMove, stageManagedSessionMove, type ManagedSessionMoveEntry } from './managed-session-move'
+import { createCoreTranscriptTransfer } from './core-transcript-transfer'
+import { createCoreTranscriptImport } from './core-transcript-import'
+import { createCoreChatArchive } from './core-chat-archive'
+import { createCoreSessionHandoff, HANDOFF_AGENT_TIMEOUT_MS, HANDOFF_TAIL_MESSAGES } from './session-handoff'
+import { CHAT_DELETION_WRITER_ID, createChatDeletionService } from './chat-deletion-service'
 import type { CoreAccountService } from './account-service'
 declare const __PROFER_BUILD_TARGET__: 'oss' | 'commercial'
 const COMMERCIAL_BUILD = typeof __PROFER_BUILD_TARGET__ === 'undefined' || __PROFER_BUILD_TARGET__ === 'commercial'
@@ -6,9 +15,9 @@ import { resolveNativePiSessionFile, listNativePiRewindSessionIds } from './nati
 import { createPlanningAgentOperations, createPlanningStore, type PlanningStore, createSyncSessionIndexStore, createSyncSessionMessageStore, createSessionStorePaths, createFileRunLedgerPort } from '@profer/session-store'
 import { registerOwnedSessionLayout, mirrorProjectSessionIndexes, restoreProjectSessionIndexes } from '@profer/session-store'
 import { configuredSessionInput, type CoreConfiguredSessionInput } from './configured-session'
-import { searchCoreFiles, readCoreFile, describeCoreFileRoots, listCoreFolderEntries, assertSessionPathAllowed } from './core-file-service'
+import { searchCoreFiles, readCoreFile, describeCoreFileRoots, listCoreFolderEntries, createSessionFilePolicy } from './core-file-service'
 import { copyEntry, moveEntry, readEntryPreview, renameEntry, trashEntry } from './core-fs-ops'
-import { saveCoreAttachment, type CoreSavedAttachment } from './core-attachment-service'
+import { saveCoreAttachment, saveCoreSessionFile, type CoreSavedAttachment } from './core-attachment-service'
 import { createCoreNativeOperations, type CoreNativeOperations } from './native-operations'
 import { resolveCoreProjectContext } from './project-context'
 import { createCoreTaskGraphService } from './task-graph-service'
@@ -19,12 +28,16 @@ import { createCoreRewindRuntime } from './rewind-runtime'
 import type { AgentRuntimeAdapter } from '@profer/agent-runtime'
 import { CoreSessionTitleService } from './session-title-service'
 import { CoreDesktopHostBridge } from './host-bridge'
-import { CoreHostTools } from './host-tools'
+import { CoreHostTools, buildHostPreviewContent, MAX_HOST_PREVIEW_BYTES } from './host-tools'
 import { loadCorePiHostTools, createCoreClaudeHostMcpServer } from './host-provider-tools'
 import { CoreBrowserHost } from './browser-host'
-import { CoreBrowserTools } from './browser-tools'
+import { CoreBrowserTools, CORE_BROWSER_TOOL_NAMES, type CoreBrowserDesktopPort } from './browser-tools'
 import { loadCorePiBrowserTools, createCoreClaudeBrowserMcpServer } from './browser-provider-tools'
 import { loadPiCoreWebTools, injectClaudeCoreWebTools } from './web-tools'
+import { CORE_PPT_MCP_SERVER_NAME, createCoreClaudePptMcpServer, loadCorePiPptTools } from './ppt-delivery-tools'
+import { CORE_IMAGE_OUTPUT_MCP_SERVER_NAME, createCoreClaudeImageOutputMcpServer, loadCorePiImageOutputTools } from './image-output-tools'
+import { CORE_VISUALIZATION_MCP_SERVER_NAME, createCoreClaudeVisualizationMcpServer, loadCorePiVisualizationTools, type CoreVisualizationToolContext } from './visualization-tools'
+import { coreVisualizationStorageDir } from './visualization-operations'
 import { loadCoreWebServiceConfig } from './web-service'
 import { createCoreAutomationNotificationHost } from './automation-notification-host'
 import { CoreProcessHost } from './process-host'
@@ -32,11 +45,12 @@ import { CoreBackgroundTaskHost } from './background-task-host'
 import { createCoreToolResultPersist } from './tool-result-host'
 import { CoreWorkspaceOperationStore } from './workspace-operation-store'
 import { CoreSessionDeletionService } from './session-deletion-service'
-import { existsSync, mkdirSync, statSync, readFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve, win32 } from 'node:path'
+import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
-import type { AgentRuntime, AgentSessionMeta, AgentWorkspace, AgentEffort, SDKMessage, CodexOAuthCredentials, ProviderType, XaiOAuthCredentials } from '@profer/shared'
+import type { AgentRuntime, AgentSessionMeta, AgentWorkspace, AgentEffort, SDKMessage, CodexOAuthCredentials, ProviderType, XaiOAuthCredentials, ConversationMeta, AgentSessionHandoffResult } from '@profer/shared'
+import { HANDOFF_DOCUMENT_PROMPT, evaluatePptCapability, resolveAgentSdk1MSelection, inferAgentSdkContextWindow } from '@profer/shared'
 import type { AgentRuntimeQuery, AgentRuntimePorts, SessionPort, RuntimeHostPort, CredentialPort, RuntimeCredential } from '@profer/agent-runtime'
 import { AgentRunLedger, AgentRuntimeCoordinator, AgentRuntimePreparationError, createAgentRunContext, createAgentRuntimeProviderAdapter, createAgentQueryPreparationPort } from '@profer/agent-runtime'
 import { injectGoalMcpServer } from '@profer/agent-provider-claude/goal-tools'
@@ -50,7 +64,9 @@ import { createCoreWorkspaceStore, type CoreWorkspaceStore } from './workspaces'
 import { createMockAgentAdapter } from './mock-agent'
 import { openCorePlanningDatabase } from './planning-database'
 import type { CoreMessageOptions } from './message-input'
+import { createCoreContextUsageStore, type CoreContextUsageIdentity } from './context-usage'
 import { createPlanModeToolPolicy } from '@profer/agent-runtime/plan-mode-tool-policy'
+import { PLAN_MODE_READ_ONLY_BROWSER_TOOLS } from '@profer/agent-runtime/plan-mode-guards'
 import { AgentExitPlanService } from '@profer/agent-runtime/exit-plan-service'
 import { executeCoreResourceOperation } from './resource-operations'
 import type { CoreResourceOperationBody } from './resource-operations'
@@ -58,11 +74,18 @@ import { CoreGoalStore } from './goal-store'
 import { CoreGoalService } from './goal-service'
 import { AgentAskUserService } from '@profer/agent-runtime/ask-user-service'
 import { createCoreChat, type CoreChat } from './chat'
+import { createCorePdfTextPort } from './chat-pdf-port'
+import { extractCorePdfText } from './chat-pdf-parser'
+import { createCoreChatTools } from './chat-tools'
+import { createCoreChatPayloadHost, CHAT_PAYLOAD_WRITER_ID } from './chat-payload-host'
 import { loadCoreMcpServers } from './mcp-resources'
 import { buildPiMcpTools, discoverExternalMcpTools, PiMcpClientManager, type PiMcpServers } from '@profer/agent-provider-pi/pi/mcp-tools'
 import { withLoadedMcpServerNames } from '@profer/shared'
 import { prepareCoreWorkspaceSkills } from './skill-resources'
 import { resolveCorePreset } from './preset-resources'
+import { assertSafeSkillSegment } from '@profer/agent-provider-pi/skills/skill-path-security'
+import { reference as validatePresetReference } from './resource-preset-validation'
+import { createCorePresetBindingPort } from './core-preset-bindings'
 import { getEffectiveDisabledToolNames, isEffectiveAgentPresetToolDisabled, resolveEffectivePermissionMode, isProferPermissionMode, canonicalAgentToolName } from '@profer/shared'
 import { loadPiAutomationToolDefinitions } from '@profer/agent-provider-pi/automation-tools'
 import { injectAutomationMcpServer } from '@profer/agent-provider-claude/automation-tools'
@@ -77,6 +100,8 @@ import { buildAgentSessionUiUpdates, buildAgentSessionUiProjection, parseAgentSe
 import { canSelectAgentSessionRuntime, normalizeAgentRuntime, isAgentRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, normalizeAgentPresetReference, resolvePiThinkingLevel } from '@profer/shared'
 import type { DelegationToolOperations, CollaborationToolContext } from '@profer/agent-runtime/delegation-tool-operations'
 import { createCoreNativeSessionPorts } from './native-session-store'
+import { createCorePayloadReader } from './payload-read-service'
+import { createCoreAgentPayloadHost, type CoreAgentPayloadHost } from './core-agent-payload-host'
 import { CoreNativeSessionService } from './native-session-service'
 
 function isSessionDescendant(sessions: readonly AgentSessionMeta[], candidateId: string, ancestorId: string): boolean {
@@ -99,6 +124,8 @@ export interface CoreEvent {
 }
 
 export interface CoreAgentRuntime {
+  payloads: ReturnType<typeof createCorePayloadReader>
+  domainOperation: ReturnType<typeof createCoreDomainOperations>
   chat: CoreChat
   resourceOperation(body: CoreResourceOperationBody): Promise<unknown>
   deletions: CoreSessionDeletionService
@@ -125,6 +152,7 @@ export interface CoreAgentRuntime {
   updateChannel(id: string, patch: Partial<CoreChannelConfig>): CoreChannelConfig
   deleteChannel(id: string): void
   saveAttachment(sessionId: string, filename: string, base64: string): CoreSavedAttachment
+  importSessionFile(sessionId: string, filename: string, base64: string): CoreSavedAttachment
   searchFiles(sessionId: string, query: string, limit?: number): import('@profer/shared').FileSearchResult
   readFile(sessionId: string, filePath: string): import('./core-file-service').CoreFileContent | null
   describeFileRoots(sessionId: string): import('@profer/shared').CoreSessionFileRoots
@@ -193,17 +221,26 @@ export interface CoreSessionStore extends SessionPort {
   updateUiMeta(sessionId: string, patch: Partial<Pick<AgentSessionMeta, 'channelId' | 'modelId' | 'presetId' | 'presetReference' | 'permissionMode'>>): AgentSessionMeta
   list(includeDeleting?: boolean): AgentSessionMeta[]
   remove(sessionId: string): void
+  /** 只读权威索引，不触发项目恢复/镜像；生命周期导入必须显式执行。 */
+  getMetaReadOnly(sessionId: string): AgentSessionMeta | undefined
   reconcileProjects(): void
   create(input: { title: string; runtime?: AgentRuntime; modelId?: string; channelId?: string; cwd?: string; workspaceId?: string; presetId?: string; presetReference?: AgentSessionMeta['presetReference']; permissionMode?: AgentSessionMeta['permissionMode']; draft?: boolean }): AgentSessionMeta
   ensureWorkspaceSession(input: { workspaceId: string; channelId?: string; modelId?: string }): AgentSessionMeta
   readMessages(sessionId: string): readonly SDKMessage[]
+  /** 布局迁移：按条目做整表 CAS，一次写盘并逐个发布会话投影。 */
+  commitMovedSessions(entries: readonly ManagedSessionMoveEntry[], to: string): void
+  /** 迁移导入：仅当 id 不存在时插入一条新会话并发布投影。 */
+  insertImportedSession(meta: AgentSessionMeta): void
 }
 
-function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime, workspaces: CoreWorkspaceStore, deletions: CoreSessionDeletionService, isWorkspaceDeleting: (workspaceId: string) => boolean, onChanged: (meta: AgentSessionMeta) => void): CoreSessionStore {
+function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime, workspaces: CoreWorkspaceStore, deletions: CoreSessionDeletionService, isWorkspaceDeleting: (workspaceId: string) => boolean, onChanged: (meta: AgentSessionMeta) => void, payloadHost: CoreAgentPayloadHost): CoreSessionStore {
   const configDir = config.configDir
   const paths = createSessionStorePaths(configDir)
   const index = createSyncSessionIndexStore(() => paths.sessionsIndex)
-  const messages = createSyncSessionMessageStore(() => paths)
+  const messages = createSyncSessionMessageStore(() => paths, {
+    messagePath: sessionId => payloadHost.messagePath(sessionId),
+    payloadCodec: payloadHost.codec,
+  })
   const workspaceFor = (id: string) => workspaces.list().find(workspace => workspace.id === id)
   const restored = new Set<string>()
   const reconcileProjects = (): void => {
@@ -248,6 +285,10 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     if (!input.workspaceId || !workspaceFor(input.workspaceId)) throw new Error('会话必须显式指定合法Core工作区')
     if (input.workspaceId && isWorkspaceDeleting(input.workspaceId)) throw new Error('工作区正在删除，不能创建会话')
     reconcileProjects()
+    const workspace = workspaceFor(input.workspaceId)
+    if (input.presetId !== undefined) assertSafeSkillSegment(input.presetId, 'presetId')
+    const reference = input.presetReference === undefined ? undefined : validatePresetReference(input.presetReference, workspace?.slug)
+    if (reference && input.presetId !== undefined && input.presetId !== reference.presetId) throw new Error('预设ID与作用域引用不一致')
     const now = Date.now()
     const meta: AgentSessionMeta = {
       id: crypto.randomUUID(),
@@ -259,13 +300,16 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
       ...(input.modelId ? { modelId: input.modelId } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId, storageLayout: workspaceFor(input.workspaceId)?.storageMode === 'project' ? 'project' as const : 'managed' as const } : {}),
       ...(input.presetId ? { presetId: input.presetId } : {}),
-      ...(input.presetReference ? { presetReference: input.presetReference } : {}),
+      ...(reference ? { presetReference: reference } : {}),
       permissionMode: input.permissionMode,
       createdAt: now,
       updatedAt: now,
     }
     // 新会话默认跟随新预设；显式传值仅是可收紧请求，不代表手动授权。
     const resources = resolveCorePreset(config, meta, workspaceFor(input.workspaceId))
+    meta.presetId = resources.reference.presetId
+    meta.presetReference = { ...resources.reference, ...(reference?.presetVersion ? { presetVersion: reference.presetVersion } : {}) }
+    if (!reference?.presetVersion) delete meta.presetReference.presetVersion
     meta.permissionMode = resources.policy.permissionMode
     meta.permissionModeSource = 'preset'
     writeIndex([...index.list(true), meta])
@@ -281,6 +325,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
   }
   return {
     getMeta: readMeta,
+    getMetaReadOnly: sessionId => deletions.isCompleted(sessionId) ? undefined : index.get(sessionId),
     list: (includeDeleting = false) => { reconcileProjects(); return index.list(true).filter(meta => !deletions.isCompleted(meta.id) && (includeDeleting || !deletions.isDeleting(meta.id))) },
     reconcileProjects,
     remove: sessionId => { writeIndex(index.list(true).filter(meta => meta.id !== sessionId)) },
@@ -300,10 +345,29 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     },
     appendMessages: (sessionId, entries) => {
       if (deletions.isWriteBlocked(sessionId)) throw new Error('会话已进入删除清理，拒绝晚到消息写入')
-      prepareMessages(sessionId); messages.append(sessionId, entries)
+      const operation = payloadHost.begin(sessionId)
+      try {
+        // Admission must precede preparation because preparation can restore or mirror indexes.
+        prepareMessages(sessionId); messages.append(sessionId, entries, operation.context); operation.complete(sessionId)
+      } finally { operation.release() }
     },
     getMessages: sessionId => { prepareMessages(sessionId); return messages.read(sessionId) },
     readMessages: sessionId => { prepareMessages(sessionId); return messages.read(sessionId) },
+    commitMovedSessions: (entries, to) => {
+      const next = stageManagedSessionMove(index.list(true), entries, to)
+      writeIndex(next)
+      for (const entry of entries) {
+        const moved = next.find(meta => meta.id === entry.id)
+        if (moved) onChanged(moved)
+      }
+    },
+    insertImportedSession: meta => {
+      if (deletions.isWriteBlocked(meta.id) || !meta.workspaceId || !workspaceFor(meta.workspaceId) || isWorkspaceDeleting(meta.workspaceId)) throw new Error('LAYOUT_IMPORT_CONFLICT')
+      reconcileProjects()
+      if (index.get(meta.id)) throw new Error('LAYOUT_IMPORT_CONFLICT')
+      writeIndex([...index.list(true), meta])
+      onChanged(meta)
+    },
   }
 }
 
@@ -320,6 +384,10 @@ function channelCredential(channel: CoreChannelConfig): RuntimeCredential {
   }
 }
 
+const hasChannelCredential = (channel: CoreChannelConfig) => Boolean(channel.provider === 'openai-codex'
+  ? channel.codexOAuthCredentials || channel.apiKey
+  : channel.provider === 'xai' && channel.credentialMode === 'oauth' ? channel.xaiOAuthCredentials || channel.apiKey : channel.apiKey)
+
 function createCredentialPort(channels: readonly CoreChannelConfig[], account?: CoreAccountService): CredentialPort {  return {
     async resolve(input) {
       await account?.ready
@@ -329,11 +397,11 @@ function createCredentialPort(channels: readonly CoreChannelConfig[], account?: 
       if (input.channelId) {
         const selected = channels.find(item => item.id === input.channelId)
         if (!selected) throw new AgentRuntimePreparationError('所选渠道不存在或已删除，请重新选择渠道', 'channel_not_found', 'credentials')
-        if (!selected.apiKey) throw new AgentRuntimePreparationError('当前渠道未配置 API Key', 'api_key_missing', 'credentials')
+        if (!hasChannelCredential(selected)) throw new AgentRuntimePreparationError('当前渠道未配置 API Key', 'api_key_missing', 'credentials')
         return { ok: true, credentials: channelCredential(selected) }
       }
       const channel = channels[0]
-      if (!channel || !channel.apiKey) throw new AgentRuntimePreparationError('Core 尚未配置渠道凭据', 'api_key_missing', 'credentials')
+      if (!channel || !hasChannelCredential(channel)) throw new AgentRuntimePreparationError('Core 尚未配置渠道凭据', 'api_key_missing', 'credentials')
       return { ok: true, credentials: channelCredential(channel) }
     },
   }
@@ -358,7 +426,7 @@ function channelFor(channels: readonly CoreChannelConfig[], channelId: string | 
   return (channelId ? channels.find(channel => channel.id === channelId) : undefined) ?? channels[0]
 }
 
-export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; claude?: ConstructorParameters<typeof ClaudeAgentAdapter>[0] } = {}): CoreAgentRuntime {
+export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; claude?: ConstructorParameters<typeof ClaudeAgentAdapter>[0]; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
   const ownedChannels = readCoreChannelStore(config.configDir, config.channels ?? [])
   const listeners = new Set<(event: CoreEvent) => void>()
   const publish = (event: CoreEvent): void => { for (const listener of listeners) listener(event) }
@@ -390,6 +458,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (deletions.snapshot().some(record => record.status !== 'completed' && record.sessions.some(session => session.workspaceId === workspace.id))) throw new Error('工作区仍有未完成会话删除，不能重新定位')
     }, config.desktopWorkspaceIndexWritable)
   workspaces.ensureDesktopDefault()
+  const payloadHost = createCoreAgentPayloadHost({ configDir: config.configDir,
+    sessions: { getMetaReadOnly: id => sessions?.getMetaReadOnly(id) }, workspaces })
   const deletions = new CoreSessionDeletionService(config)
   const workspaceOperations = new CoreWorkspaceOperationStore(join(config.configDir, 'core-workspace-operations.json'))
   sessions = createCoreSessionStore(config, defaultRuntime, workspaces, deletions,
@@ -397,10 +467,10 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     meta => {
       if (deletions.isDeleting(meta.id)) return
       publish({ type: 'runtime', sessionId: meta.id, payload: { kind: 'session_projection', operation: 'upsert', session: buildAgentSessionUiProjection({ ...meta, permissionMode: meta.permissionMode ?? 'auto' }) } })
-    })
+    }, payloadHost)
   let nativeRecovering = true
   const nativeTokens = new Map<string, symbol>()
-  const nativePorts = createCoreNativeSessionPorts({ config, sessions, workspaces,
+  const nativePorts = createCoreNativeSessionPorts({ config, sessions, workspaces, payloadHost,
     busy: sessionId => {
       const owner = coordinator.ownership.getOwner(sessionId)
       return (!!owner && owner.token !== nativeTokens.get(sessionId)) || (!nativeRecovering && (
@@ -542,13 +612,25 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (existsSync(directory)) {
         const stats = statSync(directory)
         if (!stats.isDirectory()) throw new Error('工作区路径不再是目录')
-        // 会话资产已由归属删除器精确清理；没有文件级所有权证据的剩余内容必须保留。
-        // 不递归删除目录（包括空子目录）：它可能是用户产物或异常软链。
-        const { readdir, rmdir } = await import('node:fs/promises')
-        if ((await readdir(directory)).length) throw new Error('工作区存在未纳管文件或目录，请显式移走后重试')
+        // 会话资产已由归属删除器精确清理。托管工作区目录本身属于这个工作区，删除项目时随项目一起消失：
+        // 剩余内容（运行时产物、空目录、用户文件）整体归档到备份目录再删，误删可找回。
+        // 不原地递归删除，也不跟随符号链接：备份只移动链接本身，外部目标不受影响。
+        const { readdir, rmdir, rename, mkdir, cp, rm } = await import('node:fs/promises')
         workspaces.assertManagedDeleteTarget(workspaceId)
-        // rmdir 原子拒绝并发新增的内容；失败保留事务和索引，允许同 operationId 重试。
-        await rmdir(directory)
+        if ((await readdir(directory)).length) {
+          const backupRoot = join(config.configDir, 'workspace-delete-backup')
+          await mkdir(backupRoot, { recursive: true })
+          const backup = join(backupRoot, `${operation.workspace.slug}-${Date.now()}`)
+          try { await rename(directory, backup) }
+          catch {
+            // 工作区根与备份目录可能不在同一卷：复制后删原件；复制失败保留事务与索引，允许重试。
+            await cp(directory, backup, { recursive: true, verbatimSymlinks: true })
+            await rm(directory, { recursive: true, force: true })
+          }
+        } else {
+          // rmdir 原子拒绝并发新增的内容；失败保留事务和索引，允许同 operationId 重试。
+          await rmdir(directory)
+        }
       }
       workspaces.removeManagedAfterCascade(workspaceId)
       workspaceOperations.finish(operation.operationId)
@@ -576,7 +658,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     }
   }
   const mcpManager = new PiMcpClientManager()
-  const mcpRuns = new Map<string, { servers: PiMcpServers; tools?: Promise<Awaited<ReturnType<typeof buildPiMcpTools>>> }>()
+  const mcpRuns = new Map<string, { servers: PiMcpServers; release?: () => Promise<void>; tools?: Promise<Awaited<ReturnType<typeof buildPiMcpTools>>> }>()
   const skillRuns = new Map<string, Promise<Awaited<ReturnType<typeof prepareCoreWorkspaceSkills>>>>()
   const presetRuns = new Map<string, { runId: string; resources: ReturnType<typeof resolveCorePreset> & { permissionModeCap?: AgentSessionMeta['permissionMode'] } }>()
   const resolveResources = (session: AgentSessionMeta, workspace: ReturnType<CoreWorkspaceStore['list']>[number] | undefined): ReturnType<typeof resolveCorePreset> & { permissionModeCap?: AgentSessionMeta['permissionMode'] } => {
@@ -637,11 +719,20 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     onChanged: id => publish({ type: 'runtime', sessionId: id, payload: { kind: 'profer_event', event: { type: 'task_graph_changed', sessionId: id } } }),
   })
   const harnessToolCalls = new Map<string, Map<string, { name: string; input: Record<string, unknown> }>>()
+  const contextUsage = createCoreContextUsageStore(config.configDir, config.coreId ?? 'test-core')
+  const usageRuns = new Map<string, CoreContextUsageIdentity>()
+  /** 本轮 Pi 实际注册的上下文窗口（来自渠道模型的 1M 偏好与模型目录），供读数分母使用。 */
+  const runtimeWindows = new Map<string, number>()
   const startedRuns = new Set<string>()
   const host: RuntimeHostPort = {
     emit: event => {
       if (!('sessionId' in event)) return
       if (event.type === 'runtime_started') {
+        if (event.runId) {
+          const identity = { coreId: config.coreId ?? 'test-core', sessionId: event.sessionId, runId: event.runId, startedAt: event.startedAt }
+          usageRuns.set(event.sessionId, identity)
+          contextUsage.begin(identity)
+        }
         if (event.runId) startedRuns.add(event.runId)
         const current = sessions.getMeta(event.sessionId)
         if (current) {
@@ -681,6 +772,24 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           console.error('[Core] 终态未读状态保存失败：', error)
         }
       }
+      if (event.type === 'message') {
+        const identity = usageRuns.get(event.sessionId)
+        const active = identity && runLedger.get(identity.runId)
+        if (identity && event.runId === identity.runId && active && ['running', 'waiting'].includes(active.status) && !deletions.isWriteBlocked(event.sessionId)) {
+          // 用量是非权威元数据：写盘失败不能阻断消息发布，更不能阻断 coordinator 随后的权威落盘。
+          let reading: ReturnType<typeof contextUsage.observe> = undefined
+          try { reading = contextUsage.observe(identity, event.message, runtimeWindows.get(event.sessionId)) }
+          catch (error) { console.error('[Core] 上下文用量持久化失败，已跳过：', error) }
+          // 已为 wire payload；gateway 对无 type 的 payload 原样转发，客户端无需借桌面 store。
+          publish({ type: 'message', sessionId: event.sessionId, payload: { kind: 'sdk_message', message: event.message, contextUsage: reading, runId: identity.runId, startedAt: identity.startedAt } })
+          return
+        }
+      }
+      if (event.type === 'runtime_finished' && usageRuns.get(event.sessionId)?.runId === event.runId) {
+        contextUsage.finish(usageRuns.get(event.sessionId)!)
+        usageRuns.delete(event.sessionId)
+        runtimeWindows.delete(event.sessionId)
+      }
       publish({ type: event.type === 'message' ? 'message' : 'runtime', sessionId: event.sessionId, payload: event })
     },
   }
@@ -711,6 +820,14 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       && !deletions.isWriteBlocked(identity.sessionId),
     // 工具工厂先走统一权限；桥接处再次校验当前能力与计划模式，避免等待期间权限改变。
     authorize: async request => {
+      if (request.operation === 'browser.invoke' || request.operation === 'browser.preview') {
+        const tool = request.operation === 'browser.preview'
+          ? 'BrowserPreviewOpen'
+          : (request.payload as { tool?: unknown } | undefined)?.tool
+        if (typeof tool !== 'string' || !CORE_BROWSER_TOOL_NAMES.has(tool)) return false
+        return !toolDisabled(request.sessionId, tool)
+          && (effectiveMode(request.sessionId) !== 'plan' || PLAN_MODE_READ_ONLY_BROWSER_TOOLS.has(tool))
+      }
       const name = request.operation === 'clipboard.write' ? 'clipboard_write_text'
         : request.operation === 'preview.open' ? 'open_file_preview' : 'inspect_file_preview'
       return !toolDisabled(request.sessionId, name)
@@ -722,7 +839,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       signal.throwIfAborted()
       const workspace = workspaces.list().find(item => item.id === session.workspaceId)
       if (!workspace) throw new Error('会话工作区不存在')
-      const file = readCoreFile(config.configDir, config.workspaceRoot, workspace, session, path)
+      const file = readCoreFile(config.configDir, config.workspaceRoot, workspace, session, path, maxBytes)
       if (!file) throw new Error('预览文件不存在或未授权')
       const bytes = Buffer.from(file.base64, 'base64')
       if (bytes.length > maxBytes) throw new Error('预览文件超过大小限制')
@@ -731,6 +848,26 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   })
   const browserSessions = new Map<string, CoreBrowserTools>()
   const hostToolsFor = (session: AgentSessionMeta) => new CoreHostTools(desktopHosts, authorizedHostFiles(session))
+  // 会话绑定了仍在线的外壳宿主时，浏览器工具走桌面内置浏览器；否则由 Core 自管本机 Chromium。
+  const browserDesktopPort = (session: AgentSessionMeta): CoreBrowserDesktopPort => ({
+    target() {
+      const current = sessions.getMeta(session.id) ?? session
+      const connectionId = desktopBindings.get(current.id)
+        ?? (current.parentSessionId ? desktopBindings.get(current.parentSessionId) : undefined)
+      if (!connectionId || !desktopHosts.isConnected(connectionId)) return undefined
+      const run = runLedger.list().find(item => item.sessionRef === current.id && ['running', 'waiting'].includes(item.status))
+      return run ? { connectionId, sessionId: current.id, runId: run.id } : undefined
+    },
+    invoke: (target, tool, input, signal) => hostToolsFor(sessions.getMeta(session.id) ?? session)
+      .browser({ ...target, signal }, tool, input, 60_000),
+    preview: async (target, path, tabId, signal) => {
+      const current = sessions.getMeta(session.id) ?? session
+      // 与 CoreBrowserHost.previewOpen 同口径：无扩展名视为目录并取 index.html。
+      const filePath = extname(path) ? path : join(path, 'index.html')
+      const file = await authorizedHostFiles(current).readAuthorizedFile(filePath, MAX_HOST_PREVIEW_BYTES, signal)
+      return hostToolsFor(current).browserPreview({ ...target, signal }, buildHostPreviewContent(file.name, file.bytes), tabId)
+    },
+  })
   const browserFor = (session: AgentSessionMeta) => {
     let tools = browserSessions.get(session.id)
     if (!tools) {
@@ -742,7 +879,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           if (!run || !connectionId) throw new Error('正式预览需要当前运行绑定桌面宿主')
           return hostToolsFor(session).preview({ connectionId, sessionId: session.id, runId: run.id, signal: signal ?? new AbortController().signal }, { path })
         },
-      }))
+      }), browserDesktopPort(session))
       browserSessions.set(session.id, tools)
     }
     return tools
@@ -808,6 +945,10 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const planDir = join(config.configDir, 'session-workspaces', session.id, '.context', 'plan')
       mkdirSync(planDir, { recursive: true })
       const projectContext = resolveCoreProjectContext({ config, workspaces, session, cwd })
+      writeFileSync(join(planDir, '..', 'context-sources.json'), JSON.stringify({
+        coreId: config.coreId ?? 'test-core', sessionId: session.id, runId: input.runId, runtime: input.runtime,
+        ...projectContext.sourceManifest,
+      }, null, 2) + '\n', { mode: 0o600 })
       const corePrompt = [`You are Profer Core. Plan files belong only in ${planDir}. Project files are not a plan directory.`, ...projectContext.promptSections, ...(resources.preset.promptSections ?? [])].join('\n\n')
       const loadSkills = (toolNames: string[]) => {
         if (!input.runId) throw new Error('Core Skill装配缺少真实Run身份')
@@ -853,6 +994,36 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const memoryContext = { configDir: config.configDir, workspaceConfigDir: resources.configDir,
         workspaceStorageMode: workspaces.list().find(item => item.id === session.workspaceId)?.storageMode,
         disabledTools, disabledToolGroups: [...resources.policy.disabledToolGroups], getPermissionMode: () => effectiveMode(session.id), signal }
+      // PPT 交付门禁：与桌面共用同一纯函数；结果写回会话，后续轮次沿用。
+      // 只看用户原文，避免注入的附件清单/上下文块误触发。
+      const pptUserText = (() => {
+        const content = (input as { persistedUserMessage?: { message?: { content?: unknown } } }).persistedUserMessage?.message?.content
+        if (typeof content === 'string') return content
+        if (Array.isArray(content)) return content.filter((block): block is { type: 'text'; text: string } => !!block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+        return input.prompt
+      })()
+      const pptCapabilityActive = !resources.policy.disabledToolGroups.includes('ppt-materials')
+        && evaluatePptCapability({ userMessage: pptUserText, active: session.pptCapabilityActive === true, hasActiveDeckProject: session.pptCapabilityActive === true }).active
+      if (session.pptCapabilityActive !== pptCapabilityActive) {
+        try { sessions.updateMeta(session.id, { pptCapabilityActive }) } catch { /* 会话可能正在删除；本轮仍用已算结果 */ }
+      }
+      // 本地图片输出：与桌面共用 agent-runtime 的同一实现，写入 Core 自己的会话存储根。
+      const imageOutputContext = resources.policy.disabledToolGroups.includes('image') ? undefined : {
+        agentCwd: cwd,
+        storageDir: join(config.configDir, 'session-workspaces', session.id),
+        allowedRoots: projectContext.additionalDirectories,
+        signal, disabledTools,
+      }
+      // 会话内可视化：与桌面共用 session-store 的存储实现；计划模式禁止发布新记录。
+      const visualizationContext: CoreVisualizationToolContext | undefined = resources.policy.disabledToolGroups.includes('preview') ? undefined : {
+        context: { sessionId: session.id, agentCwd: cwd, storageDir: coreVisualizationStorageDir(config.configDir, session.id),
+          allowedRoots: [...projectContext.additionalDirectories] },
+        signal,
+        onUpdate: record => publish({ type: 'runtime', sessionId: session.id, payload: { kind: 'profer_event', event: { type: 'visualization_updated', sessionId: session.id, record } } }),
+        assertCanPresent: () => {
+          if (effectiveMode(session.id) === 'plan') throw new Error('计划模式不能公布可视化；请先完成计划审批')
+        },
+      }
       const graphTools = createCoreTaskGraphService(config, runtime)
       const evidence = await createCoreRewindRuntime(config, runtime).prepareRun(session, input, cwd)
       if (!input.runId) throw new Error('回退证据缺少Run身份')
@@ -860,7 +1031,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const credential = prepared.credentials
       if (!credential) throw new Error('Agent channel credential is missing')
       if (input.runtime === 'pi') {
-        mcp.tools ??= buildPiMcpTools(mcp.servers, resources.policy, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}` })
+        mcp.tools ??= buildPiMcpTools(mcp.servers, resources.policy, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}`, signal })
         const mcpTools = await mcp.tools
         // Pi 的工具包装已执行同一个 prepared.canUseTool；写入前仍校验 plan，避免双重审批。
         const planningOperations = createPlanningOperations(undefined, true)
@@ -871,6 +1042,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const browserTools = await loadCorePiBrowserTools(browserFor(session), { disabledTools, signal })
         const webTools = await loadPiCoreWebTools(webConfig, webContext)
         const memoryTools = await loadCorePiMemoryTools(memoryContext)
+        const pptTools = pptCapabilityActive ? await loadCorePiPptTools({ files: authorizedHostFiles(session), signal, disabledTools }) : []
+        const imageOutputTools = imageOutputContext ? await loadCorePiImageOutputTools(imageOutputContext) : []
+        const visualizationTools = visualizationContext ? await loadCorePiVisualizationTools({ ...visualizationContext, disabledTools }) : []
         const taskGraphTools = await loadCorePiTaskGraphTools(graphTools, toolContext)
         const scope = harness.shouldStartPiHarness(input.runtime) ? harness.startPiHarnessRun({ sessionId: session.id, userMessage: input.prompt, prompt: input.prompt, permissionMode: effectiveMode(session.id) }) : undefined
         const piOptions: PiAgentQueryOptions = {
@@ -878,6 +1052,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           onHarnessLifecycle: event => scope?.observeLifecycle(event),
           projectInstructionFiles: projectContext.projectInstructionFiles,
           sessionId: input.sessionId,
+          compactRequest: (input.providerInput as { compactRequest?: boolean } | undefined)?.compactRequest,
           prompt: input.prompt,
           model: input.modelId,
           agentRuntime: 'pi',
@@ -888,6 +1063,10 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           provider: credential.provider,
           channelId: input.channelId,
           channelName: channelFor(channels, input.channelId)?.name,
+          // 渠道模型上的 1M 偏好必须随查询下发：缺了它 Pi 按自动判定注册窗口，
+          // 勾了 1M 的网关模型（如 `global:deepseek-v4.1-flash`）会一律退回 200K。
+          context1m: channels.find(channel => channel.id === input.channelId)?.models?.find(model => model.id === input.modelId)?.context1m ?? null,
+          onContextWindow: contextWindow => runtimeWindows.set(input.sessionId, contextWindow),
           permissionMode: effectiveMode(input.sessionId),
           thinkingLevel: resolvePiThinkingLevel(session.openAIThinkingLevel, { agentThinking: settings.agentThinking?.type !== 'disabled', agentEffort: effort ?? undefined }, credential.provider),
           ...(session.openAIThinkingLevel != null ? { openAIThinkingLevel: session.openAIThinkingLevel } : {}),
@@ -910,7 +1089,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           ...(credential.xaiOAuthCredentials ? { xaiOAuthCredentials: credential.xaiOAuthCredentials } : {}),
           ...(credential.xaiCredentialMode ? { xaiCredentialMode: credential.xaiCredentialMode } : {}),
           ...(credential.xaiApiProtocol ? { xaiApiProtocol: credential.xaiApiProtocol } : {}),
-          customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...browserTools, ...webTools, ...memoryTools, ...taskGraphTools, ...mcpTools],
+          customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
           prepared,
           onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: bindings }) },
           onSessionId: (sdkSessionId, sessionFile) => {
@@ -927,7 +1106,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         if (decision.behavior !== 'allow') throw new Error(decision.message ?? 'Planning 写入被拒绝')
         signal.throwIfAborted()
       })
-      const externalTools = await discoverExternalMcpTools(mcp.servers, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}` })
+      const externalTools = await discoverExternalMcpTools(mcp.servers, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}`, signal })
       const mcpServers: Record<string, Record<string, unknown>> = { ...mcp.servers }
       const sdk = await import('@anthropic-ai/claude-agent-sdk')
       const registered: string[] = []
@@ -965,6 +1144,15 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       Object.assign(mcpServers, await createCoreClaudeMemoryMcpServers(inventorySdk, { ...memoryContext, canUseTool: gate }))
       mcpServers.host = await createCoreClaudeHostMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, get connectionId() { return hostContext.connectionId }, canUseTool: gate }) as unknown as Record<string, unknown>
       mcpServers.browser = await createCoreClaudeBrowserMcpServer(inventorySdk, browserFor(session), { disabledTools, signal, canUseTool: gate }) as unknown as Record<string, unknown>
+      if (pptCapabilityActive) {
+        mcpServers[CORE_PPT_MCP_SERVER_NAME] = await createCoreClaudePptMcpServer(inventorySdk, { files: authorizedHostFiles(session), signal, disabledTools }) as unknown as Record<string, unknown>
+      }
+      if (imageOutputContext) {
+        mcpServers[CORE_IMAGE_OUTPUT_MCP_SERVER_NAME] = await createCoreClaudeImageOutputMcpServer(inventorySdk, imageOutputContext) as unknown as Record<string, unknown>
+      }
+      if (visualizationContext) {
+        mcpServers[CORE_VISUALIZATION_MCP_SERVER_NAME] = await createCoreClaudeVisualizationMcpServer(inventorySdk, { ...visualizationContext, disabledTools }) as unknown as Record<string, unknown>
+      }
       await injectClaudeCoreWebTools(inventorySdk, mcpServers, webConfig, webContext)
       if (input.goalRunId && input.onGoalResult) await injectGoalMcpServer(inventorySdk, mcpServers, { iteration: input.goalIteration ?? 0, report: input.onGoalResult })
       const toolNames = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...registered, ...externalTools.map(item => `mcp__${item.serverName}__${item.tool.name}`)]
@@ -977,8 +1165,23 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       applyAgentSdkAuthEnv(env, credential.provider, credential.apiKey, credential.forceBearerAuth, '0.1.1')
       const claudeBaseUrl = channelFor(channels, input.channelId)?.agentBaseUrl ?? credential.baseUrl
       if (claudeBaseUrl && claudeBaseUrl !== 'https://api.anthropic.com') env.ANTHROPIC_BASE_URL = claudeBaseUrl.replace(/\/+$/, '')
+      // 渠道模型上的 1M 偏好：模型变体（`[1m]`）与 beta 必须一起决定，否则会变成「有后缀无 beta」的伪 1M。
+      const claudeChannelModel = channels.find(channel => channel.id === input.channelId)
+        ?.models?.find(model => model.id.toLowerCase() === (input.modelId ?? '').toLowerCase())
+      const context1mPreference = claudeChannelModel?.context1m ?? null
+      const sdk1MSelection = resolveAgentSdk1MSelection(input.modelId ?? '', credential.provider, context1mPreference)
+      const plannedContextWindow = inferAgentSdkContextWindow(input.modelId, credential.provider, context1mPreference)
+      if (plannedContextWindow != null) {
+        runtimeWindows.set(input.sessionId, plannedContextWindow)
+        // 兼容网关可能剥掉 `[1m]` 后缀或不返回 modelUsage；启动时先同步本轮最终窗口。
+        publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'context_window', contextWindow: plannedContextWindow } } })
+      }
       return {
         ...evidence.claude,
+        // 会话模型必须随查询下发，否则适配器会回落到默认模型。
+        ...(input.modelId ? { model: sdk1MSelection.modelId } : {}),
+        ...(sdk1MSelection.oneMillionContextEnabled ? { betas: ['context-1m-2025-08-07'] } : {}),
+        onContextWindow: (contextWindow: number) => runtimeWindows.set(input.sessionId, contextWindow),
         ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
         ...(session.resumeAtMessageUuid ? { resumeSessionAt: session.resumeAtMessageUuid } : {}),
         onSessionId: (sdkSessionId: string) => { sessions.updateMeta(session.id, { sdkSessionId }) },
@@ -1012,11 +1215,14 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       }
     },
   })
-  const processes = new CoreProcessHost(join(config.configDir, 'core-runtime'))
+  const processes = new CoreProcessHost(join(config.configDir, 'core-runtime'), {
+    // 桌面进程面板依赖该事件刷新折叠计数；只广播会话身份，不携带进程细节。
+    onChanged: sessionId => publish({ type: 'runtime', sessionId, payload: { kind: 'profer_event', event: { type: 'runtime_processes_changed', sessionId } } }),
+  })
   const backgroundTasks = new CoreBackgroundTaskHost(join(config.configDir, 'core-runtime'), processes)
   const claudeProcessLifecycle = backgroundTasks.createClaudeLifecycle()
   const claude = new ClaudeAgentAdapter({ ...dependencies.claude, processLifecycle: claudeProcessLifecycle })
-  const pi = new PiAgentAdapter({ processRegistration: processes, backgroundTasks, toolResultPersist: createCoreToolResultPersist(join(config.configDir, 'core-runtime')) })
+  const pi = new PiAgentAdapter({ processRegistration: processes, backgroundTasks, toolResultPersist: createCoreToolResultPersist(join(config.configDir, 'core-runtime'), payloadHost.fileWriter('toolResult')) })
   const ports: AgentRuntimePorts = {
     sessions, credentials, host, queryPreparation,
     providerQueryPreparation: {
@@ -1095,10 +1301,11 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   planningTimer?.unref()
   const sessionUpdates = new Map<string, Promise<unknown>>()
   // 对外仅暴露可信配置入口；模型工具必须显式传 trustedUser=false，不从patch/发送参数读取来源。
-  const updateSessionMeta = (sessionId: string, patch: Parameters<CoreAgentRuntime['updateSessionMeta']>[1], expectedRevision?: number, isCurrent: () => boolean = () => true, trustedUser = true): Promise<AgentSessionMeta> => {
+  const updateSessionMeta = (sessionId: string, patch: Parameters<CoreAgentRuntime['updateSessionMeta']>[1], expectedRevision?: number, isCurrent: () => boolean = () => true, trustedUser = true, restoreBinding?: Pick<AgentSessionMeta, 'presetId' | 'presetReference' | 'permissionMode' | 'permissionModeSource'>): Promise<AgentSessionMeta> => {
     // 捕获请求，排队期间调用方不可改变待校验的目标。
     if ('permissionModeSource' in patch) return Promise.reject(new Error('权限来源仅可由Core写入'))
     patch = structuredClone(patch)
+    restoreBinding = restoreBinding && structuredClone(restoreBinding)
     let source: AgentSessionMeta['permissionModeSource']
     const previous = sessionUpdates.get(sessionId) ?? Promise.resolve()
     const update = previous.catch(() => {}).then(async () => {
@@ -1152,15 +1359,17 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           presetId: patch.presetReference?.presetId ?? patch.presetId }
         // 按所属Core读取预设、版本、禁用与作用域，未知ID绝不回退默认岗位。
         const resources = resolveResources(candidate, workspace)
+        const requestedVersion = patch.presetReference?.presetVersion
         patch.presetId = resources.preset.id
-        patch.presetReference = normalizeAgentPresetReference(resources.reference, workspace?.slug)
-        patch.permissionMode = resources.policy.permissionMode
-        source = 'preset'
+        patch.presetReference = { ...normalizeAgentPresetReference(resources.reference, workspace?.slug), presetVersion: requestedVersion }
+        patch.permissionMode = restoreBinding ? restoreBinding.permissionMode : resources.policy.permissionMode
+        source = restoreBinding ? restoreBinding.permissionModeSource : 'preset'
       }
+      if (restoreBinding && patch.permissionMode !== restoreBinding.permissionMode) throw new Error('预设补偿权限超出当前策略，拒绝恢复')
       const mode = patch.permissionMode
       if (mode !== undefined) {
         const resources = presetRuns.get(sessionId)?.resources ?? resolveResources({ ...current, ...patch }, workspace)
-        source ??= trustedUser ? 'user' : 'preset'
+        if (!restoreBinding) source ??= trustedUser ? 'user' : 'preset'
         const candidate = { ...current, ...patch, permissionModeSource: source }
         if (modeForResources(candidate, resources) !== mode) throw new Error('预设或父级权限上限不允许此模式；不会放宽实际执行权限')
       }
@@ -1183,7 +1392,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         if (changesExecution && coordinator.ownership.getOwner(sessionId)) throw new Error('Agent 已开始运行，不能修改本轮执行前提')
         if (needsSdkSync && coordinator.ownership.getOwner(sessionId)?.token !== ownerToken) throw new Error('权限同步的运行已结束或被替换')
         if (needsSdkSync && (sessions.getMeta(sessionId)?.revision ?? 0) !== (current.revision ?? 0)) throw new Error('REVISION_CONFLICT: 权限同步期间会话已变化')
-        sessions.updateMeta(sessionId, { ...patch, ...(mode !== undefined ? { permissionModeSource: source } : {}), ...(patch.title !== undefined ? { titleLockedAt: Date.now() } : {}) })
+        sessions.updateMeta(sessionId, { ...patch, ...(restoreBinding ? { presetId: restoreBinding.presetId, presetReference: restoreBinding.presetReference, permissionMode: restoreBinding.permissionMode, permissionModeSource: restoreBinding.permissionModeSource } : mode !== undefined ? { permissionModeSource: source } : {}), ...(patch.title !== undefined ? { titleLockedAt: Date.now() } : {}) })
       } catch (error) {
         if (needsSdkSync) await stopOriginalOwner()
         throw error
@@ -1240,13 +1449,159 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     if (!workspace) throw new Error('会话工作区不存在')
     return { session, workspace }
   }
-  const chat = createCoreChat({ account, defaultSelection: () => ({ channelId: account?.defaultChannelId, modelId: account?.defaultModelId }), configDir: config.configDir, listChannels: () => channels, emit: (sessionId, channel, payload) => publish({ type: 'chat', sessionId, payload: { channel, payload } }) })
+  const chatPayloadHost = createCoreChatPayloadHost({ configDir: config.configDir, coordinator: payloadHost.coordinator, pins: payloadHost.pins })
+  payloadHost.registerPayloadWriter(CHAT_PAYLOAD_WRITER_ID, chatPayloadHost.retentionValidator())
+  const chatDeletion = createChatDeletionService({ configDir: config.configDir, coordinator: payloadHost.coordinator, writerId: CHAT_DELETION_WRITER_ID })
+  const withChatHide = (hide: (id: string) => void) => ({ hideConversation(id: string, token: import('../../../packages/session-store/src/retention-coordinator').RetentionToken) {
+    payloadHost.coordinator.assertWriter(token, CHAT_DELETION_WRITER_ID)
+    hide(id)
+  } })
+  // PDF 默认使用内置 PDF.js 提取文本；管理员可显式改用 poppler pdftotext，配置无效时回退内置解析器。
+  let pdfTextParser: (bytes: Uint8Array) => Promise<string> = extractCorePdfText
+  if (config.pdfTextExecutable) {
+    try { pdfTextParser = createCorePdfTextPort(config.pdfTextExecutable) }
+    catch (error) { console.error('[Core] 外部 PDF 解析器配置无效，改用内置 PDF.js：', error) }
+  }
+  const chat = createCoreChat({
+    // Chat 工具由 Core 自持：联网搜索使用本 Core 的 Tavily 配置，桌面宿主导出的工具暂不装配。
+    tools: createCoreChatTools(config.configDir),
+    conversationHooks: { isConversationDeleted: chatDeletion.isDeleted, assertConversationWritable: chatDeletion.assertWritable },
+    recoverDeletedConversations: hide => chatDeletion.recover(withChatHide(hide)),
+    deleteConversation: (id, hide) => chatDeletion.requestConversation(id, withChatHide(() => hide())),
+    payloadHost: chatPayloadHost, pdfTextParser, fetch: dependencies.chatFetch, withRequestWrite: chatPayloadHost.withRequestWrite, account, attachmentRetention: { write: payloadHost.fileWriter('chatAttachment') }, defaultSelection: () => ({ channelId: account?.defaultChannelId, modelId: account?.defaultModelId }), configDir: config.configDir, listChannels: () => channels, emit: (sessionId, channel, payload) => publish({ type: 'chat', sessionId, payload: { channel, payload } }) })
   let closing = false
   let shutdownPromise: Promise<void> | undefined
   const assertAcceptingRuns = (): void => {
     if (closing) throw new Error('Core 正在关闭，不再接受新运行')
   }
+  const presetBindings = createCorePresetBindingPort({
+    config, workspaces, sessions, automations, updateSessionMeta,
+    restoreSessionBinding: (id, reference, previous, expectedRevision, isCurrent) =>
+      updateSessionMeta(id, { presetReference: reference, permissionMode: previous.permissionMode }, expectedRevision, isCurrent, false, previous),
+    isSessionActive: id => !!coordinator.ownership.getOwner(id) || deletions.isWriteBlocked(id)
+      || goals.list(id).some(goal => ['active', 'stopping'].includes(goal.status))
+      || delegations.snapshot().some(record => record.status === 'running' && (record.parentSessionId === id || record.childSessionId === id)),
+  })
+  const payloads = createCorePayloadReader({ configDir: config.configDir, sessions: { getMeta: sessions.getMetaReadOnly }, workspaces, assertReadable(id) { if (deletions.isDeleting(id)) throw new Error('SESSION_NOT_FOUND') } })
+  /** 会话忙判定：运行占用、删除写阻塞或进行中的 Goal 都禁止迁移/导出/导入。 */
+  const sessionBusy = (id: string): boolean => Boolean(coordinator.ownership.getOwner(id)) || deletions.isWriteBlocked(id)
+    || goals.list(id).some(goal => goal.status === 'active' || goal.status === 'stopping')
+  // Core 是自己的配置目录的唯一写者（桌面写入都经 Core 路由），不存在未登记的桌面写者。
+  const retention = createCoreProductionRetention({
+    configDir: config.configDir,
+    workspaceRoot: config.workspaceRoot,
+    desktopSharedRoot: false,
+    workspaces: () => workspaces.list(),
+    chatCodec: chatPayloadHost.codec,
+    hasActiveWriters: () => coordinator.ownership.ownerCount() > 0,
+    coordinator: payloadHost.coordinator,
+    pins: payloadHost.pins,
+    chatDeletions: () => chatDeletion.snapshot().records,
+    chatRequests: () => chat.listRequestRecords(),
+    retireChatRequestAdmission: (id, runId) => { chat.retireRequestAdmission(id, runId) },
+  })
+  const managedMove = createCoreManagedSessionMove({
+    configDir: config.configDir,
+    list: () => sessions.list(),
+    workspace: id => workspaces.list().find(workspace => workspace.id === id),
+    busy: sessionBusy,
+    blocked: workspaceId => Boolean(workspaceOperations.active(workspaceId)),
+    commit: (entries, to) => sessions.commitMovedSessions(entries, to),
+  })
+  const importTranscript = createCoreTranscriptImport({
+    configDir: config.configDir,
+    host: payloadHost,
+    getMeta: id => sessions.getMeta(id),
+    workspace: id => workspaces.list().find(workspace => workspace.id === id),
+    blockedWorkspace: workspaceId => Boolean(workspaceOperations.active(workspaceId)),
+    deletedSession: id => deletions.isCompleted(id),
+    publish: meta => sessions.insertImportedSession(meta),
+  })
+  const transcriptTransfer = createCoreTranscriptTransfer({ payloads, getMeta: id => sessions.getMeta(id), busy: sessionBusy, importTranscript })
+  const chatArchive = createCoreChatArchive({
+    configDir: config.configDir,
+    codec: chatPayloadHost.codec,
+    writer: payloadHost.fileWriter('chatAttachment'),
+    meta: id => chat.getConversationMeta(id),
+    busy: id => chat.hasActiveRun(id),
+    deleted: id => chatDeletion.isDeleted(id),
+    acceptsWorkspace: workspaceId => workspaces.list().some(workspace => workspace.id === workspaceId && !workspace.isDeleted),
+    publish: meta => chat.publishImportedConversation(meta),
+  })
+  const bindChatWorkspace = (id: string, workspaceId: string, expectedWorkspaceId: string | null): ConversationMeta => {
+    const workspace = workspaces.list().find(item => item.id === workspaceId)
+    if (!workspace || workspace.isDeleted) throw new Error('INVALID_DOMAIN_REQUEST')
+    return chat.bindConversationWorkspace(id, workspaceId, expectedWorkspaceId)
+  }
+  /**
+   * Chat → Agent 迁移：只把 user/assistant 文本复制成展示历史，与桌面旧链一致。
+   * 不复制附件/工具活动，也不伪造原生 resume 状态（下一轮仍由 Pi/Claude 原生会话决定）。
+   */
+  const migrateChatToSession = async (conversationId: string, sessionId: string): Promise<number> => {
+    // 对话 id 非法与不存在都按「对话不存在」处理，不把索引错误伪装成 404。
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(conversationId) || !chat.getConversationMeta(conversationId)) throw new Error('CHAT_NOT_FOUND')
+    if (!sessions.getMeta(sessionId)) throw new Error('SESSION_NOT_FOUND')
+    if (sessionBusy(sessionId)) throw new Error('SESSION_MIGRATION_BUSY')
+    const entries: SDKMessage[] = []
+    for (const message of await chat.getConversationMessagesFull(conversationId)) {
+      if (message.role !== 'user' && message.role !== 'assistant') continue
+      const content = message.content.trim()
+      if (!content) continue
+      const uuid = crypto.randomUUID()
+      entries.push((message.role === 'user'
+        ? { type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: content }] } }
+        : { type: 'assistant', uuid, session_id: sessionId, message: { role: 'assistant', content: [{ type: 'text', text: content }], ...(message.model ? { model: message.model } : {}) } }) as SDKMessage)
+    }
+    if (!entries.length) return 0
+    // 读取期间会话可能开始新运行；写入前以权威占用再确认。
+    if (sessionBusy(sessionId)) throw new Error('SESSION_MIGRATION_BUSY')
+    sessions.appendMessages(sessionId, entries)
+    return entries.length
+  }
+  // 交接要起一轮模型撰写；工厂延迟到首次调用，避免在 runtime 常量初始化前引用自身。
+  let handoffService: ReturnType<typeof createCoreSessionHandoff> | undefined
+  const createHandoffSession = async (sessionId: string): Promise<AgentSessionHandoffResult> => {
+    // 交接会起一轮模型撰写；并发运行会让“本轮产物”无法与其它回复区分。
+    if (sessionBusy(sessionId)) throw new Error('SESSION_MIGRATION_BUSY')
+    handoffService ??= createCoreSessionHandoff({
+      configDir: config.configDir,
+      getMeta: id => sessions.getMeta(id),
+      readTail: async id => {
+        const history = payloads.history(id)
+        const tail: SDKMessage[] = []
+        for (const message of [...history.messages()].slice(-HANDOFF_TAIL_MESSAGES)) tail.push(await history.hydrate(message))
+        history.assertCurrent()
+        return tail
+      },
+      writeDocument: async source => {
+        const query = runtime.createQuery(source, HANDOFF_DOCUMENT_PROMPT, {
+          rawUserMessage: '帮我整理一份会话交接文档',
+          // 不当作一次用户提问：不清未读、不参与轮次统计。
+          context: createAgentRunContext({ sessionId: source.id, uuid: crypto.randomUUID(), initiator: 'automation' }, () => crypto.randomUUID()),
+        })
+        const handle = coordinator.run(query)
+        // 超时即停止该轮；停止后按已产出内容或转录摘要兜底，交接按钮不会挂死。
+        const timer = setTimeout(() => { void coordinator.stopAndWait(source.id).catch(() => {}) }, HANDOFF_AGENT_TIMEOUT_MS)
+        try { await handle.promise } finally { clearTimeout(timer) }
+      },
+      createSession: input => sessions.create(input),
+      updateMeta: (id, patch) => {
+        sessions.updateMeta(id, patch)
+        const meta = sessions.getMeta(id)
+        if (!meta) throw new Error('SESSION_NOT_FOUND')
+        return meta
+      },
+    })
+    return handoffService.handoff(sessionId)
+  }
   const runtime: CoreAgentRuntime = {
+    payloads,
+    domainOperation: createCoreDomainOperations({ context: { config, workspaces }, payloads, listSessions: () => sessions.list(),
+      listConversations: () => chat.snapshot().conversations,
+      retention, managedMove, transcriptTransfer, chatArchive, bindChatWorkspace, migrateChatToSession, createHandoffSession,
+      compaction: createCoreSessionCompaction({ host: payloadHost, configDir: config.configDir, listSessions: () => sessions.list(),
+        busy: sessionBusy }),
+    }),
     chat,
     deletions,
     delegations,
@@ -1278,7 +1633,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     planning,
     sessions,
     workspaces,
-    resourceOperation: body => executeCoreResourceOperation({ config, workspaces, sessions, automations, mcpManager }, body),
+    resourceOperation: body => executeCoreResourceOperation({ config, workspaces, sessions, automations, mcpManager, presetBindings }, body),
     accountAvailable: COMMERCIAL_BUILD && Boolean(account),
     accountOperation: async (operation, args) => {
       if (!COMMERCIAL_BUILD || !account) throw new Error('当前宿主不提供独立账号操作')
@@ -1324,7 +1679,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     updateWorkspace: (id, updates) => workspaces.update(id, updates),
     deleteWorkspace: async (id, options = {}) => {
       const workspace = workspaces.list().find(item => item.id === id)
-      if (!workspace) throw new Error(`Agent 工作区不存在: ${id}`)
+      if (!workspace) {
+        // 索引已移除但事务未完成：同一删除入口继续收尾，不留永久墓碑。
+        const unfinished = options.operationId ? workspaceOperations.get(options.operationId) : workspaceOperations.active(id)
+        if (unfinished && unfinished.workspace.id === id && unfinished.status !== 'completed') { await processWorkspaceDelete(id, unfinished.operationId); return }
+        throw new Error(`Agent 工作区不存在: ${id}`)
+      }
       const project = workspace.storageMode === 'project' || (typeof workspace.rootPath === 'string' && isAbsolute(workspace.rootPath))
       if (options.projectOnly && !project) {
         workspaces.assertRemovable(id)
@@ -1340,7 +1700,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         workspaces.remove(id)
         return
       }
-      await processWorkspaceDelete(id, options.operationId ?? randomUUID())
+      // 未指定operationId时续接该工作区未完成的事务：删除是幂等的，
+      // 首次失败留下的事务必须能被原路径重试（桌面端不掌握operationId，否则永久卡死）。
+      await processWorkspaceDelete(id, options.operationId ?? workspaceOperations.active(id)?.operationId ?? randomUUID())
     },
     retryWorkspaceDelete: async operationId => {
       const operation = workspaceOperations.get(operationId)
@@ -1381,7 +1743,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     saveAttachment: (sessionId, filename, base64) => {
       if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除，不能写入附件')
       if (!sessions.getMeta(sessionId)) throw new Error('Agent会话不存在')
-      return saveCoreAttachment(config.configDir, sessionId, filename, base64)
+      return saveCoreAttachment(config.configDir, sessionId, filename, base64, payloadHost.fileWriter('agentUpload'))
+    },
+    importSessionFile: (sessionId, filename, base64) => {
+      if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除，不能导入文件')
+      if (!sessions.getMeta(sessionId)) throw new Error('Agent会话不存在')
+      return saveCoreSessionFile(config.configDir, sessionId, filename, base64, payloadHost.fileWriter('agentSessionFile'))
     },
     searchFiles: (sessionId, query, limit) => {
       if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除')
@@ -1409,27 +1776,32 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     },
     renameSessionEntry: (sessionId, path, name) => {
       const { session, workspace } = sessionScope(sessionId)
-      return renameEntry(assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, path), name, config.configDir, join(config.configDir, 'session-workspaces', session.id))
+      const assertPath = createSessionFilePolicy(config.configDir, config.workspaceRoot, workspace, session).assertAllowed
+      return renameEntry(assertPath(path), name, config.configDir, join(config.configDir, 'session-workspaces', session.id), assertPath)
     },
     moveSessionEntry: (sessionId, path, toDir, overwrite) => {
       const { session, workspace } = sessionScope(sessionId)
-      const source = assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, path)
-      const target = assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, toDir)
-      return moveEntry(source, target, config.configDir, overwrite === true, join(config.configDir, 'session-workspaces', session.id))
+      const assertPath = createSessionFilePolicy(config.configDir, config.workspaceRoot, workspace, session).assertAllowed
+      const source = assertPath(path)
+      const target = assertPath(toDir)
+      return moveEntry(source, target, config.configDir, overwrite === true, join(config.configDir, 'session-workspaces', session.id), assertPath)
     },
     copySessionEntry: (sessionId, path, toDir, overwrite) => {
       const { session, workspace } = sessionScope(sessionId)
-      const source = assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, path)
-      const target = assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, toDir)
-      return copyEntry(source, target, config.configDir, overwrite === true, join(config.configDir, 'session-workspaces', session.id))
+      const assertPath = createSessionFilePolicy(config.configDir, config.workspaceRoot, workspace, session).assertAllowed
+      const source = assertPath(path)
+      const target = assertPath(toDir)
+      return copyEntry(source, target, config.configDir, overwrite === true, join(config.configDir, 'session-workspaces', session.id), assertPath)
     },
     trashSessionEntry: (sessionId, path) => {
       const { session, workspace } = sessionScope(sessionId)
-      return trashEntry(assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, path), config.configDir, join(config.configDir, 'session-workspaces', session.id))
+      const assertPath = createSessionFilePolicy(config.configDir, config.workspaceRoot, workspace, session).assertAllowed
+      return trashEntry(assertPath(path), config.configDir, join(config.configDir, 'session-workspaces', session.id), assertPath)
     },
     previewSessionFile: (sessionId, path) => {
       const { session, workspace } = sessionScope(sessionId)
-      return readEntryPreview(assertSessionPathAllowed(config.configDir, config.workspaceRoot, workspace, session, path), config.configDir, undefined, join(config.configDir, 'session-workspaces', session.id))
+      const assertPath = createSessionFilePolicy(config.configDir, config.workspaceRoot, workspace, session).assertAllowed
+      return readEntryPreview(assertPath(path), config.configDir, undefined, join(config.configDir, 'session-workspaces', session.id), assertPath)
     },
     renameSystemEntry: (path, name) => renameEntry(path, name, config.configDir),
     moveSystemEntry: (path, toDir, overwrite) => moveEntry(path, toDir, config.configDir, overwrite === true),
@@ -1475,6 +1847,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       ...createRuntimeQuery(session, prompt, { ...config, channels }, { ...options, modelId: options?.modelId ?? session.modelId ?? channelFor(channels, options?.channelId ?? session.channelId)?.models?.find(model => model.enabled)?.id }),
       cwd: workspaceCwd(session).cwd,
       onBeforeOwnerRelease: async admitted => {
+        await mcpRuns.get(admitted.runId ?? '')?.release?.()
+        mcpRuns.delete(admitted.runId ?? '')
         const evidence = runEvidence.get(admitted.runId ?? '')
         if (evidence) {
           await evidence.finalize({ failed: runLedger.get(admitted.runId ?? '')?.status !== 'completed' })
@@ -1486,11 +1860,13 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const current = sessions.getMeta(session.id)!
         const workspace = workspaces.list().find(workspace => workspace.id === current.workspaceId)
         const resources = resolveResources(current, workspace)
-        const servers = loadCoreMcpServers(resources.configDir, workspace?.storageMode === 'project', resources.policy)
-        mcpRuns.set(query.runId, { servers })
+        const release = mcpManager.beginRun(`${config.configDir}:${current.workspaceId ?? 'none'}`)
+        mcpRuns.set(query.runId, { servers: {}, release })
+        const servers = loadCoreMcpServers(resources.configDir, workspace?.storageMode === 'project', resources.policy, { configDir: config.configDir, workspaceId: current.workspaceId })
+        mcpRuns.set(query.runId, { servers, release })
         presetRuns.set(session.id, { runId: query.runId, resources })
         sessions.updateMeta(session.id, { channelId: query.channelId, modelId: query.modelId,
-          presetId: resources.preset.id, presetReference: normalizeAgentPresetReference(resources.reference, workspace?.slug),
+          presetId: resources.preset.id, presetReference: { ...normalizeAgentPresetReference(resources.reference, workspace?.slug), presetVersion: current.presetReference?.presetVersion },
           ...(query.initiator === 'user' || query.initiator === 'external' ? { stoppedByUser: false } : {}) })
         // 终态后只撤销原 Run 的请求，不误清随后启动的新 Run。
         const unsubscribe = () => listeners.delete(onEvent)
@@ -1503,7 +1879,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
             permissions.invalidatePending(session.id, query.runId)
             askUser.clearSessionPending(session.id, query.runId)
             exitPlan.clearSessionPending(session.id, query.runId)
-            mcpRuns.delete(query.runId)
+            // MCP lease is released only by onBeforeOwnerRelease, including late resource drain.
             skillRuns.delete(query.runId)
             if (presetRuns.get(session.id)?.runId === query.runId) presetRuns.delete(session.id)
             const outcome = (event.payload as { outcome?: { status?: string } }).outcome
@@ -1523,11 +1899,24 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     nativeSessions,
     nativeOperations: {
       snapshot: (id, since) => {
-        nativeOperations ??= createCoreNativeOperations(config, runtime)
+        nativeOperations ??= createCoreNativeOperations(config, runtime, payloadHost)
         return nativeOperations.snapshot(id, since)
       },
       operation: (id, operation, input) => {
-        nativeOperations ??= createCoreNativeOperations(config, runtime)
+        nativeOperations ??= createCoreNativeOperations(config, runtime, payloadHost)
+        if (operation === 'context_usage') {
+          if (!sessions.getMeta(id) || deletions.isWriteBlocked(id)) throw new Error('会话不存在或正在删除')
+          return Promise.resolve(contextUsage.get(id))
+        }
+        // 进程视图：与桌面旧链同名语义，但由 Core 自己的登记和 OS 身份校验作答。
+        if (operation === 'session_processes') {
+          if (!sessions.getMeta(id) || deletions.isWriteBlocked(id)) throw new Error('会话不存在或正在删除')
+          return processes.list(id)
+        }
+        if (operation === 'kill_session_process') {
+          if (!sessions.getMeta(id) || deletions.isWriteBlocked(id)) throw new Error('会话不存在或正在删除')
+          return processes.kill(id, input?.pid, input?.startTime)
+        }
         return nativeOperations.operation(id, operation, input)
       },
     },
@@ -1550,6 +1939,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   }
   // 恢复必须在所有busy依赖初始化后、任何调度器绑定前进行。
   nativePorts.recover()
+  payloadHost.recover()
   const pendingPiRewinds = listNativePiRewindSessionIds(config.configDir)
   for (const meta of sessions.list()) {
     if (meta.agentRuntime !== 'pi' || !meta.sdkSessionId || !pendingPiRewinds.has(meta.sdkSessionId)) continue
@@ -1572,12 +1962,16 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
 
 export function createRuntimeQuery(session: AgentSessionMeta, prompt: string, config?: CoreConfig, options: CoreMessageOptions = {}): AgentRuntimeQuery {
   const runtime = session.agentRuntime ?? ((config?.channels ?? []).length ? 'pi' : 'claude')
+  if (options.compactRequest !== undefined && typeof options.compactRequest !== 'boolean') throw new Error('invalid compact request')
+  if (options.compactRequest && runtime !== 'pi') throw new Error(`compact_not_supported:${runtime}`)
+  const compactRequest = options.compactRequest ?? (runtime === 'pi' && prompt.trim() === '/compact' ? true : undefined)
   const uuid = options.uuid || crypto.randomUUID()
   const context = options.context ?? createAgentRunContext({ sessionId: session.id, uuid, initiator: 'external' }, () => crypto.randomUUID())
   const actor = context.trigger.actor.type
   const initiator = actor === 'user' ? 'user' : actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : 'external'
   return {
     sessionId: session.id,
+    ...(compactRequest !== undefined ? { providerInput: { compactRequest } } : {}),
     initiator,
     prompt,
     runtime,

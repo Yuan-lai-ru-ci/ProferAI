@@ -1,7 +1,7 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { app, safeStorage } from 'electron'
 import { AGENT_IPC_CHANNELS as C_CHANNEL } from '@profer/shared'
-import type { CoreAgentEvent } from './core-client'
+import type { CoreAgentEvent, CoreRecoverySnapshot } from './core-client'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -22,10 +22,17 @@ let clockOffset = 0
 const now = Date.now
 class FixtureCoreClient {
   private connected = true
+  private status: import('./core-client').CoreConnectionStatus = 'open'
+  private readonly statusListeners = new Set<(status: import('./core-client').CoreConnectionStatus) => void>()
+  get connectionStatus() { return this.status }
+  statusCallbacks() { return [...this.statusListeners] }
+  addStatusListener(listener: (status: import('./core-client').CoreConnectionStatus) => void) { this.statusListeners.add(listener); return () => { this.statusListeners.delete(listener) } }
+  emitStatus(status: import('./core-client').CoreConnectionStatus) { this.status = status; for (const listener of this.statusListeners) listener(status) }
   constructor(private readonly options: { baseUrl: string; identityPin?: string; reconnect?: boolean; onEvent?: (event: CoreAgentEvent) => void; onStatus?: (value: 'open' | 'closed') => void }) {}
   agent(event: CoreAgentEvent) { this.options.onEvent?.(event) }
   get reconnect() { return this.options.reconnect }
-  disconnect() { this.connected = false; this.options.onStatus?.('closed') }
+  disconnect() { this.connected = false; this.options.onStatus?.('closed'); this.emitStatus('closed') }
+  reopen() { this.connected = true; this.options.onStatus?.('open'); this.emitStatus('open') }
   get address() { return this.options.baseUrl }
   async identity(): Promise<{ coreId: string; version: string; protocolVersion: number; capabilities: string[]; platform: string; osId: string }> {
     await identityGate
@@ -40,7 +47,19 @@ class FixtureCoreClient {
     }
     return { coreId, version: 'fixture', protocolVersion: 1, capabilities: ['agent.events.resume'], platform: 'linux', osId: 'ubuntu' }
   }
+  private latestChatSnapshot?: NonNullable<CoreRecoverySnapshot['chat']>
+  private readonly chatSnapshotListeners = new Set<(chat: NonNullable<CoreRecoverySnapshot['chat']>) => void>()
   addChatEventListener() { return () => {} }
+  addChatSnapshotListener(listener: (chat: NonNullable<CoreRecoverySnapshot['chat']>) => void) {
+    this.chatSnapshotListeners.add(listener)
+    // 与真实 CoreClient 一致：订阅时若已有最新快照，立即回调一次。
+    if (this.latestChatSnapshot) listener(this.latestChatSnapshot)
+    return () => { this.chatSnapshotListeners.delete(listener) }
+  }
+  emitChatSnapshot(chat: NonNullable<CoreRecoverySnapshot['chat']>) {
+    this.latestChatSnapshot = chat
+    for (const listener of this.chatSnapshotListeners) listener(chat)
+  }
   addSnapshotListener() { return () => {} }
   addPlanningEventListener() { return () => {} }
   async connect() { transportCalls.push(`connect:${this.address}`) }
@@ -48,7 +67,7 @@ class FixtureCoreClient {
   startEventRecovery() { transportCalls.push(`refresh:${this.address}`) }
   async waitForHostIdle() { transportCalls.push(`idle:${this.address}`) }
   async probeLatency() { return 22 }
-  close() { transportCalls.push(`close:${this.address}`); this.options.onStatus?.('closed') }
+  close() { transportCalls.push(`close:${this.address}`); this.options.onStatus?.('closed'); this.emitStatus('closed') }
 }
 const originalPath = app.getPath
 const originalStorage = safeStorage.isEncryptionAvailable
@@ -56,7 +75,7 @@ app.getPath = () => root
 safeStorage.isEncryptionAvailable = () => true
 mock.module('./core-client', () => ({ CoreClient: FixtureCoreClient, CoreClientError }))
 mock.module('./core-discovery', () => ({ discoverPairedCore: async () => discoveredEndpoints.length ? { endpoints: discoveredEndpoints } : undefined }))
-mock.module('./core-local-bridge', () => ({ attachLocalCoreClient: () => {}, detachLocalCoreClient: () => {} }))
+mock.module('./core-local-bridge', () => ({ attachLocalCoreClient: () => {}, detachLocalCoreClient: () => {}, getLocalCoreClient: () => service.getManagedLocalCoreClient() }))
 mock.module('./core-host-connection', () => ({ configureCoreHostConnection: (_client: unknown, options: { emitPreview: typeof emitPreview }) => { emitPreview = options.emitPreview } }))
 const { BrowserWindow } = await import('electron')
 const originalWindows = BrowserWindow.getAllWindows
@@ -106,7 +125,7 @@ describe('远程内核生命周期', () => {
     expect(service.listCoreTargets().targets.find(target => target.id === a.id)?.endpoints).toEqual(b.endpoints)
   })
 
-  test('新内核离线不换环境；同 Core 换线只交接连接，不改变路由世代', async () => {
+  test('新内核离线不换环境；同 Core 换线交接连接并推进路由世代', async () => {
     const one = service.listCoreTargets().targets.find(target => target.coreId === 'core-one')!
     const other = await service.addCoreTarget(input(C))
     await service.selectCoreTarget(one.id)
@@ -121,7 +140,7 @@ describe('远程内核生命周期', () => {
     expect(service.listCoreTargets()).toEqual(before)
     const line = one.endpoints![1]!
     const changed = await service.selectCoreEndpoint(one.id, line.id)
-    expect(changed).toMatchObject({ currentId: one.id, generation: before.generation })
+    expect(changed).toMatchObject({ currentId: one.id, generation: before.generation + 1 })
     expect(changed.targets.find(target => target.id === one.id)?.selectedEndpointId).toBe(line.id)
     expect(transportCalls.slice(-4)).toEqual([`connect:${B}`, `idle:${A}`, `refresh:${B}`, `close:${A}`])
     await service.selectCoreTarget('local')
@@ -336,5 +355,392 @@ test('同远端 Core 的独立连接只提示本人窗口、仅一个流接收�
     all.forEach(w => service.disposeWindowCore(w.id))
     BrowserWindow.getAllWindows = original
     await service.selectCoreTarget('local')
+  }
+})
+
+
+describe('Main snapshot execution ownership and connection epoch', () => {
+  const asClient = (client: FixtureCoreClient) => client as unknown as Parameters<typeof service.setLocalCoreClient>[0]
+  test('未取得identity的本机启动与断连清除identity仍明确core；只有显式legacy才legacy', async () => {
+    const mode = process.env.PROFER_LOCAL_CORE_MODE
+    const { updateLocalCoreStatus } = await import('./core-local-service')
+    try {
+      delete process.env.PROFER_LOCAL_CORE_MODE
+      await service.selectCoreTarget('local')
+      service.clearLocalCoreTargetClient()
+      updateLocalCoreStatus('starting')
+      const starting = service.listCoreTargets()
+      expect(starting).toMatchObject({ currentId: 'local', startup: 'restoring' })
+      expect(starting.targets[0]).toMatchObject({ id: 'local', executionOwner: 'core', status: 'disconnected' })
+      expect(starting.targets[0]?.coreId).toBeUndefined()
+      expect(starting.targets[0]?.capabilities).toBeUndefined()
+      const client = asClient(new FixtureCoreClient({ baseUrl: 'http://local-epoch.test' }))
+      updateLocalCoreStatus('running')
+      service.setLocalCoreClient(client, { coreId: 'local-core', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] })
+      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'core', coreId: 'local-core', status: 'connected' })
+      service.clearLocalCoreTargetClient()
+      const disconnected = service.listCoreTargets().targets[0]!
+      expect(disconnected).toMatchObject({ executionOwner: 'core', status: 'disconnected' })
+      expect(disconnected.coreId).toBeUndefined()
+      expect(disconnected.capabilities).toBeUndefined()
+      expect(published.filter(item => item.channel === 'core-target:changed').at(-1)?.data).toEqual(service.listCoreTargets())
+      process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
+      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'legacy' })
+      process.env.PROFER_LOCAL_CORE_MODE = 'independent'
+      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'core', independent: true })
+    } finally {
+      if (mode === undefined) delete process.env.PROFER_LOCAL_CORE_MODE; else process.env.PROFER_LOCAL_CORE_MODE = mode
+      service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting')
+    }
+  })
+
+  test('同target同endpoint显式重连与原位凭据更新只在commit后推进；目录/latency和失败不推进', async () => {
+    network.set(A, 'core-one'); network.set(B, 'core-one')
+    const target = service.listCoreTargets().targets.find(value => value.coreId === 'core-one')!
+    await service.selectCoreTarget(target.id)
+    try {
+      const before = service.listCoreTargets()
+      const { captureCoreMaintenanceScope } = await import('./core-maintenance-scope')
+      const { captureCoreNativeRoute } = await import('./core-native-routing')
+      const scope = { __proferCoreResourceScope: { targetId: target.id, generation: before.generation } }
+      const pendingMaintenance = captureCoreMaintenanceScope([scope])
+      const pendingNative = captureCoreNativeRoute(service.namespaceCoreSessionId('s', 'core-one'))!
+      const old = service.getActiveCoreClient()
+      let release!: () => void
+      identityGate = new Promise<void>(resolve => { release = resolve })
+      const pending = service.selectCoreTarget(target.id, { reconnect: true })
+      await Bun.sleep(1)
+      expect(service.getActiveCoreClient()).toBe(old)
+      expect(service.getCoreTargetGeneration()).toBe(before.generation)
+      release(); identityGate = undefined
+      const connected = await pending
+      expect(connected).toMatchObject({ currentId: target.id, generation: before.generation + 1 })
+      expect(service.getActiveCoreClient()).not.toBe(old)
+      expect(pendingMaintenance.assertCurrent).toThrow('Core 已切换')
+      expect(pendingNative.assertCurrent).toThrow('Core 已切换')
+      expect(() => captureCoreMaintenanceScope([scope])).toThrow('Core 已切换')
+      expect(published.filter(item => item.channel === 'core-target:changed').at(-1)?.data).toMatchObject({ currentId: target.id, generation: connected.generation })
+      expect(connected.targets.find(value => value.id === target.id)?.selectedEndpointId).toBe(before.targets.find(value => value.id === target.id)?.selectedEndpointId)
+      const current = connected.targets.find(value => value.id === target.id)!
+      const edited = await service.saveCoreEndpoint(target.id, { endpointId: current.selectedEndpointId, baseUrl: current.baseUrl!, token: 'replacement-fixture' })
+      expect(edited.generation).toBe(connected.generation + 1)
+      const stable = service.getCoreTargetGeneration()
+      const stableClient = service.getActiveCoreClient()
+      await service.updateCoreTarget(target.id, { name: 'catalog-only' })
+      await Bun.sleep(1) // allow latency observation to publish independently
+      service.publishCoreTargetsSnapshot()
+      expect(service.getCoreTargetGeneration()).toBe(stable)
+      const uncommitted = service.listCoreTargets()
+      rejectedEndpoints.add(A); rejectedEndpoints.add(B)
+      await expect(service.selectCoreTarget(target.id, { reconnect: true })).rejects.toThrow('unauthorized')
+      expect(service.getActiveCoreClient()).toBe(stableClient)
+      expect(service.listCoreTargets()).toEqual(uncommitted)
+    } finally {
+      identityGate = undefined; rejectedEndpoints.delete(A); rejectedEndpoints.delete(B)
+      await service.selectCoreTarget('local')
+    }
+  })
+
+  test('active本机替换/清除推进；同实例设置、重复清除、非active本机变化不推进', async () => {
+    await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient()
+    const first = asClient(new FixtureCoreClient({ baseUrl: 'http://local-first.test' }))
+    const second = asClient(new FixtureCoreClient({ baseUrl: 'http://local-second.test' }))
+    let generation = service.getCoreTargetGeneration()
+    service.setLocalCoreClient(first)
+    expect(service.getCoreTargetGeneration()).toBe(++generation)
+    service.setLocalCoreClient(first)
+    expect(service.getCoreTargetGeneration()).toBe(generation)
+    service.setLocalCoreClient(second)
+    expect(service.getCoreTargetGeneration()).toBe(++generation)
+    service.clearLocalCoreTargetClient()
+    expect(service.getCoreTargetGeneration()).toBe(++generation)
+    service.clearLocalCoreTargetClient()
+    await service.selectCoreTarget('local')
+    expect(service.getCoreTargetGeneration()).toBe(generation)
+    const remote = service.listCoreTargets().targets.find(value => value.coreId === 'core-one')!
+    await service.selectCoreTarget(remote.id)
+    const remoteClient = service.getActiveCoreClient()
+    generation = service.getCoreTargetGeneration()
+    service.setLocalCoreClient(first); service.setLocalCoreClient(second); service.clearLocalCoreTargetClient()
+    expect(service.getCoreTargetGeneration()).toBe(generation)
+    expect(service.getActiveCoreClient()).toBe(remoteClient)
+    await service.selectCoreTarget('local')
+  })
+
+  test('窗口同target重连只推进所属窗口epoch，默认连接和epoch不变', async () => {
+    const { runCoreWindow } = await import('./core-window-scope')
+    const id = 8069
+    const remote = service.listCoreTargets().targets.find(value => value.coreId === 'core-one')!
+    await service.selectCoreTarget(remote.id)
+    const background = service.getActiveCoreClient(), epoch = service.getCoreTargetGeneration()
+    try {
+      await service.initializeWindowCore(id)
+      const before = runCoreWindow(id, service.listCoreTargets)
+      const changed = await runCoreWindow(id, () => service.selectCoreTarget(remote.id, { reconnect: true }))
+      expect(changed.generation).toBe(before.generation + 1)
+      expect(service.getActiveCoreClient()).toBe(background)
+      expect(service.getCoreTargetGeneration()).toBe(epoch)
+    } finally { service.disposeWindowCore(id); await service.selectCoreTarget('local') }
+  })
+
+  test('active同client的底层WebSocket重连open推进epoch，重复open不推进', async () => {
+    const remote = service.listCoreTargets().targets.find(value => value.coreId === 'core-one')!
+    await service.selectCoreTarget(remote.id)
+    try {
+      const client = service.getActiveCoreClient() as unknown as FixtureCoreClient
+      const epoch = service.getCoreTargetGeneration()
+      client.disconnect()
+      expect(service.getCoreTargetGeneration()).toBe(epoch)
+      client.reopen()
+      expect(service.getCoreTargetGeneration()).toBe(epoch + 1)
+      client.reopen()
+      expect(service.getCoreTargetGeneration()).toBe(epoch + 1)
+    } finally { await service.selectCoreTarget('local') }
+  })
+})
+
+
+test('active本机client替换/清除为每个本机窗口广播其各自新generation', async () => {
+  const { runCoreWindow } = await import('./core-window-scope')
+  const id = 8071
+  await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient()
+  const { BrowserWindow } = await import('electron')
+  const allWindows = spyOn(BrowserWindow, 'getAllWindows')
+  const window = new BrowserWindow()
+  allWindows.mockReturnValue([window])
+  Object.defineProperty(window.webContents, 'id', { value: id, configurable: true })
+  const emissions: unknown[] = []
+  const send = window.webContents.send
+  window.webContents.send = (channel, payload) => { if (channel === 'core-target:changed') emissions.push(payload) }
+  try {
+    await service.initializeWindowCore(id)
+    const mainEpoch = service.getCoreTargetGeneration()
+    const windowEpoch = runCoreWindow(id, service.getCoreTargetGeneration)
+    const client = new FixtureCoreClient({ baseUrl: 'http://local-windows.test' }) as unknown as Parameters<typeof service.setLocalCoreClient>[0]
+    service.setLocalCoreClient(client)
+    expect(service.getCoreTargetGeneration()).toBe(mainEpoch + 1)
+    expect(runCoreWindow(id, service.getCoreTargetGeneration)).toBe(windowEpoch + 1)
+    expect(emissions.at(-1)).toMatchObject({ currentId: 'local', generation: windowEpoch + 1 })
+    expect(runCoreWindow(id, service.listCoreTargets).targets[0]).toMatchObject({ executionOwner: 'core' })
+    service.clearLocalCoreTargetClient()
+    expect(service.getCoreTargetGeneration()).toBe(mainEpoch + 2)
+    expect(runCoreWindow(id, service.getCoreTargetGeneration)).toBe(windowEpoch + 2)
+    expect(emissions.at(-1)).toMatchObject({ currentId: 'local', generation: windowEpoch + 2 })
+  } finally { window.webContents.send = send; service.disposeWindowCore(id); window.destroy(); allWindows.mockRestore(); service.clearLocalCoreTargetClient() }
+})
+
+import * as React from 'react'
+import { createStore } from 'jotai'
+import { coreTargetsAtom } from '../../renderer/atoms/core-target-atoms'
+import { applyAgentEvent, agentStreamingStatesAtom, type AgentStreamState } from '../../renderer/atoms/agent-atoms'
+import type { CoreTargetsSnapshot } from '../../types/settings'
+import type { AgentContextUsageSnapshot } from '@profer/shared'
+import { useSessionContextUsage } from '../../renderer/components/agent/use-session-context-usage'
+
+
+// 执行真实 React hook 和 Jotai；仅手动调度 hook，不冒充 React DOM。
+function harness<T>(renderHook: () => T, store: ReturnType<typeof createStore>, onStateWrite?: () => void) {
+  const internals = (React as unknown as { __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED: { ReactCurrentDispatcher: { current: unknown } } }).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED
+  const slots: unknown[] = []
+  const effects: Array<{ deps: readonly unknown[]; cleanup?: () => void }> = []
+  let cursor = 0
+  let pending: Array<() => void> = []
+  const same = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
+  function useReducer(reducer: (state: unknown, action: unknown) => unknown, initial: unknown, init?: (value: unknown) => unknown) {
+    const index = cursor++
+    if (!(index in slots)) slots[index] = init ? init(initial) : initial
+    return [slots[index], (action: unknown) => { slots[index] = reducer(slots[index], action) }]
+  }
+  const dispatcher = {
+    useContext: () => store,
+    useReducer,
+    useState: (initial: unknown) => {
+      const [value, dispatch] = useReducer((previous, action) => typeof action === 'function' ? action(previous) : action, initial, previous => typeof previous === 'function' ? previous() : previous)
+      return [value, (action: unknown) => { onStateWrite?.(); (dispatch as (action: unknown) => void)(action) }]
+    },
+    useRef: (initial: unknown) => { const index = cursor++; return slots[index] ??= { current: initial } },
+    useMemo: (create: () => unknown, deps: readonly unknown[]) => {
+      const index = cursor++
+      const previous = slots[index] as { deps: readonly unknown[]; value: unknown } | undefined
+      if (!previous || !same(previous.deps, deps)) slots[index] = { deps, value: create() }
+      return (slots[index] as { value: unknown }).value
+    },
+    useCallback: (callback: unknown) => { cursor++; return callback },
+    useDebugValue: () => {},
+    useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
+      const index = cursor++
+      const prior = effects[index]
+      if (!prior || !same(prior.deps, deps)) pending.push(() => {
+        prior?.cleanup?.()
+        const cleanup = effect()
+        effects[index] = { deps, ...(cleanup ? { cleanup } : {}) }
+      })
+    },
+  }
+  return {
+    render() {
+      cursor = 0; pending = []
+      const previous = internals.ReactCurrentDispatcher.current
+      internals.ReactCurrentDispatcher.current = dispatcher
+      let result: T
+      try { result = renderHook() } finally { internals.ReactCurrentDispatcher.current = previous }
+      pending.forEach(effect => effect())
+      return result
+    },
+    unmount() { effects.forEach(effect => effect?.cleanup?.()) },
+  }
+}
+
+
+// 父集成：真实 Main service/listCoreTargets -> 真实 hook/Jotai；IPC 读取和 CoreClient 仍为 fixture double。
+const bridgeTick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+function bridgeUsage(coreId: string, inputTokens = 42) { return { coreId, sessionId: 's', runId: 'r', startedAt: 100, inputTokens, usageUpdatedAt: 150, contextWindow: 200000 } }
+function bridgeFixture(sessionId: string, live?: Partial<AgentStreamState>) {
+  const store = createStore(); store.set(coreTargetsAtom, service.listCoreTargets())
+  store.set(agentStreamingStatesAtom, new Map([[sessionId, { content: '', toolActivities: [], running: false, ...live }]]))
+  const requestIds: string[] = []; let stateWrites = 0
+  let read: () => Promise<AgentContextUsageSnapshot | null> = async () => null
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: { getAgentContextUsageSnapshot: (id: string) => { requestIds.push(id); return read() } } } })
+  const hook = harness(() => useSessionContextUsage(sessionId, store.get(agentStreamingStatesAtom).get(sessionId)), store, () => { stateWrites++ })
+  return { store, hook, requestIds, get stateWrites() { return stateWrites }, get calls() { return requestIds.length }, setRead(next: typeof read) { read = next },
+    // 直接使用生产者发布的对象，不手造 Main 字段。
+    sync() { const last = published.filter(item => item.channel === 'core-target:changed').at(-1)?.data; expect(last).toEqual(service.listCoreTargets()); store.set(coreTargetsAtom, last as CoreTargetsSnapshot) },
+    cleanup() { hook.unmount(); if (descriptor) Object.defineProperty(globalThis, 'window', descriptor); else Reflect.deleteProperty(globalThis, 'window') },
+  }
+}
+
+test('parent bridge: actual startup and managed disconnect snapshots never enable anonymous/desktop fallback; explicit legacy remains positive', async () => {
+  const mode = process.env.PROFER_LOCAL_CORE_MODE
+  const { updateLocalCoreStatus } = await import('./core-local-service')
+  delete process.env.PROFER_LOCAL_CORE_MODE
+  await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting'); service.publishCoreTargetsSnapshot()
+  const f = bridgeFixture('s', { inputTokens: 808 })
+  try {
+    f.setRead(async () => bridgeUsage('local-core'))
+    f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.calls).toBe(0)
+    const client = new FixtureCoreClient({ baseUrl: 'http://local-parent.test' }) as unknown as Parameters<typeof service.setLocalCoreClient>[0]
+    updateLocalCoreStatus('running'); service.setLocalCoreClient(client, { coreId: 'local-core', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] })
+    f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()?.inputTokens).toBe(42); expect(f.requestIds).toEqual(['s'])
+    service.clearLocalCoreTargetClient(); f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()).toBeNull(); expect(f.calls).toBe(1)
+    process.env.PROFER_LOCAL_CORE_MODE = 'legacy'; service.publishCoreTargetsSnapshot(); f.sync(); expect(f.hook.render()?.inputTokens).toBe(808); expect(f.calls).toBe(1)
+  } finally { f.cleanup(); if (mode === undefined) delete process.env.PROFER_LOCAL_CORE_MODE; else process.env.PROFER_LOCAL_CORE_MODE = mode; service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting') }
+})
+
+test('parent bridge: actual same-Core endpoint commit advances generation and refreshes saved reading; catalog-only publication does not', async () => {
+  network.set(A, 'core-one'); network.set(B, 'core-one')
+  const target = service.listCoreTargets().targets.find(t => t.coreId === 'core-one')!
+  await service.selectCoreTarget(target.id)
+  const before = service.listCoreTargets()
+  const f = bridgeFixture(service.namespaceCoreSessionId('s', 'core-one'))
+  try {
+    f.setRead(async () => bridgeUsage('core-one')); f.hook.render(); await bridgeTick(); expect(f.hook.render()?.inputTokens).toBe(42)
+    const selected = before.targets.find(t => t.id === target.id)!
+    const alternate = selected.endpoints!.find(e => e.id !== selected.selectedEndpointId)!
+    f.setRead(async () => bridgeUsage('core-one', 80))
+    await service.selectCoreEndpoint(target.id, alternate.id)
+    expect(service.listCoreTargets().generation).toBe(before.generation + 1)
+    f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()?.inputTokens).toBe(80); expect(f.calls).toBe(2); expect(f.requestIds).toEqual(Array(2).fill(service.namespaceCoreSessionId('s', 'core-one')))
+    await service.updateCoreTarget(target.id, { name: 'parent catalog only' }); f.sync(); expect(f.hook.render()?.inputTokens).toBe(80); await bridgeTick(); expect(f.calls).toBe(2)
+  } finally { f.cleanup(); await service.selectCoreTarget('local') }
+})
+
+test('parent bridge: actual Main target snapshot plus reducer compact ABA rejects pending publication before render and rereads', async () => {
+  const target = service.listCoreTargets().targets.find(t => t.coreId === 'core-one')!
+  await service.selectCoreTarget(target.id)
+  const id = service.namespaceCoreSessionId('s', 'core-one')
+  const f = bridgeFixture(id, { running: true, runId: 'r', startedAt: 100, isCompacting: false })
+  let resolve!: (usage: AgentContextUsageSnapshot) => void
+  const old = new Promise<AgentContextUsageSnapshot>(done => { resolve = done })
+  try {
+    f.setRead(() => old); expect(f.hook.render()).toBeNull()
+    const dispatch = (type: 'compacting' | 'compact_complete') => f.store.set(agentStreamingStatesAtom, previous => new Map(previous).set(id, applyAgentEvent(previous.get(id)!, { type })))
+    dispatch('compacting'); dispatch('compact_complete')
+    const before = f.stateWrites
+    resolve(bridgeUsage('core-one')); await bridgeTick()
+    // 尚未再次render，单独固定回调提前拒绝；不能只靠新request隐藏旧saved。
+    expect(f.stateWrites).toBe(before)
+    f.setRead(async () => bridgeUsage('core-one', 80)); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()?.inputTokens).toBe(80); expect(f.calls).toBe(2); expect(f.stateWrites).toBe(before + 1)
+  } finally { resolve(bridgeUsage('core-one')); f.cleanup(); await service.selectCoreTarget('local') }
+})
+
+
+test('local status subscriptions: active windows reopen once; inactive remote, retired, cleared and disposed callbacks are inert', async () => {
+  const { runCoreWindow } = await import('./core-window-scope')
+  const localWindowId = 8091, remoteWindowId = 8092
+  const { updateLocalCoreStatus } = await import('./core-local-service')
+  updateLocalCoreStatus('running')
+  await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient()
+  const first = new FixtureCoreClient({ baseUrl: 'http://local-status-first.test' })
+  const second = new FixtureCoreClient({ baseUrl: 'http://local-status-second.test' })
+  const asClient = (value: FixtureCoreClient) => value as unknown as Parameters<typeof service.setLocalCoreClient>[0]
+  const remoteTarget = service.listCoreTargets().targets.find(target => target.kind === 'remote' && target.coreId === 'core-one')!
+  const firstCallbacks: Array<(status: import('./core-client').CoreConnectionStatus) => void> = []
+  const localWindow = new BrowserWindow({ show: false }), remoteWindow = new BrowserWindow({ show: false })
+  Object.defineProperty(localWindow.webContents, 'id', { value: localWindowId, configurable: true })
+  Object.defineProperty(remoteWindow.webContents, 'id', { value: remoteWindowId, configurable: true })
+  localWindow.webContents.isDestroyed = () => false; remoteWindow.webContents.isDestroyed = () => false
+  const remoteEmissions: unknown[] = [], localEmissions: unknown[] = []
+  localWindow.webContents.send = (channel, payload) => { if (channel === 'core-target:changed') localEmissions.push(payload) }
+  remoteWindow.webContents.send = (channel, payload) => { if (channel === 'core-target:changed') remoteEmissions.push(payload) }
+  const windows = spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([previewWindow, localWindow, remoteWindow])
+  try {
+    service.setLocalCoreClient(asClient(first))
+    const initial = service.getCoreTargetGeneration()
+    service.setLocalCoreClient(asClient(first))
+    expect(service.getCoreTargetGeneration()).toBe(initial)
+    expect(first.statusCallbacks()).toHaveLength(1)
+    await service.initializeWindowCore(localWindowId)
+    await service.initializeWindowCore(remoteWindowId)
+    await runCoreWindow(remoteWindowId, () => service.selectCoreTarget(remoteTarget.id))
+    await bridgeTick()
+    const remoteBefore = runCoreWindow(remoteWindowId, service.listCoreTargets)
+    const remoteCount = remoteEmissions.length
+    const localBefore = runCoreWindow(localWindowId, service.getCoreTargetGeneration)
+    firstCallbacks.push(...first.statusCallbacks())
+    expect(firstCallbacks).toHaveLength(3)
+    first.emitStatus('error')
+    expect(service.getCoreTargetGeneration()).toBe(initial)
+    expect(service.listCoreTargets().targets[0]?.status).toBe('error')
+    expect(runCoreWindow(localWindowId, service.getCoreTargetGeneration)).toBe(localBefore)
+    first.emitStatus('closed'); first.emitStatus('connecting')
+    expect(service.listCoreTargets().targets[0]?.status).toBe('disconnected')
+    expect(service.getCoreTargetGeneration()).toBe(initial)
+    first.emitStatus('open')
+    expect(service.getCoreTargetGeneration()).toBe(initial + 1)
+    expect(runCoreWindow(localWindowId, service.getCoreTargetGeneration)).toBe(localBefore + 1)
+    expect(localEmissions.at(-1)).toMatchObject({ currentId: 'local', generation: localBefore + 1 })
+    const localCount = localEmissions.length, publishedCount = published.length
+    first.emitStatus('open')
+    expect(service.getCoreTargetGeneration()).toBe(initial + 1)
+    expect(localEmissions).toHaveLength(localCount)
+    expect(published).toHaveLength(publishedCount)
+    expect(runCoreWindow(remoteWindowId, service.listCoreTargets)).toEqual(remoteBefore)
+    expect(remoteEmissions).toHaveLength(remoteCount)
+    service.setLocalCoreClient(asClient(second))
+    expect(first.statusCallbacks()).toHaveLength(0)
+    const replaced = service.listCoreTargets(), afterReplace = published.length
+    // Simulate already-dispatched callbacks even after their unsubscription.
+    for (const callback of firstCallbacks) { callback('closed'); callback('open') }
+    first.emitStatus('error')
+    expect(service.listCoreTargets()).toEqual(replaced)
+    expect(published).toHaveLength(afterReplace)
+    const secondCallbacks = second.statusCallbacks()
+    expect(secondCallbacks).toHaveLength(3)
+    service.disposeWindowCore(localWindowId); localWindow.destroy()
+    expect(second.statusCallbacks()).toHaveLength(2)
+    const disposedCount = localEmissions.length
+    service.clearLocalCoreTargetClient()
+    expect(second.statusCallbacks()).toHaveLength(0)
+    const cleared = service.listCoreTargets(), clearedCount = published.length
+    for (const callback of secondCallbacks) { callback('closed'); callback('open') }
+    second.emitStatus('open')
+    expect(service.listCoreTargets()).toEqual(cleared)
+    expect(published).toHaveLength(clearedCount)
+    expect(localEmissions).toHaveLength(disposedCount)
+    expect(runCoreWindow(remoteWindowId, service.getCoreTargetGeneration)).toBe(remoteBefore.generation)
+  } finally {
+    service.disposeWindowCore(localWindowId); service.disposeWindowCore(remoteWindowId)
+    service.clearLocalCoreTargetClient(); windows.mockRestore(); localWindow.destroy(); remoteWindow.destroy(); updateLocalCoreStatus('starting')
   }
 })

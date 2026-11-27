@@ -145,8 +145,17 @@ export interface ProjectWorkspaceRoot {
  * `storageMode` 可能缺失/非法；漏报等于让守卫对真实项目目录失去保护）。
  */
 export function listProjectWorkspaceRoots(): ProjectWorkspaceRoot[] {
+  return projectRootsFromEntries(loadEntries())
+}
+
+/** 已解析配置根的只读枚举；不触发根初始化、索引提升或共享位置缓存。 */
+export function listProjectWorkspaceRootsReadOnly(configDir: string): ProjectWorkspaceRoot[] {
+  return projectRootsFromEntries(readEntries(join(configDir, WORKSPACES_INDEX_FILENAME)))
+}
+
+function projectRootsFromEntries(entries: Map<string, AgentWorkspaceIndexEntry>): ProjectWorkspaceRoot[] {
   const roots: ProjectWorkspaceRoot[] = []
-  for (const entry of loadEntries().values()) {
+  for (const entry of entries.values()) {
     if (!hasUsableRootPath(entry.rootPath)) continue
     roots.push({ slug: entry.slug, rootPath: canonicalizeWorkspaceRootPath(entry.rootPath) })
   }
@@ -183,6 +192,16 @@ function loadEntries(): Map<string, AgentWorkspaceIndexEntry> {
   const signature = readIndexSignature(indexPath)
   if (snapshot && snapshot.signature === signature) return snapshot.entries
 
+  const entries = readEntries(indexPath)
+
+  snapshot = { signature, entries }
+  // 索引内容变了（本进程写入或外部写入），所有已缓存位置作废。
+  locationCache.clear()
+  return entries
+}
+
+/** 只读读取候选索引，不创建、提升、清理文件。 */
+function readEntries(indexPath: string): Map<string, AgentWorkspaceIndexEntry> {
   const entries = new Map<string, AgentWorkspaceIndexEntry>()
   const data = readJsonFileSafe<{ workspaces?: unknown }>(indexPath, true)
   if (data && Array.isArray(data.workspaces)) {
@@ -194,9 +213,6 @@ function loadEntries(): Map<string, AgentWorkspaceIndexEntry> {
     }
   }
 
-  snapshot = { signature, entries }
-  // 索引内容变了（本进程写入或外部写入），所有已缓存位置作废。
-  locationCache.clear()
   return entries
 }
 

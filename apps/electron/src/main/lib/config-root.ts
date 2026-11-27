@@ -77,6 +77,12 @@ export function migrateFromProferIfNeeded(): void {
 /** 配置目录 0700 只需在进程内确认一次（避免每次路径解析都 chmod）。 */
 let securedConfigDir: string | null = null
 
+/** 仅解析配置根路径；不初始化、不迁移、不收紧权限，供只读预览使用。 */
+export function resolveConfigDirReadOnly(): string {
+  const override = process.env.PROFER_CONFIG_DIR?.trim()
+  return override ? resolve(override) : join(homedir(), getConfigDirName())
+}
+
 /**
  * 获取配置目录路径
  *
@@ -85,8 +91,7 @@ let securedConfigDir: string | null = null
  */
 export function getConfigDir(): string {
   // 自动化测试和受控诊断可显式隔离配置根目录；常规运行仍使用用户目录。
-  const override = process.env.PROFER_CONFIG_DIR?.trim()
-  const configDir = override ? resolve(override) : join(homedir(), getConfigDirName())
+  const configDir = resolveConfigDirReadOnly()
 
   if (!existsSync(configDir)) {
     // 配置目录里有令牌密文与 deviceId（AES 密钥派生源），仅当前用户可读写。

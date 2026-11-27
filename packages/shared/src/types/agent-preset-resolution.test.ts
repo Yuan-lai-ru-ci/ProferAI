@@ -58,3 +58,56 @@ describe('新建委派预设选择', () => {
     expect(() => selectNewDelegationPreset(undefined, 'demo', broken)).toThrow('fixture config is corrupt')
   })
 })
+
+test('内置元预设不受 user-global 生效范围账本影响，避免新工作区被隐式排除', () => {
+  // 真实故障：历史账本把内置 ID 写进 workspaceScopes（如 standard → 几个旧工作区），
+  // 新工作区不在名单里就被判「已解除当前工作区生效范围」，新建会话直接 400。
+  // 生效范围账本只属于 user-global 预设；内置元预设的开关是每个工作区的禁用列表。
+  const staleLedger: PresetResolutionStore = {
+    readGlobal: () => ({ version: 1, presets: [], workspaceScopes: { standard: ['old-workspace'] } }),
+    readWorkspace: () => ({ presets: [], disabledGlobalPresetIds: [] }),
+  }
+  expect(resolveAgentPresetReference({ presetId: 'standard', presetScope: 'builtin-meta' }, 'brand-new-workspace', staleLedger).id)
+    .toBe('standard')
+  // 即便存在同名 user-global 影子预设让账本 key 有主，builtin-meta 引用也不能被它拦下。
+  const shadowed = {
+    ...local, id: 'standard', name: '同名全局', scope: 'user-global' as const, workspaceSlug: undefined,
+  } as unknown as AgentPreset
+  const shadowStore: PresetResolutionStore = {
+    readGlobal: () => ({ version: 1, presets: [shadowed], workspaceScopes: { standard: ['old-workspace'] } }),
+    readWorkspace: () => ({ presets: [], disabledGlobalPresetIds: [] }),
+  }
+  expect(resolveAgentPresetReference({ presetId: 'standard', presetScope: 'builtin-meta' }, 'brand-new-workspace', shadowStore).id)
+    .toBe('standard')
+  expect(resolveAgentPresetReference({ presetId: 'standard', presetScope: 'user-global' }, 'old-workspace', shadowStore).id)
+    .toBe('standard')
+})
+
+test('user-global 预设的生效范围仍然严格生效', () => {
+  const globalPreset = { ...local, id: 'global-role', scope: 'user-global' as const, workspaceSlug: undefined } as unknown as AgentPreset
+  const scoped: PresetResolutionStore = {
+    readGlobal: () => ({ version: 1, presets: [globalPreset], workspaceScopes: { 'global-role': ['other-workspace'] } }),
+    readWorkspace: () => ({ presets: [], disabledGlobalPresetIds: [] }),
+  }
+  expect(() => resolveAgentPresetReference({ presetId: 'global-role', presetScope: 'user-global' }, 'brand-new-workspace', scoped))
+    .toThrow('已解除当前工作区生效范围')
+  expect(resolveAgentPresetReference({ presetId: 'global-role', presetScope: 'user-global' }, 'other-workspace', scoped).id)
+    .toBe('global-role')
+})
+
+test('明确版本必须匹配真实实体版本，包括内置与旧无版本实体', () => {
+  const legacy = store({ local: [{ ...local, version: undefined }] })
+  expect(() => resolveAgentPresetReference({ presetId: local.id, presetScope: 'workspace', workspaceSlug: 'demo', presetVersion: '2' }, 'demo', legacy)).toThrow('版本')
+  // 内置元预设的版本随应用升级变化，旧引用只认身份（否则升级即锁死工作区建会话）。
+  expect(resolveAgentPresetReference({ presetId: 'code', presetScope: 'builtin-meta', presetVersion: 'stale' }, 'demo', store()).id).toBe('code')
+  expect(() => resolveAgentPresetReference({ presetId: local.id, presetScope: 'workspace', workspaceSlug: 'demo' }, 'demo', store({ local: [local], disabledLocal: [local.id] }))).toThrow('禁用')
+})
+
+test('引用里的旧 presetVersion 不阻断解析，读数跟随当前定义', () => {
+  const store = { readGlobal: () => ({ version: 1 as const, presets: [], workspaceScopes: {} }), readWorkspace: () => ({ presets: [], disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [] }) }
+  const stale = { presetId: 'standard', presetScope: 'builtin-meta' as const, presetVersion: '0.0.1' }
+  const preset = resolveAgentPresetReference(stale, 'workspace-a', store)
+  const current = BUILTIN_AGENT_PRESETS.find(item => item.id === 'standard')!
+  expect(preset.version).toBe(current.version)
+  expect(preset.version).not.toBe('0.0.1')
+})

@@ -79,7 +79,8 @@ test('Core owner HTTP登录/默认会话→真实Pi ModelRuntime回环请求，C
     const claude = runtime.createConfiguredSession({ workspaceId, runtime: 'claude' })
     const handle = runtime.coordinator.run(runtime.createQuery(claude, 'double only'))
     await waitFor(() => Boolean(sdk.state.options))
-    expect(sdk.state.options).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: relay }, model: 'claude-sonnet-4-5' })
+    // 官方 anthropic 渠道 + claude-sonnet-4 代际属于已验证 1M 组合：Core 与桌面一样下发 `[1m]` 变体和 beta。
+    expect(sdk.state.options).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: relay }, model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] })
     await runtime.coordinator.stopAndWait(claude.id)
     await handle.promise
     socket.terminate()

@@ -11,6 +11,7 @@ import { activeViewAtom } from '@/atoms/active-view'
 import { appModeAtom } from '@/atoms/app-mode'
 import { windowBootstrapAtom } from '@/atoms/app-windows'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
+import { rightWorkspaceSelectionAtom } from '@/lib/right-workspace'
 import { publishBrowserState } from '@/lib/browser-tab'
 import { BrowserTabContent } from '@/components/browser/BrowserTabContent'
 import { browserGuestSlotId } from '@/components/browser/BrowserGuestHost'
@@ -62,14 +63,17 @@ for (const isPrimary of [true, false]) {
       click('打开受管浏览器')
       await Promise.resolve()
       expect(open).toHaveBeenCalledWith(sessionId)
-      expect(store.get(activeTabIdAtom)).toBe(topId)
+      // 合并后的右栏工作页模型：打开的浏览器页落在右栏选中，顶栏激活页不变。
+      expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(topId)
+      expect(store.get(activeTabIdAtom)).toBe(sessionId)
       expect(store.get(browserStateMapAtom).get(sessionId)).toBe(state)
       store.set(activeTabIdAtom, sessionId)
       render(<TabBar />)
       click('打开受管浏览器')
       expect(open).toHaveBeenCalledTimes(1)
-      expect(select).not.toHaveBeenCalled() // 已是当前网页，不重复切页
-      expect(store.get(activeTabIdAtom)).toBe(topId)
+      // 已有页 Tab：走统一激活路径（右栏聚焦 + 主进程前台同步），不新建页。
+      expect(select).toHaveBeenCalledWith({ sessionId, tabId })
+      expect(store.get(activeTabIdAtom)).toBe(sessionId)
       const content = <BrowserTabContent tabId={topId} sessionId={sessionId} browserTabId={tabId} />
       const markup = render(content)
       expect(markup).toContain('示例.txt')

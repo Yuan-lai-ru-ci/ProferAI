@@ -13,6 +13,8 @@ export interface NativeSessionPorts {
   projectMode(meta: AgentSessionMeta): boolean
   sdkConfigDir?: string
   read(id: string): NativeSessionState
+  /** 只读、同所属根的严格存储投影比较，用于升级前遗留的全文 journal。 */
+  matchesStoredMessages?(state: NativeSessionState, messages: SDKMessage[]): boolean
   /** 必须同时检查运行 owner、Goal、删除锁；true 表示任何一种占用。 */
   busy(id: string): boolean
   /** 与 coordinator 共享每会话准入锁；返回释放函数。 */
@@ -61,7 +63,9 @@ export class CoreNativeSessionService {
       if (nativeSessionRevision(state) === journal.expected) replacePiNativeTranscript(location.file, journal.original)
       else {
         const projected = { ...state.meta, ...journal.patch }
-        if (JSON.stringify(state.messages) !== JSON.stringify(journal.messages)
+        const sameMessages = JSON.stringify(state.messages) === JSON.stringify(journal.messages)
+          || this.ports.matchesStoredMessages?.(state, journal.messages) === true
+        if (!sameMessages
           || Object.entries(journal.patch).some(([key, value]) => JSON.stringify(projected[key as keyof AgentSessionMeta]) !== JSON.stringify(state.meta[key as keyof AgentSessionMeta]))) throw new Error('原生回退事务归属冲突，禁止继续运行')
         replacePiNativeTranscript(location.file, journal.replacement)
       }

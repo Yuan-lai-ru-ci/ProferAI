@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createConversationStore } from './conversation-store'
@@ -134,4 +134,131 @@ describe('Chat 存储宿主隔离与数据保护', () => {
     expect(() => store.listConversations()).toThrow('非法对话 ID')
   })
 
+})
+
+describe('Chat codec and deletion hooks', () => {
+  test('typed codec applies on branch writes, full hydration is explicit and does not mutate stored identity', async () => {
+    const { ports } = fixture()
+    const blobs = new Map<string,string>()
+    const { createChatPayloadCodec } = await import('./payload-codec')
+    const { createHash } = await import('node:crypto')
+    const codec = createChatPayloadCodec({ write: (_owner,content) => { const hash=`sha256:${createHash('sha256').update(content).digest('hex')}`;blobs.set(hash,content);return {hash,bytes:Buffer.byteLength(content)} }, read:async (_owner,ref)=>blobs.get(ref.hash)??null })
+    const store=createConversationStore({...ports,payloadCodec:codec})
+    const meta=store.createConversation();const original='full😀'.repeat(70_000)+'SEARCH_TAIL_MARKER'
+    const message=store.appendBranchTail(meta.id,{role:'user',content:original})
+    const raw=readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')
+    expect(raw.trimEnd().length).toBeLessThanOrEqual(256*1024)
+    expect(message.content).toBe(original)
+    const full=await store.getConversationBranchFull(meta.id)
+    expect(full[0]?.content).toBe(original)
+    const hits=await store.searchConversationMessages('SEARCH_TAIL_MARKER')
+    expect(hits.some(hit=>hit.messageId===message.id)).toBe(true)
+    expect(readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')).toBe(raw)
+  })
+  test('tombstone hides stale index and blocks lazy migration and all late write paths', () => {
+    const {ports}=fixture();let deleted=false
+    const store=createConversationStore({...ports,isConversationDeleted:()=>deleted,assertConversationWritable:()=>{if(deleted)throw new Error('deleted')}})
+    const meta=store.createConversation();store.appendBranchTail(meta.id,{role:'user',content:'old'})
+    const raw=readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')
+    deleted=true
+    expect(store.getConversationMeta(meta.id)).toBeUndefined();expect(store.listConversations()).toEqual([])
+    expect(()=>store.appendBranchTail(meta.id,{role:'assistant',content:'late'})).toThrow('deleted')
+    expect(()=>store.saveConversationMessages(meta.id,[])).toThrow('deleted')
+    writeFileSync(ports.getConversationMessagesPath(meta.id),JSON.stringify({id:'legacy',role:'user',createdAt:1,content:'legacy'})+'\n')
+    expect(()=>store.getConversationMessages(meta.id)).toThrow('deleted')
+    expect(readFileSync(ports.getConversationMessagesPath(meta.id),'utf8')).not.toBe(raw)
+  })
+})
+
+test('explicit C issuer context reaches codec writes and nested request store calls without ambient state', async()=>{
+  const {createRetentionCoordinator}=await import('./retention-coordinator')
+  const {createChatPayloadCodec}=await import('./payload-codec')
+  const {createHash}=await import('node:crypto')
+  const {ports}=fixture();const coordinator=createRetentionCoordinator(['outer','chat']);coordinator.registerWriter('outer');coordinator.registerWriter('chat')
+  const outer=coordinator.enterWriter('outer');let writes=0
+  const codec=createChatPayloadCodec({write:(_owner,content,context)=>{coordinator.assertWriter(context!.retentionToken!,'chat');writes++;return {hash:`sha256:${createHash('sha256').update(content).digest('hex')}`,bytes:Buffer.byteLength(content)}},read:async()=>null})
+  const store=createConversationStore({...ports,payloadCodec:codec,withConversationWrite:(_id,write,parent)=>{const lease=coordinator.enterWriter('chat',parent?.retentionToken);try{return write({retentionToken:lease.token})}finally{lease.release()}}})
+  try {
+    const meta=store.createConversation();const context={retentionToken:outer.token}
+    store.appendBranchTail(meta.id,{role:'user',content:'context😀'.repeat(50_000)},context)
+    expect(writes).toBe(1);expect(coordinator.snapshot().activeWriters).toBe(1)
+    const exclusiveAttempt=()=>coordinator.enterExclusive();expect(exclusiveAttempt).toThrow('BUSY')
+  } finally {outer.release()}
+  expect(coordinator.snapshot().activeWriters).toBe(0)
+})
+
+test('request WAL repairs JSONL-before-index and assistant-before-index without duplicate or unrelated rollback',async()=>{
+  const {ports}=fixture();let fail=false
+  const store=createConversationStore({...ports,writeJsonFileAtomic:(path,data)=>{if(fail)throw new Error('index crash');writeFileSync(path,JSON.stringify(data))}})
+  const first=store.createConversation('first'),other=store.createConversation('other')
+  const admission={beforeActivePath:[],afterActivePath:['stable-user'],userMessage:{id:'stable-user',parentId:null,role:'user' as const,content:'question',createdAt:1},ownsUserNode:true,assistantMessageId:'stable-assistant',attachmentDigests:[]}
+  fail=true;expect(()=>store.commitRequestAdmission(first.id,admission)).toThrow('写入对话索引失败')
+  expect(readFileSync(ports.getConversationMessagesPath(first.id),'utf8').trimEnd().split('\n')).toHaveLength(1)
+  fail=false;store.updateConversationMeta(other.id,{title:'unrelated stays'})
+  store.commitRequestAdmission(first.id,admission)
+  expect(store.getAuthoritativeBranch(first.id).map(m=>m.id)).toEqual(['stable-user'])
+  const assistant={id:'stable-assistant',parentId:'stable-user',role:'assistant' as const,content:'answer',createdAt:2}
+  fail=true;expect(()=>store.commitRequestAssistant(first.id,admission,assistant)).toThrow('写入对话索引失败')
+  fail=false;store.commitRequestAssistant(first.id,admission,assistant)
+  expect(store.getAuthoritativeBranch(first.id).map(m=>m.id)).toEqual(['stable-user','stable-assistant'])
+  expect(store.getConversationMeta(other.id)?.title).toBe('unrelated stays')
+  expect(()=>store.commitRequestAssistant(first.id,admission,{...assistant,content:'different bytes'})).toThrow('内容冲突')
+})
+
+
+for (const source of ['missing', 'empty', 'whitespace'] as const) {
+  test(`authoritative branch rejects ${source} JSONL equally for warm and cold stores without repair`, () => {
+    const { store, ports } = fixture()
+    const meta = store.createConversation('fixture')
+    store.appendMessage(meta.id, { id: 'user', role: 'user', content: 'old question', parentId: null, createdAt: 1 })
+    store.setActivePath(meta.id, ['user'])
+    expect(store.getAuthoritativeBranch(meta.id).map(message => message.id)).toEqual(['user'])
+    const path = ports.getConversationMessagesPath(meta.id)
+    if (source === 'missing') rmSync(path)
+    else writeFileSync(path, source === 'empty' ? '' : ' \n\t\n')
+    const index = readFileSync(ports.getConversationsIndexPath(), 'utf8')
+    for (const reader of [store, createConversationStore(ports)]) {
+      expect(() => reader.getAuthoritativeBranch(meta.id)).toThrow('activePath不连续')
+      expect(readFileSync(ports.getConversationsIndexPath(), 'utf8')).toBe(index)
+      expect(existsSync(path)).toBe(source !== 'missing')
+      if (source !== 'missing') expect(readFileSync(path, 'utf8')).toBe(source === 'empty' ? '' : ' \n\t\n')
+    }
+  })
+}
+
+test('hide rejects stale and foreign C parents without index changes or leaked leases', async () => {
+  const { createRetentionCoordinator } = await import('./retention-coordinator')
+  const { ports } = fixture()
+  const coordinator = createRetentionCoordinator(['conversation', 'delete'])
+  coordinator.registerWriter('conversation'); coordinator.registerWriter('delete')
+  const store = createConversationStore({ ...ports, withConversationWrite(_id, write, parent) {
+    const lease = coordinator.enterWriter('conversation', parent?.retentionToken)
+    try { return write({ retentionToken: lease.token }) } finally { lease.release() }
+  } })
+  const meta = store.createConversation('fixture')
+  const before = readFileSync(ports.getConversationsIndexPath(), 'utf8')
+  const stale = coordinator.enterWriter('delete'); stale.release()
+  const foreign = createRetentionCoordinator(['delete']); foreign.registerWriter('delete')
+  const other = foreign.enterWriter('delete')
+  try {
+    for (const retentionToken of [stale.token, other.token]) {
+      expect(() => store.hideConversation(meta.id, { retentionToken })).toThrow('INVALID_TOKEN')
+      expect(readFileSync(ports.getConversationsIndexPath(), 'utf8')).toBe(before)
+      expect(coordinator.snapshot().activeWriters).toBe(0)
+    }
+  } finally { other.release() }
+  expect(foreign.snapshot().activeWriters).toBe(0)
+})
+
+test('Given 超大 Chat 消息 When 使用默认存储与普通读取 Then 保持全文而不是预览', () => {
+  const { store, ports } = fixture()
+  const meta = store.createConversation('大消息')
+  const full = '长文本'.repeat(40_000) + 'TAIL_MARKER'
+  store.appendBranchTail(meta.id, { role: 'user', content: full })
+  expect(readFileSync(ports.getConversationMessagesPath(meta.id), 'utf8')).toContain('TAIL_MARKER')
+  const flat = store.getConversationMessages(meta.id)
+  expect(flat[0]?.content).toBe(full)
+  expect(store.getConversationBranch(meta.id)[0]?.content).toBe(full)
+  expect(store.getRecentMessages(meta.id, 10).messages[0]?.content).toBe(full)
+  expect(store.getMessageContent(meta.id, flat[0]!.id)).toBe(full)
 })

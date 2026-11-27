@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { CoreClient, type CoreWebSocket } from './core-client'
-import { attachLocalCoreClient, detachLocalCoreClient, setLocalCorePublisher, prepareLocalCoreMessage, sendLocalCoreMessage, shouldUseLocalCorePi } from './core-local-bridge'
+import { attachLocalCoreClient, detachLocalCoreClient, setLocalCorePublisher, prepareIndependentCoreMessage, prepareLocalCoreMessage, sendLocalCoreMessage, shouldUseLocalCorePi } from './core-local-bridge'
 import { AGENT_IPC_CHANNELS } from '@profer/shared'
 import type { AgentSendInput, AgentSessionMeta, Channel } from '@profer/shared'
 import type { CredentialPort, RuntimeCredential } from '@profer/agent-runtime'
@@ -135,4 +135,13 @@ describe('本地 Core Pi 路由', () => {
     detachLocalCoreClient()
     expect(() => shouldUseLocalCorePi('pi', true)).toThrow('Core 尚未就绪')
   })
+})
+
+test('Pi exact compact command survives both bridge preparations without changing ordinary messages', async () => {
+  const deps = dependencies({ async resolve() { return { ok: true, credentials: { apiKey: 'fixture-only', provider: 'anthropic', baseUrl: undefined, forceBearerAuth: false } } } })
+  expect(await prepareLocalCoreMessage({ ...input, userMessage: '/compact' }, deps)).toMatchObject({ compactRequest: true })
+  expect((await prepareLocalCoreMessage(input, deps)).compactRequest).toBeUndefined()
+  const core = { getSessionDetail: async () => ({ session: { ...session, agentRuntime: 'pi' }, active: false }), listChannels: async () => [channel] }
+  expect(await prepareIndependentCoreMessage({ ...input, userMessage: '/compact' }, core, () => {})).toMatchObject({ compactRequest: true })
+  expect((await prepareIndependentCoreMessage(input, core, () => {})).compactRequest).toBeUndefined()
 })

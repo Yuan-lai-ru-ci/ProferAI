@@ -1,3 +1,5 @@
+import type { SessionPayloadCodec, PayloadIssue, PayloadWriteContext } from './payload-codec'
+import type { SessionBlobRef } from '../../shared/src/constants/session-storage'
 import type { AgentMessage, AgentRuntime, AgentSessionMeta, SDKMessage } from '@profer/shared'
 
 export interface AgentSessionsIndex {
@@ -24,6 +26,7 @@ export interface SessionMessagePage {
   startIndex: number
   endIndex: number
   hasMore: boolean
+  issues?: Array<PayloadIssue & { index: number }>
 }
 
 export interface SyncSessionIndexStore {
@@ -43,24 +46,30 @@ export interface SessionIndexStore {
 }
 
 export interface SyncSessionMessageStoreOptions {
-  serializeMessage?: (sessionId: string, message: SDKMessage) => string
+  /** 宿主提供消息文件路由；授权与根身份由宿主校验，blob 根仍由独立 codec 决定。 */
+  messagePath?: (sessionId: string) => string
+  payloadCodec?: SessionPayloadCodec<SDKMessage>
+  onIssue?(sessionId: string, issue: PayloadIssue & { index: number }): void
+  /** Host verifies/copies source refs and durably records ownership before target publication. */
+  prepareCopy?(source: string, destination: string, refs: readonly SessionBlobRef[], context?: PayloadWriteContext): Promise<void>
+  serializeMessage?: (sessionId: string, message: SDKMessage, context?: PayloadWriteContext) => string
   parseMessage?: (sessionId: string, line: string) => SDKMessage | undefined
 }
 
 export interface SyncSessionMessageStore {
-  append(sessionId: string, messages: readonly SDKMessage[]): void
+  append(sessionId: string, messages: readonly SDKMessage[], context?: PayloadWriteContext): void
   read(sessionId: string): SDKMessage[]
   readPage(sessionId: string, options: { tail?: number; before?: number }): SessionMessagePage
-  replace(sessionId: string, messages: readonly SDKMessage[]): void
-  clear(sessionId: string): void
+  replace(sessionId: string, messages: readonly SDKMessage[], context?: PayloadWriteContext): void
+  clear(sessionId: string, context?: PayloadWriteContext): void
 }
 
 export interface SessionMessageStore {
-  append(sessionId: string, messages: readonly SDKMessage[]): Promise<void>
+  append(sessionId: string, messages: readonly SDKMessage[], context?: PayloadWriteContext): Promise<void>
   read(sessionId: string): Promise<SDKMessage[]>
   readPage(sessionId: string, options: { tail?: number; before?: number }): Promise<SessionMessagePage>
-  replace(sessionId: string, messages: readonly SDKMessage[]): Promise<void>
-  clear(sessionId: string): Promise<void>
+  replace(sessionId: string, messages: readonly SDKMessage[], context?: PayloadWriteContext): Promise<void>
+  clear(sessionId: string, context?: PayloadWriteContext): Promise<void>
 }
 
 export interface SessionMetadataStore {
@@ -80,9 +89,10 @@ export interface SessionMetadataStore {
 export interface SessionFileStore {
   remove(sessionId: string): Promise<void>
   copy(sourceSessionId: string, destinationSessionId: string, options?: {
+    writeContext?: PayloadWriteContext
     upToMessageUuid?: string
     transformMessage?: (message: SDKMessage) => SDKMessage
-    serializeMessage?: (message: SDKMessage) => string
+    serializeMessage?: (message: SDKMessage, context?: PayloadWriteContext) => string
     onProgress?: (completed: number) => void
   }): Promise<number>
 }
@@ -108,6 +118,7 @@ export interface SessionOperationProgress {
 }
 
 export interface SessionOperationContext {
+  writeContext?: PayloadWriteContext
   operationId: string
   onProgress?: (progress: SessionOperationProgress) => void
 }

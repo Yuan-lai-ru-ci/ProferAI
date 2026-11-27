@@ -24,9 +24,10 @@ import {
   Search,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useSetAtom } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { channelFormControllerAtom, channelFormDirtyAtom } from '@/atoms/settings-tab'
 import { channelsAtom } from '@/atoms/chat-atoms'
+import { coreChannelsAtom, coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { buildChannelDraftPatch, createSerialDraftQueue, isCurrentAsyncRequest, usesOAuthCredentials, validateChannelCreation } from '@/lib/channel-form-async'
 import { cn } from '@/lib/utils'
 import { Button } from '@profer/ui/primitives/button'
@@ -499,7 +500,13 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
 
   const setChannelFormDirty = useSetAtom(channelFormDirtyAtom)
   const setFormController = useSetAtom(channelFormControllerAtom)
-  const setChannels = useSetAtom(channelsAtom)
+  const target = useAtomValue(coreTargetsAtom)
+  const setLocalChannels = useSetAtom(channelsAtom)
+  const setCoreChannels = useSetAtom(coreChannelsAtom)
+  const setChannels = remoteCore ? setCoreChannels : setLocalChannels
+  const oauthScope = React.useMemo(() => ({ targetId: target.currentId, generation: target.generation }), [target.currentId, target.generation])
+  const loginCodex = React.useCallback((input: import('@profer/shared').CodexOAuthLoginInput) => window.electronAPI.loginCodexOAuth(input, oauthScope), [oauthScope])
+  const loginXai = React.useCallback((input: import('@profer/shared').XaiOAuthLoginInput) => window.electronAPI.loginXaiOAuth(input, oauthScope), [oauthScope])
   const remoteCall = React.useCallback(<T,>(remote: () => Promise<T>, local: () => Promise<T>): Promise<T> => remoteCore ? remote() : local(), [remoteCore])
   const updateChannel = React.useCallback((id: string, patch: ChannelUpdateInput) => remoteCall(
     () => window.electronAPI.updateCoreChannel(id, patch) as Promise<Channel>,
@@ -984,7 +991,6 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
   }, [provider, credentialMode, loadCodexModels, loadXaiModels])
 
   const handleCodexReauthorize = async (): Promise<void> => {
-    if (remoteCore) { setOauthError('远程 Core 暂不支持 OAuth 重新授权'); return }
     if (!channel) {
       await handleCreate()
       return
@@ -997,7 +1003,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
       queue.cancel()
       await queue.settle()
-      const updated = await window.electronAPI.loginCodexOAuth(channel.id)
+      const updated = await loginCodex(channel.id)
       if (!mountedRef.current) return
       setChannels((current) => current.map((item) => item.id === updated.id ? updated : item))
       toast.success('ChatGPT 订阅授权成功')
@@ -1021,10 +1027,6 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     if (createdChannelRef.current) return createdChannelRef.current
     if (creationRef.current) return creationRef.current
     if (saving || oauthLoginActiveRef.current) return null
-    if (remoteCore && (provider === 'openai-codex' || (provider === 'xai' && credentialMode === 'oauth'))) {
-      toast.warning('远程 Core 渠道暂不支持 OAuth 授权，请使用 API Key 认证')
-      return null
-    }
     const input: ChannelCreateInput = {
       name,
       provider,
@@ -1055,10 +1057,11 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     try {
       const { apiKey: _key, provider: _provider, credentialMode: _mode, ...oauthInput } = input
       const savedChannel = provider === 'openai-codex'
-        ? await window.electronAPI.loginCodexOAuth(oauthInput)
+        ? await loginCodex(oauthInput)
         : provider === 'xai' && credentialMode === 'oauth'
-          ? await window.electronAPI.loginXaiOAuth(oauthInput)
+          ? await loginXai(oauthInput)
           : await createChannel(input)
+      if (!mountedRef.current) return null
       createdChannelRef.current = savedChannel
       if (isAgentEligibleChannel(savedChannel)) {
         try {
@@ -1082,12 +1085,12 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     creationRef.current = operation
     try { return await operation }
     finally { if (creationRef.current === operation) creationRef.current = null }
-  }, [name, provider, baseUrl, agentBaseUrl, agentRuntimes, credentialMode, apiProtocol, agentExperimentalEnabled, apiKey, models, enabled, saving, oauthCredentials, onAgentEligibilityChange])
+  }, [name, provider, baseUrl, agentBaseUrl, agentRuntimes, credentialMode, apiProtocol, agentExperimentalEnabled, apiKey, models, enabled, saving, oauthCredentials, onAgentEligibilityChange, loginCodex, loginXai, createChannel])
 
   /** 创建渠道（仅新建模式） */
   const handleCreate = async (): Promise<void> => {
     const savedChannel = await doCreate()
-    if (savedChannel) onSaved(savedChannel)
+    if (savedChannel && mountedRef.current) onSaved(savedChannel)
   }
 
   /** 检测表单是否有未保存内容 */
@@ -1373,7 +1376,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
                   if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
                   queue.cancel()
                   await queue.settle()
-                  const updated = await window.electronAPI.loginXaiOAuth(channel.id)
+                  const updated = await loginXai(channel.id)
                   if (!mountedRef.current || loginKey !== requestKeyRef.current) return
                   setOauthConfigured(true)
                   setApiKey('')

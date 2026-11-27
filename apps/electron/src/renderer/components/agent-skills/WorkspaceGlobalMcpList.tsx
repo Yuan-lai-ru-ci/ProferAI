@@ -1,10 +1,11 @@
-import { coreTargetsAtom, ownsCoreResources } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreResourceAccess } from '@/atoms/core-target-atoms'
 import * as React from 'react'
 import { useAtomValue } from 'jotai'
 import { workspaceCapabilitiesVersionAtom } from '@/atoms/agent-atoms'
 import type { WorkspaceGlobalMcpSummary } from '@profer/shared'
 
 interface SummaryState {
+  targetKey: string
   slug: string
   items: WorkspaceGlobalMcpSummary[]
   failed: boolean
@@ -12,20 +13,22 @@ interface SummaryState {
 
 export function useWorkspaceGlobalMcp(workspaceSlug: string) {
   const target = useAtomValue(coreTargetsAtom)
-  const coreOwned = ownsCoreResources(target)
+  const access = coreResourceAccess(target, 'listWorkspaceGlobalMcpServers')
+  const allowed = access === 'legacy' || access === 'available'
+  const targetKey = `${target.currentId}:${target.generation}`
   const version = useAtomValue(workspaceCapabilitiesVersionAtom)
   const [result, setResult] = React.useState<SummaryState | null>(null)
   React.useEffect(() => {
-    if (!workspaceSlug || coreOwned) return
+    if (!workspaceSlug || !allowed) { setResult(null); return }
     let current = true
     void window.electronAPI.listWorkspaceGlobalMcpServers(workspaceSlug).then(
-      items => { if (current) setResult({ slug: workspaceSlug, items, failed: false }) },
-      () => { if (current) setResult({ slug: workspaceSlug, items: [], failed: true }) },
+      items => { if (current) setResult({ targetKey, slug: workspaceSlug, items, failed: false }) },
+      () => { if (current) setResult({ targetKey, slug: workspaceSlug, items: [], failed: true }) },
     )
     return () => { current = false }
-  }, [workspaceSlug, version, coreOwned, target.generation])
-  if (coreOwned) return null
-  return result?.slug === workspaceSlug ? result : null
+  }, [workspaceSlug, version, allowed, targetKey])
+  if (!allowed) return null
+  return result?.targetKey === targetKey && result.slug === workspaceSlug ? result : null
 }
 
 export function WorkspaceGlobalMcpList({ items }: { items: WorkspaceGlobalMcpSummary[] }) {

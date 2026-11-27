@@ -4,7 +4,6 @@ import {
   AGENT_PRESET_IPC_CHANNELS,
   CHAT_IPC_CHANNELS,
   CHAT_TOOL_IPC_CHANNELS,
-  KNOWLEDGE_IPC_CHANNELS,
 } from '@profer/shared'
 import { SETTINGS_IPC_CHANNELS, VOICE_DICTATION_IPC_CHANNELS } from '../types'
 import type {
@@ -19,7 +18,6 @@ import type {
   ChatToolState,
   ConversationMeta,
   FileDialogResult,
-  KnowledgeItem,
   PresetReference,
   ProferPermissionMode,
   ProviderType,
@@ -31,7 +29,6 @@ export interface ComposerPreloadApi {
   chat: {
     updateModel: (id: string, modelId?: string, channelId?: string) => Promise<ConversationMeta>
     openFileDialog: () => Promise<FileDialogResult>
-    listKnowledgeItems: () => Promise<KnowledgeItem[]>
   }
   agent: {
     updateModel: (id: string, channelId?: string, modelId?: string) => Promise<AgentSessionMeta>
@@ -49,7 +46,7 @@ export interface ComposerPreloadApi {
   }
   tools: {
     list: () => Promise<ChatToolInfo[]>
-    updateState: (toolId: string, state: ChatToolState) => Promise<void>
+    updateState: (toolId: string, state: ChatToolState, scope?: { targetId: string; generation: number }) => Promise<void>
   }
   voice: {
     getSettings: () => Promise<VoiceDictationSettings>
@@ -66,7 +63,6 @@ export function createComposerApi(ipcRenderer: Pick<IpcRenderer, 'invoke'>, invo
     chat: {
       updateModel: (id, modelId, channelId) => invokeResource(CHAT_IPC_CHANNELS.UPDATE_MODEL, id, modelId, channelId),
       openFileDialog: () => invokeResource(CHAT_IPC_CHANNELS.OPEN_FILE_DIALOG),
-      listKnowledgeItems: () => ipcRenderer.invoke(KNOWLEDGE_IPC_CHANNELS.LIST_ITEMS),
     },
     agent: {
       updateModel: (id, channelId, modelId) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_MODEL, id, channelId, modelId),
@@ -84,7 +80,7 @@ export function createComposerApi(ipcRenderer: Pick<IpcRenderer, 'invoke'>, invo
     },
     tools: {
       list: () => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.GET_ALL_TOOLS),
-      updateState: (toolId, state) => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state),
+      updateState: (toolId, state, scope) => ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state, scope),
     },
     voice: {
       getSettings: () => ipcRenderer.invoke(VOICE_DICTATION_IPC_CHANNELS.GET_SETTINGS),

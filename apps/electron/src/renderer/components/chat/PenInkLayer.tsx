@@ -445,7 +445,7 @@ export function PenInkLayer({
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
           onContextMenu={(event) => event.preventDefault()}
-          className="relative cursor-crosshair rounded-t-[17px] border-b-[0.5px] border-surface-border bg-input/40"
+          className="relative cursor-crosshair rounded-t-[24px] border-b-[0.5px] border-surface-border bg-input/40"
           style={{
             height: PAD_HEIGHT,
             // Windows 上不声明 touch-action，笔拖动会被当成滚动/手势，浏览器直接发 pointercancel

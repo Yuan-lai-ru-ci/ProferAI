@@ -333,14 +333,18 @@ export interface BrowserAddBookmarkInput {
   url: string
 }
 
-/** 受管网页的下载被安全拦截后推送给渲染进程的脱敏事件。绝不含下载内容或本地路径。 */
-export interface BrowserDownloadBlockedEvent {
-  sessionId: string
-  /** 文件建议名（来自下载项），仅用于提示展示。 */
-  fileName: string
-  /** 触发下载的页面 URL，仅用于“在系统浏览器打开”动作。 */
-  url: string
-}
+/** Terminal result of the desktop user's explicit link save. Never returned to a browser tool. */
+export type BrowserLinkSaveResult =
+  | { status: 'saved'; path: string }
+  | { status: 'cancelled' }
+  | { status: 'failed'; reason: 'policy' | 'request' | 'save' | 'too-large' | 'timeout' }
+
+/** Main-to-desktop UI only: no download URL or write authority crosses IPC. */
+export type BrowserDownloadEvent = { sessionId: string; tabId: string; id: string } & (
+  | { status: 'blocked' }
+  | { status: 'started' }
+  | BrowserLinkSaveResult
+)
 
 /**
  * 用户在浏览器列的本地文件预览里划词。

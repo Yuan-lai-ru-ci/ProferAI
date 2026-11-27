@@ -60,7 +60,7 @@ export function applyRenderWindow<T extends IndexedContentBlock>(
   const processLimit = Math.max(0, limits.processSegments)
   const replyLimit = Math.max(0, limits.replySegments)
 
-  // 回复项（type === 'block'）在整轮里是连续的一段；先定位再统一取尾部窗口。
+  // 回复项（type !== 'process-group'）可能与过程组交错；统一取尾部窗口。
   const replyIndexes: number[] = []
   for (let index = 0; index < items.length; index++) {
     if (items[index]!.type !== 'process-group') replyIndexes.push(index)
@@ -72,7 +72,13 @@ export function applyRenderWindow<T extends IndexedContentBlock>(
   const foldedReplyItems: T[] = foldedReplyRenderItems.flatMap((item) => item.type === 'block' ? [item.item] : [])
 
   const windowed: AssistantTurnRenderItem<T>[] = []
-  let foldedProcessItems: T[] = []
+  const foldedProcessItems: T[] = []
+  // 一轮里可能有多个过程组（正文把过程切开时），折叠计数按全轮统一从最早的段开始。
+  const totalProcessItems = items.reduce((count, item) => count + (item.type === 'process-group' ? item.items.length : 0), 0)
+  const foldTarget = options.processFoldCount !== undefined
+    ? Math.min(Math.max(0, options.processFoldCount), totalProcessItems)
+    : Math.max(0, totalProcessItems - processLimit)
+  let foldRemaining = foldTarget
 
   for (let index = 0; index < items.length; index++) {
     const item = items[index]!
@@ -80,13 +86,12 @@ export function applyRenderWindow<T extends IndexedContentBlock>(
       if (visibleReplyIndexes.has(index)) windowed.push(item)
       continue
     }
-    // 过程组：取尾部窗口（一轮里至多一个过程组）。显式折叠段数由调用方冻结，
-    // 越界时按实际段数收敛，避免段数回退后把整组折光。
-    const keepFrom = options.processFoldCount !== undefined
-      ? Math.min(Math.max(0, options.processFoldCount), item.items.length)
-      : Math.max(0, item.items.length - processLimit)
-    foldedProcessItems = item.items.slice(0, keepFrom)
-    windowed.push(keepFrom === 0 ? item : { type: 'process-group', items: item.items.slice(keepFrom) })
+    const foldCount = Math.min(foldRemaining, item.items.length)
+    foldRemaining -= foldCount
+    foldedProcessItems.push(...item.items.slice(0, foldCount))
+    if (foldCount < item.items.length) {
+      windowed.push(foldCount === 0 ? item : { type: 'process-group', items: item.items.slice(foldCount) })
+    }
   }
 
   return { items: windowed, foldedProcessItems, foldedReplyItems, foldedReplyRenderItems }

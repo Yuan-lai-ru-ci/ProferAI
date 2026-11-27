@@ -74,7 +74,7 @@ mock.module('./edition', () => ({
 }))
 mock.module('./conversation-manager', () => ({ appendMessage: () => {},
   appendBranchTail: (_id: string, message: Record<string, unknown>) => { const persistedMessage = { id: 'fixture-user-message', ...message }; persisted.push(persistedMessage); return persistedMessage },
-  updateConversationMeta: () => {}, getConversationBranch: () => [], getConversationMeta: () => null,
+  updateConversationMeta: () => {}, getConversationBranch: () => [], getConversationBranchFull: async () => [], getConversationMeta: () => null,
   DEFAULT_CONVERSATION_TITLE: '新对话',
 }))
 mock.module('./attachment-service', () => ({ readAttachmentAsBase64: () => { throw new Error('禁止读取真实附件') }, isImageAttachment: () => false }))

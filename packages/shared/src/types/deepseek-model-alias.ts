@@ -45,14 +45,21 @@ export const DEEPSEEK_V4_SHORT_MODEL_NAMES: readonly string[] = Object.freeze([
 ])
 
 /**
- * 去掉 Claude SDK 私有的 `[1m]` 后缀与网关路径前缀，只保留最后一段小写模型名。
+ * 去掉 Claude SDK 私有的 `[1m]` 后缀、网关路径前缀与命名空间前缀，只保留最后一段小写模型名。
  * 语义必须与 context-window 的 normalizeContextModelId 保持一致（后者复用本函数）。
+ *
+ * 聚合网关会用 `global:` / `cn:` 这类命名空间区分同一模型的不同区域（如
+ * `global:deepseek-v4.1-flash`）。命名空间不属于模型身份，留着会让家族规则与别名表
+ * 全部落空——1M 判定、推理档位、价格都会退回默认值。只剥**第一个** `:` 之前的部分：
+ * 模型名尾部自带 tag 的写法（`deepseek-v4-flash:free`）必须仍按不同 SKU 处理。
  */
 export function normalizeModelIdTail(modelId?: string): string | undefined {
   const trimmed = modelId?.trim().toLowerCase().replace(/\[1m\]$/i, '')
   if (!trimmed) return undefined
   const segments = trimmed.split('/').filter(Boolean)
-  return segments.at(-1) ?? trimmed
+  const tail = segments.at(-1) ?? trimmed
+  const namespace = tail.indexOf(':')
+  return namespace > 0 && namespace < tail.length - 1 ? tail.slice(namespace + 1) : tail
 }
 
 /**

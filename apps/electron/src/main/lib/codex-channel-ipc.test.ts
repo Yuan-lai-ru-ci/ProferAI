@@ -8,7 +8,7 @@ const start = source.indexOf('  ipcMain.handle(CHANNEL_IPC_CHANNELS.CODEX_LOGIN,
 const end = source.lastIndexOf('\n}')
 if (start < 0 || end < start) throw new Error('Codex IPC 注册边界不存在')
 const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end))
-const register = new Function('deps', `const { ipcMain, CHANNEL_IPC_CHANNELS, loginCodexChannel, cancelCodexOAuthLogin, listCodexModels, agentCatalogInvalidationPublisher } = deps; const context = { invalidateCatalog: (catalog) => agentCatalogInvalidationPublisher.invalidate(catalog) }; ${js}`)
+const register = new Function('deps', `const { ipcMain, CHANNEL_IPC_CHANNELS, runCoreSender, routeCoreChannelOAuth, loginCodexChannel, cancelCodexOAuthLogin, listCodexModels, agentCatalogInvalidationPublisher } = deps; const context = { invalidateCatalog: (catalog) => agentCatalogInvalidationPublisher.invalidate(catalog) }; ${js}`)
 const preload = readFileSync(new URL('../../preload/index.ts', import.meta.url), 'utf8')
 const preloadStart = preload.lastIndexOf('  loginCodexOAuth: (input:')
 const preloadEnd = preload.indexOf('  // 对话管理', preloadStart)
@@ -25,6 +25,9 @@ describe('Codex IPC/preload 接线（fixture transport）', () => {
     register({
       ipcMain: { handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(name, handler) },
       CHANNEL_IPC_CHANNELS,
+      // 本地渠道 fixture：sender scope 透传，Core OAuth 路由返回 null 后回退本机登录。
+      runCoreSender: (_event: unknown, fn: () => Promise<unknown>) => fn(),
+      routeCoreChannelOAuth: async () => null,
       loginCodexChannel: async (input: unknown) => { inputs.push(input); if (input === 'fixture-denied') throw new Error('fixture-denied'); return channel },
       cancelCodexOAuthLogin: () => { cancelled += 1 },
       listCodexModels: async () => [{ id: 'gpt-6-astra', name: 'Fixture Astra' }],

@@ -10,6 +10,7 @@ import { createSessionStorePaths, createRewindStore, WorkspaceShadowRepository, 
 import type { CoreConfig } from './config'
 import type { CoreAgentRuntime } from './runtime'
 import { loadPiRewindTracker, persistPiRewindTracker } from './native-rewind-pi'
+import { coreWorkspaceShadowExcludes } from './workspace-shadow-policy'
 
 /** 每次 prepareRun 对应一个实际 run；finalize 必须在 provider 终态后调用。 */
 export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRuntime) {
@@ -31,7 +32,7 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
       const roots: ShadowRoot[] = normalizeShadowRoots([{ rootId: workspace.id, rootPath: primary, kind: workspace.storageMode === 'project' ? 'project' : 'managed' }, ...attached.filter(path => existsSync(path)).map(path => { const canonical = realpathSync(path); return { rootId: deriveAttachedRootId(canonical), rootPath: canonical, kind: 'attached' as const } })])
       const shadowDir = join(config.configDir, 'workspace-shadow', workspace.id)
       const repoDir = join(shadowDir, 'repo.git')
-      const repository = await WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir, journalPath: join(shadowDir, 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => [config.configDir, join(primary, '.profer'), join(primary, '.context')] })
+      const repository = await WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir, journalPath: join(shadowDir, 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary, storageMode: workspace.storageMode, shadowDir }) })
       const before = await repository.capture({ reason: 'turn-before', roots })
       if (!before.ok) throw new Error(`回退证据开始快照失败: ${before.error}`)
       const evidence: ShadowTurnEvidenceItem[] = []

@@ -106,3 +106,16 @@ test('新调用不继承旧缓存明细；窗口校准不刷新读数时间，�
   expect(compact.usageUpdatedAt).toBeUndefined()
   expect(applyAgentEvent(compact, { type: 'complete', usage: { inputTokens: 9999 } }).inputTokens).toBeUndefined()
 })
+
+test('compact_complete advances usage invalidation watermark; failed/skipped do not invent a reading or boundary', () => {
+  const original = state({ contextUsageEpoch: 4, inputTokens: 42 })
+  const compacting = applyAgentEvent(original, { type: 'compacting' })
+  expect(compacting.contextUsageEpoch).toBe(4)
+  const failed = applyAgentEvent(compacting, { type: 'compact_failed' })
+  expect(failed.contextUsageEpoch).toBe(4)
+  expect(failed.inputTokens).toBe(42)
+  const boundary = applyAgentEvent(compacting, { type: 'compact_complete' })
+  expect(boundary.contextUsageEpoch).toBe(5)
+  expect(boundary.inputTokens).toBeUndefined()
+  expect(applyAgentEvent(boundary, { type: 'compact_complete' }).contextUsageEpoch).toBe(6)
+})

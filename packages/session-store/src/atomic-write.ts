@@ -1,3 +1,4 @@
+import { closeSync, fsyncSync, openSync } from 'node:fs'
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -41,6 +42,19 @@ async function syncDirectoryBestEffort(path: string): Promise<void> {
     try { await dir.sync() } finally { await dir.close() }
   } catch {
     // 平台不支持目录 fsync：放弃目录项的断电持久性，但本次写入已经提交。
+  }
+}
+
+/**
+ * 同步写路径共用的目录 fsync：rename 已提交后目录项 fsync 只能尽力而为。
+ * Windows 的目录句柄 fsync 必定 EPERM，抛错会让调用方误判整次写入失败。
+ */
+export function syncDirectoryBestEffortSync(path: string): void {
+  try {
+    const fd = openSync(path, 'r')
+    try { fsyncSync(fd) } finally { closeSync(fd) }
+  } catch {
+    // 同 syncDirectoryBestEffort：文件内容已提交，目录项的断电持久性可以放弃。
   }
 }
 

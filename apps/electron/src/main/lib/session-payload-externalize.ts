@@ -7,6 +7,7 @@
 import type { SDKMessage } from '@profer/shared'
 import { SESSION_BLOB_REFS_FIELD, SESSION_BLOB_MISSING_FIELD, readSessionBlobRefs } from '@profer/shared'
 import { writeBlobSync } from './blob-store'
+import { createSessionPayloadCodec, setPayloadStringAtPath } from '../../../../../packages/session-store/src/payload-codec'
 
 /** 单条 SDKMessage 序列化后最大长度（UTF-16 code units，超出则截断内容） */
 /** 落盘规则：单条消息序列化后的字符上限。写入路径与存量迁移共用此常量。 */
@@ -53,175 +54,10 @@ export const BLOB_REFS_FIELD = SESSION_BLOB_REFS_FIELD
 /** 还原失败时记录缺失引用，供上层提示「原文不可用」 */
 export const BLOB_REFS_MISSING_FIELD = SESSION_BLOB_MISSING_FIELD
 
-/** 第一级：行内保留的片段长度（与截断预览同长） */
-const INLINE_PREVIEW_CHARS = TRUNCATED_PREVIEW_LENGTH
-/**
- * 第一级可抽取下限。短于片段长度的字符串抽了等于没抽（片段就是全文），因此第一级不碰。
- * 同时也是第一级「抽不动了」的终止条件：候选已按长度降序，遇到不达下限的就必然全部不达标。
- */
-const FIRST_TIER_MIN_CHARS = INLINE_PREVIEW_CHARS
-/**
- * 第二级片段长度：第一级抽完仍超限时，把中等字符串也抽走，只留更短的片段。
- *
- * 存在一个真实形态会让第一级无解：**一个工具返回大量（约 150~200 条以上）结构化记录，
- * 每条带一个约 1500 字符的字段**，而整条消息里没有任何字符串超过 2000。
- * 真机的委派列表工具已出现过 25 条记录的实例（每条 resultSummary 3K~12K），
- * 规模再大一个数量级即命中——见工作包 design.md 第 11 节。
- *
- * 抽走之后原文仍在 blob，不丢数据；代价只是片段更短，折叠态可读性下降。
- */
-const SHORT_PREVIEW_CHARS = 200
-const SECOND_TIER_MIN_CHARS = 512
-/** 遍历深度上限，防止异常结构导致栈过深 */
-const MAX_BLOB_WALK_DEPTH = 12
-
-export interface StoredBlobRef {
-  /** 相对消息根的对象路径，如 `tool_use_result.content.0.text` */
-  path: string
-  hash: string
-  chars: number
-  bytes: number
-}
-
-interface ExtractableString {
-  path: string
-  length: number
-}
-
-/** 路径 tokenizer：`a.b[0].c` → ['a','b',0,'c'] */
-function tokenizeBlobPath(path: string): (string | number)[] {
-  const tokens: (string | number)[] = []
-  const pattern = /([^.[\]]+)|\[(\d+)\]/g
-  let match: RegExpExecArray | null
-  while ((match = pattern.exec(path)) !== null) {
-    tokens.push(match[2] !== undefined ? Number(match[2]) : match[1]!)
-  }
-  return tokens
-}
-
-function getStringAtPath(root: unknown, path: string): string | undefined {
-  let node: unknown = root
-  for (const token of tokenizeBlobPath(path)) {
-    if (typeof token === 'number') {
-      if (!Array.isArray(node)) return undefined
-      node = node[token]
-    } else {
-      if (!isPlainRecord(node)) return undefined
-      node = node[token]
-    }
-  }
-  return typeof node === 'string' ? node : undefined
-}
-
+/** Compatibility alias; the shared codec owns extraction and safe path application. */
+export type StoredBlobRef = import('@profer/shared').SessionBlobRef
 export function setStringAtPath(root: unknown, path: string, value: string): boolean {
-  const tokens = tokenizeBlobPath(path)
-  if (tokens.length === 0) return false
-  let node: unknown = root
-  for (let i = 0; i < tokens.length - 1; i++) {
-    const token = tokens[i]!
-    if (typeof token === 'number') {
-      if (!Array.isArray(node)) return false
-      node = node[token]
-    } else {
-      if (!isPlainRecord(node)) return false
-      node = node[token]
-    }
-  }
-  const last = tokens[tokens.length - 1]!
-  if (typeof last === 'number') {
-    if (!Array.isArray(node)) return false
-    node[last] = value
-    return true
-  }
-  if (!isPlainRecord(node)) return false
-  node[last] = value
-  return true
-}
-
-/**
- * 递归收集超过 `minChars` 的字符串及其路径（不进入引用表自身，跳过已抽过的路径）。
- * 已抽过的路径必须跳过：第一级留下的片段（2000 字）仍 ≥ 第二级下限，
- * 不跳就会被第二级再抽一遍，把片段也搬走。
- */
-function collectExtractableStrings(
-  value: unknown,
-  path: string,
-  out: ExtractableString[],
-  minChars: number,
-  skipPaths: Set<string>,
-  includeSkipped = false,
-  depth = 0,
-): void {
-  if (depth > MAX_BLOB_WALK_DEPTH) return
-
-  if (typeof value === 'string') {
-    if (value.length > minChars && (includeSkipped || !skipPaths.has(path))) out.push({ path, length: value.length })
-    return
-  }
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      collectExtractableStrings(value[i], `${path}[${i}]`, out, minChars, skipPaths, includeSkipped, depth + 1)
-    }
-    return
-  }
-  if (!isPlainRecord(value)) return
-
-  for (const [key, child] of Object.entries(value)) {
-    if (key === BLOB_REFS_FIELD || key === BLOB_REFS_MISSING_FIELD) continue
-    collectExtractableStrings(child, path ? `${path}.${key}` : key, out, minChars, skipPaths, includeSkipped, depth + 1)
-  }
-}
-
-/**
- * 把消息连同引用表一起序列化。
- *
- * 判定预算时【必须】带上引用表：否则循环会在「消息刚好落回上限」时停下，
- * 而附加上引用表后又挠出去几十条引用的大小，最终校验失败导致整个外部化被丢弃。
- */
-function serializeMessageWithRefs(message: Record<string, unknown>, refs: StoredBlobRef[]): string {
-  return refs.length === 0 ? JSON.stringify(message) : JSON.stringify({ ...message, [BLOB_REFS_FIELD]: refs })
-}
-
-/**
- * 按给定片段长度与下限，从最大的字符串开始抽，直到（含引用表）落回行预算内。
- * 返回是否达标，以及达标时可直接落盘的序列化结果。
- */
-function extractUntilUnderBudget(
-  message: Record<string, unknown>,
-  refs: StoredBlobRef[],
-  extractedPaths: Set<string>,
-  fragmentChars: number,
-  minChars: number,
-  sessionId?: string,
-  allowExistingRefs = false,
-): { converged: boolean; serialized: string } {
-  let serialized = serializeMessageWithRefs(message, refs)
-  if (serialized.length <= MAX_SDK_MESSAGE_LENGTH) return { converged: true, serialized }
-
-  const candidates: ExtractableString[] = []
-  collectExtractableStrings(message, '', candidates, minChars, extractedPaths, allowExistingRefs)
-  if (candidates.length === 0) return { converged: false, serialized }
-  candidates.sort((a, b) => b.length - a.length)
-
-  for (const candidate of candidates) {
-    if (serialized.length <= MAX_SDK_MESSAGE_LENGTH) return { converged: true, serialized }
-
-    const value = getStringAtPath(message, candidate.path)
-    if (typeof value !== 'string' || value.length <= minChars) break
-
-    const existingRef = allowExistingRefs ? refs.find((ref) => ref.path === candidate.path) : undefined
-    if (existingRef) {
-      if (!setStringAtPath(message, candidate.path, value.slice(0, fragmentChars))) break
-    } else {
-      const { hash, bytes } = writeBlobSync(value, sessionId)
-      if (!setStringAtPath(message, candidate.path, value.slice(0, fragmentChars))) break
-      extractedPaths.add(candidate.path)
-      refs.push({ path: candidate.path, hash, chars: value.length, bytes })
-    }
-    serialized = serializeMessageWithRefs(message, refs)
-  }
-
-  return { converged: serialized.length <= MAX_SDK_MESSAGE_LENGTH, serialized }
+  return !!root && typeof root === 'object' && setPayloadStringAtPath(root, path, value)
 }
 
 /**
@@ -230,57 +66,18 @@ function extractUntilUnderBudget(
  * 规则（用户 2026-09-17 确认）：
  * 1. 行未超限 → 原样返回，**一个字节都不动**
  * 2. 超了 → 从最大字符串开始抽，原位留前 2000 字片段，再量一次，还超就继续抽
- * 3. 抽不动了（候选已不足片段长度）或 blob 写失败 → 退回截断兜底
+ * 3. 无法完整收敛或 blob 写失败 → 明确失败；正常写入绝不截断兜底
  *
  * 为什么「从最大开始抽」：抽一个 12 MB 的字符串就解决问题，不需要动其他字段，干预面最小。
  */
 export function externalizeSerializedSessionLine(
-  line: string,
-  sessionId?: string,
-  options: { strict?: boolean } = {},
+  line: string, sessionId?: string, _options: { strict?: boolean } = {},
 ): string {
-  if (line.length <= MAX_SDK_MESSAGE_LENGTH) return line
-
-  let message: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(line)
-    if (!isPlainRecord(parsed)) {
-      if (options.strict) throw new Error('会话行根值不是对象')
-      return sanitizeSerializedSessionLine(line, sessionId)
-    }
-    message = parsed
-  } catch (error) {
-    if (options.strict) throw error
-    return sanitizeSerializedSessionLine(line, sessionId)
-  }
-
-  const refs: StoredBlobRef[] = []
-  const extractedPaths = new Set<string>()
-  try {
-    // 第一级：只抽明显的大字符串（≥ 2000），片段长度也是 2000
-    let { converged, serialized } = extractUntilUnderBudget(
-      message, refs, extractedPaths, INLINE_PREVIEW_CHARS, FIRST_TIER_MIN_CHARS, sessionId,
-    )
-
-    // 第二级：第一级无解时（典型形态：一条消息里全是中等字符串，无一超过 2000）
-    // 把中等字符串也抽走，只留更短的片段——原文仍在 blob，不丢数据
-    if (!converged) {
-      ;({ converged, serialized } = extractUntilUnderBudget(
-        message, refs, extractedPaths, SHORT_PREVIEW_CHARS, SECOND_TIER_MIN_CHARS, sessionId, true,
-      ))
-    }
-
-    // 达标且确实搬走了东西 → 直接用（serialized 已含引用表，无需再拼一次）
-    if (converged && refs.length > 0) return serialized
-
-    if (options.strict) throw new Error(`会话行外部化无法在预算内完整收敛${sessionId ? `: ${sessionId}` : ''}`)
-    return sanitizeSerializedSessionLine(line, sessionId)
-  } catch (error) {
-    if (options.strict) throw error
-    // blob 写失败不能让旧同步写入路径崩溃：退回截断，保住行上限。
-    console.warn(`[Agent 会话] 载荷外部化失败，退回截断${sessionId ? ` session=${sessionId}` : ''}:`, error)
-    return sanitizeSerializedSessionLine(line, sessionId)
-  }
+  const codec = createSessionPayloadCodec<Record<string, unknown>>({
+    write: (_owner, content) => writeBlobSync(content, sessionId),
+    read: async () => null, // hydration remains host-owned
+  }, { isMessage: (value): value is Record<string, unknown> => isPlainRecord(value) })
+  return codec.externalizeLine({ kind: 'agent', id: sessionId ?? '' }, line)
 }
 
 /**

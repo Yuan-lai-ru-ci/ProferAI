@@ -25,6 +25,7 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
     assertLocalCoreTarget: () => {},
     localCoreNotReadyMessage: () => '本机Core尚未就绪',
     isAgentSessionActive: () => false,
+    ensureCoreSessionMirror: () => {},
     getSettings: () => ({ agentRuntime: 'claude' }),
     ...dependencies,
     ipcMain: { handle: (_name: string, callback: typeof invoke) => { invoke = callback } },
@@ -117,15 +118,20 @@ describe('本机 Core 会话 IPC 归属', () => {
     }
   })
 
-  test('删除路由本地Core，失败不提交桌面删除队列', async () => {
+  test('删除路由所属Core，失败不提交桌面删除队列', async () => {
     const calls: string[] = []
-    const invoke = handler('DELETE_SESSION', {
-      getLocalCoreClient: () => ({ deleteSession: async (id: string) => { calls.push(id) } }), requestSessionDeletion: noDesktop,
-    })
-    await invoke(session.id)
+    const route = {
+      sessionId: session.id,
+      client: { deleteSession: async (id: string, assertCurrent: () => void) => { assertCurrent(); calls.push(id); return { requestId: 'fixture', sessionIds: [id] } } },
+      assertCurrent: () => {},
+      projectSessionId: (id: string) => id,
+    }
+    const invoke = handler('DELETE_SESSION', { captureCoreNativeRoute: () => route, requestSessionDeletion: noDesktop })
+    expect(await invoke(session.id)).toEqual({ requestId: 'fixture', sessionIds: [session.id] })
     expect(calls).toEqual([session.id])
     const failed = handler('DELETE_SESSION', {
-      getLocalCoreClient: () => ({ deleteSession: async () => { throw new Error('Core failed') } }), requestSessionDeletion: noDesktop,
+      captureCoreNativeRoute: () => ({ ...route, client: { deleteSession: async () => { throw new Error('Core failed') } } }),
+      requestSessionDeletion: noDesktop,
     })
     await expect(failed(session.id)).rejects.toThrow('Core failed')
   })
@@ -256,18 +262,21 @@ describe('本机 Core 会话 IPC 归属', () => {
 
   test('Given 远程 Core 新建会话 When 返回 Then 保留权威权限模式/来源/revision', async () => {
     const remote = { ...session, permissionMode: 'plan', permissionModeSource: 'preset', revision: 2 }
-    const client = { createSession: async () => remote }
+    let submitted: unknown
+    const client = { listWorkspaces: async () => [{ id: 'w1', name: 'W' }], createSession: async (input: unknown) => { submitted = input; return remote } }
     const invoke = handler('CREATE_SESSION', {
       getCurrentCoreTargetId: () => 'remote', getActiveCoreClient: () => client,
       currentCoreId: () => 'remote', namespaceCoreSessionId: (id: string, coreId: string) => `core:${coreId}:${id}`,
       getLocalCoreClient: noDesktop, createAgentSession: noDesktop,
     })
     expect(await invoke('Title')).toMatchObject({ id: 'core:remote:core-session', permissionMode: 'plan', permissionModeSource: 'preset', revision: 2 })
+    // 未指定工作区时按 Core 的可见工作区解析，不能把 undefined 发给严格要求 workspaceId 的 Core。
+    expect(submitted).toMatchObject({ workspaceId: 'w1', useCoreDefaults: true })
   })
 
   test('Given Core 创建失败 When 新建 Then 不回落桌面', async () => {
     const invoke = handler('CREATE_SESSION', {
-      getLocalCoreClient: () => ({ createSession: async () => { throw new Error('Core unavailable') } }),
+      getLocalCoreClient: () => ({ listWorkspaces: async () => [{ id: 'w1', name: 'W' }], createSession: async () => { throw new Error('Core unavailable') } }),
       getAgentWorkspace: () => undefined, getDefaultPresetId: () => 'standard',
       presetReferenceForId: () => ({ presetId: 'standard', presetScope: 'builtin-meta' }), createAgentSession: noDesktop,
     })
@@ -409,9 +418,21 @@ describe('本机 Core 会话 IPC 归属', () => {
       .slice(routeSource.indexOf('export function captureCoreNativeRoute('), routeSource.indexOf('export interface CoreNativeSnapshot'))
       .replace('export function', 'function'))
 
+    const payloadSource = readFileSync(new URL('./core-payload-routing.ts', import.meta.url), 'utf8')
+    const payloadCode = new Bun.Transpiler({ loader: 'ts' }).transformSync(payloadSource
+      .replace(/^import .*$/gm, '').replace(/export (async )?function/g, '$1function'))
+
     function setup({ remote = false, enabled = true, getMessages = async (_id: string) => ['one', 'two', 'three'],
       getSessionDetail = async (_id: string): Promise<{ active?: boolean }> => ({ active: false }) } = {}) {
-      const client = { getMessages, getSessionDetail, isConnected: true }
+      // 旧fixture仍提供history数组；新增真实page API的transport double，不在fixture重写route guard。
+      const client = { getMessages, getSessionDetail, isConnected: true,
+        getMessagePage: async (id: string, opts: { tail: number; before?: number }) => {
+          const messages = await getMessages(id), endIndex = Math.min(opts.before ?? messages.length, messages.length)
+          const startIndex = Math.max(0, endIndex - opts.tail)
+          return { messages: messages.slice(startIndex, endIndex), total: messages.length, startIndex, endIndex,
+            hasMore: startIndex > 0, revision: 'a'.repeat(64), issues: [] }
+        },
+      }
       const state = { remote, generation: 1, client: client as typeof client | null }
       const dependencies = {
         getCurrentCoreTargetId: () => state.remote ? 'target' : 'local',
@@ -426,8 +447,14 @@ describe('本机 Core 会话 IPC 归属', () => {
         },
       }
       const captureCoreNativeRoute = new Function(...Object.keys(dependencies), `${routeCode}\nreturn captureCoreNativeRoute`)(...Object.values(dependencies))
-      const history = (getAgentSessionSDKMessages: (...args: unknown[]) => unknown = noDesktop) =>
-        handler('GET_SDK_MESSAGES', { captureCoreNativeRoute, getAgentSessionSDKMessages })
+      const payloadDependencies = { ...dependencies, captureCoreNativeRoute }
+      const payload = new Function(...Object.keys(payloadDependencies), `${payloadCode}\nreturn { captureCorePayloadRoute, readCorePayloadPage }`)(...Object.values(payloadDependencies))
+      const history = (getAgentSessionSDKMessages: (...args: unknown[]) => unknown = noDesktop) => {
+        const invoke = handler('GET_SDK_MESSAGES', { captureCoreNativeRoute, ...payload, getAgentSessionSDKMessages })
+        return (...args: unknown[]) => invoke(...args, { __proferCoreResourceScope: {
+          targetId: dependencies.getCurrentCoreTargetId(), generation: state.generation,
+        } })
+      }
       const activity = (isAgentSessionActive: (id: string) => boolean = noDesktop) =>
         handler('GET_SESSION_ACTIVITY', { captureCoreNativeRoute, isAgentSessionActive })
       return { state, client, history, activity, id: remote ? `core:owner:${session.id}` : session.id }
@@ -437,7 +464,8 @@ describe('本机 Core 会话 IPC 归属', () => {
       const reads: string[] = []
       const { history, id } = setup({ remote, getMessages: async id => { reads.push(id); return ['one', 'two', 'three'] } })
       const invoke = history()
-      expect(await invoke(id, { tail: 1, before: 2 })).toEqual({ messages: ['two'], total: 3, startIndex: 1, endIndex: 2, hasMore: true })
+      expect(await invoke(id, { tail: 1, before: 2 })).toEqual({ messages: ['two'], total: 3, startIndex: 1, endIndex: 2, hasMore: true,
+        revision: 'a'.repeat(64), issues: [] })
       expect(await invoke(id)).toEqual(['one', 'two', 'three'])
       expect(reads).toEqual([session.id, session.id])
     })
@@ -457,7 +485,7 @@ describe('本机 Core 会话 IPC 归属', () => {
       if (replaceClient) state.client = { ...state.client!, getMessages: noDesktop }
       else { state.remote = true; state.generation += 1 }
       read.resolve(['old'])
-      await expect(pending).rejects.toThrow('忽略旧会话响应')
+      await expect(pending).rejects.toThrow(replaceClient ? '忽略旧会话响应' : 'Core 已切换，拒绝旧payload请求')
     })
 
     test.each([false, true])('从本机/远端 Core 获取权威 true/false', async remote => {
@@ -703,4 +731,32 @@ test('Given SDK 更新及回滚均失败 When 本轮仍有效 Then 停止权限�
   })
   await expect(update(session.id, 'bypassPermissions')).rejects.toThrow('SDK failed')
   expect(stops).toEqual([session.id])
+})
+
+test('会话文件导入按 destination 分流：默认消息附件，session 落会话文件根目录', async () => {
+  const calls: string[] = []
+  const route = { sessionId: 'core-session', assertCurrent: () => {}, client: {
+    importSessionFile: async (_sid: string, filename: string) => { calls.push(`import:${filename}`); return { filename, path: `/session-root/${filename}`, size: 1 } },
+    saveAttachment: async (_sid: string, filename: string) => { calls.push(`attachment:${filename}`); return { filename, path: `/attachments/${filename}`, size: 1 } },
+  } }
+  const save = handler('SAVE_FILES_TO_SESSION', {
+    captureCoreNativeRoute: () => route,
+    saveFilesToAgentSession: noDesktop,
+    assertLocalWorkspaceFiles: () => {},
+  })
+  const baseInput = { workspaceSlug: 'default', sessionId: 'core-session', files: [{ filename: 'data.csv', data: 'YQ==' }] }
+  expect(await save({ ...baseInput, destination: 'session' })).toEqual([{ filename: 'data.csv', targetPath: '/session-root/data.csv' }])
+  expect(await save(baseInput)).toEqual([{ filename: 'data.csv', targetPath: '/attachments/data.csv' }])
+  expect(calls).toEqual(['import:data.csv', 'attachment:data.csv'])
+})
+
+test('非 Core 会话仍走桌面会话目录保存', async () => {
+  const saved: unknown[] = []
+  const save = handler('SAVE_FILES_TO_SESSION', {
+    captureCoreNativeRoute: () => null,
+    saveFilesToAgentSession: (input: unknown) => { saved.push(input); return [{ filename: 'a.txt', targetPath: '/s/a.txt' }] },
+    assertLocalWorkspaceFiles: () => {},
+  })
+  expect(await save({ workspaceSlug: 'w', sessionId: 's', files: [], destination: 'session' })).toEqual([{ filename: 'a.txt', targetPath: '/s/a.txt' }])
+  expect(saved).toHaveLength(1)
 })

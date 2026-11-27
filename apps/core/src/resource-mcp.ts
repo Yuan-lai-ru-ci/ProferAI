@@ -1,3 +1,5 @@
+import { assertCoreGlobalMcpDefinition, readCoreGlobalMcpDefinitions } from './mcp-resources'
+import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import type { McpConnectionSnapshot, McpServerEntry } from '@profer/shared'
 import { assertSafeSkillSegment } from '@profer/agent-provider-pi/skills/skill-path-security'
@@ -8,6 +10,8 @@ import { assertResourcePath, coreWorkspaceDirectory, readResourceObject, resourc
 import type { CoreResourceOperationContext } from './resource-paths'
 
 export const CORE_MCP_OPERATION_ARITY: Record<string, [number, number]> = {
+  listGlobalMcpServers: [0, 0], saveGlobalMcpServer: [2, 2], deleteGlobalMcpServer: [1, 1], listWorkspaceGlobalMcpServers: [1, 1],
+  probeGlobalMcpServer: [2, 2], restartGlobalMcpServer: [1, 1],
   probeMcpServer: [2, 3], restartMcpServer: [1, 2], listMcpConnectionSnapshots: [0, 0],
 }
 
@@ -56,10 +60,84 @@ function workspaceScope(context: CoreResourceOperationContext, workspaceId: stri
 
 /** 保存禁用/删除配置后调用；只释放当前 Core 当前工作区的常驻连接。 */
 export async function reconcileCoreMcpConnections(context: CoreResourceOperationContext, workspaceId: string, activeNames: string[]): Promise<void> {
-  if (context.mcpManager) await context.mcpManager.reconcile(activeNames, workspaceScope(context, workspaceId))
+  if (!context.mcpManager) return
+  const workspace = context.workspaces.list().find(ws => ws.id === workspaceId)
+  if (!workspace) throw new Error('Core MCP 工作区不存在')
+  const { directory } = coreWorkspaceDirectory(context, workspace.slug)
+  const base = resourceObject((readResourceObject(join(directory, 'mcp.json')) ?? { servers: {} }).servers)
+  const local = workspace.storageMode === 'project' ? resourceObject((readResourceObject(join(directory, 'mcp.local.json')) ?? { servers: {} }).servers) : {}
+  const globals = readCoreGlobalMcpDefinitions(context.config.configDir).filter(row => row.entry.enabled && row.workspaceIds.includes(workspaceId) && !Object.hasOwn(base, row.name) && !Object.hasOwn(local, row.name)).map(row => row.name)
+  await context.mcpManager.reconcile([...activeNames, ...globals], workspaceScope(context, workspaceId))
 }
 
 export async function executeCoreMcpOperation(context: CoreResourceOperationContext, operation: string, args: unknown[]): Promise<unknown> {
+  const globalPath = () => assertResourcePath(join(context.config.configDir, 'global-mcp.json'))
+  if (operation === 'listGlobalMcpServers') return readCoreGlobalMcpDefinitions(context.config.configDir)
+  if (operation === 'listWorkspaceGlobalMcpServers') {
+    const { workspace, directory } = coreWorkspaceDirectory(context, args[0])
+    const local = readResourceObject(join(directory, 'mcp.json')) ?? { servers: {} }
+    const overlay = workspace.storageMode === 'project' ? readResourceObject(join(directory, 'mcp.local.json')) ?? { servers: {} } : { servers: {} }
+    return readCoreGlobalMcpDefinitions(context.config.configDir).filter(row => row.workspaceIds.includes(workspace.id)).map(row => ({ name: row.name, enabled: row.entry.enabled, shadowed: Object.hasOwn(resourceObject(local.servers), row.name) || Object.hasOwn(resourceObject(overlay.servers), row.name) }))
+  }
+  if (operation === 'saveGlobalMcpServer' || operation === 'deleteGlobalMcpServer') {
+    const path = globalPath(), rows = readCoreGlobalMcpDefinitions(context.config.configDir)
+    const changedName = operation === 'saveGlobalMcpServer' ? resourceText(resourceObject(args[0]).name) : resourceText(args[0])
+    const previous = rows.find(row => row.name === changedName)
+    if (operation === 'saveGlobalMcpServer') {
+      assertCoreGlobalMcpDefinition(args[0])
+      const definition = args[0], mode = args[1]
+      if (mode !== 'create' && mode !== 'update') throw new Error('全局 MCP 保存模式无效')
+      const known = new Set(context.workspaces.list().filter(ws => !ws.isDeleted).map(ws => ws.id))
+      if (!definition.workspaceIds.every(id => known.has(id))) throw new Error('请选择仍然存在的工作区')
+      const index = rows.findIndex(row => row.name === definition.name)
+      if (mode === 'create' && index >= 0) throw new Error('全局 MCP 名称已存在')
+      if (mode === 'update' && index < 0) throw new Error('全局 MCP 不存在')
+      if (index >= 0) rows[index] = definition; else rows.push(definition)
+    } else {
+      const name = serverName(args[0]), index = rows.findIndex(row => row.name === name)
+      if (index < 0) throw new Error('全局 MCP 不存在')
+      rows.splice(index, 1)
+    }
+    await atomicWriteJson(path, rows)
+    // Global credentials never become workspace data. Retire only unshadowed old
+    // connections in this manager; active run leases defer retirement until idle.
+    if (context.mcpManager) {
+      const next = rows.find(row => row.name === changedName)
+      const unchanged = next && previous && isDeepStrictEqual(previous.entry, next.entry)
+      const staleIds = new Set(previous?.workspaceIds.filter(id => !unchanged || !next?.workspaceIds.includes(id)) ?? [])
+      for (const workspace of context.workspaces.list().filter(ws => staleIds.has(ws.id))) {
+        try {
+          const { directory } = coreWorkspaceDirectory(context, workspace.slug)
+          const base = resourceObject((readResourceObject(join(directory, 'mcp.json')) ?? { servers: {} }).servers)
+          const local = workspace.storageMode === 'project' ? resourceObject((readResourceObject(join(directory, 'mcp.local.json')) ?? { servers: {} }).servers) : {}
+          if (Object.hasOwn(base, changedName) || Object.hasOwn(local, changedName)) continue
+          await context.mcpManager.closeServer(changedName, 'global configuration changed', workspaceScope(context, workspace.id))
+        } catch { console.warn('[Core MCP] 全局配置已保存；旧连接回收失败') }
+      }
+    }
+    return
+  }
+  if (operation === 'probeGlobalMcpServer') {
+    globalPath()
+    const name = serverName(args[0]), entry = probeEntry(args[1])
+    const { serverInfo: _serverInfo, ...outcome } = await probeMcpServer(name, entry)
+    // Existing array format has no probe metadata field; do not contaminate or
+    // copy a global secret into workspace mcp.local.json.
+    return outcome
+  }
+  if (operation === 'restartGlobalMcpServer') {
+    const name = serverName(args[0])
+    const definition = readCoreGlobalMcpDefinitions(context.config.configDir).find(row => row.name === name)
+    if (!definition) throw new Error('全局 MCP 不存在')
+    let count = 0
+    for (const workspace of context.workspaces.list().filter(ws => definition.workspaceIds.includes(ws.id))) {
+      const { directory } = coreWorkspaceDirectory(context, workspace.slug)
+      const base = resourceObject((readResourceObject(join(directory, 'mcp.json')) ?? { servers: {} }).servers)
+      const local = workspace.storageMode === 'project' ? resourceObject((readResourceObject(join(directory, 'mcp.local.json')) ?? { servers: {} }).servers) : {}
+      if (!Object.hasOwn(base, name) && !Object.hasOwn(local, name)) count += await manager(context).closeServer(name, 'explicit global restart', workspaceScope(context, workspace.id))
+    }
+    return { ok: true, message: `已请求重启 ${count} 个全局连接（活跃运行结束后生效）` }
+  }
   if (operation === 'listMcpConnectionSnapshots') {
     const scopes = new Map(context.workspaces.list().map(workspace => [workspaceScope(context, workspace.id), workspace.slug]))
     return manager(context).snapshots().flatMap((snapshot): McpConnectionSnapshot[] => {

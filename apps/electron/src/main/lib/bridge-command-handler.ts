@@ -24,6 +24,8 @@ import {
 } from './agent-workspace-manager'
 import { runAgentHeadless, agentEventBus, stopAgent, isAgentSessionActive } from './agent-service'
 import { getSettings } from './settings-service'
+import { assertBridgeCore, getBridgeCore, runBridgeCoreMessage, stopBridgeCoreRun } from './core-im-bridge'
+import { CORE_IM_COMMANDS, executeCoreIMCommand } from './core-im-commands'
 import { resolveWorkspaceFilesDir } from './config-paths'
 import { buildAttachedFilesBlock, buildSessionFileTree, buildFileTree } from './bridge-attachment-utils'
 import {
@@ -197,6 +199,7 @@ export interface BridgeCommandHandlerConfig {
 
 /** 通用聊天绑定 */
 export interface BridgeChatBinding {
+  coreId?: string
   chatId: string
   sessionId: string
   workspaceId: string
@@ -258,6 +261,9 @@ interface AssistantMessagePayload {
 // ===== 命令处理器实现 =====
 
 export class BridgeCommandHandler {
+  private readonly coreWorkspaceByChat = new Map<string, string>()
+  private readonly pendingBindings = new Map<string, Promise<BridgeChatBinding>>()
+  private readonly coreTurns = new Set<string>()
   private readonly config: BridgeCommandHandlerConfig
   private readonly log: (msg: string) => void
 
@@ -381,11 +387,55 @@ export class BridgeCommandHandler {
     return binding
   }
 
+  /** IM callers use async creation when the local desktop store belongs to Core. */
+  async ensureOwnedBinding(chatId: string, contextData?: unknown): Promise<BridgeChatBinding | null> {
+    const core = getBridgeCore()
+    if (!core) return this.ensureBinding(chatId, contextData)
+    const pending = this.pendingBindings.get(chatId)
+    if (pending) return pending
+    const existing = this.chatBindings.get(chatId)
+    if (existing) {
+      const coreId = await assertBridgeCore(core, existing.coreId)
+      if (!existing.coreId) {
+        await core.getSessionDetail(existing.sessionId)
+        await assertBridgeCore(core, coreId)
+        existing.coreId = coreId
+        this.config.afterBindingChanged?.()
+      }
+      return existing
+    }
+    const creating = this.createOwnedBinding(core, chatId, undefined, contextData)
+    this.pendingBindings.set(chatId, creating)
+    try { return await creating } finally { if (this.pendingBindings.get(chatId) === creating) this.pendingBindings.delete(chatId) }
+  }
+
+  private async createOwnedBinding(core: NonNullable<ReturnType<typeof getBridgeCore>>, chatId: string, title?: string, contextData?: unknown): Promise<BridgeChatBinding> {
+    try {
+      const coreId = await assertBridgeCore(core)
+      const workspaces = await core.listWorkspaces()
+      const requestedWorkspace = this.coreWorkspaceByChat.get(chatId) ?? this.config.getDefaultWorkspaceId?.() ?? getSettings().agentWorkspaceId
+      const workspaceId = requestedWorkspace ?? workspaces.find(item => item.slug === 'default')?.id ?? workspaces[0]?.id
+      if (!workspaceId || !workspaces.some(item => item.id === workspaceId)) throw new Error('当前 Core 缺少 IM 桥接的目标工作区')
+      const channelId = this.config.getPreferredChannelId?.()
+      const modelId = this.config.getPreferredModelId?.()
+      const session = await core.createSession({ useCoreDefaults: true, title: title || `${this.config.platformName}会话`, workspaceId, channelId, modelId })
+      await assertBridgeCore(core, coreId)
+      const binding: BridgeChatBinding = { chatId, coreId, sessionId: session.id, workspaceId: session.workspaceId ?? '', channelId: session.channelId ?? '', modelId: session.modelId, agentRuntime: normalizeAgentRuntime(session.agentRuntime) }
+      const previous = this.chatBindings.get(chatId)
+      if (previous) this.sessionToChat.delete(previous.sessionId)
+      this.config.enrichBinding?.(binding, contextData)
+      this.chatBindings.set(chatId, binding)
+      this.sessionToChat.set(session.id, chatId)
+      this.config.afterBindingChanged?.()
+      return binding
+    } catch (error) { throw toBridgeSessionCreationError(error) }
+  }
+
   /** 检查指定 chatId 的 session 是否正在运行 */
   isSessionActive(chatId: string): boolean {
     const binding = this.chatBindings.get(chatId)
     if (!binding) return false
-    return isAgentSessionActive(binding.sessionId)
+    return this.coreTurns.has(binding.sessionId) || isAgentSessionActive(binding.sessionId)
   }
 
   /** 订阅 Agent EventBus（Bridge 连接建立后调用） */
@@ -420,8 +470,35 @@ export class BridgeCommandHandler {
   private async handleCommand(chatId: string, text: string, contextData?: unknown): Promise<void> {
     const [command, ...args] = text.split(/\s+/)
     const arg = args.join(' ').trim()
+    const normalized = command?.toLowerCase() ?? ''
+    if (CORE_IM_COMMANDS.has(normalized)) {
+      const core = getBridgeCore()
+      if (core) {
+        const binding = this.chatBindings.get(chatId)
+        const reply = await executeCoreIMCommand(core, normalized, arg, binding, {
+          assertCore: expectedCoreId => assertBridgeCore(core, expectedCoreId),
+          bind: (session, coreId) => {
+            if (binding) this.sessionToChat.delete(binding.sessionId)
+            const next: BridgeChatBinding = { ...binding, chatId, sessionId: session.id, coreId, workspaceId: session.workspaceId ?? '', channelId: session.channelId ?? '', modelId: session.modelId, agentRuntime: normalizeAgentRuntime(session.agentRuntime) }
+            this.config.enrichBinding?.(next, contextData)
+            this.chatBindings.set(chatId, next)
+            this.sessionToChat.set(next.sessionId, chatId)
+            this.config.afterBindingChanged?.()
+          },
+          switchWorkspace: workspaceId => {
+            if (binding) this.sessionToChat.delete(binding.sessionId)
+            this.chatBindings.delete(chatId)
+            this.coreWorkspaceByChat.set(chatId, workspaceId)
+            this.config.onWorkspaceSwitched?.(workspaceId)
+            this.config.afterBindingChanged?.()
+          },
+        })
+        await this.send(chatId, reply, contextData)
+        return
+      }
+    }
 
-    switch (command?.toLowerCase()) {
+    switch (normalized) {
       case '/help':
       case '/h':
         await this.sendHelp(chatId, contextData)
@@ -515,6 +592,12 @@ export class BridgeCommandHandler {
   }
 
   private async createNewSession(chatId: string, title?: string, contextData?: unknown): Promise<void> {
+    const core = getBridgeCore()
+    if (core) {
+      await this.createOwnedBinding(core, chatId, title, contextData)
+      await this.send(chatId, '✅ 已在当前桥接所属 Core 创建会话', contextData)
+      return
+    }
     const settings = getSettings()
     const preferredChannelId = this.config.getPreferredChannelId?.() ?? settings.agentChannelId
     if (!preferredChannelId) {
@@ -653,7 +736,12 @@ export class BridgeCommandHandler {
       await this.send(chatId, '当前没有绑定的会话。', contextData)
       return
     }
-    stopAgent(binding.sessionId)
+    const core = getBridgeCore()
+    if (core && !await stopBridgeCoreRun(core, binding.sessionId, binding.coreId)) {
+      await this.send(chatId, '没有可确认属于此桥接的运行，或运行已结束。', contextData)
+      return
+    }
+    if (!core) stopAgent(binding.sessionId)
     this.config.afterStop?.(binding.sessionId)
     await this.send(chatId, '✅ 已停止 Agent', contextData)
   }
@@ -1040,7 +1128,7 @@ export class BridgeCommandHandler {
     // 切换需要一个 binding 承载；没有则自动创建
     let targetBinding = this.chatBindings.get(chatId)
     if (!targetBinding) {
-      targetBinding = this.ensureBinding(chatId, contextData) ?? undefined
+      targetBinding = (await this.ensureOwnedBinding(chatId, contextData)) ?? undefined
       if (!targetBinding) {
         await this.send(chatId, '请先发送一条消息创建会话，或在 Profer 设置中选择 Agent 渠道。', contextData)
         return
@@ -1072,6 +1160,22 @@ export class BridgeCommandHandler {
     contextData?: unknown,
     attachments?: BridgeAttachment[],
   ): Promise<void> {
+    const core = getBridgeCore()
+    if (core) {
+      const binding = await this.ensureOwnedBinding(chatId, contextData)
+      if (!binding) return
+      if (this.coreTurns.has(binding.sessionId)) { await this.send(chatId, '上一条消息仍在处理中，请稍候再试', contextData); return }
+      this.coreTurns.add(binding.sessionId)
+      this.sessionBuffers.set(binding.sessionId, { text: '', chatId, contextData, startedAt: Date.now() })
+      const userText = resolveAgentAttachmentPrompt(text, attachments?.map(item => item.kind) ?? [])
+      const refs = attachments?.length ? buildAttachedFilesBlock(attachments.map(item => ({ label: item.label, path: item.absolutePath }))) : ''
+      try {
+        await runBridgeCoreMessage(core, { sessionId: binding.sessionId, expectedCoreId: binding.coreId, source: this.config.source, prompt: refs + userText, rawUserMessage: userText, onPayload: payload => this.handleAgentPayload(binding.sessionId, payload) })
+      } catch (error) {
+        await this.send(chatId, `❌ Agent 错误: ${error instanceof Error ? error.message : String(error)}`, contextData)
+      } finally { this.sessionBuffers.delete(binding.sessionId); this.coreTurns.delete(binding.sessionId) }
+      return
+    }
     const settings = getSettings()
     const channelId = settings.agentChannelId
     if (!channelId) {

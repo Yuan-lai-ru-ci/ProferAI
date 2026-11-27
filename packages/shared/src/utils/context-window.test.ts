@@ -26,6 +26,15 @@ describe('DeepSeek V4 1M 上下文能力', () => {
     expect(inferContextWindow('deepseek-v4-flash')).toBe(ONE_MILLION_CONTEXT_WINDOW)
   })
 
+  test('Given 聚合网关的命名空间前缀 When 推断窗口 Then 仍按模型家族给出 1M', () => {
+    // 真实故障：`global:` / `cn:` 命名空间让家族规则落空，1M 模型一律被判成 200K。
+    expect(normalizeContextModelId('global:DeepSeek-V4.1-Flash')).toBe('deepseek-v4.1-flash')
+    expect(inferContextWindow('global:deepseek-v4.1-flash')).toBe(ONE_MILLION_CONTEXT_WINDOW)
+    expect(inferContextWindow('cn:glm-5.3')).toBe(ONE_MILLION_CONTEXT_WINDOW)
+    // 尾部 tag 仍是不同 SKU，不能因归一被抬到 1M。
+    expect(inferContextWindow('deepseek-v4-flash:free')).toBe(DEFAULT_CONTEXT_WINDOW)
+  })
+
   test('Given 网关前缀、大小写或 SDK 后缀 When 规范化 Then 仍正确识别 DeepSeek V4', () => {
     expect(normalizeContextModelId(' Gateway/DeepSeek-V4-Pro[1m] ')).toBe('deepseek-v4-pro')
     expect(isDeepSeekV4Model('gateway/deepseek-v4-flash')).toBe(true)

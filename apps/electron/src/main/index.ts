@@ -984,7 +984,11 @@ async function bootstrap(): Promise<void> {
   // ─── 第一梯队：必须在窗口显示前完成的关键路径 ───
 
   // Electron 不会自动提供文本右键菜单；先注册监听，确保主窗口和后续子窗口都能使用。
-  installTextContextMenus()
+  installTextContextMenus((contents, params, owner) => {
+    // 拆窗后每个窗口有自己的控制器；保存菜单按内容所属窗口的宿主判定，拿不到宿主就不提供。
+    const host = owner && browserWindows.has(owner.webContents) ? browserWindows.forWindow(owner.webContents) : undefined
+    return host?.buildLinkSaveMenuItem(contents, params, owner)
+  })
 
   // 初始化 Profer 版本号（供 User-Agent 等全局标识使用）
   setProferVersion(app.getVersion())
@@ -1358,6 +1362,14 @@ async function startLocalCore(): Promise<void> {
   })
   const { setLocalCorePublisher } = await import('./lib/core-local-bridge')
   setLocalCorePublisher((channel, payload) => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed() && windowUsesLocalCore(window.webContents.id)) window.webContents.send(channel, payload) })
+  // Core 会话的桌面镜像（飞书群 + 流式卡片）：Core 事件不经过 agentEventBus，由两个 Core 桥转发到这里。
+  const { registerCoreSessionMirror } = await import('./lib/core-session-mirror')
+  registerCoreSessionMirror({
+    ensure: session => feishuBridgeManager.ensureSessionMirror(session),
+    start: session => feishuBridgeManager.startSessionMirrorRun(session),
+    stop: sessionId => feishuBridgeManager.stopSessionMirrorRun(sessionId),
+    payload: (sessionId, payload) => feishuBridgeManager.handleHostAgentPayload(sessionId, payload as import('@profer/shared').AgentStreamPayload),
+  })
   let started: Awaited<ReturnType<typeof lifecycle.start>>
   try {
     started = await lifecycle.start()

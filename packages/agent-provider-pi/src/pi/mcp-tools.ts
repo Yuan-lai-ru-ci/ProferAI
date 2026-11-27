@@ -58,6 +58,8 @@ type McpCallToolResult = Awaited<ReturnType<Client['callTool']>>
 
 /** 桥接层可选上下文：连接归属工作区，以及需要观测的外部配置文件 */
 export interface PiMcpBridgeOptions {
+  /** Current run preparation waiter only; never retained as a tool execution signal. */
+  signal?: AbortSignal
   /** Core严格装配：不忽略无效transport、连接失败或工具名冲突。 */
   strict?: boolean
   /** Core可注入独立连接主管，禁止不同Core共享进程内连接缓存。 */
@@ -226,20 +228,69 @@ interface McpConnectionDeps {
   transport: Transport
 }
 
-type McpConnectionFactory = (serverName: string, config: PiMcpServerConfig) => Promise<McpConnectionDeps>
+type McpConnectionFactory = (serverName: string, config: PiMcpServerConfig, signal?: AbortSignal) => Promise<McpConnectionDeps>
 
-async function defaultConnectionFactory(serverName: string, config: PiMcpServerConfig): Promise<McpConnectionDeps> {
+async function defaultConnectionFactory(serverName: string, config: PiMcpServerConfig, signal?: AbortSignal): Promise<McpConnectionDeps> {
   const transport = createTransport(serverName, config)
   if (!transport) throw new Error(`无法创建 MCP transport: ${serverName}`)
 
   const client = new Client({ name: 'profer-pi-agent-mcp-bridge', version: '0.1.0' }, { capabilities: {} })
-    try { await client.connect(transport, { timeout: getTimeoutMs(config) }) }
-    catch (error) {
-      try { await client.close() } catch { /* 保留原连接错误。 */ }
-      try { await transport.close() } catch { /* 不遗留本次创建的transport。 */ }
-      throw error
-    }
+  // Own one close path for abort, SDK initialization failure and normal
+  // connection retirement. SDK connect only forwards signal to initialize;
+  // start and the following initialized notification need transport closure.
+  const close = transport.close.bind(transport)
+  let closing: Promise<void> | undefined
+  const closeOnce = () => closing ??= Promise.resolve().then(close)
+  transport.close = closeOnce
+
+  // SDK connect uses `void this.close()` on initialization failure. Observe
+  // that derived promise too, not just closeOnce, while returning the original
+  // rejecting promise unchanged to callers that explicitly await client.close.
+  const closeClient = client.close.bind(client)
+  let clientClosing: Promise<void> | undefined
+  client.close = () => {
+    const result = clientClosing ??= closeClient()
+    void result.catch(() => undefined)
+    return result
+  }
+
+  let rejectStart: ((error: Error) => void) | undefined
+  const onAbort = () => {
+    // Closing HTTP aborts the initialized POST itself. Closing SSE also stops
+    // the EventSource, but its start promise need not settle: reject its
+    // wrapper after closure while continuing to observe the original promise.
+    void closeOnce().catch(() => undefined).then(() => rejectStart?.(new Error('MCP连接启动已取消')))
+  }
+  const start = transport.start.bind(transport)
+  transport.start = async () => {
+    signal?.throwIfAborted()
+    if (!signal) return start()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        rejectStart = reject
+        void start().then(resolve, reject)
+        if (signal.aborted) onAbort()
+      })
+    } finally { rejectStart = undefined }
+    signal.throwIfAborted()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    signal?.throwIfAborted()
+    // Await/drain the actual SDK connect, including notifications/initialized;
+    // never return from an outer race while initialization can still publish.
+    await client.connect(transport, { timeout: getTimeoutMs(config), signal })
+    signal?.throwIfAborted()
     return { client, transport }
+  } catch (error) {
+    try { await closeOnce() } catch {
+      // Keep the original connect error; never log a transport error body.
+      console.warn('[Pi MCP] 初始化失败后的 transport 关闭失败（详情已隐藏）')
+    }
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 let connectionFactory: McpConnectionFactory = defaultConnectionFactory
@@ -330,6 +381,8 @@ interface McpConnectionSlot {
   /** 连接建立完成后才有值；pending / rejected 的 slot 没有 */
   connection?: McpConnection
   failed?: boolean
+  controller: AbortController
+  waiters: number
 }
 
 /** 关闭单个连接：先清缓存与定时器，再关 transport，最后兜底清理孙进程。 */
@@ -344,7 +397,7 @@ async function closeMcpConnection(conn: McpConnection, reason: string): Promise<
   try {
     await conn.transport.close()
   } catch (error) {
-    console.warn(`[Pi MCP] 关闭 MCP 连接出错（忽略）: ${conn.serverName} pid=${pid ?? '-'} (${reason})`, error)
+    console.warn(`[Pi MCP] 关闭 MCP 连接出错（忽略）: ${conn.serverName} pid=${pid ?? '-'} (${reason})（详情已隐藏）`)
   }
 
   // 只对真实 stdio transport 做进程树清理；测试替身不会触发 kill
@@ -375,12 +428,54 @@ export class PiMcpClientManager {
   /** 只在 app quit 时置位；重启/断开/回收都不允许污染它 */
   private disposed = false
 
+  private readonly activeRuns = new Map<string, number>()
+  private readonly pendingClosures = new Set<string>()
+  private readonly pendingServerClosures = new Map<string, Set<string>>()
+  private readonly pendingReconciles = new Map<string, Set<string>>()
+
+  /** Freeze a Core workspace's transports until all its active runs finish.
+   * Configuration snapshots are owned by runtime; this lease prevents owner
+   * save/restart from silently swapping a transport during that snapshot.
+   */
+  beginRun(workspaceSlug: string): () => Promise<void> {
+    if (this.disposed) throw new Error('PiMcpClientManager 已关闭')
+    this.activeRuns.set(workspaceSlug, (this.activeRuns.get(workspaceSlug) ?? 0) + 1)
+    let released = false
+    return async () => {
+      if (released) return
+      released = true
+      const remaining = (this.activeRuns.get(workspaceSlug) ?? 1) - 1
+      if (remaining > 0) { this.activeRuns.set(workspaceSlug, remaining); return }
+      this.activeRuns.delete(workspaceSlug)
+      const servers = this.pendingServerClosures.get(workspaceSlug)
+      const allowed = this.pendingReconciles.get(workspaceSlug)
+      this.pendingServerClosures.delete(workspaceSlug)
+      this.pendingReconciles.delete(workspaceSlug)
+      const keys = [...this.connections.entries()].filter(([key, slot]) => slot.workspaceSlug === workspaceSlug && (this.pendingClosures.has(key) || servers?.has(slot.serverName) || (allowed && !allowed.has(slot.serverName)))).map(([key]) => key)
+      await Promise.all(keys.map(key => { this.pendingClosures.delete(key); return this.closeSlot(key, 'deferred owner configuration/restart') }))
+    }
+  }
+
+  hasActiveRuns(workspaceSlug?: string): boolean {
+    return workspaceSlug === undefined ? this.activeRuns.size > 0 : this.activeRuns.has(workspaceSlug)
+  }
+
+  private async retireSlot(key: string, reason: string): Promise<void> {
+    const scope = this.connections.get(key)?.workspaceSlug
+    if (scope && this.activeRuns.has(scope)) { this.pendingClosures.add(key); return }
+    await this.closeSlot(key, reason)
+  }
+
   /**
    * 关闭所有活跃的 MCP 连接，释放 stdio 子进程和网络资源。
    * 只应在 app quit 时调用；之后不再接受新连接。
    */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.activeRuns.clear()
+    this.pendingClosures.clear()
+    this.pendingServerClosures.clear()
+    this.pendingReconciles.clear()
     stopMcpConnectionReaper()
     const keys = [...this.connections.keys()]
     await Promise.allSettled(keys.map((key) => this.closeSlot(key, 'app quit')))
@@ -388,21 +483,28 @@ export class PiMcpClientManager {
 
   /** 关闭指定 serverName 下的 key；给出工作区时仅关闭该工作区。 */
   async closeServer(serverName: string, reason: string, workspaceSlug?: string): Promise<number> {
+    // A run may be admitted before it performs discovery. Remember server
+    // intent, not only current keys, so its later frozen connection retires too.
+    for (const scope of this.activeRuns.keys()) if (workspaceSlug === undefined || scope === workspaceSlug) {
+      const servers = this.pendingServerClosures.get(scope) ?? new Set<string>()
+      servers.add(serverName); this.pendingServerClosures.set(scope, servers)
+    }
     const keys = [...this.connections.entries()]
       .filter(([, slot]) => slot.serverName === serverName
         && (workspaceSlug === undefined || slot.workspaceSlug === workspaceSlug))
       .map(([key]) => key)
-    await Promise.all(keys.map((key) => this.closeSlot(key, reason)))
+    await Promise.all(keys.map((key) => this.retireSlot(key, reason)))
     return keys.length
   }
 
   /** 关闭 serverName 不在 activeServerNames 里的连接（禁用/删除即断开）。 */
   async reconcile(activeServerNames: readonly string[], workspaceSlug?: string): Promise<void> {
     const active = new Set(activeServerNames)
+    for (const scope of this.activeRuns.keys()) if (workspaceSlug === undefined || scope === workspaceSlug) this.pendingReconciles.set(scope, active)
     const stale = [...this.connections.entries()]
       .filter(([, slot]) => (workspaceSlug === undefined || slot.workspaceSlug === workspaceSlug) && !active.has(slot.serverName))
       .map(([key]) => key)
-    await Promise.all(stale.map((key) => this.closeSlot(key, 'server 已禁用或删除')))
+    await Promise.all(stale.map((key) => this.retireSlot(key, 'server 已禁用或删除')))
   }
 
   /** 关闭 lastUsedAt 超过 ttl 的空闲连接。 */
@@ -413,7 +515,7 @@ export class PiMcpClientManager {
       .map(([key]) => key)
     if (idle.length === 0) return
     console.log(`[Pi MCP] 回收 ${idle.length} 个空闲超过 ${Math.round(ttlMs / 1000)}s 的 MCP 连接`)
-    await Promise.all(idle.map((key) => this.closeSlot(key, '空闲回收')))
+    await Promise.all(idle.map((key) => this.retireSlot(key, '空闲回收')))
   }
 
   /** 每轮工具装配前关闭外部配置已变更的连接，不在并发调用热路径重建。 */
@@ -428,7 +530,7 @@ export class PiMcpClientManager {
     if (targets.length === 0) return []
     const serverNames = [...new Set(targets.map(target => target.serverName))]
     console.log(`[Pi MCP] 外部配置已变更，重建连接: ${serverNames.join('、')}`)
-    await Promise.all(targets.map(target => this.closeSlot(target.key, '外部配置已变更')))
+    await Promise.all(targets.map(target => this.retireSlot(target.key, '外部配置已变更')))
     return serverNames
   }
 
@@ -455,9 +557,11 @@ export class PiMcpClientManager {
   async listTools(serverName: string, config: PiMcpServerConfig, options?: PiMcpBridgeOptions): Promise<McpToolInfo[]> {
     if (this.disposed) throw new Error('PiMcpClientManager 已关闭')
     const connection = await this.getConnection(serverName, config, options)
+    options?.signal?.throwIfAborted()
     connection.lastUsedAt = Date.now()
     if (connection.tools) return connection.tools
-    const result = await connection.client.listTools(undefined, { timeout: DEFAULT_MCP_REQUEST_TIMEOUT_MS })
+    const result = await connection.client.listTools(undefined, { timeout: DEFAULT_MCP_REQUEST_TIMEOUT_MS, signal: options?.signal })
+    options?.signal?.throwIfAborted()
     connection.tools = result.tools
     return result.tools
   }
@@ -475,7 +579,8 @@ export class PiMcpClientManager {
     let lastError: unknown
     for (let attempt = 0; attempt <= MCP_MAX_RETRIES; attempt++) {
       try {
-        const connection = await this.getConnection(serverName, config, options)
+        const connection = await this.getConnection(serverName, config, { ...options, signal })
+        signal?.throwIfAborted()
         connection.lastUsedAt = Date.now()
         const result = await connection.client.callTool(
           { name: toolName, arguments: args },
@@ -494,40 +599,67 @@ export class PiMcpClientManager {
         }
       }
     }
+    if (options?.strict) {
+      // A failed remote call may have executed. Never expose a server-provided
+      // error body (it can echo credentials), and never automatically replay it.
+      if (!signal?.aborted) await this.closeSlot(connectionKey(serverName, config, options.workspaceSlug), '严格调用失败').catch(() => undefined)
+      throw new Error(signal?.aborted ? 'MCP调用已取消' : 'MCP调用失败；结果未知，不会自动重放')
+    }
     throw lastError
   }
 
   private async getConnection(serverName: string, config: PiMcpServerConfig, options?: PiMcpBridgeOptions): Promise<McpConnection> {
     if (this.disposed) throw new Error('PiMcpClientManager 已关闭')
+    const signal = options?.signal
+    signal?.throwIfAborted()
     const key = connectionKey(serverName, config, options?.workspaceSlug)
-    const existing = this.connections.get(key)
-    if (existing && !existing.failed) {
-      try {
-        return await existing.promise
-      } catch (error) {
-        if (this.connections.get(key) === existing) this.connections.delete(key)
-        throw error
+    let slot = this.connections.get(key)
+    if (!slot || slot.failed) {
+      const created = { key, serverName, workspaceSlug: options?.workspaceSlug, controller: new AbortController(), waiters: 0 } as McpConnectionSlot
+      created.promise = this.createConnection(serverName, config, key, options, created.controller.signal)
+        .then(async conn => {
+          // A cancelled final waiter can be replaced by a new run immediately.
+          // Never publish the old transport or let its close delete the new one.
+          if (created.controller.signal.aborted || this.connections.get(key) !== created) {
+            await closeMcpConnection(conn, 'cancelled initialization')
+            throw new Error('MCP连接等待已取消')
+          }
+          created.connection = conn
+          return conn
+        })
+        .catch(error => {
+          created.failed = true
+          if (this.connections.get(key) === created) this.connections.delete(key)
+          throw error
+        })
+      this.connections.set(key, created)
+      slot = created
+    }
+    const current = slot
+    current.waiters++
+    let onAbort: (() => void) | undefined
+    try {
+      // Only the waiter races. The underlying SDK initialization is explicitly
+      // aborted and drained below if no other run still needs that connection.
+      const cancelled = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error('MCP连接等待已取消'))
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (signal?.aborted) onAbort()
+      })
+      return await Promise.race([current.promise, cancelled])
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
+      current.waiters--
+      if (signal?.aborted && current.waiters === 0 && !current.connection) {
+        if (this.connections.get(key) === current) this.connections.delete(key)
+        current.controller.abort()
+        await current.promise.catch(() => undefined)
       }
     }
-
-    // promise 在下面赋值，slot 需要先能被子回调引用
-    const slot = { key, serverName, workspaceSlug: options?.workspaceSlug } as McpConnectionSlot
-    slot.promise = this.createConnection(serverName, config, key, options)
-      .then((conn) => {
-        slot.connection = conn
-        return conn
-      })
-      .catch((error) => {
-        slot.failed = true
-        if (this.connections.get(key) === slot) this.connections.delete(key)
-        throw error
-      })
-    this.connections.set(key, slot)
-    return slot.promise
   }
 
-  private async createConnection(serverName: string, config: PiMcpServerConfig, key: string, options?: PiMcpBridgeOptions): Promise<McpConnection> {
-    const { client, transport } = await connectionFactory(serverName, config)
+  private async createConnection(serverName: string, config: PiMcpServerConfig, key: string, options: PiMcpBridgeOptions | undefined, signal: AbortSignal): Promise<McpConnection> {
+    const { client, transport } = await connectionFactory(serverName, config, signal)
     const now = Date.now()
     const conn: McpConnection = {
       key,
@@ -544,7 +676,8 @@ export class PiMcpClientManager {
     const previousOnError = transport.onerror
     transport.onerror = (error) => {
       previousOnError?.(error)
-      console.warn(`[Pi MCP] MCP 服务器 ${serverName} transport error:`, error)
+      // Transport errors may echo request headers, URLs or remote response bodies.
+      console.warn(`[Pi MCP] MCP 服务器 ${serverName} transport error（详情已隐藏）`)
     }
     const previousOnClose = transport.onclose
     transport.onclose = () => {
@@ -552,7 +685,7 @@ export class PiMcpClientManager {
       if (conn.healthTimer) clearInterval(conn.healthTimer)
       const slot = this.connections.get(key)
       // 只有当前连接仍是 map 里那条时才移除，避免误删重建后的新连接
-      if (slot?.connection === conn) this.connections.delete(key)
+      if (slot?.connection === conn) { this.connections.delete(key); this.pendingClosures.delete(key) }
     }
 
     // 健康检查：定期 ping，失败即移除连接
@@ -572,7 +705,7 @@ export class PiMcpClientManager {
     try {
       await conn.client.ping({ timeout: MCP_CONNECTION_HEALTH_PING_TIMEOUT_MS })
     } catch (error) {
-      console.warn(`[Pi MCP] 健康检查 ping 失败，移除连接: ${conn.serverName} pid=${transportPid(conn.transport) ?? '-'}`, error)
+      console.warn(`[Pi MCP] 健康检查 ping 失败，移除连接: ${conn.serverName} pid=${transportPid(conn.transport) ?? '-'}（详情已隐藏）`)
       await this.closeSlot(conn.key, 'ping 失败')
     }
   }
@@ -582,9 +715,11 @@ export class PiMcpClientManager {
     const slot = this.connections.get(key)
     if (!slot) return
     this.connections.delete(key)
+    this.pendingClosures.delete(key)
 
     let conn = slot.connection
     if (!conn) {
+      slot.controller.abort()
       try {
         conn = await slot.promise
       } catch {
@@ -662,6 +797,7 @@ export interface DiscoveredMcpTool {
 
 /** 保留原始服务器/工具身份，策略判断不能使用 Pi 转换后的调用别名。 */
 export async function discoverExternalMcpTools(mcpServers: PiMcpServers, options?: PiMcpBridgeOptions): Promise<DiscoveredMcpTool[]> {
+  options?.signal?.throwIfAborted()
   const discovered: DiscoveredMcpTool[] = []
 
   // 并行连接所有 MCP 服务器，避免串行等待导致启动慢
@@ -679,9 +815,12 @@ export async function discoverExternalMcpTools(mcpServers: PiMcpServers, options
     }),
   )
 
+  // Cancellation is waiter-local, not a server failure. Never close another
+  // run's shared healthy connection or return a late successful inventory.
+  options?.signal?.throwIfAborted()
   const failures = results.flatMap((result, index) => result.status === 'rejected' ? [entries[index]![0]] : [])
   if (options?.strict && failures.length) {
-    await Promise.all(failures.map(name => (options.manager ?? manager).closeServer(name, '严格装配失败')))
+    await Promise.all(failures.map(name => (options.manager ?? manager).closeServer(name, '严格装配失败', options.workspaceSlug)))
     throw new Error(`MCP服务器连接或列出工具失败：${failures.join(', ')}`)
   }
   for (const result of results) {
@@ -756,10 +895,13 @@ export interface McpRestartScope {
 export async function restartMcpServer(serverName: string, scope?: McpRestartScope): Promise<McpServerRestartResult> {
   // 代际递增：即使没有旧连接，新连接的 epoch 也必须大于重启前的任何探测结果
   nextEpoch()
-  const closed = await (scope?.manager ?? manager).closeServer(serverName, '手动重启', scope?.workspaceSlug)
+  const targetManager = scope?.manager ?? manager
+  const deferred = targetManager.hasActiveRuns(scope?.workspaceSlug)
+  const closed = await targetManager.closeServer(serverName, '手动重启', scope?.workspaceSlug)
   const scopeNote = scope?.workspaceSlug ? `（仅工作区 ${scope.workspaceSlug}）` : ''
-  console.log(`[Pi MCP] 重启 MCP server ${serverName}：已关闭 ${closed} 个连接${scopeNote}`)
-  return { ok: true, message: `已重启 ${closed} 个连接${scopeNote}` }
+  const action = deferred ? '已请求重启（活跃运行结束后生效）' : '已重启'
+  console.log(`[Pi MCP] 重启 MCP server ${serverName}：${action} ${closed} 个连接${scopeNote}`)
+  return { ok: true, message: `${action} ${closed} 个连接${scopeNote}` }
 }
 
 /** 断开单个 MCP server 的所有连接；不清 disposed，下次调用会自动重连。 */

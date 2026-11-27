@@ -92,6 +92,7 @@ import { createElectronAgentHost } from './agent-runtime-host'
 import { runRuntimeHeadlessEntry, type RuntimeEntryRunContext, type RuntimeEntryTitleNaming } from './agent-runtime-entry'
 import { resolveDesktopRunChain } from './agent-runtime-desktop-switch'
 import { getLocalCoreClient, shouldUseLocalCorePi, isLocalCoreSessionActive, registerLocalCoreSession, prepareLocalCoreMessage, prepareIndependentCoreMessage, sendLocalCoreMessage, stopLocalCoreSession } from './core-local-bridge'
+import { startCoreSessionMirror } from './core-session-mirror'
 import { captureCoreNativeRoute } from './core-native-routing'
 import { getChannelById } from './channel-manager'
 import { runDesktopRuntimeAgent } from './agent-runtime-desktop-entry'
@@ -834,6 +835,15 @@ async function runAgentThroughLocalCore(input: AgentSendInput, webContents?: Web
     } finally { finish() }
   })
 
+  // 用户发起的 Core 轮次沿用桌面镜像：先建群/开卡，后续事件才能完整落到卡片。
+  // 镜像关闭或 Bot 未连接时桥内部直接返回，不改变发送行为。
+  if ((input.initiator ?? 'user') === 'user') {
+    const mirrorSession = getAgentSessionMeta(input.sessionId) ?? {
+      id: input.sessionId, title: '', channelId: input.channelId, modelId: input.modelId, workspaceId: input.workspaceId,
+      agentRuntime: input.agentRuntime, createdAt: Date.now(), updatedAt: Date.now(),
+    } as import('@profer/shared').AgentSessionMeta
+    await startCoreSessionMirror(mirrorSession)
+  }
   try {
     const options = route ? await prepareIndependentCoreMessage(input, route.client, route.assertCurrent) : await prepareLocalCoreMessage(input, {
       getSession: getAgentSessionMeta,

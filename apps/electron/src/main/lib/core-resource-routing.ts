@@ -1,9 +1,9 @@
+import { supportsCoreResourceOperation } from '@profer/shared'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { CORE_RESOURCE_OPERATIONS, type CoreResourceScope } from '../../lib/core-resource-channels'
 import { localCoreOwnsBusinessData } from './core-business-ownership'
 import { getLocalCoreClient } from './core-local-bridge'
 import { getActiveCoreClient, listCoreTargets } from './core-target-service'
-import type { CoreClient } from './core-client'
 
 interface ResourceClient { resourceOperation<T>(operation: string, args: unknown[]): Promise<T> }
 export interface ResourceRoutingSnapshot {
@@ -28,7 +28,6 @@ function scopeOf(value: unknown): CoreResourceScope | null {
   if (!scope || typeof scope !== 'object' || !('targetId' in scope) || !('generation' in scope) || typeof scope.targetId !== 'string' || !Number.isSafeInteger(scope.generation)) throw new Error('Core 资源目标 scope 无效')
   return scope as CoreResourceScope
 }
-const UNSUPPORTED = new Set(['saveMasterSkill', 'renameMasterSkillMeta', 'rollbackMasterSkill', 'syncMasterSkillToWorkspaces', 'exportAgentPresets', 'importAgentPresets', 'rebindAndDisableGlobalPresetScope'])
 /** 在 HTTP 前验证调用归属，在响应后验证连接/代际，禁止回落本机。 */
 export async function routeCoreResource(channel: string, input: unknown[], readSnapshot = snapshot): Promise<{ result: unknown } | null> {
   const current = readSnapshot()
@@ -43,7 +42,7 @@ export async function routeCoreResource(channel: string, input: unknown[], readS
   if (!current.client) throw new Error('当前 Core 未连接，不能访问资源；不会回退本机')
   if (!current.capabilities.includes('resources.manage')) throw new Error('当前 Core 不支持 resources.manage；不会回退本机')
   let operation = CORE_RESOURCE_OPERATIONS[channel]
-  if (!operation || UNSUPPORTED.has(operation)) throw new Error(`当前 Core 不支持资源操作: ${operation ?? channel}`)
+  if (!operation) throw new Error(`当前 Core 不支持资源操作: ${operation ?? channel}`)
   if (operation === 'getAllWorkspaceSkills') args.push(true)
   // 全局预设沿用同一个 CRUD 契约，显式 null 表示用户全局作用域。
   if (operation === 'createGlobalAgentPreset' || operation === 'updateGlobalAgentPreset') {
@@ -56,10 +55,12 @@ export async function routeCoreResource(channel: string, input: unknown[], readS
     operation = 'deleteAgentPreset'
     args.splice(0, args.length, null, reference.presetId)
   }
+  if (!supportsCoreResourceOperation(current.capabilities, operation)) throw new Error(`当前 Core 不支持资源操作: ${operation}；不会回退本机`)
   // 全局 Skill 协议与 ElectronAPI 保持相同参数顺序。
   const response = await current.client.resourceOperation<unknown>(operation, args)
   const latest = readSnapshot()
   if (latest.targetId !== current.targetId || latest.generation !== current.generation || latest.client !== current.client) throw new Error('Core 已切换，忽略旧 Core 资源响应')
+  if (!latest.ownsBusinessData || !supportsCoreResourceOperation(latest.capabilities, operation)) throw new Error('Core 资源权限已变化，忽略旧资源响应')
   return { result: response }
 }
 export function registerCoreResourceHandler(channel: string, fallback: (event: IpcMainInvokeEvent, ...args: never[]) => unknown): void {

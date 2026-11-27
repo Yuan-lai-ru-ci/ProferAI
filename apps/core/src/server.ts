@@ -1,11 +1,19 @@
+import { writeCoreOAuthChannel } from './channel-oauth'
+import { coreDomainOperationAllowed, projectCoreDomainError } from './domain-operations'
+import { CORE_RESOURCE_OPERATIONS } from './resource-operations'
+import { CORE_RESOURCE_OPERATIONS_CAPABILITY, coreResourceOperationCapability, CORE_CHAT_REQUEST_OPERATIONS, CORE_CHAT_REQUESTS_CAPABILITY, type CoreChatPublicErrorV1 } from '@profer/shared'
 import { createAgentRunContext } from '@profer/agent-runtime'
+import { pairedChannelDisplay, pairedHttpAllowed, type CoreRequestPrincipal } from './paired-policy'
 import { readCoreOsId } from './os-identity'
 import type { Socket } from 'node:net'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AgentSessionMeta, ChannelCreateInput, ChannelUpdateInput } from '@profer/shared'
+import { ChatRequestRejectedError } from './chat'
+import { stopCoreAgent } from './agent-stop-operation'
 import type { CoreAgentRuntime, CoreEvent } from './runtime'
 import { CORE_ATTACHMENT_BODY_MAX_BYTES } from './core-attachment-service'
 import { attachCoreWebSocketGateway } from './gateway'
+import { reference as validatePresetReference } from './resource-preset-validation'
 import { parseCoreMessageOptions } from './message-input'
 import { discoverCoreModels, testCoreChannel } from './channel-probe'
 import { describeCoreDebugState, resetCoreSessionData, type CoreDebugOptions } from './debug'
@@ -13,6 +21,7 @@ import { executeCorePlanningOperation } from './planning-operations'
 import { CORE_HOST_CAPABILITIES } from './host-capabilities'
 import { createCoreDirectory, describeCoreFileSystem, listCoreDirectories, planCoreProject, probeCoreDirectory } from './core-fs-service'
 import { buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES } from '@profer/shared'
+import { projectSessionForTransport } from './session-transport'
 
 export interface CoreHealth {
   status: 'ok'
@@ -25,6 +34,7 @@ export interface CoreServerOptions {
   runtime?: CoreAgentRuntime
   apiKey?: string
   coreId?: string
+  /** 自定义设备认证；成功仅授予paired权限，不得提升为本机owner。 */
   authorizeRequest?: (request: IncomingMessage) => boolean
   connectionHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<boolean>
   onEvent?: (event: CoreEvent) => void
@@ -144,6 +154,10 @@ export function createCoreServer(options: CoreServerOptions): Server {
       sendJson(response, 401, { error: 'unauthorized' })
       return
     }
+    const principal: CoreRequestPrincipal = options.authorizeRequest ? 'paired' : 'owner'
+    if (principal === 'paired' && !pairedHttpAllowed(request.method, url.pathname)) {
+      sendJson(response, 403, { error: 'owner_only' }); return
+    }
     if (url.pathname === '/account/operations') {
       const address = request.socket.remoteAddress
       // authorizeRequest 是配对/LAN 的设备授权，绝不能提升为本机 owner。
@@ -167,7 +181,18 @@ export function createCoreServer(options: CoreServerOptions): Server {
         platform: process.platform,
         osId: readCoreOsId(),
         hostCapabilities: CORE_HOST_CAPABILITIES,
-        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'agent.pi', 'agent.events', 'agent.stop', 'planning', 'automation', 'delegation', 'agent.events.resume', 'resources.manage', ...(runtime?.chat ? ['chat'] : [])],
+        capabilities: [
+          // 以下能力都依赖运行时装配；没有运行时只剩 /health 与身份查询可用。
+          ...(runtime ? ['sessions.read', 'sessions.write', 'workspaces.read',
+            // paired 只允许读取与新建工作区，不能改写或删除。
+            ...(principal === 'owner' ? ['workspaces.write'] : []),
+            'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
+            'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
+          ...(principal === 'owner' && runtime ? ['resources.manage', ...(options.apiKey ? ['channels.oauth'] : []), CORE_RESOURCE_OPERATIONS_CAPABILITY, ...CORE_RESOURCE_OPERATIONS.map(coreResourceOperationCapability)] : []),
+          ...(runtime?.domainOperation ? runtime.domainOperation.capabilities(principal) : []),
+          ...(runtime?.chat ? ['chat', 'chat.stop.run.v1', ...runtime.chat.chatToolCapabilities] : []),
+          ...(runtime?.chat && 'requestProtocolVersion' in runtime.chat && runtime.chat.requestProtocolVersion === 1 ? [CORE_CHAT_REQUESTS_CAPABILITY] : []),
+        ],
       })
       return
     }
@@ -178,10 +203,53 @@ export function createCoreServer(options: CoreServerOptions): Server {
     }
     try {
       if (request.method === 'POST' && url.pathname === '/chat/operations') {
-        const body = await readBoundedJson(request, CORE_ATTACHMENT_BODY_MAX_BYTES, 'Core Chat')
+        let body: Record<string, unknown>
+        try { body = await readBoundedJson(request, CORE_ATTACHMENT_BODY_MAX_BYTES, 'Core Chat') } catch (error) {
+          // 尚未解析不能猜operation；只固定解析错误，保留限额/超时的状态及关闭连接语义。
+          if (error instanceof BoundedBodyError) throw error
+          throw new Error('Core Chat请求正文无效')
+        }
+        if (body.operation === CORE_CHAT_REQUEST_OPERATIONS.SUBMIT || body.operation === CORE_CHAT_REQUEST_OPERATIONS.STATUS) {
+          // 只有明确的写入前拒绝可确认未受理；其余失败不推断可重放。
+          if (!Array.isArray(body.args) || Object.keys(body).some(key => key !== 'operation' && key !== 'args')) {
+            sendJson(response, 400, { error: { version: 1, code: 'INVALID_CHAT_REQUEST', message: 'Core Chat请求参数无效', disposition: 'rejected' } satisfies CoreChatPublicErrorV1 })
+            return
+          }
+          try {
+            const result = await runtime.chat.operation(body.operation, body.args)
+            sendJson(response, 200, { result: result ?? null })
+          } catch (error) {
+            if (error instanceof ChatRequestRejectedError) {
+              sendJson(response, 409, { error: { version: 1, code: 'INVALID_CHAT_REQUEST', message: error.message, disposition: 'rejected' } satisfies CoreChatPublicErrorV1 })
+              return
+            }
+            // 仅记录已收窄的操作名，不读取可能含敏感信息的原始错误。
+            try {
+              console.error(`[Core] Chat请求操作失败 operation=${body.operation}（详情已隐藏）`)
+            } catch {
+              // 诊断失败不能改变固定 unknown 响应。
+            }
+            sendJson(response, 400, { error: { version: 1, code: 'CHAT_REQUEST_UNAVAILABLE', message: 'Core Chat请求状态未知，请查询原请求', disposition: 'unknown' } satisfies CoreChatPublicErrorV1 })
+          }
+          return
+        }
         if (typeof body.operation !== 'string' || !Array.isArray(body.args)) throw new Error('Core Chat操作或参数无效')
         const result = await runtime.chat.operation(body.operation, body.args)
         sendJson(response, 200, { result: result ?? null })
+        return
+      }
+      if (request.method === 'POST' && url.pathname === '/domain/operations' && runtime.domainOperation) {
+        try {
+          const body = await readBoundedJson(request, 2 * 1024 * 1024 + 4096, 'Core domain')
+          if (typeof body.operation !== 'string' || !Array.isArray(body.args) || Object.keys(body).some(key => !['operation', 'args'].includes(key))) throw new Error('INVALID_DOMAIN_REQUEST')
+          if (!coreDomainOperationAllowed(principal, body.operation)) { sendJson(response, 403, { code: 'FORBIDDEN_DOMAIN_OPERATION', error: '无权执行此 Core 领域操作' }); return }
+          const result = await runtime.domainOperation(body.operation, body.args)
+          sendJson(response, 200, { result: result ?? null })
+        } catch (error) {
+          if (error instanceof BoundedBodyError) throw error
+          const { status, ...data } = projectCoreDomainError(error)
+          sendJson(response, status, data)
+        }
         return
       }
       if (request.method === 'POST' && url.pathname === '/resources/operations') {
@@ -232,7 +300,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
         return
       }
       if (request.method === 'GET' && url.pathname === '/channels') {
-        sendJson(response, 200, { channels: runtime.channels.map(channel => ({
+        sendJson(response, 200, { channels: principal === 'paired' ? runtime.channels.map(pairedChannelDisplay) : runtime.channels.map(channel => ({
           ...channel,
           ...(channel.serverManaged ? { apiKey: undefined } : {}),
           models: channel.models ?? [],
@@ -258,6 +326,17 @@ export function createCoreServer(options: CoreServerOptions): Server {
         })
         const { apiKey: _apiKey, codexOAuthCredentials: _codex, xaiOAuthCredentials: _xai, ...safe } = created
         sendJson(response, 201, safe)
+        return
+      }
+      if (request.method === 'POST' && url.pathname === '/channels/oauth') {
+        if (principal !== 'owner' || !options.apiKey) { sendJson(response, 403, { error: 'owner_only' }); return }
+        try {
+          const body = await readBoundedJson(request, 64 * 1024, 'Core channel OAuth')
+          sendJson(response, typeof body.channelId === 'string' ? 200 : 201, writeCoreOAuthChannel(runtime, body))
+        } catch (error) {
+          if (error instanceof BoundedBodyError) throw error
+          sendJson(response, 400, { error: 'Core OAuth 渠道未保存；请检查渠道和凭据' })
+        }
         return
       }
       if (url.pathname.startsWith('/channels/')) {
@@ -307,16 +386,20 @@ export function createCoreServer(options: CoreServerOptions): Server {
         return
       }
       if (request.method === 'GET' && url.pathname === '/sessions') {
-        sendJson(response, 200, { sessions: runtime.sessions.list() })
+        sendJson(response, 200, { sessions: runtime.sessions.list().map(projectSessionForTransport) })
         return
       }
       if (request.method === 'POST' && (url.pathname === '/sessions' || url.pathname === '/sessions/configured')) {
         const body = await readJson(request)
         const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : undefined
         if (!workspaceId) { sendJson(response, 400, { error: 'workspace_id_required' }); return }
-        if (!runtime.workspaces.list().some(workspace => workspace.id === workspaceId)) {
+        const workspace = runtime.workspaces.list().find(workspace => workspace.id === workspaceId)
+        if (!workspace) {
           sendJson(response, 404, { error: 'workspace_not_found' }); return
         }
+        // 显式写入在normal/configured分叉前严格校验，不能把坏引用丢弃为默认岗位。
+        const presetReference = body.presetReference !== undefined ? validatePresetReference(body.presetReference, workspace.slug) : undefined
+        if (presetReference && body.presetId !== undefined && body.presetId !== presetReference.presetId) throw new Error('预设ID与严格引用不一致')
         if ('permissionModeSource' in body || 'userPermissionMode' in body) throw new Error('权限来源仅可由Core写入')
         if (body.useCoreDefaults !== undefined && typeof body.useCoreDefaults !== 'boolean') throw new Error('invalid useCoreDefaults')
         if (url.pathname === '/sessions/configured' || body.useCoreDefaults === true) {
@@ -326,7 +409,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
           if (body.runtime !== undefined && body.runtime !== 'claude' && body.runtime !== 'pi') throw new Error('invalid runtime')
           if (body.permissionMode !== undefined && body.permissionMode !== 'auto' && body.permissionMode !== 'plan' && body.permissionMode !== 'bypassPermissions') throw new Error('invalid permission mode')
           const session = runtime.createConfiguredSession({ title: body.title as string | undefined, workspaceId,
-            channelId: body.channelId as string | undefined, modelId: body.modelId as string | undefined, presetId: body.presetId as string | undefined,
+            channelId: body.channelId as string | undefined, modelId: body.modelId as string | undefined, presetId: body.presetId as string | undefined, presetReference,
             runtime: body.runtime as 'claude' | 'pi' | undefined, permissionMode: body.permissionMode as AgentSessionMeta['permissionMode'] })
           sendJson(response, 201, session)
           return
@@ -339,7 +422,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
           channelId: typeof body.channelId === 'string' ? body.channelId : undefined,
           workspaceId,
           presetId: typeof body.presetId === 'string' ? body.presetId : undefined,
-          presetReference: body.presetReference && typeof body.presetReference === 'object' ? body.presetReference as AgentSessionMeta['presetReference'] : undefined,
+          presetReference,
           permissionMode: body.permissionMode === 'auto' || body.permissionMode === 'plan' || body.permissionMode === 'bypassPermissions' ? body.permissionMode : undefined,
         })
         sendJson(response, 201, session)
@@ -490,6 +573,15 @@ export function createCoreServer(options: CoreServerOptions): Server {
         sendJson(response, 201, runtime.saveAttachment(sessionId, body.filename, body.base64))
         return
       }
+      // 会话文件区导入：直接落会话工作台根目录，与消息附件（attachments/<上传ID>/）区分。
+      if (request.method === 'POST' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/files/import')) {
+        const sessionId = sessionIdFromPath(url.pathname, '/files/import')
+        if (!sessionId || !runtime.sessions.getMeta(sessionId)) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        const body = await readBoundedJson(request, CORE_ATTACHMENT_BODY_MAX_BYTES, 'SessionFile')
+        if (typeof body.filename !== 'string' || typeof body.base64 !== 'string') throw new Error('invalid session file')
+        sendJson(response, 201, runtime.importSessionFile(sessionId, body.filename, body.base64))
+        return
+      }
       if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/detail')) {
         const sessionId = sessionIdFromPath(url.pathname, '/detail')
         const session = sessionId ? runtime.sessions.getMeta(sessionId) : undefined
@@ -616,6 +708,42 @@ export function createCoreServer(options: CoreServerOptions): Server {
         sendJson(response, 201, createCoreDirectory(typeof body.path === 'string' ? body.path : ''))
         return
       }
+      if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/messages/page')) {
+        const sessionId = sessionIdFromPath(url.pathname, '/messages/page')
+        if (!sessionId) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        if ([...url.searchParams.keys()].some(key => !['tail', 'before'].includes(key))
+          || ['tail', 'before'].some(key => url.searchParams.getAll(key).length > 1)) throw new Error('INVALID_PAYLOAD_REQUEST')
+        const input: { tail?: number; before?: number } = {}
+        for (const key of ['tail', 'before'] as const) {
+          const value = url.searchParams.get(key)
+          if (value !== null) {
+            if (!/^(0|[1-9]\d*)$/.test(value)) throw new Error('INVALID_PAYLOAD_REQUEST')
+            input[key] = Number(value)
+          }
+        }
+        try { sendJson(response, 200, runtime.payloads.page(sessionId, input)) }
+        catch (error) {
+          if (error instanceof Error && error.message === 'SESSION_NOT_FOUND') sendJson(response, 404, { error: 'session_not_found' })
+          else throw error
+        }
+        return
+      }
+      if (request.method === 'POST' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/messages/payload')) {
+        const sessionId = sessionIdFromPath(url.pathname, '/messages/payload')
+        if (!sessionId) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        if (url.search) throw new Error('INVALID_PAYLOAD_REQUEST')
+        const body = await readBoundedJson(request, 16 * 1024, 'Core payload')
+        // session 身份只来自已授权路由；客户端不能传同名字段覆盖或给出hash/path/ref。
+        if (Object.keys(body).some(key => !['messageUuid', 'expectedRevision'].includes(key))) throw new Error('INVALID_PAYLOAD_REQUEST')
+        try { sendJson(response, 200, await runtime.payloads.resolve({ ...body, sessionId })) }
+        catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (message === 'PAYLOAD_REVISION_CONFLICT') sendJson(response, 409, { error: message })
+          else if (message === 'SESSION_NOT_FOUND' || message === 'MESSAGE_NOT_FOUND') sendJson(response, 404, { error: message })
+          else throw error
+        }
+        return
+      }
       if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/messages')) {
         const sessionId = sessionIdFromPath(url.pathname, '/messages')
         const session = sessionId ? runtime.sessions.getMeta(sessionId) : undefined
@@ -646,11 +774,11 @@ export function createCoreServer(options: CoreServerOptions): Server {
         if (!prompt) { sendJson(response, 400, { error: 'prompt_required' }); return }
         // 共享入口已经校验了设备绑定，但它不是 owner。允许桌面发起用户轮次，
         // 由 Core 按真实会话生成来源；不采用客户端声明的身份、授权或凭据。
-        const pairedContext = !options.apiKey && options.authorizeRequest && body.context !== undefined
-        const input = parseCoreMessageOptions(pairedContext ? { ...body, context: undefined } : body, Boolean(options.apiKey))
+        const pairedContext = principal === 'paired' && body.context !== undefined
+        const input = parseCoreMessageOptions(pairedContext ? { ...body, context: undefined } : body, principal === 'owner' && Boolean(options.apiKey))
         if (pairedContext) input.context = createAgentRunContext({ sessionId: session.id, uuid: input.uuid, initiator: 'user' }, () => crypto.randomUUID())
         const actor = input.context?.trigger.actor.type
-        const initiator = actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : actor === 'system' ? 'external' : 'user'
+        const initiator = actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : actor === 'system' || actor === 'external' ? 'external' : 'user'
         runtime.assertAcceptingRuns()
         if (initiator === 'user' || initiator === 'external') await runtime.goals.prepareUserTurn(session.id)
         runtime.assertAcceptingRuns()
@@ -680,16 +808,11 @@ export function createCoreServer(options: CoreServerOptions): Server {
       }
       if (request.method === 'POST' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/stop')) {
         const sessionId = sessionIdFromPath(url.pathname, '/stop')
-        if (!sessionId || !runtime.sessions.getMeta(sessionId)) { sendJson(response, 404, { error: 'session_not_found' }); return }
-        // 与 WebSocket 的 stop_agent 同一判定：有活跃运行或活跃 Goal 才算“真的停到了东西”。
-        // 无运行却回 stopped:true 会让桌面停在“停止中”，等一个不会到来的终态事件。
-        const stopped = Boolean(runtime.coordinator.ownership.getOwner(sessionId))
-          || runtime.goals.list(sessionId).some(goal => goal.status === 'active' || goal.status === 'stopping')
-        await runtime.stopDelegationsForParent(sessionId)
-        const pausedGoal = runtime.goals.pauseSessionForInterrupt(sessionId)
-        if (pausedGoal) await pausedGoal
-        else await runtime.coordinator.stopAndWait(sessionId)
-        sendJson(response, 202, { stopped, sessionId })
+        if (!sessionId || !runtime.sessions.getMeta(sessionId) || runtime.deletions.isDeleting(sessionId)) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        const runId = url.searchParams.get('runId') ?? undefined
+        if (runId !== undefined && (!runId || runId.length > 200)) throw new Error('invalid runId')
+        const result = await stopCoreAgent(runtime, sessionId, runId)
+        sendJson(response, 202, result)
         return
       }
       sendJson(response, 404, { error: 'not_found' })

@@ -70,6 +70,8 @@ export interface TabItem {
   filePath?: string
   /** 浏览器内部标签 id，仅 type=browser 时存在（对应主进程 BrowserViewState.tabs[].tabId） */
   browserTabId?: string
+  /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
+  workSurface?: 'main' | 'right'
   /**
    * 子会话血缘：探索分支（explorationParentSessionId）或委派子会话（parentSessionId）。
    * 存在时该 Tab 在顶栏归入根会话的上下文（与父会话的预览/浏览器工作 Tab 并列），
@@ -369,6 +371,8 @@ export type OpenTabInput = {
   filePath?: string
   /** 仅 type=browser 时必须提供（对应主进程浏览器内部标签） */
   browserTabId?: string
+  /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
+  workSurface?: 'main' | 'right'
   /** 子会话 Tab：传入父会话 sessionId（探索分支 / 委派子会话） */
   parentSessionId?: string
 }
@@ -417,6 +421,7 @@ export function openTab(
         sessionId: item.sessionId,
         title: item.title,
         filePath: item.filePath,
+        workSurface: item.workSurface,
       }
       : {
         id: createBrowserTabId(item.sessionId, item.browserTabId ?? ''),
@@ -424,6 +429,7 @@ export function openTab(
         sessionId: item.sessionId,
         title: item.title,
         ...(item.browserTabId ? { browserTabId: item.browserTabId } : {}),
+        workSurface: item.workSurface,
       }
     const existing = tabs.find((tab) => tab.id === workTab.id)
     if (existing) {
@@ -589,16 +595,17 @@ export function closeTab(
     const mruTarget = selectMruFallbackId(
       nextMru,
       isSessionWorkTab(closingTab) ? tabId : closingTab.sessionId,
-      newTabs.flatMap((tab) => [tab.id, tab.sessionId]),
+      newTabs.filter(tab => tab.workSurface !== 'right').flatMap((tab) => [tab.id, tab.sessionId]),
     )
     const targetTab = mruTarget
-      ? newTabs.find((tab) => tab.id === mruTarget || tab.sessionId === mruTarget)
+      ? newTabs.find((tab) => tab.workSurface !== 'right' && (tab.id === mruTarget || tab.sessionId === mruTarget))
       : undefined
     if (targetTab) {
       newActiveTabId = targetTab.id
     } else if (newTabs.length > 0) {
-      const nextIndex = Math.min(tabIndex, newTabs.length - 1)
-      newActiveTabId = newTabs[nextIndex]!.id
+      const mainTabs = newTabs.filter(tab => tab.workSurface !== 'right')
+      const nextIndex = Math.min(tabIndex, mainTabs.length - 1)
+      newActiveTabId = mainTabs[nextIndex]?.id ?? null
     } else {
       newActiveTabId = null
     }
@@ -663,15 +670,19 @@ export function reorderTabs(
   return newTabs
 }
 
-/** 更新标签标题 */
+/** 更新标签标题；标题未变时保留原数组引用，避免会话投影回放触发整条 Tab 栏重渲染。 */
 export function updateTabTitle(
   tabs: TabItem[],
   sessionId: string,
   title: string,
 ): TabItem[] {
-  return tabs.map((t) =>
-    t.sessionId === sessionId && !isSessionWorkTab(t) ? { ...t, title } : t
-  )
+  let changed = false
+  const next = tabs.map((t) => {
+    if (t.sessionId !== sessionId || isSessionWorkTab(t) || t.title === title) return t
+    changed = true
+    return { ...t, title }
+  })
+  return changed ? next : tabs
 }
 
 /**

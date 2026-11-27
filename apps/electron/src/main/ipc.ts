@@ -1,5 +1,9 @@
+import { captureCoreDomainRoute, registerCoreDomainHandler } from './lib/core-domain-routing'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
+import { routeCoreChatTools } from './lib/core-chat-tool-routing'
+import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { routeAutomationToCore } from './lib/automation-core-routing'
+import { captureCorePayloadRoute, readCorePayloadPage } from './lib/core-payload-routing'
 import { registerCoreResourceHandler } from './lib/core-resource-routing'
 import { resolveSkillCardReminder } from './lib/skill-card-reminder'
 import type { SkillCardReminderDecision, SkillCardReminderTarget } from '@profer/shared'
@@ -62,6 +66,7 @@ import type {
   SkillMeta,
   WorkspaceCapabilities,
   WorkspaceMemorySummary,
+  GlobalMemorySummary,
   SkillFileContent,
   SkillFileNode,
   MasterSkillMeta,
@@ -100,7 +105,6 @@ import type {
   BrowserStartPageState,
   BrowserAddBookmarkInput,
 } from '@profer/shared'
-import { KNOWLEDGE_IPC_CHANNELS } from '@profer/shared'
 import type { AppSettings } from '../types'
 import { browserWindows } from './lib/browser-controller'
 import { registerBrowserWindowIpc } from './lib/browser-window-ipc'
@@ -126,14 +130,14 @@ import {
   listConversations,
   createConversation,
   appendMessage,
-  getConversationMessages,
+  getConversationMessagesFull,
   getConversationBranch,
   setActivePath,
   getBranchTree,
   forkBranchAt,
   appendBranchTail,
-  getMessageContent,
-  getRecentMessages,
+  getMessageContentFull,
+  getRecentMessagesFull,
   updateConversationMeta,
   deleteConversation,
   deleteMessage,
@@ -166,7 +170,6 @@ import { registerDingTalkIpc } from './lib/dingtalk-ipc'
 import { registerFeishuIpc } from './lib/feishu-ipc'
 import { registerGlobalMcpIpc } from './lib/global-mcp-ipc'
 import { registerGlobalSkillIpc } from './lib/global-skill-ipc'
-import { registerKnowledgeIpc } from './lib/knowledge-ipc'
 import { registerDesktopNotificationIpc } from './lib/desktop-notification-ipc'
 import { getSettings, updateSettings } from './lib/settings-service'
 import { registerSkinIpc } from './lib/skin-ipc'
@@ -262,9 +265,11 @@ import { exitPlanService } from './lib/agent-exit-plan-service'
 import { assertMainWindowSender } from './lib/ipc-sender-guard'
 import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, undoAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './lib/agent-rewind-gateway'
 import { registerVisualizationIpc } from './lib/visualization-ipc'
+import { createVisualizationCoreRoute } from './lib/visualization-core-routing'
 import { registerAutomationIpc } from './lib/automation-ipc'
 import { registerSettingsIpc } from './lib/settings-ipc'
 import { getLocalCoreClient, getLocalCoreStartFailure } from './lib/core-local-bridge'
+import { ensureCoreSessionMirror, startCoreSessionMirror, stopCoreSessionMirror } from './lib/core-session-mirror'
 
 /** 本机 Core 不可用时，把启动失败原因一并带出，避免只剩“未就绪”。 */
 function localCoreNotReadyMessage(): string {
@@ -273,13 +278,13 @@ function localCoreNotReadyMessage(): string {
 }
 import { routeGoalToCore } from './lib/goal-core-routing'
 import { registerCoreTargetIpc } from './lib/core-target-ipc'
-import { getActiveCoreClient, getCurrentCoreTargetId, getCoreTargetGeneration, currentCoreId, namespaceCoreSessionId, parseCoreSessionId } from './lib/core-target-service'
+import { getActiveCoreClient, getCurrentCoreTargetId, getCoreTargetGeneration, currentCoreId, namespaceCoreSessionId, parseCoreSessionId, listCoreTargets, ownsCoreAgentStream } from './lib/core-target-service'
 import { projectRemoteRunEvent } from './lib/core-run-projection'
 import { createAgentRunContext } from '@profer/agent-runtime'
 import { registerHeatmapMigrationIpc } from './lib/heatmap-migration-ipc'
 import type { MainWindowGetter } from './lib/ipc-sender-guard'
 import { getMainWindow } from './lib/main-window-state'
-import { isMainAppWindowSender } from './lib/main-app-windows'
+import { getReportedAgentSessionIds, isMainAppWindowSender } from './lib/main-app-windows'
 import { registerAppIconIpc } from './lib/app-icon-ipc'
 import { registerPenOcrIpc } from './lib/pen-ocr-ipc'
 import { registerDockBadgeIpc } from './lib/dock-badge-ipc'
@@ -1382,6 +1387,7 @@ export function registerIpcHandlers(): void {
   registerVisualizationIpc({
     getMainWindow: mainWindowGetter,
     isAllowedSender: (sender) => isMainAppWindowSender(sender),
+    route: createVisualizationCoreRoute(),
   })
 
   restoreGoalStatesOnce()
@@ -1564,7 +1570,7 @@ export function registerIpcHandlers(): void {
     CHAT_IPC_CHANNELS.GET_MESSAGES,
     async (_, id: string): Promise<ChatMessage[]> => {
       if (getCurrentCoreTargetId() !== 'local') throw new Error('当前远程内核尚不支持 Chat 消息，请切回本机内核')
-      return getConversationMessages(id)
+      return getConversationMessagesFull(id)
     }
   )
 
@@ -1572,7 +1578,7 @@ export function registerIpcHandlers(): void {
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.GET_RECENT_MESSAGES,
     async (_, id: string, limit: number): Promise<RecentMessagesResult> => {
-      return getRecentMessages(id, limit)
+      return getRecentMessagesFull(id, limit)
     }
   )
 
@@ -1695,25 +1701,21 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  // 资料引用是独立消息，不能伪装为附件，否则删除/截断会误删资料实体。
+  // Durable requests belong to Core. The local legacy sender cannot provide an authoritative receipt.
   registerCoreChatHandler(
-    CHAT_IPC_CHANNELS.ADD_KNOWLEDGE_REFERENCES,
-    async (_, conversationId: string, itemIds: string[]): Promise<ChatMessage> => {
-      if (typeof conversationId !== 'string' || !conversationId.trim()) throw new Error('对话标识无效')
-      if (!Array.isArray(itemIds) || itemIds.length < 1 || itemIds.length > 10 || itemIds.some((id) => typeof id !== 'string' || id.length > 160)) throw new Error('资料引用数量或标识无效')
-      const { resolveKnowledgeReferences } = require('./lib/knowledge-item-service')
-      const references = resolveKnowledgeReferences(itemIds)
-      const message: ChatMessage = { id: randomUUID(), parentId: null, role: 'user', content: '', createdAt: Date.now(), knowledgeReferences: references }
-      appendMessage(conversationId, message)
-      return message
-    },
+    CHAT_IPC_CHANNELS.SUBMIT_REQUEST,
+    async (): Promise<never> => { throw new Error('当前本机Chat入口不提供持久请求提交；不会伪造受理回执') },
+  )
+  registerCoreChatHandler(
+    CHAT_IPC_CHANNELS.REQUEST_STATUS,
+    async (): Promise<never> => { throw new Error('当前本机Chat入口不提供持久请求状态查询') },
   )
 
   // 中止生成
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.STOP_GENERATION,
-    async (_, conversationId: string): Promise<void> => {
-      stopGeneration(conversationId)
+    async (_, conversationId: string, runId?: string): Promise<void> => {
+      stopGeneration(conversationId, runId)
     }
   )
 
@@ -1775,7 +1777,7 @@ export function registerIpcHandlers(): void {
       _,
       conversationId: string,
       anchorId: string,
-      payload: { role: 'user'; content: string; attachments?: ChatMessage['attachments']; knowledgeReferences?: ChatMessage['knowledgeReferences'] },
+      payload: { role: 'user'; content: string; attachments?: ChatMessage['attachments'] },
     ): Promise<ChatMessage> => {
       return forkBranchAt(conversationId, anchorId, payload)
     }
@@ -1785,7 +1787,7 @@ export function registerIpcHandlers(): void {
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.GET_MESSAGE_CONTENT,
     async (_, conversationId: string, messageId: string): Promise<string | null> => {
-      return getMessageContent(conversationId, messageId)
+      return getMessageContentFull(conversationId, messageId)
     }
   )
 
@@ -2028,10 +2030,9 @@ export function registerIpcHandlers(): void {
   )
 
   // 轻量：对话 + Agent 会话的归档计数（不传输 meta 列表）
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.GET_ARCHIVED_COUNTS,
     async (): Promise<{ conversations: number; agentSessions: number }> => {
-      if (getCurrentCoreTargetId() !== 'local') return { conversations: 0, agentSessions: 0 }
       return {
         conversations: countArchivedConversations(),
         agentSessions: countArchivedAgentSessions(),
@@ -2074,32 +2075,48 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     AGENT_IPC_CHANNELS.CREATE_SESSION,
     async (_, title?: string, channelId?: string, workspaceId?: string, modelId?: string, presetId?: string, reuseWorkspaceSession = false): Promise<AgentSessionMeta> => {
+      // Core 要求会话显式归属工作区；渲染层切换模式时工作区可能尚未恢复，按已保存选择/首个可见工作区解析。
+      const resolveCoreSessionWorkspace = async (client: import('./lib/core-client').CoreClient): Promise<string> => {
+        if (workspaceId) return workspaceId
+        const workspaces = await client.listWorkspaces()
+        const visible = workspaces.filter(workspace => !workspace.archived)
+        const preferred = visible.find(workspace => workspace.id === getSettings().agentWorkspaceId) ?? visible[0]
+        if (!preferred) throw new Error('当前内核没有可用工作区，请先创建工作区')
+        return preferred.id
+      }
       if (getCurrentCoreTargetId() !== 'local') {
         const client = getActiveCoreClient()
         if (!client) throw new Error('当前远程内核未连接')
         const coreId = currentCoreId()
         const generation = getCoreTargetGeneration()
         if (!coreId) throw new Error('当前远程内核身份未确认')
-        const remote = workspaceId && reuseWorkspaceSession
-          ? await client.ensureWorkspaceSession({ workspaceId, channelId, modelId })
-          : await client.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId, presetId })
+        const resolvedWorkspaceId = await resolveCoreSessionWorkspace(client)
+        const remote = reuseWorkspaceSession
+          ? await client.ensureWorkspaceSession({ workspaceId: resolvedWorkspaceId, channelId, modelId })
+          : await client.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
         if (getActiveCoreClient() !== client || currentCoreId() !== coreId || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，忽略旧会话创建响应')
-        return { ...remote, id: namespaceCoreSessionId(remote.id, coreId), title: remote.title, agentRuntime: remote.agentRuntime === 'pi' ? 'pi' : 'claude',
+        const session = { ...remote, id: namespaceCoreSessionId(remote.id, coreId), title: remote.title, agentRuntime: remote.agentRuntime === 'pi' ? 'pi' : 'claude',
           agentRuntimeLocked: false,
           ...(remote.workspaceId ? { workspaceId: remote.workspaceId } : {}),
           ...(remote.channelId ? { channelId: remote.channelId } : {}), ...(remote.modelId ? { modelId: remote.modelId } : {}),
           ...(remote.presetId ? { presetId: remote.presetId } : {}), ...(remote.presetReference ? { presetReference: remote.presetReference } : {}),
           createdAt: remote.createdAt ?? Date.now(), updatedAt: remote.updatedAt ?? Date.now(),
         } as AgentSessionMeta
+        // 与桌面会话一致：创建后即建镜像群；关闭镜像时内部 no-op。
+        ensureCoreSessionMirror(session)
+        return session
       }
       const localCoreClient = getLocalCoreClient()
       if (localCoreClient || isLocalCoreEnabled()) {
         if (!localCoreClient) throw new Error(localCoreNotReadyMessage())
         const generation = getCoreTargetGeneration()
-        const session = workspaceId && reuseWorkspaceSession
-          ? await localCoreClient.ensureWorkspaceSession({ workspaceId, channelId, modelId })
-          : await localCoreClient.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId, presetId })
+        const resolvedWorkspaceId = await resolveCoreSessionWorkspace(localCoreClient)
+        const session = reuseWorkspaceSession
+          ? await localCoreClient.ensureWorkspaceSession({ workspaceId: resolvedWorkspaceId, channelId, modelId })
+          : await localCoreClient.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
         if (getCurrentCoreTargetId() !== 'local' || getLocalCoreClient() !== localCoreClient || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，忽略旧会话创建响应')
+        // 与桌面会话一致：创建后即建镜像群；关闭镜像时内部 no-op。
+        ensureCoreSessionMirror(session as AgentSessionMeta)
         return session as AgentSessionMeta
       }
       // 只有未接管的旧桌面链解析桌面默认配置。
@@ -2116,8 +2133,19 @@ export function registerIpcHandlers(): void {
   // 交接当前会话：撰写文档 → 新建会话（沿用执行前提），首轮 prompt 由渲染层发出
   ipcMain.handle(
     AGENT_IPC_CHANNELS.CREATE_HANDOFF_SESSION,
-    async (event, request: AgentSessionHandoffRequest): Promise<AgentSessionHandoffResult> => {
+    async (event, request: AgentSessionHandoffRequest, ...scope: unknown[]): Promise<AgentSessionHandoffResult> => {
       assertSensitiveAgentIpcSender(event)
+      if (!request || typeof request.sessionId !== 'string' || !request.sessionId) throw new Error('无效的会话交接参数')
+      // Core 接管的会话由 Core 撰写文档并新建会话；桌面不再读写目标端文件。
+      const route = captureCoreDomainRoute([request.sessionId, ...scope])
+      if (route) {
+        const result = await route.dispatch<AgentSessionHandoffResult>('createHandoffSession', [route.rawSessionId(request.sessionId)])
+        return {
+          ...result,
+          session: { ...result.session, id: route.projectSessionId(result.session.id) },
+          fromSessionId: route.projectSessionId(result.fromSessionId),
+        }
+      }
       const result = await createHandoffSession(request.sessionId)
       feishuBridgeManager.ensureSessionMirror(result.session).catch((error) => {
         console.error('[飞书 Session 镜像] 交接会话建群失败:', error)
@@ -2392,26 +2420,37 @@ export function registerIpcHandlers(): void {
   // opts.tail/before 传参时返回分页结果（桌面懒加载：首次只取尾部一页，触顶/按钮补更早）
   ipcMain.handle(
     AGENT_IPC_CHANNELS.GET_SDK_MESSAGES,
-    async (_, id: string, opts?: { tail?: number; before?: number }): Promise<SDKMessage[] | import('./lib/agent-session-manager').SDKMessagePage> => {
-      const route = captureCoreNativeRoute(id)
+    async (_, ...input: unknown[]): Promise<SDKMessage[] | import('./lib/agent-session-manager').SDKMessagePage> => {
+      const { args: [id, opts], route, assertCurrent } = captureCorePayloadRoute<[string, import('@profer/shared').CoreMessagePageInput?]>(input)
       if (!route) return opts ? getAgentSessionSDKMessages(id, opts) : getAgentSessionSDKMessages(id)
+      if (opts) return readCorePayloadPage(route, opts, assertCurrent)
+      assertCurrent()
       const messages = await route.client.getMessages(route.sessionId) as SDKMessage[]
-      route.assertCurrent()
-      if (!opts) return messages
-      const endIndex = opts.before ?? messages.length
-      const startIndex = Math.max(0, endIndex - (opts.tail ?? messages.length))
-      return { messages: messages.slice(startIndex, endIndex), total: messages.length, startIndex, endIndex, hasMore: startIndex > 0 }
+      assertCurrent()
+      return messages
     }
   )
+  ipcMain.handle(AGENT_IPC_CHANNELS.RESOLVE_MESSAGE_PAYLOAD, async (_, ...input: unknown[]) => {
+    const { args: [, request], route, assertCurrent } = captureCorePayloadRoute<[string, import('@profer/shared').CoreMessagePayloadInput]>(input)
+    if (!route) throw new Error('legacy 会话不支持Core全文读取')
+    return route.client.resolveMessagePayload(route.sessionId, request, assertCurrent)
+  })
 
-  ipcMain.handle(AGENT_IPC_CHANNELS.GET_CONTEXT_USAGE_SNAPSHOT, (_, id: string) => getAgentContextUsageSnapshot(id))
+  ipcMain.handle(AGENT_IPC_CHANNELS.GET_CONTEXT_USAGE_SNAPSHOT, async (_, id: string) => {
+    const route = captureCoreNativeRoute(id)
+    if (!route) return getAgentContextUsageSnapshot(id)
+    const reading = await route.client.getContextUsageSnapshot(route.sessionId, route.assertCurrent)
+    route.assertCurrent()
+    return reading
+  })
 
   // 获取会话「消息导航」全量轮次索引（只读）
   // 渲染层只加载尾部一页消息；导航总数必须来自全会话，否则会话越长总数越小。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.GET_NAVIGATION_INDEX,
-    async (_, id: string): Promise<import('./lib/agent-navigation-index').NavigationIndex> => {
-      if (getCurrentCoreTargetId() !== 'local') throw new Error('远程 Core 暂不支持消息导航索引')
+    async (_, id: string, ...scope: unknown[]): Promise<import('./lib/agent-navigation-index').NavigationIndex> => {
+      const route = captureCoreDomainRoute([id, ...scope])
+      if (route) return route.dispatch('sessionNavigation', [route.rawSessionId(id)])
       return getAgentSessionNavigationIndex(id)
     }
   )
@@ -2419,13 +2458,25 @@ export function registerIpcHandlers(): void {
   // renderer 刷新后重新绑定所有仍活跃的 Agent 流，并回放本轮实时事件。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.RESTORE_ACTIVE_STREAMS,
-    async (event, sessionIds?: unknown): Promise<import('@profer/shared').AgentRuntimeRestoreSnapshot[]> => {
-      if (getCurrentCoreTargetId() !== 'local') return []
-      // 次级窗口只恢复自己标签页上的会话；主窗口不传参数，保持刷新恢复全部活跃流的旧行为。
+    async (event, ...raw: unknown[]): Promise<import('@profer/shared').AgentRuntimeRestoreSnapshot[]> => {
+      const route = captureCoreDomainRoute(raw)
+      const sessionIds = route ? route.args[0] : raw[0]
       const ids = Array.isArray(sessionIds)
         ? sessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 100)
         : undefined
-      return restoreActiveAgentStreams(event.sender, ids)
+      if (!route) return restoreActiveAgentStreams(event.sender, ids)
+      if (!isMainAppWindowSender(event.sender)) throw new Error('仅应用窗口可恢复流')
+      const reportedIds = () => getReportedAgentSessionIds(event.sender)
+      const tabs = new Set(reportedIds())
+      const snapshot = await route.client.readRecoverySnapshot(route.assertCurrent)
+      const currentTabs = new Set(reportedIds())
+      return (snapshot.runs ?? []).filter(run => ['queued', 'running', 'waiting'].includes(run.status)).flatMap(run => {
+        if (!run.sessionRef) return []
+        const sessionId = route.projectSessionId(run.sessionRef)
+        return tabs.has(sessionId) && currentTabs.has(sessionId) && (!ids || ids.includes(sessionId)) && ownsCoreAgentStream(event.sender, route.targetId, sessionId)
+          ? [{ sessionId, active: true, hasTerminalEvent: false, runId: run.id, startedAt: run.startedAt ?? run.createdAt }]
+          : []
+      })
     },
   )
   // Core 模式以所属内核的运行态为准；查询失败不能视为已停止。
@@ -2531,7 +2582,7 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.HAS_PI_FORK_ENTRY,
     async (_, id: string, messageId: string): Promise<boolean> => {
       const route = captureCoreNativeRoute(id)
-      if (route) { const result = await route.client.nativeOperation<boolean>(route.sessionId, 'has_pi_fork', { messageId }); route.assertCurrent(); return result }
+      if (route) { const result = await route.client.nativeOperation<boolean>(route.sessionId, 'has_pi_fork', { messageId }, route.assertCurrent); route.assertCurrent(); return result }
       return Boolean(getAgentSessionMeta(id)?.piEntryBindings?.[messageId])
     }
   )
@@ -2539,20 +2590,14 @@ export function registerIpcHandlers(): void {
   // 删除 Agent 会话：入队即隐藏并返回，停止/清理/索引移除由后台队列串行完成。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.DELETE_SESSION,
-    async (event, id: string): Promise<void> => {
+    async (event, id: string, scope?: { targetId: string; generation: number }) => {
       assertSensitiveAgentIpcSender(event)
-      if (getCurrentCoreTargetId() !== 'local') {
-        const remote = parseCoreSessionId(id)
-        const client = getActiveCoreClient()
-        if (!remote || remote.coreId !== currentCoreId() || !client) throw new Error('当前远程会话不可用')
-        await client.deleteSession(remote.sessionId)
-        return
-      }
-      const client = getLocalCoreClient()
-      if (client || isLocalCoreEnabled()) {
-        if (!client) throw new Error('本地Core未就绪')
-        await client.deleteSession(id)
-        return
+      if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未发送删除操作')
+      const route = captureCoreNativeRoute(id)
+      if (route) {
+        const receipt = await route.client.deleteSession(route.sessionId, route.assertCurrent)
+        route.assertCurrent()
+        return { ...receipt, sessionIds: receipt.sessionIds.map(route.projectSessionId) }
       }
       assertLocalCoreTarget('Agent 会话删除')
       requestSessionDeletion({ sessionId: id, reason: 'user' })
@@ -2562,8 +2607,17 @@ export function registerIpcHandlers(): void {
   // 迁移 Chat 对话记录到 Agent 会话
   ipcMain.handle(
     AGENT_IPC_CHANNELS.MIGRATE_CHAT_TO_AGENT,
-    async (_, conversationId: string, agentSessionId: string): Promise<void> => {
-      migrateChatToAgentSession(conversationId, agentSessionId)
+    async (_, conversationId: string, agentSessionId: string, ...scope: unknown[]): Promise<void> => {
+      if (typeof conversationId !== 'string' || !conversationId || typeof agentSessionId !== 'string' || !agentSessionId) {
+        throw new Error('无效的 Chat → Agent 迁移参数')
+      }
+      // Chat 与 Agent 会话都由 Core 持有时，复制发生在 Core 内部；桌面不写目标端副本。
+      const route = captureCoreDomainRoute([conversationId, agentSessionId, ...scope])
+      if (route) {
+        await route.dispatch('migrateChatToSession', [route.rawChatId(conversationId), route.rawSessionId(agentSessionId)])
+        return
+      }
+      await migrateChatToAgentSession(conversationId, agentSessionId)
     }
   )
 
@@ -2655,7 +2709,12 @@ export function registerIpcHandlers(): void {
   // 搜索 Agent 会话消息内容
   ipcMain.handle(
     AGENT_IPC_CHANNELS.SEARCH_MESSAGES,
-    async (_, query: string) => {
+    async (_, query: string, ...scope: unknown[]) => {
+      const route = captureCoreDomainRoute([query, ...scope])
+      if (route) {
+        const results = await route.dispatch<Array<{ sessionId: string }>>('sessionMessageSearch', [query])
+        return results.map(result => ({ ...result, sessionId: route.projectSessionId(result.sessionId) }))
+      }
       return searchAgentSessionMessages(query)
     }
   )
@@ -2663,7 +2722,13 @@ export function registerIpcHandlers(): void {
   // 搜索当前工作区可引用的 Agent 会话
   ipcMain.handle(
     AGENT_IPC_CHANNELS.SEARCH_SESSION_REFERENCES,
-    async (_, input: AgentSessionReferenceSearchInput) => {
+    async (_, input: AgentSessionReferenceSearchInput, ...scope: unknown[]) => {
+      const route = captureCoreDomainRoute([input, ...scope])
+      if (route) {
+        const results = await route.dispatch<Array<{ sessionId: string }>>('sessionReferenceSearch', [{ ...input,
+          ...(input.excludeSessionId ? { excludeSessionId: route.rawSessionId(input.excludeSessionId) } : {}) }])
+        return results.map(result => ({ ...result, sessionId: route.projectSessionId(result.sessionId) }))
+      }
       return searchAgentSessionReferences(input)
     }
   )
@@ -2671,9 +2736,17 @@ export function registerIpcHandlers(): void {
   // 迁移 Agent 会话到另一个工作区
   ipcMain.handle(
     AGENT_IPC_CHANNELS.MOVE_SESSION_TO_WORKSPACE,
-    async (_, input: MoveSessionToWorkspaceInput): Promise<AgentSessionMeta> => {
-      const core = captureCoreNativeRoute(input.sessionId)
-      if (core) throw new Error('Core暂不支持跨工作区迁移会话；不会修改桌面副本')
+    async (_, input: MoveSessionToWorkspaceInput, ...scope: unknown[]): Promise<AgentSessionMeta> => {
+      if (!input || typeof input.sessionId !== 'string' || !input.sessionId || typeof input.targetWorkspaceId !== 'string' || !input.targetWorkspaceId) {
+        throw new Error('无效的会话迁移参数')
+      }
+      // Core 接管的会话由 Core 做整表 CAS 迁移；桌面副本不参与。
+      const route = captureCoreDomainRoute([input, ...scope])
+      if (route) {
+        const moved = await route.dispatch<AgentSessionMeta>('moveManagedSession',
+          [route.rawSessionId(input.sessionId), input.targetWorkspaceId, randomUUID()])
+        return { ...moved, id: route.projectSessionId(moved.id) }
+      }
       // 渲染进程的 running 状态可能比主进程 activeSessions 清理更早变为 false
       // （STREAM_COMPLETE 在 finally 之前发送），短暂等待后重试一次
       if (isAgentSessionActive(input.sessionId)) {
@@ -2694,6 +2767,13 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.GET_SESSION_PROCESS_COUNT,
     async (event, sessionId: string): Promise<number> => {
       assertSensitiveAgentIpcSender(event)
+      // Core 接管的会话由 Core 自己的进程登记作答；桌面注册表在这些会话上永远为空。
+      const route = captureCoreNativeRoute(sessionId)
+      if (route) {
+        const list = await route.client.nativeOperation<SessionProcessInfo[]>(route.sessionId, 'session_processes', {}, route.assertCurrent)
+        route.assertCurrent()
+        return list.length
+      }
       const owned = await listOwnedRuntimeProcesses(sessionId)
       const keys = new Set<number>()
       for (const record of owned) {
@@ -2710,6 +2790,13 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.LIST_SESSION_PROCESSES,
     async (event, input: ListSessionProcessesInput): Promise<SessionProcessInfo[]> => {
       assertSensitiveAgentIpcSender(event)
+      // 进程归属证据在 Core 内部（Pi 启动点登记），renderer 提供的 SDK 任务摘要不参与判定。
+      const route = captureCoreNativeRoute(input.sessionId)
+      if (route) {
+        const list = await route.client.nativeOperation<SessionProcessInfo[]>(route.sessionId, 'session_processes', {}, route.assertCurrent)
+        route.assertCurrent()
+        return list
+      }
       const results = new Map<number, SessionProcessInfo>()
       const owned = await listOwnedRuntimeProcesses(input.sessionId)
       for (const record of owned) {
@@ -2749,6 +2836,14 @@ export function registerIpcHandlers(): void {
       assertSensitiveAgentIpcSender(event)
       if (!input || typeof input.pid !== 'number') {
         throw new Error('无效的 kill 目标')
+      }
+      // Core 会话的 PID+启动时间校验与进程树结束都在 Core 内部完成。
+      const coreRoute = captureCoreNativeRoute(input.sessionId)
+      if (coreRoute) {
+        const result = await coreRoute.client.nativeOperation<{ ok: boolean; message: string }>(coreRoute.sessionId, 'kill_session_process',
+          { pid: input.pid, startTime: input.startTime }, coreRoute.assertCurrent)
+        coreRoute.assertCurrent()
+        return result
       }
       // 仅允许结束本会话在启动点登记过的进程，防止 renderer 借 IPC 杀任意 PID。
       const owned = await listOwnedRuntimeProcesses(input.sessionId)
@@ -2802,32 +2897,48 @@ export function registerIpcHandlers(): void {
     if (core) return core.result
     return legacyConversationRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_PREPARE, async (event, input: import('@profer/shared').PrepareRewindPlanInput) => {
-    assertMainWindowSender(event, getMainWindow)
-    const core = await invokeCoreNative(input.sessionId, 'rewind_prepare', input)
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_PREPARE, async (event, input: import('@profer/shared').PrepareRewindPlanInput, scope?: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
+    const core = await invokeCoreNative(input.sessionId, 'rewind_prepare', input).catch((error: unknown) => {
+      const code = (error as { code?: string })?.code
+      if (code === 'CAPABILITY_UNAVAILABLE' || code === 'EVIDENCE_UNAVAILABLE') throw new Error(`${code}: ${String(error)}`)
+      throw error
+    })
     if (core) return core.result
     return prepareAgentRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_REFINE, async (event, input: import('@profer/shared').RefineRewindPlanInput) => {
-    assertMainWindowSender(event, getMainWindow)
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_REFINE, async (event, input: import('@profer/shared').RefineRewindPlanInput, scope?: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
     const core = await invokeCoreNative(input.sessionId, 'rewind_refine', input)
     if (core) return core.result
     return refineAgentRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_EXECUTE, async (event, input: import('@profer/shared').ExecuteRewindPlanInput) => {
-    assertMainWindowSender(event, getMainWindow)
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_EXECUTE, async (event, input: import('@profer/shared').ExecuteRewindPlanInput, scope?: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
     const core = await invokeCoreNative(input.sessionId, 'rewind_execute', input)
     if (core) return core.result
     return executeAgentRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_UNDO, async (event, input: import('@profer/shared').UndoRewindInput) => {
-    assertMainWindowSender(event, getMainWindow)
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_UNDO, async (event, input: import('@profer/shared').UndoRewindInput, scope?: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
     const core = await invokeCoreNative(input.sessionId, 'rewind_undo', input)
     if (core) return core.result
     return undoAgentRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_SUBMIT, async (event, input: import('@profer/shared').SubmitAfterRewindInput) => {
-    assertMainWindowSender(event, getMainWindow)
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_RECOVERIES, async (event, sessionId: string, scope: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (!scope || scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration()) throw new Error('Core已切换，不能读取旧回退记录')
+    const core = await invokeCoreNative(sessionId, 'rewind_recoveries')
+    if (!core) throw new Error('当前会话未由 Core 管理')
+    return core.result
+  })
+  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_SUBMIT, async (event, input: import('@profer/shared').SubmitAfterRewindInput, scope?: { targetId: string; generation: number }) => {
+    assertSensitiveAgentIpcSender(event)
+    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
     const core = await invokeCoreNative(input.sessionId, 'rewind_submit', input)
     if (core) return core.result
     return submitAgentAfterRewind(input, { kind: 'desktop' })
@@ -3469,10 +3580,12 @@ export function registerIpcHandlers(): void {
         if (!currentSession) throw new Error('远程 Agent 会话不存在')
         if (currentSession.agentRuntime !== 'pi' && currentSession.agentRuntime !== 'claude') throw new Error('远程Core不支持此Agent runtime')
         registerWebContents(input.sessionId, event.sender)
+        // 用户发起的远程 Core 轮次沿用桌面镜像：先建群/开卡再发送，事件才能完整落卡。
+        if ((input.initiator ?? 'user') === 'user') await startCoreSessionMirror({ ...currentSession, id: input.sessionId } as AgentSessionMeta)
         // Each window already receives Core projections. Do not install a second terminal relay tied to the original sender.
         const messageUuid = input.uuid ?? randomUUID()
         const context = createAgentRunContext({ sessionId: remoteSessionId.sessionId, uuid: messageUuid, initiator: 'user', triggeredBy: 'user' }, randomUUID)
-        await client.sendMessage(remoteSessionId.sessionId, input.userMessage, { channelId: input.channelId, modelId: input.modelId, uuid: messageUuid, rawUserMessage: input.rawUserMessage, startedAt: input.startedAt, context }, assertCurrent)
+        await client.sendMessage(remoteSessionId.sessionId, input.userMessage, { channelId: input.channelId, modelId: input.modelId, uuid: messageUuid, rawUserMessage: input.rawUserMessage, startedAt: input.startedAt, ...(currentSession.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}), context }, assertCurrent)
         return
       }
       input = normalizeUserSendInput(input)
@@ -3673,14 +3786,16 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     AGENT_IPC_CHANNELS.STOP_AGENT,
-    async (event, sessionId: string): Promise<AgentStopOutcome> => {
+    async (event, sessionId: string, runId?: string, scope?: { targetId: string; generation: number }): Promise<AgentStopOutcome> => {
       assertSensitiveAgentIpcSender(event)
-      if (getCurrentCoreTargetId() !== 'local') {
-        const client = getActiveCoreClient()
-        if (!client) throw new Error('当前远程内核未连接')
-        const remoteSessionId = parseCoreSessionId(sessionId)
-        if (!remoteSessionId || remoteSessionId.coreId !== currentCoreId()) throw new Error('远程 Agent 会话不属于当前 Core')
-        const outcome = await client.stop(remoteSessionId.sessionId)
+      if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未发送停止操作')
+      const route = captureCoreNativeRoute(sessionId)
+      if (route) {
+        const target = listCoreTargets().targets.find(item => item.id === getCurrentCoreTargetId())
+        if (!target?.capabilities?.includes('agent.stop.run.v1')) throw new Error('当前 Core 版本不支持按运行停止，请更新 Core')
+        if (!runId) throw new Error('该轮未取得Core运行身份，不会停止其他轮')
+        const outcome = await route.client.stop(route.sessionId, runId, route.assertCurrent)
+        stopCoreSessionMirror(sessionId)
         return outcome.stopped ? 'stopped' : 'already_finished'
       }
       feishuBridgeManager.stopSessionMirrorRun(sessionId)
@@ -3949,73 +4064,76 @@ export function registerIpcHandlers(): void {
 
   // ===== 工作区记忆文件管理 =====
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.GET_WORKSPACE_MEMORY_SUMMARY,
     async (_, workspaceSlug: string): Promise<WorkspaceMemorySummary> => {
       return getWorkspaceMemorySummary(workspaceSlug)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.READ_WORKSPACE_PROFILE,
     async (_, workspaceSlug: string): Promise<SkillFileContent> => {
       return readWorkspaceProfile(workspaceSlug)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.WRITE_WORKSPACE_PROFILE,
     async (event, workspaceSlug: string, content: string): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
       writeWorkspaceProfile(workspaceSlug, content)
-    }
+    },
+    assertSensitiveAgentIpcSender
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.LIST_WORKSPACE_AUTO_MEMORY_FILES,
     async (_, workspaceSlug: string) => {
       return listWorkspaceAutoMemoryFiles(workspaceSlug)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.READ_WORKSPACE_AUTO_MEMORY_FILE,
     async (_, workspaceSlug: string, relativePath: string): Promise<SkillFileContent> => {
       return readWorkspaceAutoMemoryFile(workspaceSlug, relativePath)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.WRITE_WORKSPACE_AUTO_MEMORY_FILE,
     async (event, workspaceSlug: string, relativePath: string, content: string): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
       writeWorkspaceAutoMemoryFile(workspaceSlug, relativePath, content)
-    }
+    },
+    assertSensitiveAgentIpcSender
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.LIST_WORKSPACE_MEMORY_ARCHIVE_FILES,
     async (_, workspaceSlug: string) => {
       return listWorkspaceMemoryArchiveFiles(workspaceSlug)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.READ_WORKSPACE_MEMORY_ARCHIVE_FILE,
     async (_, workspaceSlug: string, relativePath: string): Promise<SkillFileContent> => {
       return readWorkspaceMemoryArchiveFile(workspaceSlug, relativePath)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.WRITE_WORKSPACE_MEMORY_ARCHIVE_FILE,
     async (event, workspaceSlug: string, relativePath: string, content: string): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
       writeWorkspaceMemoryArchiveFile(workspaceSlug, relativePath, content)
-    }
+    },
+    assertSensitiveAgentIpcSender
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.SEARCH_MEMORY_ARCHIVE,
     async (_event, workspaceSlug: string, query: string, topK?: number) => {
       const searcher = createMemoryArchiveSearcher(getWorkspaceMemoryArchivePath(workspaceSlug))
@@ -4045,44 +4163,49 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  ipcMain.handle(
+  // 全局记忆：与工作区记忆同一策略——数据归 Core 时读写 Core 的配置目录，否则读桌面本机。
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.GET_GLOBAL_MEMORY_SUMMARY,
-    async () => getGlobalMemorySummary(),
+    async (): Promise<GlobalMemorySummary> => getGlobalMemorySummary()
   )
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.LIST_GLOBAL_MEMORY_FILES,
-    async () => listGlobalMemoryFiles(),
+    async (): Promise<SkillFileNode[]> => listGlobalMemoryFiles()
   )
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.READ_GLOBAL_MEMORY_FILE,
-    async (_event, relativePath: string) => readGlobalMemoryFile(relativePath),
+    async (_, relativePath: string): Promise<SkillFileContent> => readGlobalMemoryFile(relativePath)
   )
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.WRITE_GLOBAL_MEMORY_FILE,
-    async (event, relativePath: string, content: string) => {
-      assertSensitiveAgentIpcSender(event)
-      writeGlobalMemoryFile(relativePath, content)
-    },
+    async (_, relativePath: string, content: string): Promise<void> => writeGlobalMemoryFile(relativePath, content),
+    assertSensitiveAgentIpcSender
   )
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.DELETE_GLOBAL_MEMORY_FILE,
-    async (event, relativePath: string) => {
-      assertSensitiveAgentIpcSender(event)
-      deleteGlobalMemoryFile(relativePath)
-    },
+    async (_, relativePath: string): Promise<void> => deleteGlobalMemoryFile(relativePath),
+    assertSensitiveAgentIpcSender
   )
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.SEARCH_GLOBAL_MEMORY,
-    async (_event, query: string, topK?: number) => searchGlobalMemory(query, topK),
+    async (_, query: string, topK?: number) => searchGlobalMemory(query, topK)
   )
 
   // ===== Chat 工具管理 =====
+
+  /** 凭据、自定义工具与连接测试只有桌面持有的 chat-tools.json 才有；Core 拥有 Chat 时不得读写桌面配置。 */
+  const assertDesktopChatToolsAvailable = (): void => {
+    if (getCurrentCoreTargetId() !== 'local' || localCoreOwnsBusinessData()) {
+      throw new Error('Chat 工具由当前 Core 持有；桌面不读取或修改本机配置')
+    }
+  }
 
   // 获取所有工具信息
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.GET_ALL_TOOLS,
     async (): Promise<ChatToolInfo[]> => {
-      return getAllToolInfos()
+      const routed = await routeCoreChatTools('list', [])
+      return routed?.tools ?? getAllToolInfos()
     }
   )
 
@@ -4090,6 +4213,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.GET_TOOL_CREDENTIALS,
     async (_, toolId: string, provider?: string): Promise<Record<string, string>> => {
+      assertDesktopChatToolsAvailable()
       return getToolCredentials(toolId, provider)
     }
   )
@@ -4097,7 +4221,9 @@ export function registerIpcHandlers(): void {
   // 更新工具开关状态
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE,
-    async (_, toolId: string, state: ChatToolState): Promise<void> => {
+    async (_, toolId: string, state: ChatToolState, scope?: { targetId: string; generation: number }): Promise<void> => {
+      const routed = await routeCoreChatTools('update_state', [toolId, state], scope)
+      if (routed) return
       updateToolState(toolId, state)
     }
   )
@@ -4106,6 +4232,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_CREDENTIALS,
     async (_, toolId: string, credentials: Record<string, string>): Promise<void> => {
+      assertDesktopChatToolsAvailable()
       updateToolCredentials(toolId, credentials)
     }
   )
@@ -4114,6 +4241,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.CREATE_CUSTOM_TOOL,
     async (_, meta: ChatToolMeta): Promise<void> => {
+      assertDesktopChatToolsAvailable()
       addCustomTool(meta)
     }
   )
@@ -4122,6 +4250,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.DELETE_CUSTOM_TOOL,
     async (_, toolId: string): Promise<void> => {
+      assertDesktopChatToolsAvailable()
       deleteCustomTool(toolId)
     }
   )
@@ -4130,6 +4259,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.TEST_TOOL,
     async (_, toolId: string): Promise<{ success: boolean; message: string }> => {
+      assertDesktopChatToolsAvailable()
       // 记忆工具：本地文件记忆，无需测试连接
       if (toolId === 'memory') {
         return { success: true, message: '本地文件记忆已就绪' }
@@ -4281,19 +4411,16 @@ export function registerIpcHandlers(): void {
         const coreId = currentCoreId()
         if (!client || !coreId) throw new Error('当前远程内核未连接')
         const generation = getCoreTargetGeneration()
-        const snapshots = await Promise.all((await client.listSessions()).map(async session => {
-          const snapshot = await client.listPendingRequests(session.id)
-          const project = <T extends { sessionId: string }>(request: T): T => ({ ...request, sessionId: namespaceCoreSessionId(session.id, coreId) })
-          return { ...snapshot, permissions: snapshot.permissions.map(project), askUsers: snapshot.askUsers.map(project), exitPlans: snapshot.exitPlans.map(project) }
-        }))
+        const snapshot = await client.listAllPendingRequests()
+        const project = <T extends { sessionId: string }>(request: T): T => ({ ...request, sessionId: namespaceCoreSessionId(request.sessionId, coreId) })
         if (getActiveCoreClient() !== client || currentCoreId() !== coreId || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，忽略旧待处理请求快照')
-        return { permissions: snapshots.flatMap(item => item.permissions), askUsers: snapshots.flatMap(item => item.askUsers), exitPlans: snapshots.flatMap(item => item.exitPlans), goalProposals: [] }
+        return { ...snapshot,
+          permissions: snapshot.permissions.map(project), askUsers: snapshot.askUsers.map(project), exitPlans: snapshot.exitPlans.map(project) }
       }
       if (getCurrentCoreTargetId() === 'local' && (getLocalCoreClient() || isLocalCoreEnabled())) {
         const client = getLocalCoreClient()
         if (!client) throw new Error('本地Core未就绪')
-        const snapshots = await Promise.all((await client.listSessions()).map(session => client.listPendingRequests(session.id)))
-        return { permissions: snapshots.flatMap(s => s.permissions), askUsers: snapshots.flatMap(s => s.askUsers), exitPlans: snapshots.flatMap(s => s.exitPlans), goalProposals: [] }
+        return await client.listAllPendingRequests()
       }
       return {
         permissions: permissionService.getPendingRequests(),
@@ -4369,16 +4496,20 @@ export function registerIpcHandlers(): void {
 
   // ===== Agent 附件 =====
 
-  // 保存文件到 Agent session 工作目录
+  // 保存文件到 Agent session 工作目录。
+  // destination=session 是会话文件区导入（工作台根目录）；默认 attachment 是消息附件。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.SAVE_FILES_TO_SESSION,
     async (event, input: AgentSaveFilesInput): Promise<AgentSavedFile[]> => {
       assertSensitiveAgentIpcSender(event)
+      const destination = input.destination === 'session' ? 'session' : 'attachment'
       const route = captureCoreNativeRoute(input.sessionId)
       if (route) {
         const results: AgentSavedFile[] = []
         for (const file of input.files) {
-          const saved = await route.client.saveAttachment(route.sessionId, file.filename, file.data)
+          const saved = destination === 'session'
+            ? await route.client.importSessionFile(route.sessionId, file.filename, file.data)
+            : await route.client.saveAttachment(route.sessionId, file.filename, file.data)
           route.assertCurrent()
           results.push({ filename: saved.filename, targetPath: saved.path })
         }
@@ -4569,25 +4700,27 @@ export function registerIpcHandlers(): void {
 
   // ===== Worktree 仓库配置管理 =====
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.GET_WORKTREE_REPOS,
     async (_, workspaceSlug: string) => {
       return await getWorktreeRepos(workspaceSlug)
     }
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.ADD_WORKTREE_REPO,
     async (_, workspaceSlug: string, repo: import('@profer/shared').WorkspaceWorktreeRepo) => {
       return addWorktreeRepo(workspaceSlug, repo)
-    }
+    },
+    assertSensitiveAgentIpcSender
   )
 
-  ipcMain.handle(
+  registerCoreDomainHandler(
     AGENT_IPC_CHANNELS.REMOVE_WORKTREE_REPO,
     async (_, workspaceSlug: string, repoPath: string) => {
       return removeWorktreeRepo(workspaceSlug, repoPath)
-    }
+    },
+    assertSensitiveAgentIpcSender
   )
 
   // ===== Agent 文件系统操作 =====
@@ -5782,8 +5915,6 @@ export function registerIpcHandlers(): void {
   editionProviders.registerIpc()
 
   // ===== 通用个人资料库相关 =====
-  registerKnowledgeIpc()
-
   // ===== 桌面通知（主进程弹出原生 Notification，点击可靠） =====
   registerDesktopNotificationIpc()
 }

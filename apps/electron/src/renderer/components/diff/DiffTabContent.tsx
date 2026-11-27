@@ -210,11 +210,13 @@ interface DiffTabContentProps {
   headerSlot?: HTMLElement | null
   /** 基准 ref（如 "origin/main"），用于 worktree vs main 模式 */
   baseRef?: string
+  /** 窄容器（右侧工作区）中不提供目录侧栏：目录会挤占正文宽度。 */
+  hideToc?: boolean
   /** Agent 正式预览请求上下文；只透传给当前用户可见的 PPTX OfficePreview。 */
   agentPreviewSession?: { requestId: string; revision: string }
 }
 
-export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewOnly, readOnly, basePaths, onEmptyDiff, toolbarActions, hideToolbar = false, headerSlot, baseRef, agentPreviewSession }: DiffTabContentProps): React.ReactElement {
+export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewOnly, readOnly, basePaths, onEmptyDiff, toolbarActions, hideToolbar = false, headerSlot, baseRef, agentPreviewSession, hideToc = false }: DiffTabContentProps): React.ReactElement {
   const [viewMode, setViewMode] = useAtom(agentDiffViewModeAtom)
   const refreshVersionMap = useAtomValue(agentDiffRefreshVersionAtom)
   const setRefreshVersionMap = useSetAtom(agentDiffRefreshVersionAtom)
@@ -985,7 +987,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
   )
 
   return (
-    <div className="flex flex-col h-full">
+    <div data-preview-editing={markdownEditing || undefined} className="flex flex-col h-full">
       {!hideToolbar && <div className="flex h-8 items-center gap-1.5 border-b border-surface-border/60 px-3 flex-shrink-0">
         <button
           type="button"
@@ -1093,7 +1095,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
           <RefreshCw className="size-3.5" />
         </button>
 
-        {isMarkdown && !markdownEditing && (
+        {isMarkdown && !markdownEditing && !hideToc && (
           <button
             type="button"
             onClick={() => setTocOpen((v) => !v)}
@@ -1123,10 +1125,10 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
         <MarkdownToc
           containerRef={scrollContainerRef}
           contentKey={tocContentKey}
-          enabled={Boolean(isMarkdown && !markdownEditing && tocOpen)}
+          enabled={Boolean(isMarkdown && !markdownEditing && tocOpen && !hideToc)}
           onOpenChange={setTocOpen}
         />
-        {isMarkdown && !markdownEditing && !tocOpen && (
+        {isMarkdown && !markdownEditing && !tocOpen && !hideToc && (
           <Tooltip>
             <TooltipTrigger asChild>
               <button

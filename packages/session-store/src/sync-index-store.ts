@@ -201,8 +201,6 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
       } catch {
         // 迁移失败不阻断读取：本次仍返回合并后的完整对象，下次读取再重试。
       }
-    } else if (normalized.removedLegacyKnowledgeReferences && !options.readOnly?.()) {
-      try { writeAtomic(filePath, light) } catch { cache = null; return light }
     }
 
     const merged = mergeSessionIndex(stripped, needsSplit ? pi : readPiStateSafe())

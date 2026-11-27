@@ -21,12 +21,39 @@ export interface CoreBrowserToolInput extends BrowserExtractInput, BrowserScroll
 interface ElementRef { tabId: string; revision: number; selector: string; token: string; index: number }
 const required = (value: string | undefined, name: string): string => { if (!value) throw new Error(`${name} 不能为空。`); return value }
 
+/** Core 浏览器工具全集；桌面宿主与 Core 自管浏览器共用同一套契约。 */
+export const CORE_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'BrowserObserve', 'BrowserNavigate', 'BrowserGoBack', 'BrowserGoForward', 'BrowserReload',
+  'BrowserScroll', 'BrowserExtract', 'BrowserWaitFor', 'BrowserClick', 'BrowserFill',
+  'BrowserDomAction', 'BrowserExecuteJavaScript', 'BrowserPress', 'BrowserScreenshot',
+  'BrowserPreviewOpen', 'BrowserListTabs', 'BrowserNewTab', 'BrowserSelectTab', 'BrowserCloseTab',
+])
+
+export interface CoreBrowserDesktopTarget { connectionId: string; sessionId: string; runId: string }
+/**
+ * 外壳宿主出口：当前会话存在桌面连接且运行仍有效时，浏览器工具改由桌面内置浏览器执行。
+ * 未返回 target 时 Core 才启动本机 Chromium；调用失败后不偷偷切换，避免同一页面被两个浏览器分控。
+ */
+export interface CoreBrowserDesktopPort {
+  target(): CoreBrowserDesktopTarget | undefined
+  invoke(target: CoreBrowserDesktopTarget, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+  preview(target: CoreBrowserDesktopTarget, path: string, tabId: string | undefined, signal: AbortSignal): Promise<unknown>
+}
+
 /** 参数沿用既有 Browser 工具；父层应复用现有 schema 和预设门禁再调用 execute。 */
 export class CoreBrowserTools {
   private observeTokens = new Map<string, string>()
   private refs = new Map<string, ElementRef>()
-  constructor(readonly host: CoreBrowserHost) {}
+  constructor(readonly host: CoreBrowserHost, private readonly desktop?: CoreBrowserDesktopPort) {}
   execute(name: string, input: CoreBrowserToolInput = {}, signal?: AbortSignal): Promise<unknown> {
+    if (!CORE_BROWSER_TOOL_NAMES.has(name)) return Promise.reject(new Error(`Core 浏览器不支持工具 ${name}。`))
+    const desktop = this.desktop?.target()
+    if (desktop) {
+      if (signal?.aborted) return Promise.reject(new Error('浏览器操作已取消。'))
+      const operationSignal = signal ?? new AbortController().signal
+      if (name === 'BrowserPreviewOpen') return this.desktop!.preview(desktop, required(input.path, 'path'), input.tabId, operationSignal)
+      return this.desktop!.invoke(desktop, name, input as unknown as Record<string, unknown>, operationSignal)
+    }
     return this.host.run(async () => {
       if (signal?.aborted) throw new Error('浏览器操作已取消。')
       if (name === 'BrowserListTabs') return this.listTabs()
@@ -34,7 +61,6 @@ export class CoreBrowserTools {
       if (name === 'BrowserSelectTab') { this.host.selectTab(required(input.tabId, 'tabId')); return this.listTabs() }
       if (name === 'BrowserCloseTab') { await this.host.closeTab(required(input.tabId, 'tabId')); return this.listTabs() }
       if (name === 'BrowserPreviewOpen') return this.host.previewOpen(required(input.path, 'path'), input.tabId, signal)
-      if (!['BrowserNavigate', 'BrowserReload', 'BrowserGoBack', 'BrowserGoForward', 'BrowserObserve', 'BrowserClick', 'BrowserFill', 'BrowserDomAction', 'BrowserExecuteJavaScript', 'BrowserPress', 'BrowserScreenshot', 'BrowserExtract', 'BrowserScroll', 'BrowserWaitFor'].includes(name)) throw new Error(`Core 浏览器不支持工具 ${name}。`)
       const tab = await this.host.tab(input.tabId)
       switch (name) {
         case 'BrowserNavigate': await this.host.navigate(tab, required(input.url, 'url')); return this.state(tab)

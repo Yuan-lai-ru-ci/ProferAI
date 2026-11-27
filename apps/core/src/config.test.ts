@@ -42,6 +42,11 @@ describe('parseCoreConfig', () => {
     }).channels).toEqual([{ id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', apiKey: 'secret', baseUrl: 'https://example.test' }])
   })
 
+  test('外部 PDF 解析器只通过显式配置启用，默认交给内置解析器', () => {
+    expect(parseCoreConfig({ env: {}, homeDir: '/home/tester' }).pdfTextExecutable).toBeUndefined()
+    expect(parseCoreConfig({ env: { PROFER_CORE_PDF_TEXT_EXECUTABLE: ' /opt/homebrew/bin/pdftotext ' } }).pdfTextExecutable).toBe('/opt/homebrew/bin/pdftotext')
+  })
+
   test('rejects invalid ports and hosts', () => {
     expect(() => parseCoreConfig({ argv: ['--listen', '127.0.0.1:0'] })).toThrow('invalid listen port')
     expect(() => parseCoreConfig({ argv: ['--listen', 'bad host:7788'] })).toThrow('invalid listen host')

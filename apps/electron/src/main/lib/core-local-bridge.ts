@@ -1,3 +1,4 @@
+import { showCoreAutomationTerminal } from './core-automation-desktop-notification'
 import { isLocalCoreEnabled } from './core-local-mode'
 import type { AgentSendInput, AgentSessionMeta, Channel } from '@profer/shared'
 import { createAgentRunContext, type CredentialPort } from '@profer/agent-runtime'
@@ -13,6 +14,7 @@ import { invalidatesAgentActivity, isAgentCatalogPayload } from './agent-window-
 import { projectRemoteRunEvent } from './core-run-projection'
 import { invalidateWorkspaceLocation } from './workspace-locator'
 import { configureCoreHostConnection } from './core-host-connection'
+import { observeCoreSessionMirrorPayload } from './core-session-mirror'
 
 let publishLocal: (channel: string, payload?: unknown) => void = () => {}
 /** 本机 Core 启动失败的原始原因；仅用于把“未就绪”变成可诊断的信息。 */
@@ -47,15 +49,25 @@ export function attachLocalCoreClient(next: CoreClient, publishSession: (channel
   unsubscribe = next.addEventListener(event => {
     if (client !== next) return
     const payload = event.payload as { kind?: string; event?: { type?: string; state?: import('@profer/shared').AgentGoalState } }
+    // 飞书镜像只关心已绑定会话；未接线时是 no-op，不影响事件分发。
+    observeCoreSessionMirrorPayload(event.sessionId, payload)
     if (payload?.event?.type === 'runtime_started') activeSessions.add(event.sessionId)
     if (payload?.event?.type === 'run_completed' || payload?.event?.type === 'runtime_idle' || payload?.kind === 'run_error') activeSessions.delete(event.sessionId)
     if (invalidatesAgentActivity(payload)) publishSession(AGENT_IPC_CHANNELS.SESSION_ACTIVITY_INVALIDATED, event.sessionId, { sessionId: event.sessionId })
-    const handler = handlers.get(event.sessionId)
-    if (handler) { handler(event); return }
+    // Goal 是独立的会话状态投影；活跃 run handler 仍收原帧，但不能旁路全局 Goal channel。
+    // cleared 快照必须保留 owner/revision，renderer 才能归档并拒绝迟到旧状态。
     if (payload?.event?.type === 'goal_state') {
-      publish(AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: event.sessionId, state: payload.event.state?.reasonCode === 'cleared' ? null : payload.event.state })
+      publish(AGENT_IPC_CHANNELS.GOAL_EVENT, { sessionId: event.sessionId, state: payload.event.state })
+      handlers.get(event.sessionId)?.(event)
       return
     }
+    // 进程登记变化只驱动桌面进程面板刷新，不进入消息事件投影。
+    if (payload?.event?.type === 'runtime_processes_changed') {
+      publish(AGENT_IPC_CHANNELS.RUNTIME_PROCESSES_CHANGED, { sessionId: event.sessionId })
+      return
+    }
+    const handler = handlers.get(event.sessionId)
+    if (handler) { handler(event); return }
     const projected = projectRemoteRunEvent(event, event.sessionId)
     if (projected?.eventPayload) {
       const frame = { sessionId: event.sessionId, payload: projected.eventPayload }
@@ -78,7 +90,12 @@ export function attachLocalCoreClient(next: CoreClient, publishSession: (channel
     invalidateWorkspaceLocation()
     publish(AGENT_IPC_CHANNELS.WORKSPACES_CHANGED)
   })
-  unsubscribeAutomation = next.addAutomationEventListener(() => publish(AUTOMATION_IPC_CHANNELS.CHANGED))
+  unsubscribeAutomation = next.addAutomationEventListener(payload => {
+    if (client !== next) return
+    const identity = payload && typeof payload === 'object' && 'coreId' in payload && typeof payload.coreId === 'string' ? payload.coreId : 'local'
+    showCoreAutomationTerminal(identity, payload)
+    publish(AUTOMATION_IPC_CHANNELS.CHANGED)
+  })
   unsubscribeWorkspace = next.addWorkspaceEventListener(() => {
     if (client !== next) return
     invalidateWorkspaceLocation()
@@ -145,6 +162,7 @@ export async function prepareLocalCoreMessage(input: AgentSendInput, deps: {
     modelId: input.modelId,
     uuid,
     rawUserMessage: input.rawUserMessage ?? input.userMessage,
+    ...((input.agentRuntime ?? session?.agentRuntime) === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
     ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
     context: createAgentRunContext({ ...input, uuid }, randomUUID),
     credentials: result.credentials,
@@ -162,6 +180,7 @@ export async function prepareIndependentCoreMessage(input: AgentSendInput, core:
   if (!binding.ok) throw new Error(`${binding.code}: ${binding.message}`)
   const uuid = input.uuid ?? randomUUID()
   return { channelId: input.channelId, modelId: input.modelId, uuid, rawUserMessage: input.rawUserMessage ?? input.userMessage,
+    ...(session.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
     startedAt: input.startedAt, context: createAgentRunContext({ ...input, uuid }, randomUUID) }
 }
 

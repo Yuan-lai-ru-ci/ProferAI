@@ -9,15 +9,11 @@
  */
 
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { canonicalFilePath, isPathInside as isInside, type AssertFilePath } from './core-file-policy'
 
 const WIN_RESERVED = /[<>:"|?*]/
-
-function isInside(root: string, target: string): boolean {
-  const rel = relative(resolve(root), resolve(target))
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-}
 
 /** 单段名称：拒绝分隔符、NUL、非法字符（按平台）与边界名称。 */
 export function assertEntryName(input: string): string {
@@ -38,24 +34,71 @@ export function assertEntryName(input: string): string {
 export function assertOperablePath(input: string, configDir: string, mode: 'source' | 'destination' = 'source', sessionWorkbench?: string): string {
   const raw = typeof input === 'string' ? input.trim() : ''
   if (!raw || raw.includes(String.fromCharCode(0)) || !isAbsolute(raw)) throw new Error('路径无效，必须是绝对路径')
-  const target = resolve(raw)
+  const target = canonicalFilePath(raw)
   if (parse(target).root === target) throw new Error('不能对根目录执行此操作')
-  const config = resolve(configDir)
+  const config = canonicalFilePath(configDir)
   const insideConfig = isInside(config, target)
   // 唯一例外是由 runtime 提供的当前会话工作台；禁止操作根本身或借符号链接逃逸。
-  const allowedWorkbench = sessionWorkbench && resolve(sessionWorkbench) !== config && isInside(config, sessionWorkbench)
+  const allowedWorkbench = sessionWorkbench && canonicalFilePath(sessionWorkbench) !== config && isInside(config, canonicalFilePath(sessionWorkbench))
     && existsSync(sessionWorkbench)
-    && realpathSync(sessionWorkbench) === join(realpathSync(config), relative(config, resolve(sessionWorkbench)))
-    && isInside(sessionWorkbench, target) && (mode === 'destination' || resolve(sessionWorkbench) !== target)
-    && isInside(realpathSync(sessionWorkbench), realpathSync(existsSync(target) ? target : dirname(target)))
+    && realpathSync(sessionWorkbench) === join(realpathSync(config), relative(resolve(configDir), resolve(sessionWorkbench)))
+    && isInside(realpathSync(sessionWorkbench), target) && (mode === 'destination' || realpathSync(sessionWorkbench) !== target)
+    && isInside(realpathSync(sessionWorkbench), canonicalFilePath(target))
   if ((target === config || insideConfig) && !allowedWorkbench) throw new Error('不能操作 Core 配置目录及其内部路径')
   if (mode === 'source' && isInside(target, config)) throw new Error('不能操作 Core 配置目录的上级目录')
-  return target
+  return resolve(raw)
 }
 
-/** 最终目标与源一样检查配置保护，避免覆盖配置或经现有链接越界。 */
-function assertTargetOutsideConfig(target: string, configDir: string, sessionWorkbench?: string): string {
+/** Recheck all descendants before any mutation, including overwrite deletion.
+ * Validate linked directory trees too (cycle-safe), but never copy/delete through links. Reject the
+ * whole operation instead of silently omitting private files and losing data. */
+function assertTreeAllowed(path: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath, mode: 'source' | 'destination' = 'source', visited = new Set<string>()): void {
+  assertPath?.(path)
+  let stat
+  try { stat = lstatSync(path) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (stat.isSymbolicLink()) {
+    let target: ReturnType<typeof statSync> | undefined
+    try { target = statSync(path, { throwIfNoEntry: false }) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    // 悬空链接只作为链接条目移动/复制/删除；realpath 无目标可用，不能因此拒绝整棵树。
+    if (!target) return
+    assertOperablePath(path, configDir, mode, sessionWorkbench)
+    if (!target.isDirectory()) return
+    const real = canonicalFilePath(path)
+    if (visited.has(real)) return
+    visited.add(real)
+    for (const name of readdirSync(real)) assertTreeAllowed(join(real, name), configDir, sessionWorkbench, assertPath, mode, visited)
+    return
+  }
+  assertOperablePath(path, configDir, mode, sessionWorkbench)
+  const real = canonicalFilePath(path)
+  if (visited.has(real)) return
+  visited.add(real)
+  if (stat.isDirectory()) for (const name of readdirSync(real)) assertTreeAllowed(join(real, name), configDir, sessionWorkbench, assertPath, mode, visited)
+}
+
+function assertTargetOutsideConfig(target: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath): string {
+  assertTreeAllowed(target, configDir, sessionWorkbench, assertPath, 'destination')
   return assertOperablePath(target, configDir, 'destination', sessionWorkbench)
+}
+
+/** Authorize the future tree too: relative symlinks can acquire a new target after relocation. */
+function assertProjectedTree(from: string, to: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath): void {
+  assertOperablePath(to, configDir, 'destination', sessionWorkbench)
+  assertPath?.(to)
+  const stat = lstatSync(from)
+  if (stat.isSymbolicLink()) {
+    const linkTarget = resolve(dirname(to), readlinkSync(from))
+    assertOperablePath(linkTarget, configDir, 'destination', sessionWorkbench)
+    assertPath?.(linkTarget)
+    assertTreeAllowed(linkTarget, configDir, sessionWorkbench, assertPath, 'destination')
+  } else if (stat.isDirectory()) {
+    for (const name of readdirSync(from)) assertProjectedTree(join(from, name), join(to, name), configDir, sessionWorkbench, assertPath)
+  }
 }
 
 function rmTree(path: string): void {
@@ -83,23 +126,32 @@ function prepareDestination(target: string, overwrite: boolean): void {
   rmTree(target)
 }
 
-export function renameEntry(path: string, newName: string, configDir: string, sessionWorkbench?: string): { path: string } {
+export function renameEntry(path: string, newName: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath): { path: string } {
+  assertTreeAllowed(path, configDir, sessionWorkbench, assertPath)
   const source = assertOperablePath(path, configDir, 'source', sessionWorkbench)
   const name = assertEntryName(newName)
-  const target = assertTargetOutsideConfig(join(dirname(source), name), configDir, sessionWorkbench)
+  const target = assertTargetOutsideConfig(join(dirname(source), name), configDir, sessionWorkbench, assertPath)
   if (target === source) return { path: source }
+  assertProjectedTree(source, target, configDir, sessionWorkbench, assertPath)
   prepareDestination(target, false)
-  try { renameSync(source, target) } catch { copyTree(source, target); rmTree(source) }
+  try { renameSync(source, target) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+    copyTree(source, target); rmTree(source)
+  }
   return { path: target }
 }
 
-export function moveEntry(from: string, toDir: string, configDir: string, overwrite = false, sessionWorkbench?: string): { path: string } {
+export function moveEntry(from: string, toDir: string, configDir: string, overwrite = false, sessionWorkbench?: string, assertPath?: AssertFilePath): { path: string } {
+  assertTreeAllowed(from, configDir, sessionWorkbench, assertPath)
   const source = assertOperablePath(from, configDir, 'source', sessionWorkbench)
+  assertPath?.(toDir)
   const dir = assertOperablePath(toDir, configDir, 'destination', sessionWorkbench)
   if (!statSync(dir).isDirectory()) throw new Error('目标不是文件夹')
-  if (lstatSync(source).isDirectory() && isInside(source, dir)) throw new Error('不能把文件夹移动到它自己里面')
-  const target = assertTargetOutsideConfig(join(dir, basename(source)), configDir, sessionWorkbench)
+  if (lstatSync(source).isDirectory() && isInside(canonicalFilePath(source), canonicalFilePath(dir))) throw new Error('不能把文件夹移动到它自己里面')
+  const target = assertTargetOutsideConfig(join(dir, basename(source)), configDir, sessionWorkbench, assertPath)
   if (target === source) return { path: source }
+  if (isInside(canonicalFilePath(target), canonicalFilePath(source))) throw new Error('目标不能是源的上级目录')
+  assertProjectedTree(source, target, configDir, sessionWorkbench, assertPath)
   prepareDestination(target, overwrite)
   try {
     renameSync(source, target)
@@ -112,20 +164,25 @@ export function moveEntry(from: string, toDir: string, configDir: string, overwr
   return { path: target }
 }
 
-export function copyEntry(from: string, toDir: string, configDir: string, overwrite = false, sessionWorkbench?: string): { path: string } {
+export function copyEntry(from: string, toDir: string, configDir: string, overwrite = false, sessionWorkbench?: string, assertPath?: AssertFilePath): { path: string } {
+  assertTreeAllowed(from, configDir, sessionWorkbench, assertPath)
   const source = assertOperablePath(from, configDir, 'source', sessionWorkbench)
+  assertPath?.(toDir)
   const dir = assertOperablePath(toDir, configDir, 'destination', sessionWorkbench)
   if (!statSync(dir).isDirectory()) throw new Error('目标不是文件夹')
-  if (lstatSync(source).isDirectory() && isInside(source, dir)) throw new Error('不能把文件夹复制到它自己里面')
-  const target = assertTargetOutsideConfig(join(dir, basename(source)), configDir, sessionWorkbench)
+  if (lstatSync(source).isDirectory() && isInside(canonicalFilePath(source), canonicalFilePath(dir))) throw new Error('不能把文件夹复制到它自己里面')
+  const target = assertTargetOutsideConfig(join(dir, basename(source)), configDir, sessionWorkbench, assertPath)
   if (target === source) throw new Error('源和目标是同一个位置')
+  if (isInside(canonicalFilePath(target), canonicalFilePath(source))) throw new Error('目标不能是源的上级目录')
+  assertProjectedTree(source, target, configDir, sessionWorkbench, assertPath)
   prepareDestination(target, overwrite)
   copyTree(source, target)
   return { path: target }
 }
 
 /** 删除到 Core 自带的回收站：三平台一致，附带恢复所需的原始路径。 */
-export function trashEntry(path: string, configDir: string, sessionWorkbench?: string): { path: string } {
+export function trashEntry(path: string, configDir: string, sessionWorkbench?: string, assertPath?: AssertFilePath): { path: string } {
+  assertTreeAllowed(path, configDir, sessionWorkbench, assertPath)
   const source = assertOperablePath(path, configDir, 'source', sessionWorkbench)
   const bucket = join(resolve(configDir), 'trash', `${Date.now()}-${randomUUID().slice(0, 8)}`)
   mkdirSync(bucket, { recursive: true })
@@ -143,7 +200,8 @@ const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.json', '.jsonc', '.js', '.ts',
 const IMAGE_MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon' }
 
 /** 预览读取：只给文本与图片，限制大小；二进制返回 null 由调用方提示。 */
-export function readEntryPreview(path: string, configDir: string, maxBytes = 10 * 1024 * 1024, sessionWorkbench?: string): { path: string; base64: string; mime: string; size: number } | null {
+export function readEntryPreview(path: string, configDir: string, maxBytes = 10 * 1024 * 1024, sessionWorkbench?: string, assertPath?: AssertFilePath): { path: string; base64: string; mime: string; size: number } | null {
+  assertPath?.(path)
   const target = assertOperablePath(path, configDir, 'source', sessionWorkbench)
   if (!existsSync(target)) throw new Error('文件不存在')
   const stat = statSync(target)

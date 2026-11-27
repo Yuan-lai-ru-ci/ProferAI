@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHAT_IPC_CHANNELS as C } from '@profer/shared'
+import { CHAT_IPC_CHANNELS as C, CORE_CHAT_TOOL_OPERATIONS } from '@profer/shared'
 import { createCoreChat } from './chat'
+import { createCoreChatTools } from './chat-tools'
 const roots: string[] = []
 afterEach(() => { for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true }) })
 function fixture(fetch?: typeof globalThis.fetch) {
@@ -63,5 +64,29 @@ describe('Core Chat真实共享引擎', () => {
     await chat.operation(C.STOP_GENERATION, [meta.id]); await settled(chat)
     expect((await chat.operation(C.GET_BRANCH, [meta.id]) as Array<{ content: string }>).at(-1)?.content).toBe('partial')
     await chat.shutdown(); await expect(chat.operation(C.SEND_MESSAGE, [input(meta.id)])).rejects.toThrow('关闭')
+  })
+  test('Given 装配 Chat 工具 When 列表/开关/发送 Then 状态归 Core 且未配置搜索在受理前拒绝', async () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'core-chat-tools-')); roots.push(configDir)
+    const chat = createCoreChat({ configDir, tools: createCoreChatTools(configDir),
+      listChannels: () => [{ id: 'mock', name: 'Mock', provider: 'openai', baseUrl: 'https://mock.invalid/v1', apiKey: 'test', enabled: true, models: [{ id: 'test-model', name: 'Test', enabled: true }] }],
+      fetch: mockFetch, emit: () => {} })
+    try {
+      const list = await chat.operation(CORE_CHAT_TOOL_OPERATIONS.LIST, []) as Array<{ meta: { id: string }; enabled: boolean; available: boolean }>
+      expect(list.map(item => item.meta.id)).toEqual(['web-search'])
+      expect(list[0]).toMatchObject({ enabled: true, available: false })
+      const updated = await chat.operation(CORE_CHAT_TOOL_OPERATIONS.UPDATE_STATE, ['web-search', { enabled: false }]) as Array<{ enabled: boolean }>
+      expect(updated[0]!.enabled).toBe(false)
+      const meta = await create(chat)
+      // 未启用/未配置的联网搜索与未知工具都在受理前拒绝，不留下孤儿消息。
+      await expect(chat.operation(C.SEND_MESSAGE, [{ ...input(meta.id), enabledToolIds: ['web-search'] }])).rejects.toThrow('联网搜索')
+      await expect(chat.operation(C.SEND_MESSAGE, [{ ...input(meta.id), enabledToolIds: ['native'] }])).rejects.toThrow('不支持所选 Chat 工具')
+      expect(await chat.operation(C.GET_BRANCH, [meta.id])).toEqual([])
+    } finally { await chat.shutdown() }
+  })
+  test('Given 未装配工具 When 工具操作 Then 明确拒绝', async () => {
+    const { chat } = fixture(mockFetch)
+    try {
+      await expect(chat.operation(CORE_CHAT_TOOL_OPERATIONS.LIST, [])).rejects.toThrow('未装配')
+    } finally { await chat.shutdown() }
   })
 })

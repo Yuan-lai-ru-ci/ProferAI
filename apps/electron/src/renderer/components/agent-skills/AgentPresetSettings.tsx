@@ -54,6 +54,14 @@ import {
   PopoverTrigger,
 } from "@profer/ui/primitives/popover";
 import { GlobalPresetScopePanel } from "./GlobalPresetScopePanel";
+import {
+  buildPresetBaseOptions,
+  presetBaseCreateFields,
+  presetBaseKey,
+  presetBaseUpdateFields,
+  presetReferenceOf as presetReference,
+  presetReferenceKey,
+} from "./preset-base-line";
 import { ConfirmDialog } from "@profer/ui/primitives/confirm-dialog";
 import type {
   AgentWorkspace,
@@ -104,7 +112,7 @@ interface PresetFormState {
   allowSubagents: string; // '' = 跟随 / 'yes' / 'no'
   disabledToolGroups: AgentPresetToolGroup[]; // 空数组 = 全部可用
   disabledTools: string[]; // 禁用的单工具短名
-  basePresetId: string; // '' = 独立预设 / 内置预设 ID = 派生
+  baseKey: string; // '' = 独立预设 / `${scope}:${id}` = 派生基座
 }
 
 /** 产品内置能力组选项直接来自 shared registry，避免 UI 与运行时清单漂移。 */
@@ -138,7 +146,7 @@ function presetToForm(preset: AgentPreset): PresetFormState {
           : "no",
     disabledToolGroups: preset.disabledToolGroups ?? [],
     disabledTools: preset.disabledTools ?? [],
-    basePresetId: preset.basePresetId ?? "",
+    baseKey: presetBaseKey(preset),
   };
 }
 
@@ -263,19 +271,6 @@ interface PendingPresetDisable {
   preset: AgentPreset;
   reference: PresetReference;
   report: PresetReferenceReport;
-}
-
-function presetReference(preset: AgentPreset, workspaceSlug: string): PresetReference {
-  const scope = preset.scope ?? (preset.isBuiltin ? "builtin-meta" : "user-global");
-  return {
-    presetId: preset.id,
-    presetScope: scope,
-    ...(scope === "workspace" ? { workspaceSlug } : {}),
-  };
-}
-
-function presetReferenceKey(preset: AgentPreset): string {
-  return `${preset.scope ?? (preset.isBuiltin ? "builtin-meta" : "user-global")}:${preset.id}`;
 }
 
 interface AgentPresetSettingsProps {
@@ -488,7 +483,7 @@ export function AgentPresetSettings({
       allowSubagents: "",
       disabledToolGroups: [],
       disabledTools: [],
-      basePresetId: "",
+      baseKey: "",
     });
     setCreating(true);
   }, []);
@@ -506,6 +501,13 @@ export function AgentPresetSettings({
     setForm(presetToForm(preset));
     setEditing(preset);
   }, []);
+
+  /** 基座候选随当前作用域变化：全局页不列工作区预设，编辑中的预设不列自己。 */
+  const baseOptions = React.useMemo(
+    () => buildPresetBaseOptions(presets, workspaceSlug, globalMode, editing),
+    [presets, workspaceSlug, globalMode, editing],
+  );
+  const selectedBaseOption = baseOptions.find((option) => option.key === form.baseKey);
 
   /**
    * 更新输入：始终传全量字段，null = 清除（manager 支持）；
@@ -542,10 +544,10 @@ export function AgentPresetSettings({
       allowSubagents: form.allowSubagents
         ? form.allowSubagents === "yes"
         : null,
-      // 派生基座：选内置=设置（切换）；留空=null（脱离基座，manager 冻结当前生效配置）
-      basePresetId: form.basePresetId || null,
+      // 派生基座：未动不发；留空 = 显式脱离（冻结当前生效配置）；换基座只发一种表达。
+      ...presetBaseUpdateFields(form.baseKey, editing, baseOptions),
     };
-  }, [form]);
+  }, [form, editing, baseOptions]);
 
   /** 创建输入：从全量输入剔除 null（manager 创建时 null 表示未设置） */
   const buildCreateInput = React.useCallback((): AgentPresetCreateInput => {
@@ -567,9 +569,9 @@ export function AgentPresetSettings({
       ...(u.mcpServerNames && { mcpServerNames: u.mcpServerNames }),
       ...(u.allowSubagents !== null &&
         u.allowSubagents !== undefined && { allowSubagents: u.allowSubagents }),
-      ...(form.basePresetId && { basePresetId: form.basePresetId }),
+      ...presetBaseCreateFields(form.baseKey, baseOptions),
     };
-  }, [buildUpdateInput, form.basePresetId]);
+  }, [buildUpdateInput, form.baseKey, baseOptions]);
 
   const selectableChannels = React.useMemo(
     () => availableChannels
@@ -1099,8 +1101,9 @@ export function AgentPresetSettings({
                 </div>
                 {sectionPresets.map((preset) => {
                   const isDefault = preset.id === defaultPresetId;
-                  const baseName = preset.basePresetId
-                    ? presets.find((p) => p.id === preset.basePresetId)?.name
+                  const baseKey = presetBaseKey(preset);
+                  const baseName = baseKey
+                    ? (presets.find((p) => presetReferenceKey(p) === baseKey)?.name ?? baseKey.split(":").slice(1).join(":"))
                     : undefined;
                   return (
                     <div
@@ -1125,12 +1128,12 @@ export function AgentPresetSettings({
                               </span>
                             )
                           )}
-                          {!preset.isBuiltin && preset.basePresetId && (
+                          {!preset.isBuiltin && baseKey && (
                             <span
                               className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-600 dark:text-sky-400 shrink-0"
-                              title="派生预设只存差异，基座内置升级自动跟随"
+                              title="派生预设只存差异，基座升级后自动跟随"
                             >
-                              基于「{baseName ?? preset.basePresetId}」
+                              基于「{baseName ?? baseKey}」
                             </span>
                           )}
                           {isDefault && (
@@ -1414,33 +1417,47 @@ export function AgentPresetSettings({
                     <label className="text-sm font-semibold text-foreground/90">
                       派生基座
                     </label>
-                    <p className="mt-0.5 text-xs text-muted-foreground">可选：继承内置预设，减少重复配置</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">可选：继承内置、全局或本工作区预设，减少重复配置</p>
                   </div>
                   <span className="rounded-full bg-background px-2 py-1 text-[10px] font-medium text-muted-foreground ring-1 ring-border">进阶</span>
                 </div>
                 <Select
-                  value={form.basePresetId || SELECT_DEFAULT_VALUE}
+                  value={form.baseKey || SELECT_DEFAULT_VALUE}
                   onValueChange={(v) =>
                     setForm((f) => ({
                       ...f,
-                      basePresetId: v === SELECT_DEFAULT_VALUE ? "" : v,
+                      baseKey: v === SELECT_DEFAULT_VALUE ? "" : v,
                     }))
                   }
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="独立预设（不基于内置预设）" />
+                    <SelectValue placeholder="独立预设（不继承基座）" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={SELECT_DEFAULT_VALUE}>
-                      独立预设（不基于内置预设）
+                      独立预设（不继承基座）
                     </SelectItem>
-                    <SelectItem value="standard">基于「标准」</SelectItem>
-                    <SelectItem value="code">基于「代码」</SelectItem>
-                    <SelectItem value="minimal">基于「极简」</SelectItem>
+                    {form.baseKey !== "" && !selectedBaseOption && (
+                      <SelectItem value={form.baseKey} disabled>
+                        基座不可用（{form.baseKey}）
+                      </SelectItem>
+                    )}
+                    {baseOptions
+                      .filter((option) => option.key !== "")
+                      .map((option) => (
+                        <SelectItem key={option.key} value={option.key}>
+                          基于「{option.label}」
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
                 <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  只存储与基座的差异，内置预设升级后会自动跟随；下方字段仍可覆盖或追加。
+                  只存储与基座的差异，基座升级后会自动跟随；下方字段仍可覆盖或追加。
+                  {selectedBaseOption?.reference?.presetScope === "workspace" &&
+                    "工作区基座只在当前工作区可用，提升为全局预设时会展开成独立配置。"}
+                  {form.baseKey !== "" &&
+                    !selectedBaseOption &&
+                    "当前基座不在可选范围内（已停用或属于其他作用域），保存不会改动这条基座线。"}
                 </p>
               </div>
               <div className="rounded-xl border bg-muted/15 p-4">

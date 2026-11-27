@@ -25,7 +25,7 @@ import {
   toTranscript,
   type TranscriptTurn,
 } from '@profer/session-core'
-import { normalizeAgentRuntime, type AgentSessionHandoffResult, type AgentSessionMeta } from '@profer/shared'
+import { HANDOFF_DOCUMENT_PROMPT, normalizeAgentRuntime, type AgentSessionHandoffResult, type AgentSessionMeta } from '@profer/shared'
 import { getAgentHandoffDir } from './config-paths'
 import { runRegisteredHeadlessAgent } from './agent-headless-runner-registry'
 import {
@@ -46,47 +46,8 @@ const HANDOFF_MAX_DOC_CHARS = 60_000
 /** 等模型写文档的上限；超时后用当前已产出的内容（不够就兜底） */
 const HANDOFF_AGENT_TIMEOUT_MS = 240_000
 
-/**
- * 交给源会话的撰写指令。
- *
- * 刻意使用「封闭字段」而不是「总结一下这段对话」：到该换会话的时候，源会话的
- * 上下文已经不干净了，自由摘要退化得最快；固定字段（尤其「已否决」）反而能保住
- * 最容易丢失、也最值钱的信息。
- */
-export const HANDOFF_DOCUMENT_PROMPT = `<profer_session_handoff>
-请为这个会话写一份交接文档，供一个**全新的、没有任何上下文的** Agent 会话接手。
-
-硬要求：
-- 直接把文档正文作为回复输出，不要写文件、不要调用任何工具、不要加任何前言或收尾语。
-- 用中文，Markdown，控制在 1200 字以内；只写接手者需要的信息，不要复述对话过程。
-- 不确定的内容宁可不写，也不要编造；文件路径用相对路径。
-
-严格按以下结构输出（没有内容的字段写「无」）：
-
-## 目标
-这个会话要达成的目标，一两句话。
-
-## 已完成
-已经落地并验证过的事项，逐条列出。
-
-## 关键决策
-做过的、会影响后续实现的选择，以及为什么。
-
-## 已否决
-试过但放弃的方向，以及放弃的原因。这一节最重要：接手者重复踩坑的代价最高。
-
-## 改动过的文件
-涉及的代码/文件，一句话说明各自的作用或改动。
-
-## 未完成
-明确还没做完的部分，以及当前卡在哪。
-
-## 下一步
-建议接手者先做什么，按优先级排列。
-
-## 约束与注意事项
-权限、环境、命令、约定等不该被忽略的前提。
-</profer_session_handoff>`
+/** 交给源会话的撰写指令：唯一副本在 @profer/shared，桌面与 Core 共用。 */
+export { HANDOFF_DOCUMENT_PROMPT }
 
 interface HandoffDocument {
   body: string

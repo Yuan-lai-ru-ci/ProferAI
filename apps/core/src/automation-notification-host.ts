@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SDKMessage } from '@profer/shared'
+import type { AutomationFeishuDestination, AutomationOutboxEntry, SDKMessage } from '@profer/shared'
 import { buildAutomationFeishuCard, extractAssistantText, shouldNotifyAutomationTarget } from '@profer/shared/utils'
 import type { CoreAutomationNotification } from './automation-project-mirror'
 import type { CoreAutomationNotificationPort } from './automation-service'
@@ -10,6 +10,7 @@ interface CoreFeishuBot {
   enabled: boolean
   appId: string
   appSecret: string
+  destinations?: Array<Omit<AutomationFeishuDestination, 'botId'>>
 }
 interface FetchResponse { ok: boolean; status: number; json(): Promise<unknown> }
 export type CoreNotificationFetch = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<FetchResponse>
@@ -28,8 +29,49 @@ function readBots(configDir: string): CoreFeishuBot[] {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id || typeof item.enabled !== 'boolean' || typeof item.appId !== 'string' || !item.appId || typeof item.appSecret !== 'string' || !item.appSecret) throw new Error(`Core飞书通知Bot配置无效: index=${index}`)
     if (ids.has(item.id)) throw new Error('Core飞书通知Bot ID重复')
     ids.add(item.id)
-    return { id: item.id, enabled: item.enabled, appId: item.appId, appSecret: item.appSecret }
+    if (item.destinations !== undefined && !Array.isArray(item.destinations)) throw new Error(`Core飞书通知目录无效: index=${index}`)
+    const chatIds = new Set<string>()
+    const destinations = (item.destinations as unknown[] | undefined)?.map((entry: unknown): Omit<AutomationFeishuDestination, 'botId'> => {
+      if (!entry || typeof entry !== 'object') throw new Error('Core飞书通知目标格式无效')
+      const { chatId, chatType, groupName } = entry as Record<string, unknown>
+      if (typeof chatId !== 'string' || !chatId.trim() || chatId !== chatId.trim() || chatIds.has(chatId)
+        || (chatType !== undefined && chatType !== 'p2p' && chatType !== 'group')
+        || (groupName !== undefined && typeof groupName !== 'string')) throw new Error('Core飞书通知目标格式无效或重复')
+      chatIds.add(chatId)
+      return { chatId, ...(chatType === 'p2p' || chatType === 'group' ? { chatType } : {}), ...(typeof groupName === 'string' && groupName ? { groupName } : {}) }
+    })
+    return { id: item.id, enabled: item.enabled, appId: item.appId, appSecret: item.appSecret, destinations }
   })
+}
+
+/** Replay restores catalog state, never a past desktop side effect. */
+export function replaySafeAutomationPayload(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || !('desktopTerminal' in payload)) return payload
+  const { desktopTerminal: _terminal, ...catalog } = payload as Record<string, unknown>
+  return catalog
+}
+
+type OutboxPublicSource = Pick<CoreAutomationNotification, 'id' | 'status' | 'error'> & { automation: { name: string } }
+export function projectAutomationNotificationOutbox(entries: readonly OutboxPublicSource[]): AutomationOutboxEntry[] {
+  return entries.map(({ id, automation, status, error }) => ({ id, automationName: automation.name, status, ...(error ? { error } : {}) }))
+}
+
+export function listCoreAutomationFeishuDestinations(configDir: string): AutomationFeishuDestination[] {
+  return readBots(configDir).flatMap(bot => bot.enabled ? (bot.destinations ?? []).map(destination => ({ ...destination, botId: bot.id })) : [])
+}
+
+export function validateCoreAutomationNotificationTargets(configDir: string, targets: unknown): void {
+  if (targets === undefined) return
+  if (!Array.isArray(targets) || targets.length > 5) throw new Error('飞书通知目标必须是数组，最多 5 个')
+  const bots = targets.some(target => target?.enabled === true) ? readBots(configDir) : []
+  for (const target of targets) {
+    if (!target || target.type !== 'feishu' || typeof target.enabled !== 'boolean'
+      || !['always', 'success', 'error'].includes(target.trigger) || typeof target.botId !== 'string' || !target.botId.trim()
+      || typeof target.chatId !== 'string' || !target.chatId.trim()) throw new Error('飞书通知目标无效')
+    if (target.enabled && !bots.some(bot => bot.enabled && bot.id === target.botId && bot.destinations?.some(item => item.chatId === target.chatId))) {
+      throw new Error('飞书通知目标不在当前 Core 的启用目录中')
+    }
+  }
 }
 
 async function responseJson(response: FetchResponse, operation: string): Promise<Record<string, unknown>> {
@@ -64,7 +106,7 @@ export interface CoreAutomationNotificationHostOptions {
 /**
  * 配置仅属于当前Core，不读取桌面feishu.json或safeStorage凭据。
  * configDir/automation-notifications.json:
- * { version: 1, bots: [{ id, enabled: true, appId, appSecret }] }
+ * { version: 1, bots: [{ id, enabled: true, appId, appSecret, destinations: [{ chatId, chatType?, groupName? }] }] }
  * appSecret为Core专用明文凭据，部署方必须限制该文件和configDir访问权限。
  * 创建工厂不发请求；仅deliver被调用时发送，失败reject交由持久outbox记录。
  */
@@ -79,7 +121,10 @@ export function createCoreAutomationNotificationHost(options: CoreAutomationNoti
       const summary = notification.run.status === 'success'
         ? extractAssistantText(options.readMessages(notification.run.sessionId))
         : notification.run.error ?? '未知错误'
-      if (!notification.target.chatId.trim()) throw new Error('飞书通知缺少chat_id')
+      // Persisted jobs from older Core versions may not have a directory yet. If a
+      // directory is configured, a removed destination must not receive a delivery.
+      const chatId = notification.target.chatId
+      if (!chatId.trim() || (bot.destinations && !bot.destinations.some(item => item.chatId === chatId))) throw new Error('飞书通知目标不在当前 Core 目录中')
       await sendCard(bot, notification.target.chatId, buildAutomationFeishuCard({ automation: notification.automation, run: notification.run, summary }), fetcher)
     },
   }

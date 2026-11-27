@@ -574,6 +574,8 @@ export interface AgentPresetCreateInput {
   allowSubagents?: boolean;
   /** 派生基座（仅限内置预设 ID）；省略=独立预设 */
   basePresetId?: string;
+  /** Core scoped inheritance; cannot point outside the owning workspace. */
+  basePresetReference?: PresetReference;
 }
 
 /**
@@ -583,6 +585,8 @@ export interface AgentPresetCreateInput {
  * basePresetId 传 null = 脱离基座（把当前生效配置冻结为独立预设，不再跟随内置升级）。
  */
 export interface AgentPresetUpdateInput {
+  /** Core optimistic update: omitted=legacy unguarded write; null=expect old unversioned entity. */
+  expectedVersion?: string | null;
   name?: string;
   description?: string;
   promptSections?: string[] | null;
@@ -599,6 +603,8 @@ export interface AgentPresetUpdateInput {
   mcpServerNames?: string[] | null;
   allowSubagents?: boolean | null;
   basePresetId?: string | null;
+  /** Core scoped inheritance; null detaches and freezes the effective configuration. */
+  basePresetReference?: PresetReference | null;
   /** 工作区列表中用于显示/筛选的本地开关，不参与预设内容解析。 */
   enabledInWorkspace?: boolean;
 }

@@ -1,3 +1,6 @@
+// 本文件验收旧桌面 Bridge 执行链（P1 迁移前基线）；新核路由由 Core 专项测试覆盖。
+process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
+
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -81,6 +84,28 @@ mock.module('./agent-session-manager', () => ({
   },
   listAgentSessions: () => Array.from(sessionMetas.values()),
   getAgentSessionMeta: (id: string) => sessionMetas.get(id),
+  getAgentSessionSDKMessages: () => [],
+  updateAgentSessionMeta: (id: string, updates: Partial<AgentSessionMeta>) => {
+    const existing = sessionMetas.get(id)
+    if (!existing) throw new Error(`Agent 会话不存在: ${id}`)
+    const next = { ...existing, ...updates, revision: (existing.revision ?? 0) + 1, updatedAt: Date.now() }
+    sessionMetas.set(id, next)
+    return next
+  },
+  // 本文件的命令用例不落盘写布局/消息，保留无副作用的空实现。
+  resolveAgentSessionWriteLayout: () => undefined,
+  appendSDKMessages: () => undefined,
+  enqueueSDKMessages: () => undefined,
+  getAgentSessionMessages: () => [],
+  lockAgentSessionRuntime: (id: string, runtime: AgentRuntime) => {
+    const existing = sessionMetas.get(id)
+    if (!existing) throw new Error(`Agent 会话不存在: ${id}`)
+    if (existing.agentRuntime !== runtime) throw new Error(`会话内核不匹配: ${existing.agentRuntime} != ${runtime}`)
+    if (existing.agentRuntimeLocked === true) return existing
+    const next = { ...existing, agentRuntimeLocked: true, updatedAt: Date.now() }
+    sessionMetas.set(id, next)
+    return next
+  },
 }))
 
 mock.module('./agent-service', () => ({
@@ -94,6 +119,14 @@ mock.module('./agent-workspace-manager', () => ({
   listAgentWorkspacesByUpdatedAt: () => [{ id: 'ws-1', slug: 'default', name: '默认工作区' }],
   getAgentWorkspace: () => ({ id: 'ws-1', slug: 'default', name: '默认工作区' }),
   getWorkspaceCapabilities: () => ({ mcpServers: [], skills: [] }),
+  getWorkspaceAttachedDirectories: () => [],
+  getWorkspaceAttachedFiles: () => [],
+  getWorkspaceMcpConfig: () => ({ servers: {} }),
+  getEffectiveWorkspaceMcpConfig: () => ({ servers: {} }),
+  getWorkspaceAutoMemoryDir: () => undefined,
+  getWorkspaceSkills: () => [],
+  // 夹具里没有工作区 profile 文件，读取结果为空。
+  readWorkspaceProfile: () => undefined,
 }))
 
 const { FeishuBridge } = await import('./feishu-bridge')

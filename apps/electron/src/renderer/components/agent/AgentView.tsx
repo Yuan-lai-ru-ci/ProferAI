@@ -1,6 +1,7 @@
+import { useAgentPayloadHistory } from './use-agent-payload-history'
+import { AgentHistoryContext } from './agent-history-context'
 import { isTargetInteractive, reportWindowPhase } from '@/lib/window-phase'
 import { windowBootstrapAtom } from '@/atoms/app-windows'
-import { canReplaceAgentHistory, decideAgentHistoryLoad } from '@/lib/agent-persistence'
 /**
  * AgentView — Agent 模式主视图容器
  *
@@ -17,7 +18,6 @@ import { canReplaceAgentHistory, decideAgentHistoryLoad } from '@/lib/agent-pers
  */
 
 import * as React from 'react'
-import { unstable_batchedUpdates } from 'react-dom'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
 import { Square, Settings, Paperclip, FolderPlus, X, Copy, Check, Sparkles, GitBranch } from 'lucide-react'
@@ -40,8 +40,8 @@ import { BackgroundTaskControls } from './BackgroundTaskControls'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { applyAuthoritativeSessionPermission, resolveSessionPermissionMode } from '@/lib/agent-session-permission'
 import { PresetSelector } from './PresetSelector'
-import { referenceForSelectablePreset, selectablePresetMatchesReference } from './preset-selector-utils'
-import { agentPresetCacheKey, coreScopedPresetCacheKey, agentPresetsAtom, agentPresetsLoadedAtom } from '@/atoms/agent-preset-atoms'
+import { isLegacyUnsetPreset, referenceForSelectablePreset, requiresSessionPresetSelection, resolveSelectableSessionPreset, selectableAgentPresets } from './preset-selector-utils'
+import { coreScopedPresetCacheKey, agentPresetsAtom, agentPresetsLoadedAtom } from '@/atoms/agent-preset-atoms'
 import { AskUserBanner } from './AskUserBanner'
 import { GoalProposalBanner } from './GoalProposalBanner'
 import { ExitPlanModeBanner } from './ExitPlanModeBanner'
@@ -76,7 +76,7 @@ import { updateComposerRuntime, updateComposerSettings, openComposerFileDialog, 
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
 import { registerShortcut } from '@/lib/shortcut-registry'
 import { autoPreviewEnabledAtom, previewFileMapAtom, pendingQuoteInsertMapAtom, agentInterruptionMapAtom } from '@/atoms/preview-atoms'
-import { coreTargetsAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, ownsCoreResources, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
 import { openFilePreviewTabForSession } from '@/components/diff/preview-opener'
 import type { AgentInterruptionState } from '@/atoms/preview-atoms'
 import {
@@ -101,8 +101,6 @@ import {
   agentSessionDraftHtmlAtomFamily,
   agentPromptSuggestionsAtom,
   agentMessageRefreshAtom,
-  agentSDKMessagesCacheAtom,
-  setSessionMessagesCache,
   agentDiffRefreshVersionAtom,
   agentNonGitFileChangesAtom,
   agentSessionsAtom,
@@ -150,19 +148,13 @@ import { useOpenPreview } from '@/components/diff/preview-opener'
 import type { AgentRunInitiator, AgentRuntime, AgentSendInput, AgentPendingFile, FileDialogLargeFile, ModelOption, SDKMessage, SDKUserMessage, AgentSessionMeta, Channel } from '@profer/shared'
 import { isUserInputMessage } from '@profer/session-core'
 
-/** 桌面端 Agent 会话懒加载单页消息数（与 main/agent-session-manager 的 DESKTOP_AGENT_PAGE_SIZE 同步） */
-const DESKTOP_AGENT_PAGE_SIZE = 60
-/** refresh（流结束/出错）时在已加载条数之上追加的余量，覆盖流式新增消息 */
-const AGENT_REFRESH_HEADROOM = 100
-/** 内存缓存只保留尾部窗口，防止随用户加载更多历史无限膨胀 */
-const AGENT_CACHE_WINDOW = DESKTOP_AGENT_PAGE_SIZE + AGENT_REFRESH_HEADROOM
+
 /** 无待发送引用时复用的稳定空数组，避免每次渲染产生新引用 */
 
 import { canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, MAX_ATTACHMENT_SIZE, isAgentPresetToolGroupDisabled, parseGoalCommand, DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import { fileToBase64, formatFileNames, getFileBaseName, getFileParentPath, isMissingAttachmentData } from '@/lib/file-utils'
 import { createClipboardPendingFile, createClipboardTextDraft, makeUniqueAttachmentName } from '@/lib/clipboard-text-attachment'
 import { AgentSendButton } from './AgentSendButton'
-import { clipAgentHistoryAfterRewind, normalizeAgentHistoryRefresh, normalizeAgentHistoryResult } from './agent-history-pagination'
 import { clearSessionReferenceDragState, getSessionReferenceDragData, canReferenceDraggedSession } from '@/lib/session-reference-drag'
 import { getFileReferenceDragData, isFileReferenceDrag, toFileReferenceMentions } from '@/lib/file-reference-drag'
 import { isSupportedInputDrop } from '@/lib/input-drop-payload'
@@ -188,11 +180,13 @@ import {
   parseMessageMentions,
 } from '@/lib/agent-message-payload'
 import type { QuotedSelection } from '@/atoms/preview-atoms'
-import { longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { chatContentWidthAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { ComposerWidthGrip } from '../chat/ComposerWidthGrip'
 import { resolveForkActionAvailability } from '@/lib/exploration-session'
 import { getUserTextFromSDKMessage, resolveRegenerateTarget, resolveRewriteSubmitBlock, resolveRewriteTarget, type RewriteSubmitBlock } from '@/lib/agent-regenerate-anchor'
 import type { EditResendRequest } from './SDKMessageRenderer'
 import type { RewindClient } from '@/lib/agent-rewind-client'
+import { RewindRecoveryPanel } from './RewindRecoveryPanel'
 import { RewindDialog, type RewindDialogIntent } from './RewindDialog'
 import type { RewindResult, RewindTarget } from '@profer/shared'
 
@@ -306,6 +300,7 @@ export interface AgentViewProps {
 
 export function AgentView({ sessionId, standalone = false }: AgentViewProps): React.ReactElement {
   const store = useStore()
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   React.useEffect(() => {
     store.set(visibleAgentViewsAtom, prev => new Map(prev).set(sessionId, (prev.get(sessionId) ?? 0) + 1))
     return () => store.set(visibleAgentViewsAtom, prev => {
@@ -319,66 +314,19 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const [pendingGoalReplacement, setPendingGoalReplacement] = useAtom(goalReplacementAtomFamily(sessionId))
   const [goalStatusOpen, setGoalStatusOpen] = React.useState(false)
   const [replacingGoal, setReplacingGoal] = React.useState(false)
-  const setCurrentGoal = useSetAtom(agentGoalAtomFamily(sessionId))
+  const [currentGoal, setCurrentGoal] = useAtom(agentGoalAtomFamily(sessionId))
   const setGoalEditor = useSetAtom(goalEditorAtomFamily(sessionId))
-  const [persistedSDKMessages, setPersistedSDKMessages] = React.useState<SDKMessage[]>([])
-  const persistedSDKMessagesRef = React.useRef<SDKMessage[]>([])
-  persistedSDKMessagesRef.current = persistedSDKMessages
-  // 触顶自动加载更早历史：hasMore（还有更早）+ loading（防抖），供触顶加载与顶部状态使用。
-  // 统一走 IPC 分页（before 游标）拉取更早历史。
-  const [historyHasMore, setHistoryHasMore] = React.useState(true)
-  const historyHasMoreRef = React.useRef(true)
-  const [historyLoading, setHistoryLoading] = React.useState(false)
-  const historyPullInFlightRef = React.useRef(false)
-  /** 已加载部分在完整消息数组中的起点索引（补更早时作为 before 游标） */
-  const historyStartIndexRef = React.useRef(0)
-  const handleLoadEarlierHistory = React.useCallback(() => {
-    if (historyPullInFlightRef.current) return
-    if (!historyHasMoreRef.current) return
-    historyPullInFlightRef.current = true
-    setHistoryLoading(true)
-    const api = window.electronAPI as unknown as {
-      getAgentSessionSDKMessages?: (id: string, opts?: unknown) => Promise<unknown>
-      getSdkMessagesHasMore?: (id: string) => boolean
-    }
-    const opts = { before: historyStartIndexRef.current, tail: DESKTOP_AGENT_PAGE_SIZE }
-    ;(api.getAgentSessionSDKMessages?.(sessionId, opts) ?? Promise.resolve([]))
-      .then((sdkMsgs) => {
-        const normalized = normalizeAgentHistoryResult(
-          sdkMsgs,
-          { startIndex: historyStartIndexRef.current, hasMore: historyHasMoreRef.current },
-          api.getSdkMessagesHasMore?.(sessionId),
-        )
-        const earlier = normalized.messages
-        if (earlier.length > 0) {
-          // 更早消息 prepend 到头部（保持已加载内容不变，从上方插入）
-          const next = [...earlier, ...persistedSDKMessagesRef.current]
-          persistedSDKMessagesRef.current = next
-          setPersistedSDKMessages(next)
-          // 缓存保持尾部窗口（prepend 不污染：切回会话时默认只显示尾部，更早历史按需重拉）
-        }
-        if (normalized.isPage) {
-          historyStartIndexRef.current = normalized.cursor.startIndex
-          historyHasMoreRef.current = normalized.cursor.hasMore
-          setHistoryHasMore(normalized.cursor.hasMore)
-        } else {
-          // 非分页（旧版全量返回）：从 getSdkMessagesHasMore 读累计状态
-          const more = api.getSdkMessagesHasMore?.(sessionId)
-          const nextHasMore = typeof more === 'boolean' ? more : historyHasMoreRef.current
-          historyHasMoreRef.current = nextHasMore
-          setHistoryHasMore(nextHasMore)
-        }
-      })
-      .catch(() => {
-        // 失败后保持可重试；TopHistoryLoader 会在用户再次离开/回到顶部时重新触发。
-        historyHasMoreRef.current = true
-        setHistoryHasMore(true)
-      })
-      .finally(() => {
-        historyPullInFlightRef.current = false
-        setHistoryLoading(false)
-      })
-  }, [sessionId])
+  // One scoped controller supplies persisted display; raw windows never contain optimistic/live rows.
+  const historySession = useAtomValue(agentSessionsAtom).find(item => item.id === sessionId)
+  const historyFallbackWorkspace = useAtomValue(currentAgentWorkspaceIdAtom)
+  const historyWorkspace = historySession ? historySession.workspaceId ?? null : historyFallbackWorkspace ?? null
+  const payloadHistory = useAgentPayloadHistory(sessionId, historyWorkspace)
+  const persistedSDKMessages = payloadHistory.messages
+  const historyHasMore = payloadHistory.entry?.kind === 'core'
+    ? payloadHistory.entry.window?.hasMore ?? false
+    : payloadHistory.entry?.history?.cursor.hasMore ?? false
+  const historyLoading = payloadHistory.loadingEarlier
+  const handleLoadEarlierHistory = React.useCallback(() => { void payloadHistory.controller.loadEarlier() }, [payloadHistory.controller])
   const setStreamingStates = useSetAtom(agentStreamingStatesAtom)
   const requestFollow = useSetAtom(requestConversationFollowAtom)
   // 按 sessionId 切片订阅：仅本 session 的 streaming state 变化才让 AgentView 重渲染。
@@ -531,6 +479,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const setRemoteChannels = useSetAtom(coreChannelsAtom)
   const independentCore = usesIndependentLocalCore(coreTarget)
   const usesCoreCatalog = isRemoteCore || independentCore
+  const supportsRewindReceipts = coreTarget.targets.find(item => item.id === coreTarget.currentId)?.capabilities?.includes('agent.rewind.recovery.v1') ?? false
   const catalogStatus = coreTarget.targets.find(target => target.id === coreTarget.currentId)?.status
   const catalogRevision = useAtomValue(coreCatalogRevisionAtom)
   const globalChannels = usesCoreCatalog ? remoteChannels : localChannels
@@ -566,28 +515,49 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   }, [coreTarget.currentId, coreTarget.generation, catalogStatus, catalogRevision, usesCoreCatalog, setRemoteChannels, setRemoteChannelsLoaded, store])
   const capabilitiesVersion = useAtomValue(workspaceCapabilitiesVersionAtom)
 
-  // 加载当前工作区的 Agent 预设列表（预设为工作区级；失败静默留空由 UI 兑底）。
+  // 加载工作区预设；未加载或失败时保持发送门禁关闭。
   // 订阅能力版本号：技能页增删改/导入预设后立即重拉，对齐 Skills 刷新机制。
   React.useEffect(() => {
     let active = true
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let failedAttempts = 0
     const target = coreTarget
-    const isCurrent = (): boolean => active && coreTarget.currentId === target.currentId && coreTarget.generation === target.generation
+    const isCurrent = (): boolean => {
+      const current = store.get(coreTargetsAtom)
+      return active && current.currentId === target.currentId && current.generation === target.generation
+    }
     const slug = workspaces.find((w) => w.id === currentWorkspaceId)?.slug
-    void listComposerPresets(slug)
-      .then((list) => {
-        if (!isCurrent()) return
-        const cacheKey = coreScopedPresetCacheKey(slug, coreTarget)
-        setAgentPresets((prev) => {
-          const next = new Map(prev)
-          next.set(cacheKey, list)
-          return next
+    const cacheKey = coreScopedPresetCacheKey(slug, target)
+    setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
+    // 本机 loopback 可能在瞬时 socket 压力下短暂不可达；失败后按退避自动重拉，
+    // 不能让一次瞬时错误把发送门禁永久留在“未选择预设”。
+    const load = (): void => {
+      void listComposerPresets(slug)
+        .then((list) => {
+          if (!isCurrent()) return
+          failedAttempts = 0
+          setAgentPresets((prev) => {
+            const next = new Map(prev)
+            next.set(cacheKey, list)
+            return next
+          })
+          setLoadedPresetCaches((prev) => new Set(prev).add(cacheKey))
         })
-        setLoadedPresetCaches((prev) => new Set(prev).add(cacheKey))
-      })
-      .catch((error) => { if (isCurrent()) console.error('[Agent] 加载预设列表失败:', error) })
-    return () => { active = false }
-    return () => { active = false }
-  }, [setAgentPresets, setLoadedPresetCaches, workspaces, currentWorkspaceId, capabilitiesVersion, coreTarget.currentId, coreTarget.generation])
+        .catch((error) => {
+          if (!isCurrent()) return
+          setLoadedPresetCaches(previous => { const next = new Set(previous); next.delete(cacheKey); return next })
+          if (failedAttempts >= 5) {
+            console.error('[Agent] 加载预设列表失败:', error)
+            return
+          }
+          const delay = Math.min(1000 * 2 ** failedAttempts, 10_000)
+          failedAttempts += 1
+          retryTimer = setTimeout(load, delay)
+        })
+    }
+    load()
+    return () => { active = false; if (retryTimer) clearTimeout(retryTimer) }
+  }, [setAgentPresets, setLoadedPresetCaches, workspaces, currentWorkspaceId, capabilitiesVersion, coreTarget.currentId, coreTarget.generation, store])
   // 保持 channelId 稳定：初始化前使用上次有效值，避免工具栏抖动
   const stableChannelIdRef = React.useRef(agentChannelId)
   if (agentChannelId) stableChannelIdRef.current = agentChannelId
@@ -882,13 +852,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const presetCacheKey = coreScopedPresetCacheKey(workspaceSlug ?? undefined, coreTarget)
   const workspacePresetList = agentPresetsMap.get(presetCacheKey) ?? []
   const presetsLoaded = loadedPresetCaches.has(presetCacheKey)
-  const hasUsableSessionPreset = Boolean(sessionPresetId && workspacePresetList.some((preset) => {
-    if (preset.enabledInWorkspace === false || preset.id !== sessionPresetId) return false
-    if (!sessionPresetReference) return true
-    const scope = preset.scope ?? (preset.isBuiltin ? 'builtin-meta' : 'workspace')
-    return scope === sessionPresetReference.presetScope
-  }))
-  const presetSelectionRequired = Boolean(sessionMeta && presetsLoaded && workspacePresetList.length > 0 && !hasUsableSessionPreset)
+  const sessionBoundPreset = React.useMemo(
+    () => resolveSelectableSessionPreset(workspacePresetList, sessionPresetId, sessionPresetReference, workspaceSlug ?? undefined),
+    [workspacePresetList, sessionPresetId, sessionPresetReference, workspaceSlug],
+  )
+  const presetSelectionRequired = Boolean(sessionMeta && requiresSessionPresetSelection(presetsLoaded, sessionBoundPreset))
   const [showPresetSelectionRequired, setShowPresetSelectionRequired] = React.useState(false)
   React.useEffect(() => {
     if (!presetSelectionRequired) {
@@ -898,37 +866,34 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     const timer = window.setTimeout(() => setShowPresetSelectionRequired(true), 500)
     return () => window.clearTimeout(timer)
   }, [presetSelectionRequired])
-  // Core预设缺失或失效必须显式修复，不能由客户端选另一岗位改变执行能力。
+  // 仅真正未绑定的旧桌面数据允许自愈；显式 unknown/过期不可自动改派其他岗位。
   React.useEffect(() => {
-    const coreOwnsPresets = coreTarget.currentId !== 'local'
-      || coreTarget.targets.some(target => target.id === 'local' && target.capabilities?.includes('resources.manage'))
-    if (coreOwnsPresets || !sessionMeta || !presetsLoaded || hasUsableSessionPreset) return
-    const fallback = workspacePresetList.find((preset) => preset.enabledInWorkspace !== false)
+    if (ownsCoreResources(coreTarget) || !sessionMeta || !presetsLoaded || !isLegacyUnsetPreset(sessionPresetId, sessionPresetReference)) return
+    const fallback = sessionBoundPreset ?? selectableAgentPresets(workspacePresetList)[0]
     if (!fallback) return
+    let active = true
+    const target = coreTarget
+    const isCurrent = (): boolean => {
+      const current = store.get(coreTargetsAtom)
+      return active && current.currentId === target.currentId && current.generation === target.generation
+    }
     const reference = referenceForSelectablePreset(fallback, workspaceSlug ?? undefined)
-    void rebindComposerPreset(sessionId, reference)
-      .then((updated) => { applyAuthoritativeSessionPermission(store, updated) })
+    void rebindComposerPreset(sessionId, reference, sessionMeta.revision)
+      .then((updated) => {
+        if (isCurrent() && updated.id === sessionId) applyAuthoritativeSessionPermission(store, updated)
+      })
       .catch((error) => {
+        if (!isCurrent()) return
         console.error('[Agent] 自动匹配预设失败:', error)
         toast.error('自动匹配预设失败', { description: error instanceof Error ? error.message : '请选择预设后重试' })
       })
-  }, [coreTarget, hasUsableSessionPreset, presetsLoaded, sessionId, sessionMeta, store, workspacePresetList, workspaceSlug])
+    return () => { active = false }
+  }, [coreTarget, presetsLoaded, sessionId, sessionMeta, sessionPresetId, sessionPresetReference, sessionBoundPreset, store, workspacePresetList, workspaceSlug])
   // 会话绑定的当前预设（与 PresetSelector 同源解析）：决定默认权限 / 岗位能力。
   // 切换预设后 sessionPresetReference 更新即触发重算，权限图标随岗位立即联动。
   const permissionModeMap = useAtomValue(agentPermissionModeMapAtom)
   const defaultPermissionMode = useAtomValue(agentDefaultPermissionModeAtom)
   const persistedPermissionMode = useAtomValue(sessionPersistedPermissionModeAtom(sessionId))
-  const sessionBoundPreset = React.useMemo(
-    () => {
-      if (!sessionPresetId) return undefined
-      return workspacePresetList.find((preset) =>
-        preset.enabledInWorkspace !== false
-        && preset.id === sessionPresetId
-        && (!sessionPresetReference || selectablePresetMatchesReference(preset, sessionPresetReference)),
-      )
-    },
-    [workspacePresetList, sessionPresetId, sessionPresetReference],
-  )
   // 权限模式由会话显式选择决定。预设权限仍作为未显式选择时的默认值，
   // 但不能在这里再次把用户已选择的 plan/bypassPermissions 压回旧模式，否则
   // 工具栏图标与输入框计划态会分叉。
@@ -1036,37 +1001,15 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const refreshMap = useAtomValue(agentMessageRefreshAtom)
   const refreshVersion = refreshMap.get(sessionId) ?? 0
 
-  // 持久化消息缓存 setter — 仅写入，读取时用 store.get 同步取值避免订阅触发重渲染
-  const setMessagesCache = useSetAtom(agentSDKMessagesCacheAtom)
-  // 1.7.1：登记尚未被持久化重载确认的乐观消息（按 uuid），消息重载时合并保留，
-  // 避免队列自动发送的用户气泡被「主进程尚未持久化该用户消息」的整体重载覆盖。
-  const pendingOptimisticMessagesRef = React.useRef<Map<string, SDKMessage>>(new Map())
   const appendOptimisticPersistedMessage = React.useCallback((message: SDKMessage) => {
-    // 切会话时优先命中内存缓存，因此乐观插入的用户消息也要同步写入缓存，
-    // 否则“发送后立刻切走再切回”会短暂回退到旧消息数组。
-    const next = [...persistedSDKMessagesRef.current, message]
-    persistedSDKMessagesRef.current = next
-    setPersistedSDKMessages(next)
-    setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, next))
-    // 1.7.1：有 uuid 的乐观消息登记到待合并表（重载返回且持久化确认后会让位）
-    const optimisticUuid = (message as Record<string, unknown>).uuid
-    if (typeof optimisticUuid === 'string') {
-      pendingOptimisticMessagesRef.current.set(optimisticUuid, message)
-    }
-  }, [sessionId, setMessagesCache])
+    payloadHistory.controller.appendOptimistic(message)
+  }, [payloadHistory.controller])
   const removeOptimisticPersistedMessage = React.useCallback((uuid: string) => {
-    pendingOptimisticMessagesRef.current.delete(uuid)
-    const next = persistedSDKMessagesRef.current.filter(
-      (message) => (message as Record<string, unknown>).uuid !== uuid,
-    )
-    if (next.length === persistedSDKMessagesRef.current.length) return
-    persistedSDKMessagesRef.current = next
-    setPersistedSDKMessages(next)
-    setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, next))
-  }, [sessionId, setMessagesCache])
+    payloadHistory.controller.removeOptimistic(uuid)
+  }, [payloadHistory.controller])
 
   // 消息是否已完成首次加载（用于 auto-send 等待）
-  const [messagesLoaded, setMessagesLoaded] = React.useState(false)
+  const messagesLoaded = payloadHistory.loaded
   const loadedTimingSession = React.useRef<string | null>(null)
   const [composerReady, setComposerReady] = React.useState(false)
   const bootstrapForTiming = useAtomValue(windowBootstrapAtom)
@@ -1078,213 +1021,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     })) reportWindowPhase('target-interactive')
   }, [messagesLoaded, composerReady, agentChannelId, hasAvailableModel, bootstrapForTiming, sessionId])
 
-  const loadingSessionIdRef = React.useRef<string | null>(null)
-
-  // 加载当前会话消息
   React.useEffect(() => {
-    // 只有切换会话时才进入 loading 态；同一会话在流式完成后的刷新要保留当前
-    // persisted/live 消息，避免“助手气泡先消失、持久化消息再恢复”的空窗跳动。
-    const isSessionSwitch = loadingSessionIdRef.current !== sessionId
-    if (isSessionSwitch) {
-      loadingSessionIdRef.current = sessionId
-      // 1.7.1：乐观消息只属于当前会话，切会话时清空待合并登记，避免拼进新会话消息流
-      pendingOptimisticMessagesRef.current.clear()
-      // 移动端：切会话时重置触顶加载状态（首次默认假设还有更多，待首帧返回后校正）。
-      historyHasMoreRef.current = true
-      setHistoryHasMore(true)
-      setHistoryLoading(false)
-      // 会话切换/重新挂载时，若该会话已经不在运行，live 消息只能是上一次
-      // 挂载遗留的实时副本。持久化 JSONL 才是完成会话的权威来源；先清掉
-      // 这份 stale live，避免切回会话时把同一条 /compact 再叠加一份。
-      // 运行中的会话必须保留 live，以支持切走后回来继续看流式进度。
-      const streamStateAtMount = store.get(agentStreamingStatesAtom).get(sessionId)
-      if (!streamStateAtMount?.running && canReplaceAgentHistory(store.get(agentPersistenceMapAtom).get(sessionId), streamStateAtMount)) {
-        setLiveMessagesMap((prev) => {
-          if (!prev.has(sessionId)) return prev
-          const map = new Map(prev)
-          map.delete(sessionId)
-          return map
-        })
-      }
-
-      // 命中缓存则立即填充，消除「先清空 → 等 IPC 全量读盘」的可见空窗；
-      // IPC 返回后仍会以最新数据覆盖。未命中才回退到清空 + loading 态。
-      // 注意：refreshVersion bump（流结束/出错/rewind）不是会话切换，
-      // 走 else 分支保留当前消息，并在下方 IPC 覆盖时获得最新数据。
-      const cached = store.get(agentSDKMessagesCacheAtom).get(sessionId)
-      if (cached) {
-        setPersistedSDKMessages(cached)
-        loadedTimingSession.current = sessionId; setMessagesLoaded(true)
-      } else {
-        loadedTimingSession.current = null
-        setPersistedSDKMessages([])
-        setMessagesLoaded(false)
-      }
-    }
-    let cancelled = false
-    const persistenceAtLoad = store.get(agentPersistenceMapAtom).get(sessionId)
-    const generationAtLoad = store.get(agentStreamingStatesAtom).get(sessionId)?.startedAt
-    // 桌面懒加载：首次只取尾部一页（tail）；refresh（流结束/出错/rewind）时覆盖
-    // 已加载条数 + 余量，避免把用户已加载的更早历史丢回空窗。
-    // 注意：tail 的基数已含上一次 refresh 顺带拉回的更早历史，因此 refresh 结果
-    // 不能直接采用 —— 必须裁掉超出原起点的前缀，否则窗口每刷新一次向前膨胀一个
-    // 余量（见 normalizeAgentHistoryRefresh）。
-    const previousStartIndex = isSessionSwitch ? null : historyStartIndexRef.current
-    const api = window.electronAPI as unknown as {
-      getAgentSessionSDKMessages?: (id: string, opts?: unknown) => Promise<unknown>
-    }
-    const loadPromise = (() => {
-      // 切会话时 persistedSDKMessagesRef 仍是旧会话，需以目标会话缓存为准；
-      // refresh 时以当前已加载条数为准。tail 取「已加载 + 余量」保证不丢历史。
-      const cachedCount = store.get(agentSDKMessagesCacheAtom).get(sessionId)?.length ?? 0
-      const currentCount = isSessionSwitch ? cachedCount : persistedSDKMessagesRef.current.length
-      const tailCount = Math.max(DESKTOP_AGENT_PAGE_SIZE, currentCount + AGENT_REFRESH_HEADROOM)
-      return api.getAgentSessionSDKMessages?.(sessionId, { tail: tailCount }) ?? Promise.resolve([])
-    })()
-    loadPromise
-      .then((sdkMsgs) => {
-        if (cancelled) return
-        const streamAtResult = store.get(agentStreamingStatesAtom).get(sessionId)
-        const persistenceAtResult = store.get(agentPersistenceMapAtom).get(sessionId)
-        // 读盘期间的新 run / ACK 必须重新读盘，不能让旧请求清理或覆盖实时答复。
-        const decision = decideAgentHistoryLoad({
-          generationAtLoad,
-          generationNow: streamAtResult?.startedAt,
-          persistenceAtLoad,
-          persistenceNow: persistenceAtResult,
-          streamNow: streamAtResult,
-        })
-        if (decision === 'discard') {
-          // 不应用的迟到快照不能建立新的计时就绪凭据，已有有效缓存凭据保持。
-          setMessagesLoaded(true)
-          return
-        }
-        if (decision === 'retry') {
-          // 落盘停在 pending/failed：历史仍要显示（否则整段空窗），但不能拿这次快照
-          // 去清实时副本。补一次读盘让窗口收敛；重读时状态已稳定，不会反复触发。
-          // 等待落盘时只保留此前成功加载/缓存建立的计时凭据。
-          setMessagesLoaded(true)
-          store.set(agentMessageRefreshAtom, (prev) => {
-            const map = new Map(prev)
-            map.set(sessionId, (map.get(sessionId) ?? 0) + 1)
-            return map
-          })
-          return
-        }
-        // 落盘未完成/失败：磁盘历史照常应用，但实时答复与流式正文必须保留。
-        const canCleanLive = canReplaceAgentHistory(persistenceAtResult, streamAtResult)
-        const historyResult = normalizeAgentHistoryResult(
-          sdkMsgs,
-          { startIndex: historyStartIndexRef.current, hasMore: historyHasMoreRef.current },
-          (window.electronAPI as unknown as { getSdkMessagesHasMore?: (id: string) => boolean }).getSdkMessagesHasMore?.(sessionId),
-        )
-        // refresh：窗口起点保持不动，只把本轮新消息追加到尾部
-        const refreshed = normalizeAgentHistoryRefresh(historyResult, previousStartIndex)
-        const normalized: SDKMessage[] = refreshed.messages
-        // 1.7.1：合并尚未持久化的乐观消息（按 uuid），避免队列自动发送的用户气泡被重载覆盖
-        const persistedUuids = new Set(
-          normalized.filter((m) => typeof (m as Record<string, unknown>).uuid === 'string')
-            .map((m) => (m as Record<string, unknown>).uuid as string),
-        )
-        const preserved: SDKMessage[] = []
-        for (const [uuid, optimistic] of pendingOptimisticMessagesRef.current) {
-          if (persistedUuids.has(uuid)) {
-            pendingOptimisticMessagesRef.current.delete(uuid)   // 已持久化，乐观副本让位
-          } else {
-            preserved.push(optimistic)
-          }
-        }
-        const merged = preserved.length > 0 ? [...normalized, ...preserved] : normalized
-        // 写入缓存（仅保留尾部窗口，防随加载历史无限膨胀；LRU 淘汰会话）
-        const cacheValue = merged.slice(-AGENT_CACHE_WINDOW)
-        setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, cacheValue))
-        unstable_batchedUpdates(() => {
-          setPersistedSDKMessages(merged)
-          loadedTimingSession.current = sessionId; setMessagesLoaded(true)
-
-          // 桌面：从分页结果同步 hasMore；非分页时从服务端读累计状态
-          if (refreshed.isPage) {
-            historyStartIndexRef.current = refreshed.cursor.startIndex
-            historyHasMoreRef.current = refreshed.cursor.hasMore
-            setHistoryHasMore(refreshed.cursor.hasMore)
-          } else {
-            const api = window.electronAPI as unknown as { getSdkMessagesHasMore?: (id: string) => boolean }
-            const more = api.getSdkMessagesHasMore?.(sessionId)
-            if (typeof more === 'boolean') {
-              historyHasMoreRef.current = more
-              setHistoryHasMore(more)
-            }
-          }
-
-          // 消息加载完成后，同步清除流式展示状态和实时消息，
-          // 确保 React 在一次渲染中同时显示持久化消息并移除流式气泡/实时消息，
-          // 避免「实时消息已清 → 持久化消息未到」的空档闪烁
-          // 注意：保留 inputTokens/contextWindow 以维持上下文用量圆环显示
-          if (!canCleanLive) return
-          setStreamingStates((prev) => {
-            const state = prev.get(sessionId)
-            // 仍在运行中：不清除
-            if (!state || state.running || state.awaitingOwnerTerminal) return prev
-            const map = new Map(prev)
-            // 软空闲态（后台任务等待）：必须保留 backgroundWaiting 标志（否则 handleSend 误走新建 run），
-            // 但展示字段 content 仍要清空——否则上一轮流式文本残留会被兜底气泡渲染成重复消息。
-            // task 相关 toolActivities 必须保留，供 currentGraphAtom 派生任务图。
-            const taskActivities = state.toolActivities.filter(a =>
-              isTaskProgressTool(a.toolName),
-            )
-            if (state.inputTokens !== undefined) {
-              // 保留 usage 数据，仅清除流式展示字段
-              map.set(sessionId, {
-                running: false,
-                backgroundWaiting: state.backgroundWaiting,
-                content: '',
-                toolActivities: taskActivities,
-                inputTokens: state.inputTokens,
-                outputTokens: state.outputTokens,
-                cacheReadTokens: state.cacheReadTokens,
-                cacheCreationTokens: state.cacheCreationTokens,
-                usageUpdatedAt: state.usageUpdatedAt,
-                contextWindow: state.contextWindow,
-                model: state.model,
-              })
-            } else if (state.backgroundWaiting) {
-              // 无 usage 数据但处于软空闲：保留标志，清空展示字段
-              map.set(sessionId, {
-                running: false,
-                backgroundWaiting: true,
-                content: '',
-                toolActivities: taskActivities,
-              })
-            } else if (taskActivities.length > 0) {
-              map.set(sessionId, {
-                running: false,
-                content: '',
-                toolActivities: taskActivities,
-              })
-            } else {
-              map.delete(sessionId)
-            }
-            return map
-          })
-          setLiveMessagesMap((prev) => {
-            if (!prev.has(sessionId)) return prev
-            // 仍在运行中，不清除实时消息（与 streamingStates 保护逻辑一致）
-            const streamingState = store.get(agentStreamingStatesAtom).get(sessionId)
-            if (streamingState?.running || streamingState?.awaitingOwnerTerminal) return prev
-            const map = new Map(prev)
-            map.delete(sessionId)
-            return map
-          })
-        })
-      })
-      .catch((error) => {
-        if (cancelled) return
-        console.error(error)
-        loadedTimingSession.current = null
-        setMessagesLoaded(true)
-      })
-    return () => { cancelled = true }
-  }, [sessionId, refreshVersion, setStreamingStates, setLiveMessagesMap, setMessagesCache, store])
+    loadedTimingSession.current = payloadHistory.loaded ? sessionId : null
+  }, [payloadHistory.loaded, sessionId])
 
   // 从会话元数据初始化附加目录（仅冷启动水合，后续由 handleAttachFolder/handleDetachDirectory 实时写入）
   React.useEffect(() => {
@@ -2615,6 +2354,18 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 重复请求不会叠加副作用，但能给用户一条自救通道。
     // 同一时刻仍只允许一个请求在飞，避免双击打出两次 IPC。
     if (stopInFlightRef.current) return
+    const displayedRunId = streamState?.runId
+    const runId = displayedRunId ?? currentGoal?.activeRunId
+    const { currentId: targetId, generation } = coreTarget
+    const isCurrent = () => {
+      const current = store.get(coreTargetsAtom)
+      return current.currentId === targetId && current.generation === generation
+    }
+    if (!isCurrent() || store.get(agentStreamingStatesAtom).get(sessionId)?.runId !== displayedRunId) return
+    if ((isRemoteCore || coreTarget.targets.find(item => item.id === targetId)?.executionOwner === 'core') && !runId) {
+      toast.error('尚未取得本轮运行身份，请等待 Core 同步后再停止')
+      return
+    }
     stopInFlightRef.current = true
     // 停止 = 暂停队列自动发送（队列内容保留），并让此前已取出但未 settle 的队列消息失去回队资格。
     // 用户下一次显式发送或点「立即发送」时恢复。
@@ -2629,28 +2380,33 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       return map
     })
 
-    window.electronAPI.stopAgent(sessionId)
+    window.electronAPI.stopAgent(sessionId, runId, { targetId, generation })
       .then((outcome) => {
-        if (outcome !== 'already_finished') return
-        // 主进程已经没有这一轮的 owner：终态事件丢了，但事实是它结束了。
-        // 这里主动收敛渲染层，避免 stopping / running 残留到下次进入会话。
+        if (!isCurrent()) return
+        // Either response is authoritative only for the captured run. Re-read its committed
+        // history if the stream's terminal frame did not arrive, never mutate the next run.
+        const state = store.get(agentStreamingStatesAtom).get(sessionId)
+        if (state?.runId !== displayedRunId || (!state?.running && !state?.backgroundWaiting && !state?.stopping)) return
         setStreamingStates((prev) => {
           const current = prev.get(sessionId)
-          if (!current) return prev
+          if (!current || current.runId !== displayedRunId) return prev
           const map = new Map(prev)
           map.set(sessionId, rollbackRejectedAgentRunState(current))
           return map
         })
+        store.set(agentMessageRefreshAtom, previous => new Map(previous).set(sessionId, (previous.get(sessionId) ?? 0) + 1))
+        if (outcome === 'already_finished') toast.info('目标轮已结束或不再是当前运行')
       })
       .catch((error) => {
         // timeout/reject 只说明尚未确认结束，保持 stopping；但不再阻止用户再试一次。
+        if (!isCurrent()) return
         console.error('[AgentView] 停止 Agent 未完成:', error)
-        toast.error('停止 Agent 尚未完成', { description: '可以再点一次停止，或稍候重试。' })
+        toast.error('停止 Agent 尚未确认', { description: error instanceof Error ? error.message : String(error) })
       })
       .finally(() => {
         stopInFlightRef.current = false
       })
-  }, [sessionId, setQueuePaused, setStreamingStates])
+  }, [sessionId, coreTarget, streamState?.runId, store, setQueuePaused, setStreamingStates, isRemoteCore, currentGoal?.activeRunId])
 
   /** 手动发送 /compact 命令 */
   const compactInFlightRef = React.useRef(false)
@@ -2851,7 +2607,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 安全判据（会话空闲 / 历史窗口边界）见 resolveRewriteSubmitBlock
     const blocked = resolveRewriteSubmitBlock({
       sessionActive: runtimeSwitchInFlightRef.current || streaming || backgroundWaiting || Boolean(streamState?.stopping),
-      hasEarlierHistory: historyHasMoreRef.current,
+      hasEarlierHistory: historyHasMore,
       target,
     })
     if (blocked) {
@@ -2864,10 +2620,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     setRewindRequest({
       target: target.kind === 'rewind' ? { kind: 'message', messageUuid: target.rewindToAssistantUuid } : { kind: 'session-start' },
-      intent: 'edit-resend', draft: finalMessage, resendText: finalMessage, retryDraft: request.text.trim(),
+      intent: 'edit-resend', draft: finalMessage, resendText: finalMessage, retryDraft: request.text.trim(), draftId: request.userMessageUuid,
+      scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
     return false
-  }, [backgroundWaiting, hasAvailableModel, messagesLoaded, persistedSDKMessages, presetSelectionRequired, sessionId, streaming, streamState?.stopping])
+  }, [backgroundWaiting, hasAvailableModel, messagesLoaded, persistedSDKMessages, presetSelectionRequired, sessionId, streaming, streamState?.stopping, coreTarget])
 
   /** 重试：在当前会话中重新发送最后一条用户消息（不截断历史，追加新一轮） */
   const handleRetry = React.useCallback((): void => {
@@ -3026,18 +2783,74 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     draft?: string
     resendText?: string
     retryDraft?: string
+    draftId?: string
+    scope: { targetId: string; generation: number }
   } | null>(null)
+  const rewindScope = rewindRequest?.scope
   const rewindClient = React.useMemo<RewindClient>(() => ({
-    prepare: (input) => window.electronAPI.prepareRewind(input),
-    execute: (input) => window.electronAPI.executeRewind(input),
-    undo: (input) => window.electronAPI.undoRewind(input),
-  }), [])
+    prepare: (input) => window.electronAPI.prepareRewind(input, rewindScope),
+    execute: (input) => window.electronAPI.executeRewind(input, rewindScope),
+    undo: (input) => window.electronAPI.undoRewind(input, rewindScope),
+  }), [rewindScope])
+  const [rewindResend, setRewindResend] = React.useState<{
+    input: import('@profer/shared').SubmitAfterRewindInput
+    text: string; targetId: string; coreId?: string
+    status: 'pending' | 'failed' | 'dispatch-unknown'
+  } | null>(null)
+  const rewindResendInFlight = React.useRef(false)
+  /**
+   * 回退+重发在途时，截断后的权威窗口可能短暂为空
+   * （重新生成/修改重发落在会话起点时必然如此：先截断为空，再追加新消息）。
+   * 这段时间不能按「新会话」渲染欢迎页和居中输入框，否则会闪一帧空态、输入框跳位。
+   * 新消息或流式一开始即解除；重发失败、超时或切换会话也会解除，回到真实空态。
+   */
+  const [rewindAwaitingFirstMessage, setRewindAwaitingFirstMessage] = React.useState(false)
+  React.useEffect(() => {
+    if (!rewindAwaitingFirstMessage) return
+    if (streaming || conversationRunState.streaming || persistedSDKMessages.length > 0 || (liveMessages?.length ?? 0) > 0) {
+      setRewindAwaitingFirstMessage(false)
+      return
+    }
+    if (rewindResend && rewindResend.status !== 'pending') { setRewindAwaitingFirstMessage(false); return }
+    const timer = setTimeout(() => setRewindAwaitingFirstMessage(false), 8_000)
+    return () => clearTimeout(timer)
+  }, [rewindAwaitingFirstMessage, streaming, conversationRunState.streaming, persistedSDKMessages, liveMessages, rewindResend])
+  React.useEffect(() => { setRewindAwaitingFirstMessage(false) }, [sessionId])
+  const submitCommittedRewind = React.useCallback(async (submission: NonNullable<typeof rewindResend>, statusOnly = false) => {
+    const current = store.get(coreTargetsAtom)
+    if (submission.input.sessionId !== sessionId || rewindResendInFlight.current || current.currentId !== submission.targetId || current.targets.find(item => item.id === current.currentId)?.coreId !== submission.coreId) return
+    rewindResendInFlight.current = true
+    setRewindResend({ ...submission, status: 'pending' })
+    try {
+      const result = await window.electronAPI.submitAfterRewind({ ...submission.input, statusOnly }, { targetId: current.currentId, generation: current.generation })
+      setRewindResend(result.status === 'accepted' ? null : { ...submission, status: result.status })
+      if (result.error && store.get(coreTargetsAtom).generation === current.generation) toast.error('已回退，但重发未启动；草稿已保留', { description: result.error.message })
+    } catch (error) {
+      setRewindResend({ ...submission, status: 'dispatch-unknown' })
+      if (store.get(coreTargetsAtom).generation === current.generation) toast.error('已回退，重发受理未确认；草稿已保留', { description: String(error) })
+    } finally {
+      rewindResendInFlight.current = false
+    }
+  }, [store, sessionId])
+  const [recoveryList, setRecoveryList] = React.useState<import('@profer/shared').CoreRewindRecoverySummary[] | null>(null)
+  const recoveryScope = React.useMemo(() => ({ targetId: coreTarget.currentId, generation: coreTarget.generation }), [coreTarget.currentId, coreTarget.generation])
+  const loadRewindRecoveries = React.useCallback(async () => {
+    try {
+      const records = await window.electronAPI.listRewindRecoveries(sessionId, recoveryScope)
+      if (store.get(coreTargetsAtom).generation === recoveryScope.generation) setRecoveryList(records)
+    } catch (error) {
+      if (store.get(coreTargetsAtom).generation === recoveryScope.generation) toast.error('无法读取回退记录', { description: String(error) })
+    }
+  }, [sessionId, recoveryScope, store])
+  React.useEffect(() => { setRecoveryList(null) }, [sessionId, recoveryScope])
+  const recoveryClient = React.useMemo<RewindClient>(() => ({ ...rewindClient, undo: input => window.electronAPI.undoRewind(input, recoveryScope) }), [rewindClient, recoveryScope])
   const [graphDialogOpen, setGraphDialogOpen] = React.useState(false)
   const [graphRefreshVersion, setGraphRefreshVersion] = React.useState(0)
 
   const handleRewindRequest = React.useCallback((assistantMessageUuid: string): void => {
-    setRewindRequest({ target: { kind: 'message', messageUuid: assistantMessageUuid }, intent: 'rewind' })
-  }, [])
+    setRewindRequest({ target: { kind: 'message', messageUuid: assistantMessageUuid }, intent: 'rewind',
+      scope: { targetId: coreTarget.currentId, generation: coreTarget.generation } })
+  }, [coreTarget])
 
   /**
    * 重新生成最后一轮：截断最后一轮（一问一答）后重发该用户消息；
@@ -3058,23 +2871,26 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     setRewindRequest({
       target: target.kind === 'rewind' ? { kind: 'message', messageUuid: target.rewindToAssistantUuid } : { kind: 'session-start' },
       intent: 'regenerate', draft: target.userMessage, resendText: target.userMessage,
+      draftId: ([...persistedSDKMessages].reverse().find(message => getUserTextFromSDKMessage(message) !== null) as { uuid?: string } | undefined)?.uuid,
+      scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
-  }, [persistedSDKMessages, streaming, backgroundWaiting])
+  }, [persistedSDKMessages, streaming, backgroundWaiting, coreTarget])
 
   const handleRewindCommitted = React.useCallback((result: RewindResult): void => {
     const request = rewindRequest
     if (!request) return
+    const selected = store.get(coreTargetsAtom)
+    if (selected.currentId !== request.scope.targetId || selected.generation !== request.scope.generation) return
     if (result.status !== 'committed') {
       toast.error('回退未完成', { description: `执行状态：${result.status}` })
       return
     }
     if (result.conversation) {
-      // Core 已提交截断；先替换本地历史窗口，再追加新的乐观用户消息。
-      const kept = clipAgentHistoryAfterRewind(persistedSDKMessagesRef.current, request.target)
-      pendingOptimisticMessagesRef.current.clear()
-      persistedSDKMessagesRef.current = kept
-      setPersistedSDKMessages(kept)
-      setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, kept))
+      // Core 已提交截断：保留当前窗口继续显示（不清缓存、不丢滚动位置），
+      // 只作废携带旧 revision 的在途读取；随后的 refresh 用权威窗口原地替换，
+      // 不再整页重载。截断提示由刷新后的权威窗口自然体现。
+      payloadHistory.controller.discardStaleReadsAfterRewind()
+      if (request.resendText) setRewindAwaitingFirstMessage(true)
       setLiveMessagesMap((prev) => {
         if (!prev.has(sessionId)) return prev
         const next = new Map(prev)
@@ -3084,7 +2900,22 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     }
     setRewindRequest(null)
     if (request.intent === 'edit-resend') setEditingUserMessageUuid(null)
-    if (request.resendText) sendUserMessageInCurrentSession(request.resendText, request.retryDraft ?? request.resendText)
+    if (request.resendText) {
+      if (!supportsRewindReceipts) sendUserMessageInCurrentSession(request.resendText, request.retryDraft ?? request.resendText)
+      else if (!request.draftId || !result.recoveryId) {
+        setInputContent(request.retryDraft ?? request.resendText)
+        setInputHtmlContent('')
+        toast.error('已回退，但未取得重发所需的原文或恢复身份；草稿已保留')
+      } else {
+        void submitCommittedRewind({
+          input: { sessionId, planId: result.planId, recoveryId: result.recoveryId, requestId: result.recoveryId, submissionId: crypto.randomUUID(),
+            draftId: request.draftId, editedText: request.intent === 'edit-resend' ? request.resendText : undefined,
+            channelId: agentChannelId ?? undefined, modelId: agentModelId ?? undefined },
+          text: request.retryDraft ?? request.resendText, targetId: selected.currentId,
+          coreId: selected.targets.find(item => item.id === selected.currentId)?.coreId, status: 'pending',
+        })
+      }
+    }
     if (request.intent === 'rewind') toast.success('已回退对话')
     store.set(stoppedByUserSessionsAtom, (prev: Set<string>) => {
       if (!prev.has(sessionId)) return prev
@@ -3109,7 +2940,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       map.set(sessionId, next)
       return map
     })
-  }, [rewindRequest, sendUserMessageInCurrentSession, sessionId, setLiveMessagesMap, setMessagesCache, store])
+  }, [rewindRequest, sendUserMessageInCurrentSession, sessionId, setLiveMessagesMap, payloadHistory.controller, store, supportsRewindReceipts, submitCommittedRewind, agentChannelId, agentModelId, setInputContent, setInputHtmlContent, setRewindAwaitingFirstMessage])
 
   const handleRewindError = React.useCallback((error: Error): void => {
     toast.error(rewindRequest?.intent === 'regenerate' ? '重新生成失败' : rewindRequest?.intent === 'edit-resend' ? '修改重发失败' : '回退失败', { description: error.message })
@@ -3329,10 +3160,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   )
 
   // 新会话（空会话）：欢迎语与输入框一起垂直居中，而不是让输入框贴底
+  // 回退+重发在途时窗口可能暂时为空，此时按普通会话渲染，避免闪一帧新会话欢迎页。
   const isEmptySession = messagesLoaded
     && !streaming
     && !conversationRunState.streaming
     && !(streamState?.backgroundWaiting ?? false)
+    && !rewindAwaitingFirstMessage
     && persistedSDKMessages.length === 0
     && (liveMessages?.length ?? 0) === 0
 
@@ -3344,7 +3177,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             <div
               ref={composerCardRef}
               className={cn(
-                'agent-input-surface relative z-10 rounded-[17px] border-[0.5px] border-border bg-background/70 backdrop-blur-sm transition-[background-color,border-color,box-shadow] duration-200 [.composer-stack:has(.service-rail)_&]:-mt-5',
+                'agent-input-surface relative z-10 rounded-[24px] border-[0.5px] border-border bg-background/70 backdrop-blur-sm transition-[background-color,border-color,box-shadow] duration-200 [.composer-stack:has(.service-rail)_&]:-mt-5',
                 (isPlanMode || isPermissionPlanMode) && !isDragOver && 'plan-mode-border',
                 isDragOver && 'border-[2px] border-dashed border-[#2ecc71] bg-[#2ecc71]/[0.03]'
               )}
@@ -3514,8 +3347,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       getQuotes={getVisibleQuoteSelections}
     />
     <AgentSessionProvider sessionId={sessionId}>
+    <AgentHistoryContext.Provider value={payloadHistory}>
       <div ref={minimapHostRef} className="relative flex h-full min-h-0 min-w-0 w-full flex-1">
-      <div data-profer-navigation-region="conversation" data-agent-session-id={sessionId} tabIndex={-1} className="agent-conversation flex h-full min-h-0 min-w-0 w-full flex-1 flex-col max-w-[min(72rem,100%)] mx-auto">
+      <div data-profer-navigation-region="conversation" data-agent-session-id={sessionId} tabIndex={-1} className="agent-conversation relative flex h-full min-h-0 min-w-0 w-full flex-1 flex-col">
         <div className="shrink-0">
           {!standalone && <AgentHeader sessionId={sessionId} />}
         </div>
@@ -3560,6 +3394,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           </AlertDialogContent>
         </AlertDialog>
 
+        {payloadHistory.error && <div role="alert" className="px-3 py-2 text-xs text-destructive">{payloadHistory.error} <button type="button" className="underline" onClick={() => { void payloadHistory.controller.refresh() }}>重试</button></div>}
         {/* 消息区域（空会话时仅隐藏，欢迎语与输入框由下方居中容器承载） */}
         <AgentMessages
           minimapHostRef={minimapHostRef}
@@ -3620,7 +3455,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               isEmptySession
                 /* 新会话：欢迎语 + 输入框整体略低于中线；矮窗口自动收回顶部留白 */
                 ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]'
-                : 'shrink-0 px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]',
+                : 'shrink-0 pb-2.5 md:pb-[18px]',
             )}
             data-input-mode="agent"
           >
@@ -3628,14 +3463,18 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             {isEmptySession && <WelcomeEmptyState variant="inline" />}
             <div
               key="agent-composer"
-              className={isEmptySession ? 'w-full max-w-[min(46rem,100%)]' : 'w-full'}
+              className="relative mx-auto w-full"
+              style={{ maxWidth: `min(${chatContentWidth}px, 100%)` }}
             >
-              {composerStack}
+              <ComposerWidthGrip side="left" />
+              <ComposerWidthGrip side="right" />
+              <div className="px-2.5 md:px-[18px]">{composerStack}</div>
             </div>
           </div>
         )}
       </div>
       </div>
+    </AgentHistoryContext.Provider>
     </AgentSessionProvider>
 
     {/* 任务图悬浮画板 */}
@@ -3646,8 +3485,31 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       </DialogContent>
     </Dialog>
 
+    {supportsRewindReceipts && <div className="mx-2 my-1 text-xs">
+      <button type="button" onClick={() => { if (recoveryList) setRecoveryList(null); else void loadRewindRecoveries() }}>
+        {recoveryList ? '关闭回退记录' : '回退记录'}
+      </button>
+      {recoveryList && <RewindRecoveryPanel sessionId={sessionId} records={recoveryList} client={recoveryClient} onUndone={() => {
+        if (store.get(coreTargetsAtom).generation !== recoveryScope.generation) return
+        payloadHistory.controller.discardStaleReadsAfterRewind()
+        store.set(agentMessageRefreshAtom, previous => new Map(previous).set(sessionId, (previous.get(sessionId) ?? 0) + 1))
+        store.set(agentDiffRefreshVersionAtom, previous => new Map(previous).set(sessionId, (previous.get(sessionId) ?? 0) + 1))
+        void loadRewindRecoveries()
+      }} />}
+    </div>}
+    {rewindResend && rewindResend.input.sessionId === sessionId && rewindResend.targetId === coreTarget.currentId
+      && rewindResend.coreId === coreTarget.targets.find(item => item.id === coreTarget.currentId)?.coreId && (
+      <div className="mx-2 my-1 rounded border p-2 text-xs" role="status">
+        <p>{rewindResend.status === 'pending' ? '对话已回退，正在确认重发…' : '对话已回退，草稿已保留。'}</p>
+        <p className="max-h-20 overflow-auto whitespace-pre-wrap">{rewindResend.text}</p>
+        {rewindResend.status === 'dispatch-unknown' && <button type="button" onClick={() => { void submitCommittedRewind(rewindResend, true) }}>查询同一重发提交</button>}
+        {rewindResend.status !== 'pending' && <button type="button" onClick={() => {
+          setInputContent(rewindResend.text); setInputHtmlContent(''); setRewindResend(null)
+        }}>取回草稿</button>}
+      </div>
+    )}
     <RewindDialog
-      open={rewindRequest !== null}
+      open={rewindRequest !== null && rewindRequest.scope.targetId === coreTarget.currentId && rewindRequest.scope.generation === coreTarget.generation}
       onOpenChange={(open) => { if (!open) setRewindRequest(null) }}
       sessionId={sessionId}
       target={rewindRequest?.target ?? { kind: 'session-start' }}

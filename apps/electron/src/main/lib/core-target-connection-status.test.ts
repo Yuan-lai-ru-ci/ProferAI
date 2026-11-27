@@ -32,13 +32,15 @@ function harness() {
         window.webContents.send(AGENT_IPC_CHANNELS.WORKSPACES_CHANGED);
       }
     };
+    let generation = 0;
     let activeClient = null;
     let targetStatus = 'disconnected';
     ${factory}
     return {
       clientFor,
       activate(client) { activeClient = client; targetStatus = 'connected'; },
-      status() { return targetStatus; }
+      status() { return targetStatus; },
+      generation() { return generation; }
     };
   `)
   const fixture = create(FixtureClient, () => 'fixture-token', () => currentId, () => { publications++ },
@@ -46,6 +48,7 @@ function harness() {
     clientFor(target: { id: string }, endpoint: { baseUrl: string; encryptedToken: string }): FixtureClient
     activate(client: FixtureClient | null): void
     status(): string
+    generation(): number
   }
   return { ...fixture, setTarget: (id: string) => { currentId = id }, publications: () => publications, channels }
 }
@@ -63,11 +66,15 @@ describe('Core target connection status ownership', () => {
     retired.emit('connecting')
     expect(h.status()).toBe('connected')
     expect(h.publications()).toBe(0)
+    expect(h.generation()).toBe(0)
     replacement.emit('closed')
     expect(h.status()).toBe('error')
     replacement.emit('open')
     expect(h.status()).toBe('connected')
     expect(h.publications()).toBe(2)
+    expect(h.generation()).toBe(1)
+    replacement.emit('open')
+    expect(h.generation()).toBe(1)
   })
 
   test('工作区刷新只允许当前已提交Core，替换连接/切Core后旧通知不发布', () => {

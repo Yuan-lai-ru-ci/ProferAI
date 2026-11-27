@@ -22,7 +22,7 @@ import {
   unregisterSessionStorageLayout,
   type SessionStorageLayout,
 } from '@profer/session-store'
-import { listProjectWorkspaceRoots, resolveWorkspaceLocation } from './workspace-locator'
+import { listProjectWorkspaceRoots, listProjectWorkspaceRootsReadOnly, resolveWorkspaceLocation, type ProjectWorkspaceRoot } from './workspace-locator'
 import { getConfigDir } from './config-paths'
 import {
   isValidProjectSessionId,
@@ -151,12 +151,25 @@ export function listAllSessionMessageFiles(): SessionDataFile[] {
   return listSessionDataFiles((sessionId, fileName) => fileName === `${sessionId}.jsonl` || fileName === 'messages.jsonl')
 }
 
+/** 预览专用：使用已解析的根，只读枚举仍覆盖全部真实项目，不触发配置初始化。 */
+export function listAllSessionMessageFilesReadOnly(configDir: string): SessionDataFile[] {
+  return listSessionDataFiles(
+    (sessionId, fileName) => fileName === `${sessionId}.jsonl` || fileName === 'messages.jsonl',
+    configDir,
+    listProjectWorkspaceRootsReadOnly(configDir),
+  )
+}
+
 /** 列出全部会话 JSONL（消息 + 任务图 + Harness + Pi transcript），用于存储统计与清理。 */
 export function listAllSessionJsonlFiles(): SessionDataFile[] {
   return listSessionDataFiles(() => true)
 }
 
-function listSessionDataFiles(include: (sessionId: string, fileName: string) => boolean): SessionDataFile[] {
+function listSessionDataFiles(
+  include: (sessionId: string, fileName: string) => boolean,
+  configDir: string = getConfigDir(),
+  projectRoots: readonly ProjectWorkspaceRoot[] = listProjectWorkspaceRoots(),
+): SessionDataFile[] {
   const result: SessionDataFile[] = []
   const seen = new Set<string>()
   const push = (
@@ -171,7 +184,7 @@ function listSessionDataFiles(include: (sessionId: string, fileName: string) => 
     result.push({ sessionId, path: filePath, kind, fileName, parseable })
   }
 
-  const globalDir = join(getConfigDir(), 'agent-sessions')
+  const globalDir = join(configDir, 'agent-sessions')
   if (existsSync(globalDir)) {
     for (const entry of readdirSync(globalDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
@@ -183,7 +196,7 @@ function listSessionDataFiles(include: (sessionId: string, fileName: string) => 
     }
   }
 
-  for (const root of listProjectWorkspaceRoots()) {
+  for (const root of projectRoots) {
     if (!isProjectSessionsDirSafe(root.rootPath)) continue
     const sessionsDir = projectSessionsDir(root.rootPath)
     if (!existsSync(sessionsDir)) continue

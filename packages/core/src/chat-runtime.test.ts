@@ -29,7 +29,6 @@ function fixture() {
     getEnabledTools: () => ({ tools: [], systemPromptAppend: '' }), executeToolCalls: async () => [],
     editionProviders: { credentials: { shouldUseManagedRoute: () => false, managedPath: () => { throw new Error('禁止商业请求') } }, account: { getSession: async () => null, recoverSession: async () => null }, errors: { detectInsufficientCredits: () => null } },
     syncRecoveredChannels: async () => {}, resolveEditionBearerToken: () => { throw new Error('禁止商业请求') },
-    searchKnowledgeItemsForChat: async () => [], prepareChatKnowledgeRequest: async input => ({ providerUserMessage: input.userMessage, effectiveReferences: [], knowledgeContextChars: 0 }),
     normalizeChatStreamError: () => ({ message: '请求失败' }),
     conversations: { DEFAULT_CONVERSATION_TITLE: '新对话', appendBranchTail: (_id, message) => { const result = { ...message, id: String(messages.length), createdAt: 1, parentId: message.parentId ?? null }; messages.push(result); return result }, getConversationBranch: () => [...messages], getConversationMeta: () => null, updateConversationMeta: () => { throw new Error('无元数据') } },
     titlePolicy: { MAX_TITLE_LENGTH: 20, SHORT_MESSAGE_THRESHOLD: 4, buildTitlePrompt: value => value, buildWindowTitlePrompt: values => values.join(''), collectTitleSources: values => values, mergeTitleRefineAttempts: (a, b) => Math.max(a ?? 0, b), planTitleWindow: () => ({ action: 'skip', reason: 'locked' }), preflightTitleWindow: () => ({ action: 'skip', reason: 'locked' }), sanitizeGeneratedTitle: value => typeof value === 'string' ? value : null },
@@ -62,4 +61,23 @@ describe('共享 Chat runtime 的真实 SSE 行为', () => {
     f.runtime.stopGeneration('test'); await first
     expect(f.messages[1]?.stopped).toBe(true); expect(f.messages[1]?.content).toBe('回答')
   })
+})
+
+test('prepared execution uses stable assistant ID; failed durable terminal hook never emits success or rewrites assistant',async()=>{
+  const f=fixture();f.messages.push({id:'stable-user',parentId:null,role:'user',content:'问题',createdAt:1})
+  const saved:ChatMessage[]=[]
+  await expect(f.runtime.sendMessage(input,{preparedUserMessageId:'stable-user',assistantMessageId:'stable-assistant',loadHistory:async()=>[...f.messages],persistAssistant:message=>saved.push(message),beforeTerminal:()=>{throw new Error('terminal disk failure')}})).rejects.toThrow('terminal disk failure')
+  expect(saved).toHaveLength(1);expect(saved[0]).toMatchObject({id:'stable-assistant',parentId:'stable-user',content:'回答'})
+  expect(f.messages.filter(m=>m.role==='user')).toHaveLength(1)
+  expect(f.events.some(e=>e.topic==='chat:stream:complete')).toBe(false)
+})
+
+test('stop before async full-history hydration finishes prevents provider dispatch and commits stopped first',async()=>{
+  const f=fixture();f.messages.push({id:'stable-user',parentId:null,role:'user',content:'问题',createdAt:1})
+  const controller=new AbortController();let release!:()=>void,dispatched=0
+  const statuses:string[]=[]
+  const pending=f.runtime.sendMessage(input,{preparedUserMessageId:'stable-user',assistantMessageId:'stable-assistant',signal:controller.signal,loadHistory:async()=>{await new Promise<void>(resolve=>{release=resolve});return [...f.messages]},beforeDispatch:()=>{dispatched++},beforeTerminal:r=>statuses.push(r.status)})
+  await Bun.sleep(1);controller.abort();release();await pending
+  expect(dispatched).toBe(0);expect(statuses).toEqual(['stopped'])
+  expect(f.messages).toHaveLength(1)
 })

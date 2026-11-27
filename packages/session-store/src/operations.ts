@@ -102,6 +102,7 @@ export function createSessionOperationService(options: SessionOperationServiceOp
       await updateJournal(journal, entry, 'copying')
       emit('copying', 0)
       await options.store.files.copy(input.sessionId, destination.id, {
+        writeContext: input.writeContext,
         upToMessageUuid: input.upToMessageUuid,
         transformMessage: input.transformMessage,
         onProgress: (completed) => emit('copying', completed),
@@ -167,7 +168,7 @@ export function createSessionOperationService(options: SessionOperationServiceOp
         meta,
       })
       await updateJournal(journal, entry, 'persisting')
-      await options.store.messages.replace(input.sessionId, kept)
+      await options.store.messages.replace(input.sessionId, kept, input.writeContext)
       emit('persisting', kept.length, messages.length)
       await updateJournal(journal, entry, 'completed', 'committed')
       emit('completed', kept.length, messages.length)

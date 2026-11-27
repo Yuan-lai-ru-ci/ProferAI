@@ -5,13 +5,18 @@ import { createAutomationManager, type AutomationManager } from '@profer/agent-r
 import { buildAutomationDispatchMetadata, createAutomationTriggerId, validateBoundAutomationSession } from '@profer/agent-runtime/automation-dispatch'
 import { automationDayKey } from '@profer/agent-runtime/automation-schedule'
 import { createAgentRunContext, type AgentRunLedger, type AgentRun, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
-import { calculateContextUsageRatio, resolveContextWindowFromModelUsage, inferContextWindow, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type Automation, type AutomationTriggerRecord, type CreateAutomationInput, type UpdateAutomationInput, type AgentSessionMeta } from '@profer/shared'
+import { calculateContextUsageRatio, resolveContextWindowFromModelUsage, inferContextWindow, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type Automation, type AutomationTriggerRecord, type CreateAutomationInput, type UpdateAutomationInput, type AgentSessionMeta, type AutomationDesktopTerminal, type AutomationOutboxEntry } from '@profer/shared'
 import type { CoreConfig } from './config'
 import type { CoreAgentRuntime } from './runtime'
 import { resolveCorePreset } from './preset-resources'
+import { reference as validatePresetReference } from './resource-preset-validation'
+import type { CorePresetBindingSnapshot } from './resource-presets'
+import type { PresetReference } from '@profer/shared'
 import { CoreAutomationStore } from './automation-store'
 import { importDesktopAutomations } from './desktop-automation-import'
 import { markAutomationMirrors, readAutomationMirror, writeAutomationMirror, type CoreAutomationIndex, type CoreAutomationMirrorState, type CoreAutomationNotification } from './automation-project-mirror'
+
+import { listCoreAutomationFeishuDestinations, projectAutomationNotificationOutbox, validateCoreAutomationNotificationTargets } from './automation-notification-host'
 
 export interface CoreAutomationNotificationPort {
   deliver(notification: Readonly<CoreAutomationNotification>): Promise<void>
@@ -50,7 +55,7 @@ export class CoreAutomationService {
     for (const trigger of this.manager.listAutomationTriggers()) {
       if (!['queued', 'blocked', 'running'].includes(trigger.status)) continue
       const run = this.ledger.findByTrigger(trigger.triggerId)
-      if (run && this.settle(trigger, run)) continue
+      if (run && this.settle(trigger, run, false)) continue
       if (run || trigger.status === 'running' || trigger.runId) this.manager.transitionAutomationTriggerRecord(trigger.triggerId, 'interrupted', { error: 'Core重启时执行结果无法确认；不自动重放副作用' })
     }
     if (this.runtime.workspaces.list().some(workspace => workspace.storageMode === 'project') || this.store.read().projectMirrors?.length) this.commit(this.store.read())
@@ -84,6 +89,47 @@ export class CoreAutomationService {
     return result
   }
   list(): Automation[] { return this.manager.listAutomations() }
+  /** 同步读取和写入只在所属Core单写者内执行；active包含排队及结果未确认的触发。 */
+  readPresetBinding(id: string, workspaceSlug: string): CorePresetBindingSnapshot {
+    this.assertAvailable()
+    const index = this.store.read(), task = index.automations.find(item => item.id === id)
+    const workspace = this.runtime?.workspaces.list().find(item => item.slug === workspaceSlug)
+    if (!task || !workspace || task.workspaceId !== workspace.id) throw new Error('Automation不属于当前Core工作区')
+    if (this.deletingWorkspaces.has(workspace.id)) throw new Error('工作区正在删除，不能改绑Automation')
+    const reference = task.presetReference ? structuredClone(task.presetReference) : task.presetId ? this.resolvePreset(task).reference : undefined
+    const previous = structuredClone({ presetId: task.presetId, presetReference: task.presetReference })
+    return {
+      reference,
+      revision: Object.hasOwn(index.presetBindingRevisions ?? {}, id) ? index.presetBindingRevisions![id]! : 0,
+      active: index.triggers!.some(trigger => trigger.automationId === id && ['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status)),
+      // 内部补偿保留旧裸ID/缺失引用，不让普通manager写路径重新物化引用。
+      ...(reference ? { restore: async (expectedRevision: number) => this.restorePresetBinding(id, workspaceSlug, previous, expectedRevision) } : {}),
+    }
+  }
+  private restorePresetBinding(id: string, workspaceSlug: string, previous: Pick<Automation, 'presetId' | 'presetReference'>, expectedRevision: number): number {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('Automation expectedRevision无效')
+    const snapshot = this.readPresetBinding(id, workspaceSlug)
+    if (snapshot.active) throw new Error('Automation有活跃或结果未确认的trigger，不能改绑')
+    if (snapshot.revision !== expectedRevision) throw new Error('REVISION_CONFLICT: Automation已更新，请刷新后重试')
+    const index = this.store.read(), current = index.automations.find(item => item.id === id)!
+    const restored = { ...current, ...structuredClone(previous), updatedAt: this.now() }
+    // 仍按当前scope、渠道和绑定会话完整校验；session先恢复后才能恢复绑定对。
+    this.validateInput(restored)
+    index.automations[index.automations.indexOf(current)] = restored
+    this.commit(index)
+    this.changed()
+    return this.readPresetBinding(id, workspaceSlug).revision
+  }
+  writePresetBinding(id: string, workspaceSlug: string, reference: PresetReference | undefined, expectedRevision: number): number {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('Automation expectedRevision无效')
+    const snapshot = this.readPresetBinding(id, workspaceSlug)
+    if (snapshot.active) throw new Error('Automation有活跃或结果未确认的trigger，不能改绑')
+    if (snapshot.revision !== expectedRevision) throw new Error('REVISION_CONFLICT: Automation已更新，请刷新后重试')
+    const validated = reference === undefined ? undefined : validatePresetReference(reference, workspaceSlug)
+    // 不经过await；检查、manager校验与原子持久化之间没有可插入的另一条业务写入。
+    this.update({ id, ...(validated ? { presetReference: validated } : { presetId: '' }) })
+    return this.readPresetBinding(id, workspaceSlug).revision
+  }
   listTriggers(): AutomationTriggerRecord[] { return this.manager.listAutomationTriggers() }
   blockWorkspace(workspaceId: string): void { this.deletingWorkspaces.add(workspaceId) }
   removeWorkspaceSnapshot(workspaceId: string, automationIds: string[]): void {
@@ -103,7 +149,8 @@ export class CoreAutomationService {
     this.changed()
   }
   create(input: CreateAutomationInput): Automation {
-    this.assertAvailable(); this.validateInput(input)
+    this.assertAvailable(); input = this.normalizePresetInput(input, input.workspaceId); this.validateInput(input)
+    validateCoreAutomationNotificationTargets(this.config.configDir, input.notificationTargets)
     if (input.workspaceId && this.deletingWorkspaces.has(input.workspaceId)) throw new Error('工作区正在删除，不能创建Automation')
     const result = this.manager.createAutomation(input); this.changed(); return result
   }
@@ -112,13 +159,14 @@ export class CoreAutomationService {
     const current = this.manager.getAutomation(input.id); if (!current) throw new Error('Automation不存在')
     if (current.workspaceId && this.deletingWorkspaces.has(current.workspaceId)) throw new Error('工作区正在删除，不能修改Automation')
     const defined = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as UpdateAutomationInput
-    input = defined
+    input = this.normalizePresetInput(defined, defined.workspaceId ?? current.workspaceId)
     const next = { ...current, ...input }
     if (next.workspaceId && this.deletingWorkspaces.has(next.workspaceId)) throw new Error('目标工作区正在删除，不能迁入Automation')
     if (input.presetId !== undefined && input.presetReference === undefined) next.presetReference = undefined
     // 失效路径或渠道不能妨碍用户暂停；配置修复/启用仍须完整校验。
     const pauseOnly = input.active === false && Object.keys(input).every(key => key === 'id' || key === 'active')
     if (!pauseOnly) this.validateInput(next)
+    if (input.notificationTargets !== undefined || input.active === true) validateCoreAutomationNotificationTargets(this.config.configDir, next.notificationTargets)
     const result = this.manager.updateAutomation(input)!; this.changed(); return result
   }
   delete(id: string): boolean {
@@ -201,7 +249,7 @@ export class CoreAutomationService {
       this.changed()
     }
   }
-  private settle(trigger: AutomationTriggerRecord, run: AgentRun): boolean {
+  private settle(trigger: AutomationTriggerRecord, run: AgentRun, publishDesktop = true): boolean {
     if (!['completed', 'failed', 'stopped'].includes(run.status) || run.finishedAt === undefined) return false
     if (run.taskId !== `automation:${trigger.automationId}` || (trigger.runId && trigger.runId !== run.id)
       || (trigger.targetSessionId && trigger.targetSessionId !== run.sessionRef)) throw new Error('Automation Run归属不匹配')
@@ -209,10 +257,12 @@ export class CoreAutomationService {
     if (!current || !['queued', 'blocked', 'running'].includes(current.status)) return true
     const runResult = { runAt: run.startedAt ?? run.createdAt, sessionId: run.sessionRef ?? '', status: run.status === 'completed' ? 'success' as const : 'error' as const, error: run.failureReason, runId: run.id, durationMs: run.finishedAt - (run.startedAt ?? run.createdAt), triggerId: trigger.triggerId }
     const index = this.store.read()
+    let terminal: AutomationDesktopTerminal | undefined
     this.transaction = index
     try {
       this.manager.settleAutomationTrigger(trigger.triggerId, runResult)
       const automation = this.manager.getAutomation(trigger.automationId)
+      if (automation) terminal = { automationName: automation.name, runId: run.id, status: run.status === 'stopped' ? 'stopped' : runResult.status }
       if (automation?.active && (automation.consecutiveFailures ?? 0) >= AUTOMATION_MAX_CONSECUTIVE_FAILURES) this.manager.updateAutomation({ id: automation.id, active: false })
       if (automation) for (const [position, target] of (automation.notificationTargets ?? []).entries()) {
         if (!target.enabled || (target.trigger !== 'always' && target.trigger !== runResult.status)) continue
@@ -223,6 +273,7 @@ export class CoreAutomationService {
       this.commit(this.transaction!)
     } finally { this.transaction = undefined }
     this.startNotificationDelivery()
+    if (publishDesktop && terminal) this.runtime?.publish({ type: 'automation', sessionId: '', payload: { desktopTerminal: terminal } })
     return true
   }
   private selectSession(automation: Automation, trigger: AutomationTriggerRecord): AgentSessionMeta | undefined {
@@ -256,9 +307,20 @@ export class CoreAutomationService {
     }
     return undefined
   }
+  /** 新写入先严格验证所属工作区，旧记录仅在实际执行时校验，不默默重写。 */
+  private normalizePresetInput<T extends { presetId?: string; presetReference?: PresetReference }>(input: T, workspaceId?: string): T {
+    if (input.presetReference === undefined) return input
+    const workspace = this.runtime?.workspaces.list().find(item => item.id === workspaceId)
+    if (!workspace) throw new Error('Automation所属工作区不存在')
+    const reference = validatePresetReference(input.presetReference, workspace.slug)
+    if (input.presetId !== undefined && input.presetId !== reference.presetId) throw new Error('Automation预设ID与引用不一致')
+    return { ...input, presetId: reference.presetId, presetReference: reference }
+  }
   private resolvePreset(automation: Pick<Automation, 'workspaceId' | 'presetId'> & Partial<Pick<Automation, 'presetReference'>>) {
     const workspace = this.runtime?.workspaces.list().find(item => item.id === automation.workspaceId)
-    return resolveCorePreset(this.config, { workspaceId: automation.workspaceId, presetId: automation.presetId, presetReference: automation.presetReference, permissionMode: 'bypassPermissions' } as AgentSessionMeta, workspace)
+    const presetReference = automation.presetReference === undefined ? undefined : validatePresetReference(automation.presetReference, workspace?.slug)
+    if (presetReference && automation.presetId !== undefined && automation.presetId !== presetReference.presetId) throw new Error('Automation预设ID与引用不一致')
+    return resolveCorePreset(this.config, { workspaceId: automation.workspaceId, presetId: automation.presetId, presetReference, permissionMode: 'bypassPermissions' } as AgentSessionMeta, workspace)
   }
   private validateRoute(automation: Pick<Automation, 'workspaceId' | 'channelId' | 'agentRuntime' | 'modelId' | 'presetId'>): void {
     const runtime = this.runtime
@@ -271,9 +333,15 @@ export class CoreAutomationService {
     this.resolvePreset(automation)
   }
   private validateSession(automation: Pick<Automation, 'workspaceId' | 'channelId' | 'agentRuntime' | 'modelId' | 'presetId'>, session?: AgentSessionMeta): void {
-    const preset = this.resolvePreset(automation)
-    const result = validateBoundAutomationSession(automation, session, preset.preset.id)
+    // 通用guard保留workspace/channel/runtime检查；Core再比较两侧实际可运行的完整岗位身份。
+    const result = validateBoundAutomationSession(automation, session)
     if (!result.valid) throw new Error(result.reason)
+    const expected = this.resolvePreset(automation)
+    const actual = this.resolvePreset(session!)
+    if (expected.reference.presetScope !== actual.reference.presetScope
+      || expected.reference.workspaceSlug !== actual.reference.workspaceSlug
+      || expected.preset.id !== actual.preset.id
+      || (expected.preset.version ?? '1.0.0') !== (actual.preset.version ?? '1.0.0')) throw new Error('绑定会话预设作用域或版本不匹配')
     if (automation.modelId && session?.modelId !== automation.modelId) throw new Error('Automation模型与会话不匹配')
   }
   private validateInput(input: CreateAutomationInput): void {
@@ -360,12 +428,17 @@ export class CoreAutomationService {
   private startNotificationDelivery(): void { void this.deliverNotifications().catch(error => console.error('[Core Automation] 通知队列投递失败：', error)) }
   setNotificationPort(port?: CoreAutomationNotificationPort): void { this.notificationPort = port; if (port) this.startNotificationDelivery() }
   notificationOutbox(): CoreAutomationNotification[] { return structuredClone(this.store.read().notificationOutbox ?? []) }
+  feishuDestinations() { return listCoreAutomationFeishuDestinations(this.config.configDir) }
+  publicNotificationOutbox(): AutomationOutboxEntry[] {
+    return projectAutomationNotificationOutbox(this.notificationOutbox())
+  }
   retryUncertainNotification(id: string): void {
     this.assertAvailable()
     const index = this.store.read(), item = index.notificationOutbox?.find(entry => entry.id === id)
     if (!item || item.status !== 'uncertain') throw new Error('通知不存在或状态不是待确认')
     item.status = 'pending'; item.error = undefined
     this.store.write(index)
+    this.changed()
     this.startNotificationDelivery()
   }
   async deliverNotifications(): Promise<void> {
@@ -383,6 +456,7 @@ export class CoreAutomationService {
         saved.status = error ? 'uncertain' : 'delivered'
         saved.error = error ? String(error) : undefined
         this.store.write(latest)
+        this.changed()
       }
     } finally { this.deliveringNotifications = false }
   }

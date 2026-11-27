@@ -7,7 +7,6 @@ import type {
   ChatToolState,
   ConversationMeta,
   FileDialogResult,
-  KnowledgeItem,
   PresetReference,
   ProferPermissionMode,
   ProviderType,
@@ -28,10 +27,6 @@ export function openComposerFileDialog(): Promise<FileDialogResult> {
 
 export function openComposerFolderDialog(): Promise<{ path: string; name: string } | null> {
   return host().agent.openFolderDialog()
-}
-
-export function listComposerKnowledgeItems(): Promise<KnowledgeItem[]> {
-  return host().chat.listKnowledgeItems()
 }
 
 export function updateChatComposerModel(id: string, modelId?: string, channelId?: string): Promise<ConversationMeta> {
@@ -70,8 +65,8 @@ export function listComposerTools(): Promise<ChatToolInfo[]> {
   return host().tools.list()
 }
 
-export function updateComposerToolState(toolId: string, state: ChatToolState): Promise<void> {
-  return host().tools.updateState(toolId, state)
+export function updateComposerToolState(toolId: string, state: ChatToolState, scope?: { targetId: string; generation: number }): Promise<void> {
+  return host().tools.updateState(toolId, state, scope)
 }
 
 export function getComposerVoiceSettings(): ReturnType<ComposerHostApi['voice']['getSettings']> {

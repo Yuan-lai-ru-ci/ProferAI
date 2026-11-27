@@ -1,3 +1,5 @@
+import { forgetChatRequest, pendingChatRequests, rememberChatRequest, type ChatRequestIdentity } from '@/lib/core-chat-request-identity'
+import { describeChatRequestStatus } from '@/lib/chat-request-delivery-copy'
 /**
  * ChatView - 主聊天视图容器（参数化版本）
  *
@@ -24,7 +26,6 @@ import { BranchTreeView } from './HistoryDrawer'
 import { AgentRecommendBanner } from './AgentRecommendBanner'
 import { WelcomeEmptyState } from '@/components/welcome/WelcomeEmptyState'
 import { PromptEditorSidebar } from './PromptEditorSidebar'
-import { KNOWLEDGE_PREVIEW_EVENT, KnowledgePreviewContent } from '@/components/knowledge-base/KnowledgePreviewPanel'
 import type { InlineEditSubmitPayload } from './ChatMessageItem'
 import {
   conversationsAtom,
@@ -37,12 +38,11 @@ import {
   pendingAgentRecommendationAtom,
   conversationModelAtomFamily,
   chatPendingMessageAtom,
-  chatPendingKnowledgeReferencesAtom,
   INITIAL_MESSAGE_LIMIT,
 } from '@/atoms/chat-atoms'
 import type { PendingAttachment, ChatPendingMessage } from '@/atoms/chat-atoms'
 import { promptConfigAtom, promptSidebarOpenAtom, conversationPromptIdAtom, resolveSystemMessage, selectedPromptIdAtom } from '@/atoms/system-prompt-atoms'
-import { chatKnowledgeUnavailableReasonAtom, activeToolIdsAtom } from '@/atoms/chat-tool-atoms'
+import { activeToolIdsAtom } from '@/atoms/chat-tool-atoms'
 import { settingsOpenAtom, settingsTabAtom } from '@/atoms/settings-tab'
 import { userProfileAtom } from '@/atoms/user-profile'
 import { ConversationProvider } from '@/contexts/session-context'
@@ -51,9 +51,13 @@ import {
   useConversationContextLength,
   useConversationThinkingEnabled,
   useConversationPromptId,
+  useConversationParallelMode,
 } from '@/hooks/useConversationSettings'
 import { registerPendingTitle } from '@/hooks/useGlobalChatListeners'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
+import { ComposerWidthGrip } from './ComposerWidthGrip'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { cn } from '@/lib/utils'
 import { requestConversationFollowAtom } from '@/atoms/conversation-scroll-intents'
 import type {
@@ -80,37 +84,105 @@ export function ChatView({ conversationId, standalone = false }: ChatViewProps):
   )
 }
 
+function coreTargetsForChat(store: ReturnType<typeof useStore>, conversationId: string) {
+  const { currentId: targetId, generation, targets } = store.get(coreTargetsAtom)
+  const target = targets.find(item => item.id === targetId)
+  const owner = target?.coreId && target.capabilities?.includes('chat.requests.v1')
+    && conversationId.startsWith(`core-chat:${encodeURIComponent(target.coreId)}:`)
+    ? { targetId, coreId: target.coreId, conversationId } : undefined
+  return { targetId, generation, owner, status: target?.status }
+}
+
 function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): React.ReactElement {
   const minimapHostRef = React.useRef<HTMLDivElement>(null)
   // ===== 本地状态（每个实例独立） =====
   const [messages, setMessages] = React.useState<ChatMessage[]>([])
   const [contextDividers, setContextDividers] = React.useState<string[]>([])
   const [pendingAttachments, setPendingAttachments] = React.useState<PendingAttachment[]>([])
-  const [pendingKnowledgeReferences, setPendingKnowledgeReferences] = React.useState<import('@profer/shared').KnowledgeReference[]>([])
   const [hasMoreMessages, setHasMoreMessages] = React.useState(false)
   const [messagesLoaded, setMessagesLoaded] = React.useState(false)
   const [inlineEditingMessageId, setInlineEditingMessageId] = React.useState<string | null>(null)
-  const [previewReference, setPreviewReference] = React.useState<import('@profer/shared').KnowledgeReference | null>(null)
   const [historyDrawerOpen, setHistoryDrawerOpen] = React.useState(false)
   const requestFollow = useSetAtom(requestConversationFollowAtom)
   const [branchTree, setBranchTree] = React.useState<import('@profer/shared').BranchTreeSnapshot | null>(null)
-  React.useEffect(() => {
-    const handlePreview = (event: Event) => setPreviewReference((event as CustomEvent<import('@profer/shared').KnowledgeReference>).detail)
-    const handleEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setPreviewReference(null) }
-    window.addEventListener(KNOWLEDGE_PREVIEW_EVENT, handlePreview)
-    window.addEventListener('keydown', handleEscape)
-    return () => { window.removeEventListener(KNOWLEDGE_PREVIEW_EVENT, handlePreview); window.removeEventListener('keydown', handleEscape) }
-  }, [])
 
   // ===== Per-conversation hooks（分屏独立） =====
   const [selectedModel] = useConversationModel()
   const store = useStore()
+  const [delivery, setDelivery] = React.useState<{ runId: string; label: string } | null>(null)
+  const scope = coreTargetsForChat(store, conversationId)
+  const requestOwner = scope.owner
+  const targetId = scope.targetId
+  const generation = scope.generation
+  const operationScope = React.useMemo(() => ({ targetId, generation }), [targetId, generation])
+  const ownerCoreId = requestOwner?.coreId
+  const isCurrentOperation = React.useCallback(() => {
+    const latest = store.get(coreTargetsAtom)
+    return latest.currentId === targetId && latest.generation === generation
+  }, [store, targetId, generation])
+  const [receiptRefresh, setReceiptRefresh] = React.useState(0)
+  const submissionInFlight = React.useRef(new Set<string>())
+  React.useEffect(() => { setDelivery(null) }, [targetId, ownerCoreId, conversationId])
+  React.useEffect(() => {
+    if (!ownerCoreId || scope.status !== 'connected') return
+    const owner = { targetId, coreId: ownerCoreId, conversationId }
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function reconcile(): Promise<void> {
+      try {
+        const requests = pendingChatRequests(window.localStorage, owner)
+        for (const request of requests) {
+          if (disposed || !isCurrentOperation()) return
+          const status = await window.electronAPI.getChatRequestStatus({ conversationId, runId: request.runId }, operationScope).catch(() => null)
+          if (disposed || !isCurrentOperation()) return
+          if (!status?.found) {
+            const shownRun = store.get(streamingStatesAtom).get(conversationId)?.runId
+            if (!submissionInFlight.current.has(request.runId) && (!shownRun || shownRun === request.runId)) {
+              setDelivery(previous => previous?.runId === request.runId && previous.label.includes('已受理') ? previous : { runId: request.runId, label: '原请求回执未确认；未自动重发' })
+              if (status?.found === false && shownRun === request.runId) {
+                // A missing receipt is not permission to retry, but it is not a live run either.
+                store.set(streamingStatesAtom, previous => {
+                  const state = previous.get(conversationId)
+                  return state?.runId === request.runId ? new Map(previous).set(conversationId, { ...state, streaming: false }) : previous
+                })
+              }
+            }
+            continue
+          }
+          const copy = describeChatRequestStatus(status)
+          const terminal = copy.terminal
+          const shownRun = store.get(streamingStatesAtom).get(conversationId)?.runId
+          if (!shownRun || shownRun === request.runId) {
+            // 已确认保存的回执不再占用界面；未确认/未收敛的警告保留直到真正解决。
+            setDelivery(previous => copy.dismiss
+              ? previous?.runId === request.runId ? null : previous
+              : previous?.runId === request.runId && previous.label === copy.label ? previous : { runId: request.runId, label: copy.label })
+          }
+          if (terminal && !status.live) {
+            forgetChatRequest(window.localStorage, request)
+            store.set(chatMessageRefreshAtom, previous => new Map(previous).set(conversationId, (previous.get(conversationId) ?? 0) + 1))
+            store.set(streamingStatesAtom, previous => {
+              const state = previous.get(conversationId)
+              return state?.runId === request.runId ? new Map(previous).set(conversationId, { ...state, streaming: false }) : previous
+            })
+          }
+        }
+      } finally {
+        if (!disposed) timer = setTimeout(() => { void reconcile().catch(console.error) }, 4000)
+      }
+    }
+    void reconcile().catch(console.error)
+    return () => { disposed = true; if (timer) clearTimeout(timer) }
+  }, [store, conversationId, targetId, ownerCoreId, scope.status, isCurrentOperation, receiptRefresh, operationScope])
   const [contextLength] = useConversationContextLength()
   const [thinkingEnabled] = useConversationThinkingEnabled()
   const [conversationPromptId] = useConversationPromptId()
+  const [parallelMode] = useConversationParallelMode()
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
 
   // ===== 全局 atoms（Map 结构，按 conversationId 读取） =====
   const conversations = useAtomValue(conversationsAtom)
+  const coreTargets = useAtomValue(coreTargetsAtom)
   const setConversations = useSetAtom(conversationsAtom)
   const setDraftSessionIds = useSetAtom(draftSessionIdsAtom)
   const setStreamingStates = useSetAtom(streamingStatesAtom)
@@ -130,8 +202,6 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
   // 从全局 atom 读取快速任务待发送消息
   const globalChatPending = useAtomValue(chatPendingMessageAtom)
   const setGlobalChatPending = useSetAtom(chatPendingMessageAtom)
-  const globalPendingKnowledge = useAtomValue(chatPendingKnowledgeReferencesAtom)
-  const setGlobalPendingKnowledge = useSetAtom(chatPendingKnowledgeReferencesAtom)
 
   // 检测到当前对话的待发送消息时，捕获到本地状态
   React.useEffect(() => {
@@ -140,12 +210,6 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     setChatPendingMessage(globalChatPending)
     setGlobalChatPending(null)
   }, [globalChatPending, conversationId, setGlobalChatPending])
-
-  React.useEffect(() => {
-    if (!globalPendingKnowledge || globalPendingKnowledge.conversationId !== conversationId) return
-    setPendingKnowledgeReferences(globalPendingKnowledge.references)
-    setGlobalPendingKnowledge(null)
-  }, [conversationId, globalPendingKnowledge, setGlobalPendingKnowledge])
 
   // ===== 从 Map 派生当前对话状态 =====
   // 按 conversationId 切片订阅：其他对话（分屏 pane、后台会话）的增量不再唤醒本视图。
@@ -282,15 +346,16 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     content: string,
     options?: {
       attachments?: FileAttachment[]
-      knowledgeReferences?: import('@profer/shared').KnowledgeReference[]
       consumePendingAttachments?: boolean
       messageCountBeforeSend?: number
       contextDividersOverride?: string[]
       /** 重发 / 编辑后重发：该 user 节点已由 forkBranchAt 创建，sendMessage 不再追加重复消息 */
       pendingUserMessageId?: string
+      fork?: ChatSendInput['fork']
     },
-  ): Promise<void> => {
+  ): Promise<boolean | void> => {
     // 每次发送读取最新 store，附件保存/分支重发期间的目录变化也会阻止旧绑定。
+    if (!isCurrentOperation() || store.get(streamingStatesAtom).get(conversationId)?.streaming) return
     const selectedModel = store.get(conversationModelAtomFamily(conversationId))
     if (!selectedModel) {
       toast.error('当前模型不可用，请重新选择已启用的 Chat 模型')
@@ -298,12 +363,6 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     }
 
     const consumePending = options?.consumePendingAttachments ?? true
-    const knowledgeReferences = options?.knowledgeReferences ?? pendingKnowledgeReferences
-    const knowledgeUnavailable = store.get(chatKnowledgeUnavailableReasonAtom)
-    if (knowledgeReferences.length && knowledgeUnavailable) {
-      toast.error(`${knowledgeUnavailable}，请移除资料引用后重试`)
-      return
-    }
     const ownedToolIds = store.get(activeToolIdsAtom)
 
     // 清除当前对话的错误消息
@@ -361,7 +420,9 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             mediaType: att.mediaType,
             data: base64Data,
           }
-          const result = await window.electronAPI.saveAttachment(input)
+          if (!isCurrentOperation()) return
+          const result = await window.electronAPI.saveAttachment(input, operationScope)
+          if (!isCurrentOperation()) return
           savedAttachments.push(result.attachment)
         } catch (error) {
           console.error('[ChatView] 保存附件失败:', error)
@@ -394,9 +455,17 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
       return
     }
 
+    if (!isCurrentOperation() || store.get(streamingStatesAtom).get(conversationId)?.streaming) return
+    const runId = crypto.randomUUID()
+    const identity: ChatRequestIdentity | undefined = requestOwner && { ...requestOwner, runId }
+    if (identity) {
+      try { rememberChatRequest(window.localStorage, identity) }
+      catch { toast.error('无法保存原请求身份，未发送'); return }
+      submissionInFlight.current.add(runId)
+      setDelivery({ runId, label: '等待 Core 受理；尚未确认落库' })
+    }
     requestFollow(conversationId)
     // 初始化当前对话的流式状态
-    const runId = crypto.randomUUID()
     setStreamingStates((prev) => {
       const map = new Map(prev)
       map.set(conversationId, {
@@ -434,16 +503,16 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
       contextLength,
       contextDividers: options?.contextDividersOverride ?? contextDividers,
       attachments: savedAttachments.length > 0 ? savedAttachments : undefined,
-      knowledgeReferences: knowledgeReferences.length > 0 ? knowledgeReferences : undefined,
       thinkingEnabled: thinkingEnabled || undefined,
       systemMessage: resolveSystemMessage(conversationPromptId, promptConfig, userProfile.userName),
       enabledToolIds: ownedToolIds.length > 0 ? ownedToolIds : undefined,
+      ...(options?.fork ? { fork: options.fork } : {}),
       ...(options?.pendingUserMessageId ? { pendingUserMessageId: options.pendingUserMessageId } : {}),
     }
 
     // 优化更新：立即在 UI 中显示用户消息。
     // 重发场景下 forkBranchAt 已经把新 user 节点写入并 refresh 到本地，这里不能再乐观插入一条重复的 temp 消息。
-    const optimisticMessageId = options?.pendingUserMessageId ? null : `temp-${Date.now()}`
+    const optimisticMessageId = options?.pendingUserMessageId || options?.fork ? null : `temp-${runId}`
     if (optimisticMessageId) {
       setMessages((prev) => [
         ...prev,
@@ -454,34 +523,56 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
           content,
           createdAt: Date.now(),
           attachments: savedAttachments.length > 0 ? savedAttachments : undefined,
-          knowledgeReferences: knowledgeReferences.length > 0 ? knowledgeReferences : undefined,
         },
       ])
     }
 
-    setPendingKnowledgeReferences([])
-    window.electronAPI.sendMessage(input).catch((error) => {
-      console.error('[ChatView] 发送消息失败:', error)
-      setStreamingStates((prev) => {
-        if (!prev.has(conversationId)) return prev
-        const map = new Map(prev)
-        map.delete(conversationId)
-        return map
-      })
-      if (optimisticMessageId) {
-        setMessages((prev) => prev.filter((message) => message.id !== optimisticMessageId))
+    try {
+      if (identity) {
+        await window.electronAPI.submitChatRequest(input, operationScope)
+        if (isCurrentOperation()) {
+          setDelivery(previous => previous?.runId === runId && previous.label.startsWith('等待')
+            ? { runId, label: '已受理；正在核对落库与运行结果' }
+            : previous)
+          setReceiptRefresh(value => value + 1)
+        }
+      } else {
+        await window.electronAPI.sendMessage(input, operationScope)
       }
+      return true
+    } catch (error) {
+      const rejected = !identity || String(error).includes('CHAT_SUBMIT_REJECTED:')
+      if (identity && rejected) forgetChatRequest(window.localStorage, identity)
+      if (!isCurrentOperation()) return
+      if (identity && !rejected) {
+        setDelivery(previous => previous?.runId === runId && previous.label.startsWith('等待')
+          ? { runId, label: '原请求回执未确认；未自动重发，正在查询原请求' } : previous)
+        setReceiptRefresh(value => value + 1)
+        return false
+      }
+      setStreamingStates((prev) => {
+        if (prev.get(conversationId)?.runId !== runId) return prev
+        const map = new Map(prev); map.delete(conversationId); return map
+      })
+      if (optimisticMessageId) setMessages((prev) => prev.filter((message) => message.id !== optimisticMessageId))
       const errorMessage = error instanceof Error ? error.message : '消息发送失败，请重试'
+      if (identity) setDelivery({ runId, label: 'Core 明确未受理；没有启动新一轮' })
       setChatStreamErrors((prev) => new Map(prev).set(conversationId, errorMessage))
       toast.error(errorMessage)
-    })
+      return false
+    } finally {
+      submissionInFlight.current.delete(runId)
+    }
   }, [
     conversationId,
+    coreTargets,
+    requestOwner,
+    operationScope,
+    isCurrentOperation,
     requestFollow,
     selectedModel,
     messages.length,
     pendingAttachments,
-    pendingKnowledgeReferences,
     contextLength,
     contextDividers,
     thinkingEnabled,
@@ -518,7 +609,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
   /** 在某条 user message 的兄弟位置 fork 一条新 user message（不删除任何旧节点） */
   const forkFromMessage = React.useCallback(async (
     messageId: string,
-    payload: { role: 'user'; content: string; attachments?: FileAttachment[]; knowledgeReferences?: ChatMessage['knowledgeReferences'] },
+    payload: { role: 'user'; content: string; attachments?: FileAttachment[] },
   ): Promise<{
     targetAttachments: FileAttachment[]
     messageCountBeforeSend: number
@@ -536,7 +627,6 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
         role: payload.role,
         content: payload.content,
         attachments: payload.attachments,
-        knowledgeReferences: payload.knowledgeReferences,
       },
     )
 
@@ -564,19 +654,16 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     syncContextDividers,
   ])
 
-  /** 停止生成 */
+  /** Target the displayed run; an ack does not remove streamed content before refresh. */
   const handleStop = React.useCallback((): void => {
-    // 标记 streaming=false（按钮即时变化），不清空内容
-    // 内容保留在 UI 直到 onStreamComplete 原子性替换为磁盘消息，避免闪烁
-    setStreamingStates((prev) => {
-      const current = prev.get(conversationId)
-      if (!current) return prev
-      const map = new Map(prev)
-      map.set(conversationId, { ...current, streaming: false })
-      return map
-    })
-    window.electronAPI.stopGeneration(conversationId).catch(console.error)
-  }, [conversationId, setStreamingStates])
+    const runId = streamState?.runId
+    if (!runId || !isCurrentOperation() || store.get(streamingStatesAtom).get(conversationId)?.runId !== runId) return
+    void window.electronAPI.stopGeneration(conversationId, runId, operationScope).then(result => {
+      if (!isCurrentOperation() || !result) return
+      setReceiptRefresh(value => value + 1)
+      if (!result.stopped) toast.info('目标轮已结束或不再是当前运行')
+    }).catch((error: unknown) => { if (isCurrentOperation()) toast.error('未确认停止；不会停止新的运行', { description: error instanceof Error ? error.message : String(error) }) })
+  }, [conversationId, streamState?.runId, isCurrentOperation, operationScope, store])
 
   // 监听快捷键系统分发的 stop-generation 事件
   React.useEffect(() => {
@@ -614,7 +701,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
 
   /** 重新发送：在该 user message 的兄弟位置 fork 一条新 user message 并触发重发 */
   const handleResendMessage = React.useCallback(async (message: { id: string; content: string }): Promise<void> => {
-    if (isStreaming) return
+    if (isStreaming || !isCurrentOperation()) return
     if (!store.get(conversationModelAtomFamily(conversationId))) {
       toast.error('当前模型不可用，请重新选择已启用的 Chat 模型')
       return
@@ -623,6 +710,11 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     try {
       const target = messages.find((m) => m.id === message.id)
       const targetAttachments = target?.attachments ?? []
+      if (requestOwner) {
+        await handleSend(message.content, { attachments: targetAttachments, consumePendingAttachments: false,
+          fork: { anchorMessageId: message.id, expectedActiveTailId: messages.at(-1)?.id ?? null } })
+        return
+      }
       const forked = await forkFromMessage(message.id, {
         role: 'user',
         content: message.content,
@@ -638,7 +730,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     } catch (error) {
       console.error('[ChatView] 重新发送失败:', error)
     }
-  }, [isStreaming, forkFromMessage, handleSend, messages, store, conversationId])
+  }, [isStreaming, forkFromMessage, handleSend, messages, store, conversationId, requestOwner, isCurrentOperation])
 
   /** 开始原地编辑 */
   const handleStartInlineEdit = React.useCallback((message: { id: string }): void => {
@@ -658,7 +750,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     message: { id: string; content: string },
     payload: InlineEditSubmitPayload,
   ): Promise<void> => {
-    if (isStreaming || inlineEditSubmitRef.current) return
+    if (isStreaming || inlineEditSubmitRef.current || !isCurrentOperation()) return
     if (!store.get(conversationModelAtomFamily(conversationId))) {
       toast.error('当前模型不可用，请重新选择已启用的 Chat 模型')
       return
@@ -671,35 +763,29 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     }
 
     try {
-      const forked = await forkFromMessage(message.id, {
-        role: 'user',
-        content: trimmed,
-      })
-      const keepLocalPathSet = new Set(payload.keepExistingAttachments.map((att) => att.localPath))
-      const removedOldAttachments = forked.targetAttachments.filter(
-        (att) => !keepLocalPathSet.has(att.localPath),
-      )
-      for (const removed of removedOldAttachments) {
-        try {
-          await window.electronAPI.deleteAttachment(removed.localPath)
-        } catch (error) {
-          // 删除旧附件失败不应阻断新分支发送；保留文件比丢失编辑更安全。
-          console.warn('[ChatView] 删除旧附件失败，保留文件:', removed.localPath, error)
-        }
-      }
-
       const newSavedAttachments: FileAttachment[] = []
       for (const newAttachment of payload.newAttachments) {
+        if (!isCurrentOperation()) return
         const input: AttachmentSaveInput = {
           conversationId,
           filename: newAttachment.filename,
           mediaType: newAttachment.mediaType,
           data: newAttachment.data,
         }
-        const result = await window.electronAPI.saveAttachment(input)
+        const result = await window.electronAPI.saveAttachment(input, operationScope)
         newSavedAttachments.push(result.attachment)
       }
 
+      if (!isCurrentOperation()) return
+      const attachments = [...payload.keepExistingAttachments, ...newSavedAttachments]
+      if (requestOwner) {
+        const sent = await handleSend(trimmed, { attachments, consumePendingAttachments: false,
+          fork: { anchorMessageId: message.id, expectedActiveTailId: messages.at(-1)?.id ?? null } })
+        if (sent && isCurrentOperation()) setInlineEditingMessageId(null)
+        return
+      }
+      // Compatibility for old desktop/Core: keep files referenced by the original branch.
+      const forked = await forkFromMessage(message.id, { role: 'user', content: trimmed, attachments })
       await handleSend(trimmed, {
         attachments: [...payload.keepExistingAttachments, ...newSavedAttachments],
         consumePendingAttachments: false,
@@ -713,7 +799,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     } finally {
       inlineEditSubmitRef.current = false
     }
-  }, [conversationId, isStreaming, forkFromMessage, handleSend, store])
+  }, [conversationId, isStreaming, forkFromMessage, handleSend, store, requestOwner, messages, isCurrentOperation, operationScope])
 
   /** 清除上下文（toggle 最后消息的分隔线） */
   const handleClearContext = React.useCallback((): void => {
@@ -785,8 +871,6 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             streaming={isStreaming}
             pendingAttachments={pendingAttachments}
             onSetPendingAttachments={setPendingAttachments}
-            pendingKnowledgeReferences={pendingKnowledgeReferences}
-            onSetPendingKnowledgeReferences={setPendingKnowledgeReferences}
             onSend={handleSend}
             onStop={handleStop}
             onClearContext={handleClearContext}
@@ -794,14 +878,19 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     />
   )
 
+  /** 内容列宽度：消息内层、输入框和横幅共用；滚动区不受它约束 */
+  const contentWidthStyle: React.CSSProperties = { maxWidth: `min(${chatContentWidth}px, 100%)` }
+
   return (
     <div className="flex h-full overflow-hidden">
       {/* 主内容区域 */}
       <div ref={minimapHostRef} data-profer-navigation-region="conversation" tabIndex={-1} className="relative flex flex-col h-full flex-1 min-w-0">
         {/* 主窗口动作进入顶栏，独立窗口保留自己的标题与操作。 */}
         <ChatHeader conversation={conversation} standalone={standalone} onOpenHistory={() => setHistoryDrawerOpen(true)} />
-        <div className="flex flex-col flex-1 w-full max-w-[min(72rem,100%)] mx-auto overflow-hidden min-h-0">
-          {/* 中间：消息区域 */}
+        {/* 消息滚动区占满主区，滚动条贴页面边缘；内层内容按列宽居中——
+            输入框、消息和代码块共用同一条栅格。列宽由输入框两侧的
+            ComposerWidthGrip 拖动调整（存 settings.json）；并排模式是两列对话，
+            仍按 72rem 处理以便每列可读。 */}
           {/* 消息区（空对话时仅隐藏，欢迎语与输入框由下方居中容器承载） */}
           <ChatMessages
             minimapHostRef={minimapHostRef}
@@ -829,8 +918,10 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
           />
 
           {/* 错误提示 */}
+          {delivery && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{delivery.label}</div>}
           {chatError && (
-            <div className={`mx-4 mb-2 px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400' : 'bg-destructive/10 text-destructive'}`}>
+            <div className="mx-auto w-full px-2.5 md:px-[18px] mb-2" style={parallelMode ? undefined : contentWidthStyle}>
+            <div className={`px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400' : 'bg-destructive/10 text-destructive'}`}>
               {isInsufficientCredits ? <Wallet className="size-4 shrink-0" /> : <AlertCircle className="size-4 shrink-0" />}
               <span className="flex-1 break-all">{chatError}</span>
               {isInsufficientCredits && (
@@ -859,25 +950,43 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
                 <X className="size-3.5" />
               </button>
             </div>
+            </div>
           )}
 
           {/* Agent 模式推荐横幅：独立会话窗口不接管跨模式迁移 */}
-          {!standalone && <AgentRecommendBanner />}
+          {!standalone && (
+            <div className="mx-auto w-full" style={parallelMode ? undefined : contentWidthStyle}>
+              <AgentRecommendBanner />
+            </div>
+          )}
 
           {/* 底部：新会话时欢迎语与输入框整体略低于中线；矮窗口自动收回顶部留白 */}
           {isEmptyConversation ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]">
               <WelcomeEmptyState variant="inline">
-                <div className="w-full max-w-[min(46rem,100%)]">{chatComposer}</div>
+                <div className="relative mx-auto w-full" style={contentWidthStyle}>
+                  {!parallelMode && (
+                    <>
+                      <ComposerWidthGrip side="left" />
+                      <ComposerWidthGrip side="right" />
+                    </>
+                  )}
+                  <div className="px-2.5 md:px-[18px]">{chatComposer}</div>
+                </div>
               </WelcomeEmptyState>
             </div>
           ) : (
-            chatComposer
+            <div className="relative mx-auto w-full shrink-0" style={parallelMode ? { maxWidth: 'min(72rem, 100%)' } : contentWidthStyle}>
+              {!parallelMode && (
+                <>
+                  <ComposerWidthGrip side="left" />
+                  <ComposerWidthGrip side="right" />
+                </>
+              )}
+              {chatComposer}
+            </div>
           )}
-        </div>
       </div>
-
-      {previewReference ? <aside className="flex h-full min-w-[320px] max-w-[55%] flex-[0_1_42%] flex-col border-l border-surface-border bg-surface-raised"><header className="flex h-11 shrink-0 items-center border-b border-surface-border px-3"><span className="min-w-0 flex-1 truncate text-sm font-medium">{previewReference.title}</span><button type="button" aria-label="关闭资料预览" onClick={() => setPreviewReference(null)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><X className="size-4"/></button></header><KnowledgePreviewContent reference={previewReference}/></aside> : null}
 
       {/* 分支树视图 */}
       <BranchTreeView

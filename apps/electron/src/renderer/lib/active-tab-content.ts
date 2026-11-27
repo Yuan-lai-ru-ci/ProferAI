@@ -6,5 +6,5 @@ import type { TabItem } from '@/atoms/tab-atoms'
  */
 export function resolveContentTabId(tabs: readonly TabItem[], activeTabId: string | null): string | null {
   if (!activeTabId) return null
-  return tabs.some((tab) => tab.id === activeTabId) ? activeTabId : null
+  return tabs.some((tab) => tab.id === activeTabId && tab.workSurface !== 'right') ? activeTabId : null
 }

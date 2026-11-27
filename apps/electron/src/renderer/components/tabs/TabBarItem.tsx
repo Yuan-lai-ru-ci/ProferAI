@@ -9,7 +9,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useAtomValue } from 'jotai'
-import { Blocks, BookOpen, Bot, ChevronRight, FileText, GitBranch, GitFork, Globe2, Volume2, MessageSquare, StickyNote, X, XCircle, Clock, Pencil, Check, AppWindow } from 'lucide-react'
+import { Blocks, BookOpen, Bot, ChevronRight, FileText, GitBranch, GitFork, Globe2, Volume2, MessageSquare, StickyNote, X, XCircle, Clock, Pencil, Check, AppWindow, ArrowRightToLine } from 'lucide-react'
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -46,6 +46,8 @@ export interface TabBarItemProps {
   onDragStart: (e: React.PointerEvent) => void
   /** 右键菜单「移到新窗口」；仅会话 Tab 由 TabBar 传入 */
   onOpenInNewWindow?: () => void
+  /** 右键菜单「移到右栏」；仅主区的工作 Tab（预览/浏览器）由 TabBar 传入 */
+  onMoveToRight?: () => void
   /** 右键菜单「关闭其他」；由 TabBar 按顶栏可见条目算出范围 */
   onCloseOthers?: () => void
   /** 右键菜单「关闭右侧」 */
@@ -88,6 +90,7 @@ export function TabBarItem({
   onMiddleClick,
   onDragStart,
   onOpenInNewWindow,
+  onMoveToRight,
   onCloseOthers,
   onCloseToRight,
   canCloseOthers = true,
@@ -479,8 +482,8 @@ export function TabBarItem({
   )
 
   // 草稿已在上方提前返回；其余 Tab 只要有任一项菜单动作就挂右键菜单：
-  // 「移到新窗口」「重命名」只属于支持对应能力的会话 Tab，批量关闭对所有非草稿 Tab 都成立。
-  if (!onOpenInNewWindow && !onCloseOthers && !onCloseToRight && !onRename) return tabBody
+  // 「移到新窗口」「重命名」「移到右栏」只属于支持对应能力的 Tab，批量关闭对所有非草稿 Tab 都成立。
+  if (!onOpenInNewWindow && !onMoveToRight && !onCloseOthers && !onCloseToRight && !onRename) return tabBody
 
   return (
     <ContextMenu>
@@ -498,7 +501,13 @@ export function TabBarItem({
             重命名
           </ContextMenuItem>
         )}
-        {(onOpenInNewWindow || onRename) && <ContextMenuSeparator className="my-0.5" />}
+        {onMoveToRight && (
+          <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={onMoveToRight}>
+            <ArrowRightToLine size={14} />
+            移到右栏
+          </ContextMenuItem>
+        )}
+        {(onOpenInNewWindow || onRename || onMoveToRight) && <ContextMenuSeparator className="my-0.5" />}
         <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={onClose}>
           <X size={14} />
           关闭

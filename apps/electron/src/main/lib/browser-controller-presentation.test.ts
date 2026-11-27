@@ -44,7 +44,6 @@ function harness() {
     emit: () => void
     trace: () => void
     markUserBrowserContext: () => void
-    reclaimExcessAgentTabs: () => number
     createTab: (session: typeof browserSession, preview?: boolean, claimAsAgent?: boolean) => typeof display
     activateDisplayTab: (session: typeof browserSession, tab: typeof display) => void
     loadUrl: (tab: typeof display, url: string) => Promise<void>
@@ -59,7 +58,6 @@ function harness() {
   internals.emit = () => undefined
   internals.trace = () => undefined
   internals.markUserBrowserContext = () => undefined
-  internals.reclaimExcessAgentTabs = () => 0
   internals.loadUrl = async (tab, url) => { loaded.push(url); tab.state.url = url }
   internals.updateNavigationState = () => undefined
   internals.runTabOperation = async (_session, _tab, _signal, task) => task()

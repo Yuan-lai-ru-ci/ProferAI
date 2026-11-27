@@ -38,8 +38,9 @@ test('Core维护项目sidecar/index、跨Core恢复和冲突保护，删除后�
     await runtime.deletions.drain()
     expect(runtime.deletions.snapshot()[0]?.status).toBe('completed')
     expect(runtime.sessions.getMeta(session.id)).toBeUndefined()
-    expect(await readFile(sidecar, 'utf8').then(() => true, () => false)).toBe(false)
-    expect(await readFile(join(rewindDir, 'fixture.json')).then(() => true, () => false)).toBe(false)
+    expect(await readFile(sidecar, 'utf8').then(() => true, () => false)).toBe(true) // 无完整引用guard时保留恢复证据
+    expect(runtime.deletions.snapshot()[0]?.reclaim).toBe('deferred')
+    expect(await readFile(join(rewindDir, 'fixture.json')).then(() => true, () => false)).toBe(true)
     // 手工遗留项目旧索引代表异步失败/旧备份：Core墓碑阻止再次导入。
     await writeFile(indexPath, oldIndex)
     await runtime.shutdown()
@@ -263,7 +264,7 @@ test('Core清理中途失败后拒绝晚到写入，重启显式重试继续清�
     expect(failed).toMatchObject({ status: 'failed', cleanupStarted: true })
     expect(() => runtime.sessions.appendMessages(session.id, [message])).toThrow('拒绝晚到消息')
     expect(() => runtime.sessions.updateMeta(session.id, { title: 'late title' })).toThrow('拒绝晚到元数据')
-    expect(await readFile(join(root, 'agent-sessions', `${session.id}.jsonl`)).then(() => true, () => false)).toBe(false)
+    expect(await readFile(join(root, 'agent-sessions', `${session.id}.jsonl`)).then(() => true, () => false)).toBe(true) // 已阻晚到写，保留待显式回收的原文
     runtime.sessions.remove = remove
     await runtime.shutdown()
     runtime = createCoreAgentRuntime(config)
@@ -349,7 +350,25 @@ test('Core删除准确匹配本Core原生Pi身份，不删除别的transcript或
     runtime.deletions.request(session.id)
     await runtime.deletions.drain()
     expect(runtime.deletions.snapshot()[0]?.status).toBe('completed')
-    expect(await readFile(owned).then(() => true, () => false)).toBe(false)
+    expect(await readFile(owned).then(() => true, () => false)).toBe(true) // 原生history没有完整引用证明，不提前回收
+    expect(runtime.deletions.snapshot()[0]?.reclaim).toBe('deferred')
     expect(await readFile(other).then(() => true, () => false)).toBe(true)
+  } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('Given retained fork指向父附件 When 父逻辑删除 Then 不物理回收且墓碑deferred阻复活', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'core-delete-retained-fork-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true })
+  try {
+    const workspace = runtime.workspaces.createManaged('fixture')
+    const parent = runtime.sessions.create({ title: 'source', runtime: 'pi', workspaceId: workspace.id })
+    const child = runtime.sessions.create({ title: 'retained fork', runtime: 'pi', workspaceId: workspace.id })
+    const attachment = runtime.saveAttachment(parent.id, 'shared.txt', Buffer.from('retained').toString('base64'))
+    runtime.sessions.appendMessages(child.id, [{ type: 'user', uuid: 'retained', session_id: child.id, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: attachment.path }] } }])
+    runtime.deletions.request(parent.id); await runtime.deletions.drain()
+    expect(runtime.sessions.getMeta(parent.id)).toBeUndefined()
+    expect(await readFile(attachment.path, 'utf8')).toBe('retained')
+    expect(runtime.deletions.snapshot()[0]).toMatchObject({ status: 'completed', reclaim: 'deferred' })
+    expect(() => runtime.saveAttachment(parent.id, 'late.txt', 'aGk=')).toThrow()
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
 })

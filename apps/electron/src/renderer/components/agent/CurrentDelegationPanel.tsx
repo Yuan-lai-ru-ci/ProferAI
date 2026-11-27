@@ -1,23 +1,21 @@
+import { useAgentPayloadHistory } from './use-agent-payload-history'
+import { AgentHistoryContext } from './agent-history-context'
 import * as React from 'react'
-import { useAtomValue, useSetAtom, useStore } from 'jotai'
+import { useAtomValue } from 'jotai'
 import { ChevronDown, ChevronRight, ExternalLink, GitBranch } from 'lucide-react'
 import type { SDKMessage } from '@profer/shared'
 import {
-  agentMessageRefreshAtom,
-  agentSDKMessagesCacheAtom,
   agentSessionPathMapAtom,
   agentSessionStreamingStateAtomFamily,
   agentObservedActivityAtomFamily,
   agentSessionsAtom,
   liveMessagesAtomFamily,
-  setSessionMessagesCache,
 } from '@/atoms/agent-atoms'
 import { AgentSessionProvider } from '@/contexts/session-context'
 import { useOpenSession } from '@/hooks/useOpenSession'
 import { currentDelegationExecutions, type CurrentDelegationExecution } from '@/lib/current-delegation-projection'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { AgentMessages } from './AgentMessages'
-import { normalizeAgentHistoryResult } from './agent-history-pagination'
 import { DelegationRuntimeBar } from './DelegationRuntimeBar'
 import { resolveDelegationRuntimeDisplay } from '@/domains/agent-runtime/delegation-runtime-display'
 
@@ -26,48 +24,18 @@ const HISTORY_PAGE_SIZE = 100
 /** 子记录有自己的消息、游标和实时订阅；从不写入父会话消息或运行状态。 */
 function ExecutionTranscript({ execution }: { execution: CurrentDelegationExecution }): React.ReactElement {
   const id = execution.executionSessionId
-  const store = useStore()
-  const setCache = useSetAtom(agentSDKMessagesCacheAtom)
   const streamState = useAtomValue(agentSessionStreamingStateAtomFamily(id))
   const observed = useAtomValue(agentObservedActivityAtomFamily(id))
   const liveMessages = useAtomValue(liveMessagesAtomFamily(id))
   const paths = useAtomValue(agentSessionPathMapAtom)
-  const refreshVersions = useAtomValue(agentMessageRefreshAtom)
-  const refreshVersion = refreshVersions.get(id) ?? 0
-  const [messages, setMessages] = React.useState<SDKMessage[]>(() => store.get(agentSDKMessagesCacheAtom).get(id) ?? [])
-  const [loaded, setLoaded] = React.useState(() => store.get(agentSDKMessagesCacheAtom).has(id))
-  const [error, setError] = React.useState<string>()
+  const history = useAgentPayloadHistory(id, execution.session?.workspaceId ?? null, HISTORY_PAGE_SIZE)
+  const { messages, loaded, error } = history
   const [sessionPath, setSessionPath] = React.useState<string | null>(() => paths.get(id) ?? null)
-  const [retry, setRetry] = React.useState(0)
-  const [cursor, setCursor] = React.useState({ startIndex: 0, hasMore: false })
-  const [loadingEarlier, setLoadingEarlier] = React.useState(false)
-  const generation = React.useRef(0)
-  const cursorRef = React.useRef(cursor)
-  cursorRef.current = cursor
-  const messagesRef = React.useRef(messages)
-  messagesRef.current = messages
-
-  React.useEffect(() => {
-    const current = ++generation.current
-    setError(undefined)
-    setLoadingEarlier(false)
-    void window.electronAPI.getAgentSessionSDKMessages(id, { tail: Math.max(HISTORY_PAGE_SIZE, messagesRef.current.length) })
-      .then((value) => {
-        if (generation.current !== current) return
-        const page = normalizeAgentHistoryResult(value, { startIndex: 0, hasMore: false }, false)
-        setMessages(page.messages)
-        setCursor(page.cursor)
-        setLoaded(true)
-        setCache(previous => setSessionMessagesCache(previous, id, page.messages))
-      })
-      .catch((reason: unknown) => {
-        if (generation.current !== current) return
-        setError(reason instanceof Error ? reason.message : '无法加载执行记录')
-        setLoaded(true)
-      })
-    return () => { generation.current += 1 }
-  }, [id, refreshVersion, execution.status, retry, setCache])
-
+  const cursor = history.entry?.kind === 'core'
+    ? { startIndex: history.entry.window?.startIndex ?? 0, hasMore: history.entry.window?.hasMore ?? false }
+    : history.entry?.history?.cursor ?? { startIndex: 0, hasMore: false }
+  const loadingEarlier = history.loadingEarlier
+  const loadEarlier = () => { void history.controller.loadEarlier() }
   React.useEffect(() => {
     const cached = paths.get(id)
     if (cached) { setSessionPath(cached); return }
@@ -79,33 +47,16 @@ function ExecutionTranscript({ execution }: { execution: CurrentDelegationExecut
     return () => { active = false }
   }, [id, execution.session?.workspaceId, paths])
 
-  const loadEarlier = React.useCallback(() => {
-    if (loadingEarlier || !cursorRef.current.hasMore) return
-    const current = generation.current
-    setLoadingEarlier(true)
-    setError(undefined)
-    void window.electronAPI.getAgentSessionSDKMessages(id, { tail: HISTORY_PAGE_SIZE, before: cursorRef.current.startIndex })
-      .then((value) => {
-        if (generation.current !== current) return
-        const page = normalizeAgentHistoryResult(value, cursorRef.current, false)
-        const next = [...page.messages, ...messagesRef.current]
-        setMessages(next)
-        setCursor(page.cursor)
-        setCache(previous => setSessionMessagesCache(previous, id, next))
-      })
-      .catch((reason: unknown) => {
-        if (generation.current === current) setError(reason instanceof Error ? reason.message : '无法加载更早记录')
-      })
-      .finally(() => { if (generation.current === current) setLoadingEarlier(false) })
-  }, [id, loadingEarlier, setCache])
 
   return (
     <AgentSessionProvider sessionId={id}>
+    <AgentHistoryContext.Provider value={history}>
       <div className="flex h-[min(24rem,32vh)] min-h-0 flex-col" data-delegation-transcript-session={id}>
-        {error && <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-destructive"><span className="min-w-0 flex-1 break-words">无法加载执行记录：{error}</span><button type="button" className="shrink-0 underline underline-offset-2" onClick={() => setRetry(value => value + 1)}>重试</button></div>}
+        {error && <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-destructive"><span className="min-w-0 flex-1 break-words">无法加载执行记录：{error}</span><button type="button" className="shrink-0 underline underline-offset-2" onClick={() => { void history.controller.refresh() }}>重试</button></div>}
         {!loaded && liveMessages.length === 0 && <div role="status" className="px-3 py-3 text-xs text-muted-foreground">正在加载执行记录…</div>}
         <AgentMessages sessionId={id} sessionModelId={execution.session?.modelId} agentRuntime={execution.session?.agentRuntime} messagesLoaded={loaded} persistedSDKMessages={messages} liveMessages={liveMessages} streaming={streamState?.running ?? false} observedActivity={observed} streamState={streamState} sessionPath={sessionPath} attachedDirs={execution.session?.attachedDirectories} stoppedByUser={execution.session?.stoppedByUser} onLoadEarlierHistory={cursor.hasMore ? loadEarlier : undefined} historyMoreAvailable={cursor.hasMore} historyLoadingEarlier={loadingEarlier} explorationEnabled={false} />
       </div>
+    </AgentHistoryContext.Provider>
     </AgentSessionProvider>
   )
 }

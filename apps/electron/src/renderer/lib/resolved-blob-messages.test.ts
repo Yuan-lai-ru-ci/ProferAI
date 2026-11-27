@@ -95,3 +95,10 @@ describe('引用表读取', () => {
     expect(readSessionBlobRefs({ [SESSION_BLOB_REFS_FIELD]: { path: 'x' } })).toEqual([])
   })
 })
+
+test('Core persisted/live projection must not accept legacy UUID-only overlay', () => {
+  const messages = [{ uuid: 'same', value: 'current Core/live' }]
+  // Existing executable function ignores the policy argument before the repair.
+  const project = applyResolvedBlobMessages as (rows: typeof messages, overrides: Map<string, unknown>, owner: string) => typeof messages
+  expect(project(messages, new Map([['same', { uuid: 'same', value: 'old desktop body' }]]), 'core')).toBe(messages)
+})

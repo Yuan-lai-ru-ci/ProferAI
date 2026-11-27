@@ -19,9 +19,10 @@ import React, { useEffect, useMemo, useRef } from 'react'
 import ReactDOM from 'react-dom/client'
 import { windowBootstrapAtom } from './atoms/app-windows'
 import { coreSessionNavigationPhaseAtom } from './atoms/core-target-atoms'
-import { coreTargetsAtom, mergeWindowCoreSnapshot } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
+import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
 import { SmoothWheelInitializer } from './hooks/useSmoothWheel'
 import {
   themeModeAtom,
@@ -87,6 +88,7 @@ import {
   richTextRenderingEnabledAtom,
   composerCompactModeAtom,
   previewOpenModeAtom,
+  chatContentWidthAtom,
   initializeUiPreferences,
 } from './atoms/ui-preferences'
 import {
@@ -610,6 +612,7 @@ function UiPreferencesInitializer(): null {
   const setPreviewOpenMode = useSetAtom(previewOpenModeAtom)
   const setSmoothScrollEnabled = useSetAtom(smoothScrollEnabledAtom)
   const setSmoothScrollForce = useSetAtom(smoothScrollForceAtom)
+  const setChatContentWidth = useSetAtom(chatContentWidthAtom)
 
   useEffect(() => {
     initializeUiPreferences(
@@ -621,9 +624,10 @@ function UiPreferencesInitializer(): null {
       setComposerCompactMode,
       setPreviewOpenMode,
       setSmoothScrollEnabled,
-      setSmoothScrollForce
+      setSmoothScrollForce,
+      setChatContentWidth
     )
-  }, [setShowCreditsInSidebar, setStickyUserMessageEnabled, setUserMessagePosition, setLongTextPasteAsAttachmentEnabled, setRichTextRenderingEnabled, setComposerCompactMode, setPreviewOpenMode, setSmoothScrollEnabled, setSmoothScrollForce])
+  }, [setShowCreditsInSidebar, setStickyUserMessageEnabled, setUserMessagePosition, setLongTextPasteAsAttachmentEnabled, setRichTextRenderingEnabled, setComposerCompactMode, setPreviewOpenMode, setSmoothScrollEnabled, setSmoothScrollForce, setChatContentWidth])
 
   return null
 }
@@ -770,23 +774,36 @@ function ReattachTabListener(): null {
  */
 function ChatToolInitializer(): null {
   const setChatTools = useSetAtom(chatToolsAtom)
+  const target = useAtomValue(coreTargetsAtom)
+  const store = useStore()
 
+  // 目录随当前目标加载：Core 拥有 Chat 时由 getChatTools 路由到 Core，
+  // 桌面/本机切换或重连后必须重读，不能把上一个所有者的工具选择带过去。
   useEffect(() => {
+    let live = true
+    const current = () => store.get(coreTargetsAtom)
+    const stillCurrent = () => current().currentId === target.currentId && current().generation === target.generation
     window.electronAPI.getChatTools()
-      .then(setChatTools)
-      .catch((err: unknown) => console.error('[ChatToolInitializer] 加载工具列表失败:', err))
-  }, [setChatTools])
+      .then(tools => { if (live && stillCurrent()) setChatTools(tools) })
+      .catch((err: unknown) => {
+        if (live && stillCurrent()) setChatTools([])
+        console.error('[ChatToolInitializer] 加载工具列表失败:', err)
+      })
+    return () => { live = false }
+  }, [setChatTools, store, target.currentId, target.generation])
 
   // 订阅自定义工具配置变更并静默刷新工具列表。
   // 用户主动操作的反馈由各设置入口提供，避免文件监听产生重复 Toast。
+  // 该文件属于桌面链；Core 拥有 Chat 时忽略，避免把桌面工具标记成 Core 的选择。
   useEffect(() => {
     const cleanup = window.electronAPI.onCustomToolChanged(() => {
+      if (ownsCoreChat(store.get(coreTargetsAtom))) return
       window.electronAPI.getChatTools()
         .then(setChatTools)
         .catch((err: unknown) => console.error('[ChatToolInitializer] 刷新工具列表失败:', err))
     })
     return cleanup
-  }, [setChatTools])
+  }, [setChatTools, store])
 
   return null
 }
@@ -1205,7 +1222,8 @@ if (isQuickTaskWindow) {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ThemeInitializer />
-      <AgentSettingsInitializer />
+      <CoreStartupGate>
+        <AgentSettingsInitializer />
       <NotificationsInitializer />
       <AgentUnreadSettingsInitializer />
       <SessionPreviewSettingsInitializer />
@@ -1238,6 +1256,7 @@ if (isQuickTaskWindow) {
       <App />
       <UpdateDialog />
       <ProferToaster position="top-right" offset={96} />
+      </CoreStartupGate>
     </React.StrictMode>
   )
 }

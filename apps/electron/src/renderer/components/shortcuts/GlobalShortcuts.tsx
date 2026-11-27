@@ -11,6 +11,7 @@
 
 import { useEffect, useCallback } from 'react'
 import { useAtomValue, useSetAtom, useAtom, useStore } from 'jotai'
+import { focusedRightWorkTabAtom } from '@/lib/right-workspace'
 import { appModeAtom } from '@/atoms/app-mode'
 import { settingsOpenAtom, channelFormDirtyAtom, settingsCloseRequestedAtom } from '@/atoms/settings-tab'
 import { searchDialogOpenAtom } from '@/atoms/search-atoms'
@@ -71,8 +72,7 @@ export function GlobalShortcuts(): null {
   const openSession = useOpenSession()
   const switchAppMode = useSwitchAppMode()
 
-  // Tab 管理（用于关闭标签页）
-  const activeTabId = useAtomValue(activeTabIdAtom)
+  const store = useStore()
 
   // 统一关闭逻辑：与 TabBar.handleClose 共用
   // 含 Agent 子进程 stop + 流式中的确认对话框（修复 Issue #357）
@@ -114,9 +114,9 @@ export function GlobalShortcuts(): null {
       return
     }
 
-    if (!activeTabId) return
-    requestClose(activeTabId)
-  }, [settingsOpen, setSettingsOpen, channelFormDirty, setSettingsCloseRequested, searchOpen, setSearchOpen, activeTabId, requestClose])
+    const focusedTabId = store.get(focusedRightWorkTabAtom)?.id ?? store.get(activeTabIdAtom)
+    if (focusedTabId) requestClose(focusedTabId)
+  }, [settingsOpen, setSettingsOpen, channelFormDirty, setSettingsCloseRequested, searchOpen, setSearchOpen, store, requestClose])
 
   // 监听菜单 IPC 事件（Cmd+W 被 Electron 菜单拦截后通过 IPC 转发）
   useEffect(() => {
@@ -203,7 +203,6 @@ export function GlobalShortcuts(): null {
 
   // ===== 快速任务窗口 → 创建会话并自动发送 =====
 
-  const store = useStore()
 
   useEffect(() => {
     const cleanup = window.electronAPI.onQuickTaskOpenSession(async (data) => {

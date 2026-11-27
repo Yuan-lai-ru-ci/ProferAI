@@ -1,8 +1,8 @@
 /**
- * Browser Tab — 受管浏览器的顶栏 Tab 化入口
+ * Browser Tab — 受管浏览器的工作页登记与展示路由
  *
  * 浏览器内部标签（每个网页）与顶栏 Tab 一一对应：`__browser__:${sessionId}:${tabId}`。
- * - reconcile：以主进程推送的 BrowserViewState 为准，增删/改标题同步顶栏 Tab；
+ * - reconcile：以主进程推送的 BrowserViewState 为准，增删/改标题同步工作页；
  *   主进程会话销毁（state.tabs 为空）时该会话全部浏览器 Tab 消失。
  * - Agent 的真实网页始终有独立页签；页签同步与焦点、分屏互不绑定。
  * - 用户点击已有可见页的新窗口链接时，新页可沿用原栏；关闭页签关闭实际网页。
@@ -22,9 +22,12 @@ import {
 } from '@/atoms/tab-atoms'
 import { findTabGroup, groupTabIds, planReplaceGroupMember, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { appModeAtom } from '@/atoms/app-mode'
-import { activeViewAtom, type ActiveView } from '@/atoms/active-view'
-import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { activeViewAtom } from '@/atoms/active-view'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import type { BrowserViewState } from '@profer/shared'
+
+import { changeWorkSurface, forgetRightWorkTabs, isWorkTabVisible, rightWorkspaceSelectionAtom, showRightWorkTab, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
 
 /** Jotai store 类型（从 useStore 推导，避免直接 import 内部 Store 类型） */
 type JotaiStore = ReturnType<typeof useStore>
@@ -63,6 +66,7 @@ export function planBrowserTabReconcile(
       sessionId,
       title,
       browserTabId: page.tabId,
+      workSurface: 'right',
     }).tabs
     changed = true
   }
@@ -73,6 +77,8 @@ function reconcileBrowserTabs(store: JotaiStore, state: BrowserViewState): void 
   const tabs = store.get(tabsAtom)
   const next = planBrowserTabReconcile(tabs, state.sessionId, state)
   if (next === tabs) return
+  const live = new Set(next.map(tab => tab.id))
+  forgetRightWorkTabs(store, tabs.filter(tab => tab.workSurface === 'right' && !live.has(tab.id)).map(tab => tab.id))
   store.set(tabsAtom, next)
   const activeId = store.get(activeTabIdAtom)
   const removed = tabs.find(tab => tab.id === activeId && isBrowserTab(tab) && tab.sessionId === state.sessionId)
@@ -82,6 +88,16 @@ function reconcileBrowserTabs(store: JotaiStore, state: BrowserViewState): void 
     const fallback = otherPane ?? next.find(tab => tab.id === state.sessionId)?.id
       ?? closeTab([...next, removed], activeId, removed.id, store.get(tabMruAtom)).activeTabId
     store.set(activeTabIdAtom, fallback)
+  }
+  // 手动打开的回包早于推送时：这一页刚登记完成，补上当初挂起的聚焦。
+  const pending = pendingManualFocus.get(store)
+  if (pending?.size) {
+    for (const [tabId, entry] of [...pending]) {
+      if (!store.get(tabsAtom).some(tab => tab.id === tabId)) continue
+      pending.delete(tabId)
+      if (Date.now() > entry.expiresAt) continue
+      focusOpenedPage(store, tabId, entry.intent)
+    }
   }
 }
 
@@ -106,8 +122,14 @@ function followReplacedBrowserPage(
   const nextTopTabId = createBrowserTabId(state.sessionId, state.activeTabId)
   const tabs = store.get(tabsAtom)
   // 原页/新页任一不在顶栏（用户已关闭，或 reconcile 尚未落定）时不改布局。
-  if (!tabs.some((tab) => tab.id === previousTopTabId) || !tabs.some((tab) => tab.id === nextTopTabId)) return
-
+  const previous = tabs.find(tab => tab.id === previousTopTabId)
+  const next = tabs.find(tab => tab.id === nextTopTabId)
+  if (!previous || !next) return
+  if (previous.workSurface === 'right') {
+    showRightWorkTab(store, next)
+    return
+  }
+  changeWorkSurface(store, next.id, 'main')
   const groups = store.get(tabGroupsAtom)
   const activeTabId = store.get(activeTabIdAtom)
   const plan = planReplaceGroupMember({ groups, previousTabId: previousTopTabId, nextTabId: nextTopTabId, activeTabId })
@@ -116,7 +138,7 @@ function followReplacedBrowserPage(
   if (plan.activeTabId !== activeTabId) store.set(activeTabIdAtom, plan.activeTabId)
 }
 
-/** 只有当前可见的用户页内新窗口链接可以接管原栏；Agent 新页只新增顶栏页签。 */
+/** 只有当前可见的用户页内新窗口链接可以接管原栏；Agent 新页只登记工作页。 */
 function shouldFollowNewDisplayPage(store: JotaiStore, state: BrowserViewState, previousState: BrowserViewState | null): boolean {
   if (!previousState || previousState.sessionId !== state.sessionId) return false
   if (!previousState.activeTabId || previousState.activeTabId === state.activeTabId) return false
@@ -124,13 +146,11 @@ function shouldFollowNewDisplayPage(store: JotaiStore, state: BrowserViewState, 
   const newPage = state.tabs.find((tab) => tab.tabId === state.activeTabId)
   if (!newPage || newPage.openedByAgent) return false
   const previousTopId = createBrowserTabId(state.sessionId, previousState.activeTabId)
-  if (!store.get(tabsAtom).some((tab) => tab.id === previousTopId)) return false
-  const activeTabId = store.get(activeTabIdAtom)
-  return activeTabId === previousTopId
-    || groupTabIds(findTabGroup(store.get(tabGroupsAtom), activeTabId)).includes(previousTopId)
+  return isWorkTabVisible(store, previousTopId)
 }
 
-/** 主进程只向宿主窗口发送状态；在同一个窗口 store 发布页面快照、对账页签，后台页不抢焦点。 */
+/** 主进程只向宿主窗口发送状态；在同一个窗口 store 发布页面快照、对账页签，后台页不抢焦点。
+ *  所有实际页面（含后台会话的页面）独立登记；新页不等于选中或分屏。 */
 export function publishBrowserState(store: JotaiStore, state: BrowserViewState, allowFollowUserLink = true): void {
   const states = new Map(store.get(browserStateMapAtom))
   const previousState = states.get(state.sessionId) ?? null
@@ -143,36 +163,106 @@ export function publishBrowserState(store: JotaiStore, state: BrowserViewState, 
   if (followUserLink) followReplacedBrowserPage(store, state, previousState)
 }
 
-/** 用户动作发起时的界面位置；异步结果不能将用户从后来切换到的界面拉回。 */
+/** 记录位置的访问代次，用户切走再回来也不接受旧打开动作。 */
+const intentRevisions = new WeakMap<JotaiStore, { value: number }>()
+function browserIntentRevision(store: JotaiStore): number {
+  let revision = intentRevisions.get(store)
+  if (!revision) {
+    const state = { value: 0 }
+    const advance = () => { state.value += 1 }
+    store.sub(activeTabIdAtom, advance)
+    store.sub(currentAgentSessionIdAtom, advance)
+    store.sub(workSurfacesUncoveredAtom, advance)
+    store.sub(agentSidePanelOpenAtom, advance)
+    // 标题更新不算导航；只有右栏选中身份变化才作废意图。
+    let selected = store.get(rightWorkspaceSelectionAtom)?.id
+    store.sub(rightWorkspaceSelectionAtom, () => {
+      const next = store.get(rightWorkspaceSelectionAtom)?.id
+      if (next !== selected) { selected = next; advance() }
+    })
+    let core = store.get(coreTargetsAtom)
+    store.sub(coreTargetsAtom, () => {
+      const next = store.get(coreTargetsAtom)
+      if (next.currentId !== core.currentId || next.generation !== core.generation) advance()
+      core = next
+    })
+    revision = state
+    intentRevisions.set(store, state)
+  }
+  return revision.value
+}
+
 export interface BrowserOpenIntent {
-  activeTabId: string | null
-  activeView: ActiveView
+  revision: number
   sourceTabId?: string
 }
 
 export function captureBrowserOpenIntent(store: JotaiStore, sessionId: string, sourcePageId?: string): BrowserOpenIntent {
   return {
-    activeTabId: store.get(activeTabIdAtom),
-    activeView: store.get(activeViewAtom),
+    revision: browserIntentRevision(store),
     sourceTabId: sourcePageId ? createBrowserTabId(sessionId, sourcePageId) : undefined,
   }
 }
 
 /** 手动打开/聚焦页面，保留同栏分屏；必须校验发起意图，拒绝过期的异步唤起。 */
 export function openBrowserTabManually(store: JotaiStore, sessionId: string, state: BrowserViewState, browserTabId: string | undefined, intent: BrowserOpenIntent): void {
+  if (state.sessionId !== sessionId || !store.get(workSurfacesUncoveredAtom) || store.get(currentAgentSessionIdAtom) !== sessionId) return
   const targetPageId = browserTabId ?? state.activeTabId
   if (!state.tabs.some((page) => page.tabId === targetPageId)) return
   const topTabId = createBrowserTabId(sessionId, targetPageId)
+  const target = store.get(tabsAtom).find(tab => tab.id === topTabId)
+  if (!target) {
+    // 主进程推送登记可能晚于打开回包：只挂起聚焦意图，等登记完成后聚焦；
+    // 绝不在这里根据回包重建页签——用户可能已经手动关掉它。
+    claimPendingManualFocus(store, topTabId, intent)
+    return
+  }
+  focusOpenedPage(store, topTabId, intent)
+}
+
+/** 挂起的手动打开意图：推送晚到时，登记完成后仍要聚焦这一页。 */
+interface PendingManualFocus {
+  intent: BrowserOpenIntent
+  expiresAt: number
+}
+
+const pendingManualFocus = new WeakMap<JotaiStore, Map<string, PendingManualFocus>>()
+
+function pendingManualFocusFor(store: JotaiStore): Map<string, PendingManualFocus> {
+  let map = pendingManualFocus.get(store)
+  if (!map) {
+    map = new Map()
+    pendingManualFocus.set(store, map)
+  }
+  return map
+}
+
+const PENDING_MANUAL_FOCUS_TTL_MS = 1500
+
+function claimPendingManualFocus(store: JotaiStore, topTabId: string, intent: BrowserOpenIntent): void {
+  const map = pendingManualFocusFor(store)
+  map.set(topTabId, { intent, expiresAt: Date.now() + PENDING_MANUAL_FOCUS_TTL_MS })
+  setTimeout(() => {
+    const entry = map.get(topTabId)
+    if (entry && Date.now() >= entry.expiresAt) map.delete(topTabId)
+  }, PENDING_MANUAL_FOCUS_TTL_MS + 100)
+}
+
+/** 页签已登记后执行一次聚焦：替换原栏、保持分屏，或落到右栏。 */
+function focusOpenedPage(store: JotaiStore, topTabId: string, intent: BrowserOpenIntent): void {
+  const target = store.get(tabsAtom).find(tab => tab.id === topTabId)
+  if (!target || store.get(currentAgentSessionIdAtom) !== target.sessionId) return
+  if (!store.get(workSurfacesUncoveredAtom)) return
+  // 推送可能已接管这一页；回包不重新选中或移动已显示的页。
+  if (isWorkTabVisible(store, topTabId)) return
+  if (intent.revision !== browserIntentRevision(store)
+    || (intent.sourceTabId && !isWorkTabVisible(store, intent.sourceTabId))) return
   const currentActiveId = store.get(activeTabIdAtom)
   const currentGroup = findTabGroup(store.get(tabGroupsAtom), currentActiveId)
   const visibleIds = new Set([currentActiveId, ...groupTabIds(currentGroup)])
-  // open/create/select 均先推送页签，再返回结果。旧回包不能重建已关闭的页面。
-  if (!store.get(tabsAtom).some(tab => tab.id === topTabId)) return
-  if (store.get(appModeAtom) !== 'agent' || store.get(currentAgentSessionIdAtom) !== sessionId
-    || store.get(activeViewAtom) !== intent.activeView || intent.activeView !== 'conversations') return
-  // 实时推送可能已先将同一用户动作的新页接管到原栏；不把正常接管误判成过期。
-  const alreadyVisible = visibleIds.has(topTabId)
-  if (!alreadyVisible && (currentActiveId !== intent.activeTabId || (intent.sourceTabId && !visibleIds.has(intent.sourceTabId)))) return
+  const source = store.get(tabsAtom).find(tab => tab.id === intent.sourceTabId)
+  if ((!source || source.workSurface === 'right') && target.workSurface === 'right' && showRightWorkTab(store, target)) return
+  changeWorkSurface(store, topTabId, 'main')
   if (intent.sourceTabId && intent.sourceTabId !== topTabId) {
     const groups = store.get(tabGroupsAtom)
     const plan = planReplaceGroupMember({ groups, previousTabId: intent.sourceTabId, nextTabId: topTabId, activeTabId: currentActiveId })
@@ -183,4 +273,25 @@ export function openBrowserTabManually(store: JotaiStore, sessionId: string, sta
     }
   }
   if (!visibleIds.has(topTabId)) store.set(activeTabIdAtom, topTabId)
+}
+
+/**
+ * 用户显式新建浏览器页：已有浏览器会话就在其中新建一页；首次使用先建立会话
+ * （open 会带出首页）。失败时抛出，由调用方 toast。
+ */
+export async function createBrowserPage(store: JotaiStore, sessionId: string): Promise<void> {
+  const api = window.electronAPI as Partial<typeof window.electronAPI>
+  const setForeground = api.setAgentBrowserForeground
+  if (typeof setForeground === 'function') setForeground(sessionId)
+  const intent = captureBrowserOpenIntent(store, sessionId)
+  const create = api.createAgentBrowserTab
+  if (typeof create === 'function' && store.get(browserStateMapAtom).has(sessionId)) {
+    const state = await create({ sessionId })
+    openBrowserTabManually(store, sessionId, state, state.activeTabId, intent)
+    return
+  }
+  const open = api.openAgentBrowser
+  if (typeof open !== 'function') return
+  const state = await open(sessionId)
+  openBrowserTabManually(store, sessionId, state, undefined, intent)
 }

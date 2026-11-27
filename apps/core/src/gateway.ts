@@ -1,11 +1,14 @@
+import { stopCoreAgent } from './agent-stop-operation'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { IncomingMessage, Server } from 'node:http'
-import type { AgentRuntimeEvent } from '@profer/agent-runtime'
+import { createAgentRunContext, type AgentRuntimeEvent } from '@profer/agent-runtime'
 import type { CoreAgentRuntime } from './runtime'
 import { CoreEventWindow } from './event-window'
 import { randomUUID } from 'node:crypto'
 import type { DesktopHostResponse } from './host-bridge'
+import { pairedCommandAllowed, type CoreRequestPrincipal } from './paired-policy'
 import { parseCoreMessageOptions } from './message-input'
+import { projectSessionForTransport } from './session-transport'
 
 export interface CoreGatewayOptions { server: Server; runtime: CoreAgentRuntime; token: string; authenticate?: (token: string | undefined) => boolean }
 
@@ -22,7 +25,7 @@ function tokenFromUpgrade(request: IncomingMessage): string | undefined {
 }
 
 function eventPayload(event: AgentRuntimeEvent): unknown {
-  if (event.type === 'message') return { kind: 'sdk_message', message: event.message }
+  if (event.type === 'message') return { kind: 'sdk_message', message: event.message, runId: event.runId }
   if (event.type === 'host_event') return { kind: 'profer_event', event: event.event }
   if (event.type === 'runtime_finished') {
     const outcome = event.outcome
@@ -63,19 +66,33 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
     const encoded = JSON.stringify(window.append(frame))
     for (const client of clients) if (client.readyState === WebSocket.OPEN) client.send(encoded)
   }
-  const snapshot = () => ({
-    chat: options.runtime.chat.snapshot(),
-    deletionStatuses: options.runtime.deletions.statusSnapshots(),
-    tombstones: options.runtime.deletions.snapshot().flatMap(record => record.sessions.map(meta => ({ sessionId: meta.id, revision: record.revision }))),
-    sessions: options.runtime.sessions.list(), goals: options.runtime.goals.list(), automations: options.runtime.automations.list(),
-    delegations: options.runtime.delegations.snapshot(), runs: options.runtime.listRuns(),
-    pending: options.runtime.sessions.list().map(session => ({ sessionId: session.id,
-      permissions: options.runtime.listPendingPermissions(session.id),
-      askUsers: options.runtime.askUser.getPendingRequests().filter(request => request.sessionId === session.id),
-      exitPlans: options.runtime.exitPlan.getPendingRequests().filter(request => request.sessionId === session.id),
-    })),
-    cursor: window.cursor,
-  })
+  const snapshot = () => {
+    // 会话列表与快照共用同一份读取结果，避免一次快照里两次扫描索引。
+    const sessions = options.runtime.sessions.list()
+    return {
+      chat: options.runtime.chat.snapshot(),
+      deletionStatuses: options.runtime.deletions.statusSnapshots(),
+      tombstones: options.runtime.deletions.snapshot().flatMap(record => record.sessions.map(meta => ({ sessionId: meta.id, revision: record.revision }))),
+      sessions: sessions.map(projectSessionForTransport), goals: options.runtime.goals.list(), automations: options.runtime.automations.list(),
+      delegations: options.runtime.delegations.snapshot(), runs: options.runtime.listRuns(),
+      pending: sessions.map(session => ({ sessionId: session.id,
+        permissions: options.runtime.listPendingPermissions(session.id),
+        askUsers: options.runtime.askUser.getPendingRequests().filter(request => request.sessionId === session.id),
+        exitPlans: options.runtime.exitPlan.getPendingRequests().filter(request => request.sessionId === session.id),
+      })),
+      cursor: window.cursor,
+    }
+  }
+  /** 一次命令返回全部待处理请求；旧版桌面逐会话查询会造成 N+1 次 WS 往返。 */
+  const pendingRequests = () => {
+    const sessionIds = new Set(options.runtime.sessions.list().map(session => session.id))
+    return {
+      permissions: [...sessionIds].flatMap(sessionId => options.runtime.listPendingPermissions(sessionId)),
+      askUsers: options.runtime.askUser.getPendingRequests().filter(request => sessionIds.has(request.sessionId)),
+      exitPlans: options.runtime.exitPlan.getPendingRequests().filter(request => sessionIds.has(request.sessionId)),
+      goalProposals: [],
+    }
+  }
   /** 桌面端用 startedAt 区分新旧流；终态必须携带同一轮的开始时间，否则会被当成迟到终态丢弃。 */
   const startedAtBySession = new Map<string, number>()
   const unsubscribe = options.runtime.subscribe(event => {
@@ -121,11 +138,13 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
     wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request))
   })
   wss.on('connection', ws => {
+    // 自定义认证来自LAN binding；客户端的header/query/command声明不能提升身份。
+    const principal: CoreRequestPrincipal = options.authenticate ? 'paired' : 'owner'
     const connectionId = randomUUID()
     let detachHost: (() => void) | undefined
     clients.add(ws)
     ws.send(JSON.stringify({ kind: 'hello', serverTime: Date.now() }))
-    ws.on('close', () => { detachHost?.(); options.runtime.unbindDesktopHost(connectionId); clients.delete(ws) })
+    ws.on('close', () => { detachHost?.(); if (principal === 'owner') options.runtime.unbindDesktopHost(connectionId); clients.delete(ws) })
     ws.on('message', raw => {
       void (async () => {
         let commandId: unknown = null
@@ -133,6 +152,7 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
           const command = JSON.parse(raw.toString()) as Record<string, unknown>
           commandId = command._cmdId ?? command.requestId ?? null
           const type = command.type
+          if (principal === 'paired' && !pairedCommandAllowed(type)) throw new Error('owner_only')
           let data: unknown
           if (type === 'register_desktop_host') {
             if (!detachHost) detachHost = options.runtime.desktopHosts.attach(connectionId, request => {
@@ -153,7 +173,7 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
           else if (type === 'resume_agent_events') {
             const resumed = window.resume(command.cursor)
             for (const frame of resumed.events) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...frame, replay: true }))
-            data = { ...resumed, events: undefined, replayed: resumed.events.length, complete: true, snapshot: resumed.requiresSnapshot ? snapshot() : undefined }
+            data = { ...resumed, events: undefined, replayed: resumed.events.length, complete: true, snapshot: resumed.requiresSnapshot ? snapshot() : undefined, chat: resumed.requiresSnapshot ? undefined : options.runtime.chat.snapshot() }
           } else if (type === 'native_snapshot') {
             if (typeof command.sessionId !== 'string') throw new Error('会话身份无效')
             data = options.runtime.nativeOperations.snapshot(command.sessionId, typeof command.since === 'string' ? command.since : undefined)
@@ -161,7 +181,7 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             if (typeof command.sessionId !== 'string' || typeof command.operation !== 'string') throw new Error('原生操作身份无效')
             if (!command.input || typeof command.input !== 'object' || Array.isArray(command.input)) throw new Error('原生操作参数无效')
             data = await options.runtime.nativeOperations.operation(command.sessionId, command.operation, {
-              ...(command.input as Record<string, unknown>), callerKey: 'authenticated-desktop',
+              ...(command.input as Record<string, unknown>), callerKey: principal === 'owner' ? 'authenticated-desktop' : 'authenticated-paired',
             })
           } else if (type === 'delete_session') {
             if (typeof command.sessionId !== 'string' || !command.sessionId) throw new Error('session_id_required')
@@ -205,7 +225,8 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             options.runtime.syncDesktopChannels(command.channels as import('./config').CoreChannelConfig[])
             data = true
           } else if (type === 'core_snapshot') data = snapshot()
-          else if (type === 'list_sessions') data = options.runtime.sessions.list()
+          else if (type === 'pending_requests') data = pendingRequests()
+          else if (type === 'list_sessions') data = options.runtime.sessions.list().map(projectSessionForTransport)
           else if (type === 'create_session') {
             const workspaceId = typeof command.workspaceId === 'string' ? command.workspaceId : ''
             if (!workspaceId || !options.runtime.workspaces.list().some(workspace => workspace.id === workspaceId)) throw new Error('会话必须显式指定合法Core工作区')
@@ -223,7 +244,7 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
             const meta = options.runtime.sessions.getMeta(sessionId)
             if (!meta) throw new Error('session not found')
-            data = type === 'session_detail' ? { meta, messages: options.runtime.sessions.readMessages(sessionId) } : options.runtime.sessions.readMessages(sessionId)
+            data = type === 'session_detail' ? { meta: projectSessionForTransport(meta), messages: options.runtime.sessions.readMessages(sessionId) } : options.runtime.sessions.readMessages(sessionId)
           } else if (type === 'send_message') {
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
             const meta = options.runtime.sessions.getMeta(sessionId)
@@ -235,7 +256,9 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             options.runtime.assertAcceptingRuns()
             let settleAdmission!: (failure?: string) => void
             const admission = new Promise<string | undefined>(resolve => { settleAdmission = resolve })
-            const handle = options.runtime.coordinator.run({ ...options.runtime.createQuery(meta, prompt, parseCoreMessageOptions(command, true)), initiator: 'user' }, {
+            const messageOptions = parseCoreMessageOptions(principal === 'paired' ? { ...command, context: undefined } : command, principal === 'owner')
+            if (principal === 'paired') messageOptions.context = createAgentRunContext({ sessionId, uuid: messageOptions.uuid, initiator: 'user' }, randomUUID)
+            const handle = options.runtime.coordinator.run({ ...options.runtime.createQuery(meta, prompt, messageOptions), initiator: 'user' }, {
               onEvent() {}, onError() {},
               onRunStarted() { settleAdmission() },
               onPreparationFailure(failure) { settleAdmission(failure.message) },
@@ -285,8 +308,10 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
           } else if (type === 'automation_mirrors_retry') {
             options.runtime.automations.retryProjectMirrors()
             data = options.runtime.automations.projectMirrorStatuses()
+          } else if (type === 'automation_feishu_destinations') {
+            data = options.runtime.automations.feishuDestinations()
           } else if (type === 'automation_outbox') {
-            data = options.runtime.automations.notificationOutbox().map(({ automation, ...item }) => ({ ...item, automationName: automation.name }))
+            data = options.runtime.automations.publicNotificationOutbox()
           } else if (type === 'automation_notification_retry') {
             data = options.runtime.automations.retryUncertainNotification(String(command.id ?? ''))
           } else if (type === 'automation_list') {
@@ -342,18 +367,14 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             data = options.runtime.respondToPermission(sessionId, requestId, behavior, command.alwaysAllow === true, typeof command.runId === 'string' ? command.runId : undefined)
           } else if (type === 'stop_agent') {
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
-            if (!sessionId || !options.runtime.sessions.getMeta(sessionId) || options.runtime.deletions.isDeleting(sessionId)) throw new Error('session not found')
-            const stopped = Boolean(options.runtime.coordinator.ownership.getOwner(sessionId))
-              || options.runtime.goals.list(sessionId).some(goal => goal.status === 'active' || goal.status === 'stopping')
-            await options.runtime.stopDelegationsForParent(sessionId)
-            const paused = options.runtime.goals.pauseSessionForInterrupt(sessionId)
-            if (paused) await paused
-            else await options.runtime.coordinator.stopAndWait(sessionId)
-            data = { sessionId, stopped }
+            if (command.runId !== undefined && (typeof command.runId !== 'string' || !command.runId || command.runId.length > 200)) throw new Error('invalid runId')
+            data = await stopCoreAgent(options.runtime, sessionId, command.runId)
           } else throw new Error(`unsupported command: ${String(type)}`)
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: true, data }))
         } catch (error) {
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: false, error: error instanceof Error ? error.message : String(error) }))
+          const errorCode = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[A-Z_]+$/.test(error.code)
+            ? error.code : undefined
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: false, error: error instanceof Error ? error.message : String(error), code: errorCode }))
         }
       })()
     })

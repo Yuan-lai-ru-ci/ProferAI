@@ -11,13 +11,13 @@ import { Paperclip, FolderPlus, Loader2 } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
 import { cn } from '@/lib/utils'
 import { fileToBase64, formatFileNames } from '@/lib/file-utils'
-import { MAX_ATTACHMENT_SIZE } from '@profer/shared'
+import { MAX_ATTACHMENT_SIZE, type AgentSavedFile } from '@profer/shared'
 
 interface FileDropZoneProps {
   workspaceSlug: string
   sessionId?: string
   target?: 'session' | 'workspace'
-  onFilesUploaded: () => void
+  onFilesUploaded: (saved?: AgentSavedFile[]) => void
   onFilesAttached?: (filePaths: string[]) => Promise<void> | void
   onAttachFolder: () => void
   onFoldersDropped: (folderPaths: string[]) => void
@@ -78,20 +78,23 @@ export function FileDropZone({ workspaceSlug, sessionId, target = 'session', onF
       }
 
       if (fileEntries.length > 0) {
+        let saved: AgentSavedFile[]
         if (isWorkspace) {
-          await window.electronAPI.saveFilesToWorkspaceFiles({
+          saved = await window.electronAPI.saveFilesToWorkspaceFiles({
             workspaceSlug,
             files: fileEntries,
           })
         } else {
-          await window.electronAPI.saveFilesToAgentSession({
+          // 会话文件区导入：直接落到会话文件夹根目录，用户能在文件树里看到。
+          saved = await window.electronAPI.saveFilesToAgentSession({
             workspaceSlug,
             sessionId: sessionId!,
             files: fileEntries,
+            destination: 'session',
           })
         }
 
-        onFilesUploaded()
+        onFilesUploaded(saved)
         toast.success(`已添加 ${okFiles.length} 个文件`)
       }
     } catch (error) {
@@ -236,20 +239,22 @@ export function FileDropZone({ workspaceSlug, sessionId, target = 'session', onF
         data: f.data,
       }))
 
+      let saved: AgentSavedFile[]
       if (isWorkspace) {
-        await window.electronAPI.saveFilesToWorkspaceFiles({
+        saved = await window.electronAPI.saveFilesToWorkspaceFiles({
           workspaceSlug,
           files: fileEntries,
         })
       } else {
-        await window.electronAPI.saveFilesToAgentSession({
+        saved = await window.electronAPI.saveFilesToAgentSession({
           workspaceSlug,
           sessionId: sessionId!,
           files: fileEntries,
+          destination: 'session',
         })
       }
 
-      onFilesUploaded()
+      onFilesUploaded(saved)
       toast.success(`已添加 ${okFiles.length} 个文件`)
     } catch (error) {
       console.error('[FileDropZone] 选择文件失败:', error)
