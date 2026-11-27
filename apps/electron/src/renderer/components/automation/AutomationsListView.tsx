@@ -102,17 +102,22 @@ export function AutomationsListView({ embedded = false }: { embedded?: boolean }
   }, [automations, workspaces])
 
   const refreshList = React.useCallback(async () => {
-    const [list, suggested] = await Promise.all([
-      automationApi.listAutomations(),
-      automationApi.refreshRecommendations(),
-    ])
+    const list = await automationApi.listAutomations()
     setAutomations(list)
-    setRecommendations(suggested)
+    // 推荐是派生结果：Core 断线或刷新失败不应连带丢掉任务列表，也不能冒泡成未处理异常。
+    try { setRecommendations(await automationApi.refreshRecommendations()) }
+    catch (error) { console.warn('[定时任务] 推荐刷新失败:', error) }
   }, [setAutomations])
 
   React.useEffect(() => {
-    void refreshList()
-    return automationApi.onRecommendationsChanged(() => { void refreshList() })
+    const refresh = (): void => {
+      void refreshList().catch((error: unknown) => {
+        console.error('[定时任务] 列表加载失败:', error)
+        toast.error('定时任务加载失败', { description: error instanceof Error ? error.message : String(error) })
+      })
+    }
+    refresh()
+    return automationApi.onRecommendationsChanged(refresh)
   }, [refreshList])
 
   const current = automations.filter((a) => a.active)

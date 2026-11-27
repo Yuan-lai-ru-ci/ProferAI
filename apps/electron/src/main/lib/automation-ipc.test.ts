@@ -28,6 +28,11 @@ describe('定时任务与推荐 IPC 注册（结构检查）', () => {
     expect(source).toContain('export function registerAutomationIpc(): void')
   })
 
+  test('推荐刷新按当前数据归属读取任务，不再直接读桌面旧账本', () => {
+    expect(source).toContain('collectRecommendationAutomations({ route: routeAutomationToCore, legacy: listAutomations })')
+    expect(source).not.toContain('refreshAutomationRecommendations(listAutomations())')
+  })
+
   test('ipc.ts 在原位置调用注册函数，且不再保留原段落的 handler 定义', () => {
     const ipc = readFileSync(resolve(import.meta.dir, '..', 'ipc.ts'), 'utf8')
     expect(ipc).toContain('registerAutomationIpc()')
