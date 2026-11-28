@@ -1,7 +1,9 @@
 import * as React from 'react'
+import { useSetAtom } from 'jotai'
 import { Loader2, RefreshCw, Smartphone, Unplug } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@profer/ui/primitives/alert-dialog'
+import { pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
 
 type PairingQr = { dataUrl: string; expiresAt: number }
 type Binding = { id: string; name: string; createdAt: number }
@@ -61,6 +63,7 @@ export function RemotePairingSettings({ refreshKey = '', large = false }: { refr
   const [qr, setQr] = React.useState<PairingQr | null>(null)
   const [remaining, setRemaining] = React.useState(0)
   const [bindings, setBindings] = React.useState<Binding[] | null>(null)
+  const setPairedDevices = useSetAtom(pocketPairedDevicesAtom)
   const [busy, setBusy] = React.useState(true)
   const [generating, setGenerating] = React.useState(true)
   const [error, setError] = React.useState('')
@@ -98,6 +101,9 @@ export function RemotePairingSettings({ refreshKey = '', large = false }: { refr
     const timer = window.setInterval(() => { if (!operation.current) void readDevices(generation.current) }, 5000)
     return () => { window.clearInterval(timer); generation.current += 1; operation.current = false }
   }, [refresh, refreshKey, readDevices])
+  React.useEffect(() => {
+    setPairedDevices(bindings)
+  }, [bindings, setPairedDevices])
   React.useEffect(() => {
     if (!qr) return
     const update = () => setRemaining(pairingSecondsRemaining(qr.expiresAt))

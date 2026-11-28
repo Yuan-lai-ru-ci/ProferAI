@@ -15,7 +15,7 @@ import {
   Plug,
   BookOpen,
   Wrench,
-  Bot,
+  Cable,
   GraduationCap,
   X,
   Keyboard,
@@ -100,7 +100,7 @@ const PREFERENCE_GROUP_ITEMS: SettingsTabItem[] = [
 
 /** 连接：远程连接 / 代理（公网 FRP 暂不开放） */
 const CONNECTION_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "bots", label: "设备与连接", icon: <Bot size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "工作区", "默认工作区", "绑定", "远程内核", "Core", "HTTPS", "Token", "线路"] },
+  { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "工作区", "默认工作区", "绑定", "远程内核", "内核连接", "Core", "HTTPS", "Token", "线路", "设备", "移动端", "移动版", "Pocket", "配对"] },
   { id: "proxy", label: "代理设置", icon: <Network size={16} />, searchTerms: ["网络代理", "HTTP proxy", "HTTPS proxy", "代理地址", "端口"] },
 ];
 

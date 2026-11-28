@@ -11,12 +11,15 @@ import { ArrowUpRight, BriefcaseBusiness, Cpu, Image, Smartphone } from 'lucide-
 import { feishuBotStatesAtom } from '@/atoms/feishu-atoms'
 import { dingtalkBotStatesAtom } from '@/atoms/dingtalk-atoms'
 import { wechatBridgeStateAtom } from '@/atoms/wechat-atoms'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { pocketModeStatusAtom, pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
 import { FeishuSettings } from './FeishuSettings'
 import { DingTalkSettings } from './DingTalkSettings'
 import { WeChatSettings } from './WeChatSettings'
 import { BotDefaultSettings } from './BotDefaultSettings'
 import { ProferLogoSettings } from './ProferLogoSettings'
 import { PocketModeSettings } from './PocketModeSettings'
+import { pocketServiceLabel } from '@/lib/pocket-mode-summary'
 import { RemoteCoreSettings } from './RemoteCoreSettings'
 import feishuLogo from '@/assets/bots/feishu.png'
 import dingtalkLogo from '@/assets/bots/dingding.png'
@@ -133,12 +136,19 @@ function PlatformSidebarItem({
   platform,
   isActive,
   onClick,
+  status,
+  meta,
 }: {
   platform: BotPlatformDef
   isActive: boolean
   onClick: () => void
+  /** 设备卡片的连接状态；消息平台仍由 PlatformStatusDot 自行读取。 */
+  status?: string
+  /** 设备卡片的状态说明，例如当前内核名称、已配对设备数量。 */
+  meta?: string
 }): React.ReactElement {
   const isDevice = platform.id === 'pocket' || platform.id === 'core'
+  const statusColor = BRIDGE_STATUS_COLORS[status as keyof typeof BRIDGE_STATUS_COLORS] ?? 'bg-muted-foreground/40'
   return (
     <button
       type="button"
@@ -153,7 +163,7 @@ function PlatformSidebarItem({
       id={`bot-settings-tab-${platform.id}`}
       aria-current={isActive ? 'page' : undefined}
       aria-controls={`bot-settings-panel-${platform.id}`}
-      aria-label={platform.name}
+      aria-label={meta ? `${platform.name}：${meta}` : platform.name}
     >
       {/* 平台图标 */}
       {platform.iconSrc ? (
@@ -164,11 +174,17 @@ function PlatformSidebarItem({
         </span>
       )}
 
-      {/* 名称 */}
+      {/* 名称与设备状态 */}
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate', isDevice && 'font-semibold text-foreground')}>{platform.name}</span>
+        {isDevice && meta && <span className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">{meta}</span>}
       </span>
-      {isDevice ? <ArrowUpRight className={cn('size-4 shrink-0 transition-colors', isActive ? 'text-foreground' : 'text-muted-foreground/50')} aria-hidden="true" /> : <PlatformStatusDot platformId={platform.id} />}
+      {isDevice ? (
+        <span className="flex shrink-0 items-center gap-2">
+          {status && <span title={BRIDGE_STATUS_LABELS[status] ?? status} aria-label={`连接状态：${BRIDGE_STATUS_LABELS[status] ?? status}`} className={cn('h-1.5 w-1.5 rounded-full', statusColor)} />}
+          <ArrowUpRight className={cn('size-4 shrink-0 transition-colors', isActive ? 'text-foreground' : 'text-muted-foreground/50')} aria-hidden="true" />
+        </span>
+      ) : <PlatformStatusDot platformId={platform.id} />}
     </button>
   )
 }
@@ -218,12 +234,33 @@ function renderPlatformPanel(id: BotPlatformId): React.ReactElement {
 
 export function BotHubSettings(): React.ReactElement {
   const [selectedPlatform, setSelectedPlatform] = React.useState<BotPlatformId>('pocket')
+  const coreSnapshot = useAtomValue(coreTargetsAtom)
+  const pocketStatus = useAtomValue(pocketModeStatusAtom)
+  const pairedDevices = useAtomValue(pocketPairedDevicesAtom)
+  const currentCore = coreSnapshot.targets.find(target => target.id === coreSnapshot.currentId)
+  const remoteCoreCount = coreSnapshot.targets.filter(target => target.kind === 'remote').length
+  const pocketStatusValue = !pocketStatus
+    ? 'disconnected'
+    : pocketStatus.error
+      ? 'error'
+      : pocketStatus.running
+        ? 'connected'
+        : pocketStatus.enabled ? 'connecting' : 'disconnected'
+  const pocketMeta = !pocketStatus
+    ? '正在读取服务状态'
+    : !pocketStatus.enabled
+      ? '未开启'
+      : `${pocketServiceLabel(pocketStatus)}${pairedDevices ? ` · ${pairedDevices.length} 台已配对` : ''}`
+  const coreMeta = currentCore
+    ? `${currentCore.name} · ${currentCore.status === 'connected' ? '已连接' : currentCore.status === 'error' ? '连接异常' : '未连接'}${remoteCoreCount > 0 ? ` · ${remoteCoreCount} 个远程内核` : ''}`
+    : '正在读取内核状态'
+  const coreStatusValue = currentCore?.status ?? 'disconnected'
 
   return (
     <div className="min-w-0 space-y-6">
       <nav className="space-y-3" aria-label="远程连接平台">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="设备与内核">
-          {PLATFORMS.filter(platform => platform.id === 'pocket' || platform.id === 'core').map(platform => <PlatformSidebarItem key={platform.id} platform={platform} isActive={selectedPlatform === platform.id} onClick={() => setSelectedPlatform(platform.id)} />)}
+          {PLATFORMS.filter(platform => platform.id === 'pocket' || platform.id === 'core').map(platform => <PlatformSidebarItem key={platform.id} platform={platform} isActive={selectedPlatform === platform.id} onClick={() => setSelectedPlatform(platform.id)} status={platform.id === 'pocket' ? pocketStatusValue : coreStatusValue} meta={platform.id === 'pocket' ? pocketMeta : coreMeta} />)}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/50 pb-4">
           <div className="flex flex-wrap items-center gap-1" aria-label="消息平台">

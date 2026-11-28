@@ -2,7 +2,8 @@ import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { RemotePairingSettings, RemotePairingView, pairingSecondsRemaining, revokePairingDevice } from './RemotePairingSettings'
-import { PocketModeSettings, PocketServiceSummary, pocketServiceLabel } from './PocketModeSettings'
+import { PocketModeSettings, PocketServiceSummary } from './PocketModeSettings'
+import { pocketServiceLabel } from '@/lib/pocket-mode-summary'
 import type { PocketModeStatus } from '../../../types'
 
 const props = { qr: null, remaining: 0, bindings: null, busy: true, error: '', devicesError: '', onRefresh: () => {}, onRetryDevices: () => {}, onRevoke: () => {} }

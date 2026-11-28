@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { Copy, Download, Loader2, QrCode, RotateCcw, Save, Smartphone, Wifi } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
@@ -7,6 +8,8 @@ import { SettingsCard, SettingsSection, SettingsToggle } from './primitives'
 import { RemotePairingSettings } from './RemotePairingSettings'
 import type { PocketModeStatus } from '../../../types'
 import { IntegrationSettingsFeedback } from './IntegrationSettingsFeedback'
+import { pocketModeStatusAtom, pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
+import { pocketServiceLabel } from '@/lib/pocket-mode-summary'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@profer/ui/primitives/alert-dialog'
 
 /** 安卓版 APK 扫码下载信息 */
@@ -39,13 +42,7 @@ function ConnectionValue({ label, value, secret = false }: { label: string; valu
   )
 }
 
-export function pocketServiceLabel(status: PocketModeStatus, timedOut = false): string {
-  if (!status.enabled) return '未开启'
-  if (status.error || timedOut) return '服务未就绪'
-  return status.running ? '可供移动端连接' : '正在启动'
-}
-
-export function PocketServiceSummary({ status, timedOut = false }: { status: PocketModeStatus; timedOut?: boolean }): React.ReactElement {
+export function PocketServiceSummary({ status, timedOut = false, pairedCount = null }: { status: PocketModeStatus; timedOut?: boolean; pairedCount?: number | null }): React.ReactElement {
   const failed = status.enabled && Boolean(status.error || timedOut)
   const ready = status.enabled && status.running && !failed
   return <div className="flex items-start gap-4 bg-muted/30 px-4 py-5" role="status">
@@ -57,6 +54,7 @@ export function PocketServiceSummary({ status, timedOut = false }: { status: Poc
         <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${failed ? 'bg-destructive/10 text-destructive' : ready ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>
           <span className="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />{pocketServiceLabel(status, timedOut)}
         </span>
+        {ready && pairedCount !== null && <span className="text-[11px] text-muted-foreground">{pairedCount} 台设备已配对</span>}
       </div>
       {failed && <p className="mt-2 text-xs text-destructive-text">检查端口或重试启动</p>}
     </div>
@@ -66,6 +64,8 @@ export function PocketServiceSummary({ status, timedOut = false }: { status: Poc
 /** 局域网移动端的连接与凭据设置。 */
 export function PocketModeSettings(): React.ReactElement {
   const [status, setStatus] = React.useState<PocketModeStatus | null>(null)
+  const setPocketStatus = useSetAtom(pocketModeStatusAtom)
+  const pairedDevices = useAtomValue(pocketPairedDevicesAtom)
   const [loadError, setLoadError] = React.useState('')
   const [actionError, setActionError] = React.useState('')
   const [disableOpen, setDisableOpen] = React.useState(false)
@@ -103,6 +103,10 @@ export function PocketModeSettings(): React.ReactElement {
   React.useEffect(() => {
     void refresh()
   }, [refresh])
+
+  React.useEffect(() => {
+    setPocketStatus(status)
+  }, [status, setPocketStatus])
 
   // 状态就绪后同步端口输入框（用户已编辑时以用户输入为准）
   React.useEffect(() => {
@@ -333,7 +337,7 @@ export function PocketModeSettings(): React.ReactElement {
       </AlertDialog>
       <SettingsSection title="移动端连接">
         <SettingsCard divided>
-          <PocketServiceSummary status={status} timedOut={listenTimedOut} />
+          <PocketServiceSummary status={status} timedOut={listenTimedOut} pairedCount={pairedDevices?.length ?? null} />
           <SettingsToggle
             label="启用移动端连接"
             description="随 Profer 自动启动"
