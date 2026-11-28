@@ -27,6 +27,12 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
     catalogCacheTarget: () => ({ id: 'local' }),
     saveCatalogSessions: () => {},
     saveCatalogWorkspaces: () => {},
+    readCatalogPresets: () => null,
+    saveCatalogPresets: () => {},
+    PRESET_REVALIDATE_MS: 10_000,
+    presetRefreshes: new Set<string>(),
+    listAgentPresets: () => [],
+    routeCoreResourceOrFallback: async () => { throw new Error('fixture route not configured') },
     isAgentSessionActive: () => false,
     ensureCoreSessionMirror: () => {},
     getSettings: () => ({ agentRuntime: 'claude' }),
@@ -762,4 +768,29 @@ test('非 Core 会话仍走桌面会话目录保存', async () => {
   })
   expect(await save({ workspaceSlug: 'w', sessionId: 's', files: [], destination: 'session' })).toEqual([{ filename: 'a.txt', targetPath: '/s/a.txt' }])
   expect(saved).toHaveLength(1)
+})
+
+
+test('预设列表有缓存时立即返回，过期缓存仅后台刷新', async () => {
+  const preset = { id: 'preset', name: 'Preset', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1 } as never
+  let cached: { presets: never[]; savedAt: number } | null = { presets: [preset], savedAt: Date.now() }
+  let routed = 0
+  let saved = 0
+  const invoke = handler('PRESET:LIST_PRESETS', {
+    readCatalogPresets: () => cached,
+    saveCatalogPresets: (_target: unknown, _slug: unknown, list: never[]) => { cached = { presets: list, savedAt: Date.now() }; saved += 1 },
+    catalogCacheTarget: () => ({ id: 'local' }),
+    routeCoreResourceOrFallback: async () => { routed += 1; return [preset] },
+    listAgentPresets: () => [preset],
+  })
+  expect(await invoke(undefined, 'profer', false)).toEqual([preset])
+  expect(routed).toBe(0)
+
+  cached = { presets: [preset], savedAt: Date.now() - 60_000 }
+  const startedAt = Date.now()
+  expect(await invoke(undefined, 'profer', false)).toEqual([preset])
+  expect(Date.now() - startedAt).toBeLessThan(100)
+  await Bun.sleep(20)
+  expect(routed).toBe(1)
+  expect(saved).toBe(1)
 })

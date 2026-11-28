@@ -4,7 +4,7 @@
       "version": "0.17.17",
       "date": "2026-11-28",
       "title": "v0.17.17",
-      "notes": "## 远程与无头 Core\n\n- Core 运行目录现在自带内置 Skill 模板，并在启动时把缺失或版本变化的内置定义播种到 `global-skills/builtin`；Linux 无头/独立 Core 首次连接后即可看到 19 个内置 Skills。\n- 播种格式与桌面完全一致（`skill-library.json` 账本 + 原子替换），同版本重启不重复写入。\n- 已在全新数据目录上实测：内置 Core 启动后 `global-skills/builtin` 生成 19 个定义并正常进入 Skills 解析链。"
+      "notes": "## 远程与无头 Core\n\n- Core 运行目录现在自带内置 Skill 模板，并在启动时把缺失或版本变化的内置定义播种到 `global-skills/builtin`；Linux 无头/独立 Core 首次连接后即可看到 19 个内置 Skills。\n- 播种格式与桌面完全一致（`skill-library.json` 账本 + 原子替换），同版本重启不重复写入。\n- 已在全新数据目录上实测：内置 Core 启动后 `global-skills/builtin` 生成 19 个定义并正常进入 Skills 解析链。\n\n## 预设加载\n\n- 预设列表改为主进程缓存 + stale-while-revalidate：有缓存时菜单立即返回，Core 慢/忙时只做后台刷新，不再出现「列表灰着 + 正在加载预设」的长等待。\n- 预设相关写操作成功后使该目标的缓存整体失效，下一次读取回到 Core；缓存仍按内核身份与工作区隔离。"
     },
     {
       "version": "0.17.16",

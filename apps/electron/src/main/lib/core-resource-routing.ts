@@ -4,6 +4,7 @@ import { CORE_RESOURCE_OPERATIONS, type CoreResourceScope } from '../../lib/core
 import { localCoreOwnsBusinessData } from './core-business-ownership'
 import { getLocalCoreClient } from './core-local-bridge'
 import { getActiveCoreClient, listCoreTargets } from './core-target-service'
+import { invalidateCatalogPresets } from './core-catalog-cache'
 
 interface ResourceClient { resourceOperation<T>(operation: string, args: unknown[]): Promise<T> }
 export interface ResourceRoutingSnapshot {
@@ -61,7 +62,19 @@ export async function routeCoreResource(channel: string, input: unknown[], readS
   const latest = readSnapshot()
   if (latest.targetId !== current.targetId || latest.generation !== current.generation || latest.client !== current.client) throw new Error('Core 已切换，忽略旧 Core 资源响应')
   if (!latest.ownsBusinessData || !supportsCoreResourceOperation(latest.capabilities, operation)) throw new Error('Core 资源权限已变化，忽略旧资源响应')
+  // 任何预设写操作成功都使该目标的预设缓存失效；下一次读取必须回到 Core。
+  if (/preset/i.test(operation)) invalidateCatalogPresets({ id: current.targetId })
   return { result: response }
+}
+
+/** Core 资源通道的统一入口：Core 拥有数据时走 Core，否则回落到桌面实现。 */
+export async function routeCoreResourceOrFallback(channel: string, input: unknown[], fallback: (...args: never[]) => unknown): Promise<unknown> {
+  const routed = await routeCoreResource(channel, input)
+  if (routed) return routed.result
+  const args = input.slice()
+  if (scopeOf(args.at(-1))) args.pop()
+  while (args.length > 0 && args[args.length - 1] === undefined) args.pop()
+  return fallback(...args as never[])
 }
 export function registerCoreResourceHandler(channel: string, fallback: (event: IpcMainInvokeEvent, ...args: never[]) => unknown): void {
   if (!CORE_RESOURCE_OPERATIONS[channel]) throw new Error(`未注册 Core 资源通道: ${channel}`)

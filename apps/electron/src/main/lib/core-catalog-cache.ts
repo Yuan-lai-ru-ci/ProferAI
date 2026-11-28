@@ -7,7 +7,7 @@
  * - 只按当前目标生效；内核身份（coreId）已知且不一致时整条缓存作废；
  * - 写入去抖并原子落盘，目录没变化时不重复写。
  */
-import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
+import type { AgentPreset, AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 import { app } from 'electron'
 import { readFileSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
@@ -26,6 +26,8 @@ export interface CoreCatalogCacheEntry {
   workspaces?: AgentWorkspace[]
   sessionsSignature?: string
   workspacesSignature?: string
+  /** 工作区预设列表；按工作区 slug 缓存，刷新走 stale-while-revalidate。 */
+  presets?: Record<string, { presets: AgentPreset[]; savedAt: number }>
 }
 
 interface CoreCatalogCacheFile {
@@ -101,4 +103,30 @@ export function readCatalogCache(target: { id: string; coreId?: string }): CoreC
   if (!entry) return null
   if (entry.coreId && target.coreId && entry.coreId !== target.coreId) return null
   return entry
+}
+
+const NO_WORKSPACE_KEY = '__no_workspace__'
+function presetKey(workspaceSlug?: string): string { return workspaceSlug ?? NO_WORKSPACE_KEY }
+
+export function readCatalogPresets(target: { id: string; coreId?: string }, workspaceSlug?: string): { presets: AgentPreset[]; savedAt: number } | null {
+  return readCatalogCache(target)?.presets?.[presetKey(workspaceSlug)] ?? null
+}
+
+export function saveCatalogPresets(target: { id: string; coreId?: string }, workspaceSlug: string | undefined, presets: AgentPreset[]): void {
+  const store = load()
+  const entry = entryFor(target)
+  const next = { ...(entry.presets ?? {}) }
+  next[presetKey(workspaceSlug)] = { presets, savedAt: Date.now() }
+  store.entries[target.id] = { ...entry, coreId: target.coreId ?? entry.coreId, savedAt: Date.now(), appVersion: app.getVersion(), presets: next }
+  scheduleWrite()
+}
+
+/** 预设写操作成功后整目标失效：下一次读取重新从 Core 拉，绝不把旧列表当新结果。 */
+export function invalidateCatalogPresets(target: { id: string }): void {
+  const store = load()
+  const entry = store.entries[target.id]
+  if (!entry?.presets) return
+  const { presets: _presets, ...rest } = entry
+  store.entries[target.id] = rest
+  scheduleWrite()
 }

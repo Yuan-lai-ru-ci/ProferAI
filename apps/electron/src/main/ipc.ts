@@ -4,7 +4,7 @@ import { routeCoreChatTools } from './lib/core-chat-tool-routing'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { routeAutomationToCore } from './lib/automation-core-routing'
 import { captureCorePayloadRoute, readCorePayloadPage } from './lib/core-payload-routing'
-import { registerCoreResourceHandler } from './lib/core-resource-routing'
+import { registerCoreResourceHandler, routeCoreResourceOrFallback } from './lib/core-resource-routing'
 import { resolveSkillCardReminder } from './lib/skill-card-reminder'
 import type { SkillCardReminderDecision, SkillCardReminderTarget } from '@profer/shared'
 import { registerCoreChatHandler } from './lib/core-chat-routing'
@@ -277,7 +277,7 @@ import { createVisualizationCoreRoute } from './lib/visualization-core-routing'
 import { registerAutomationIpc } from './lib/automation-ipc'
 import { registerSettingsIpc } from './lib/settings-ipc'
 import { getLocalCoreClient, getLocalCoreStartFailure } from './lib/core-local-bridge'
-import { saveCatalogSessions, saveCatalogWorkspaces } from './lib/core-catalog-cache'
+import { readCatalogPresets, saveCatalogPresets, saveCatalogSessions, saveCatalogWorkspaces } from './lib/core-catalog-cache'
 import { ensureCoreSessionMirror, startCoreSessionMirror, stopCoreSessionMirror } from './lib/core-session-mirror'
 
 /** 本机 Core 不可用时，把启动失败原因一并带出，避免只剩“未就绪”。 */
@@ -2174,13 +2174,34 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  // Agent 预设
-  registerCoreResourceHandler(
-    AGENT_PRESET_IPC_CHANNELS.LIST_PRESETS,
-    async (_, workspaceSlug?: string, includeInactiveGlobal = false): Promise<AgentPreset[]> => {
-      return listAgentPresets(workspaceSlug, includeInactiveGlobal)
-    },
-  )
+  // Agent 预设：主进程缓存 + stale-while-revalidate。有缓存时立即返回，Core 慢/忙不阻塞菜单。
+  const presetRefreshes = new Set<string>()
+  const PRESET_REVALIDATE_MS = 10_000
+  ipcMain.handle(AGENT_PRESET_IPC_CHANNELS.LIST_PRESETS, async (_event, ...input: unknown[]): Promise<AgentPreset[]> => {
+    const workspaceSlug = typeof input[0] === 'string' ? input[0] as string : undefined
+    const includeInactiveGlobal = input[1] === true
+    const target = catalogCacheTarget()
+    const cached = includeInactiveGlobal ? null : readCatalogPresets(target, workspaceSlug)
+    const fetchFresh = async (): Promise<AgentPreset[]> => {
+      const list = await routeCoreResourceOrFallback(
+        AGENT_PRESET_IPC_CHANNELS.LIST_PRESETS, input,
+        ((slug?: string, inactive = false) => listAgentPresets(slug, inactive)) as never,
+      ) as AgentPreset[]
+      if (!includeInactiveGlobal) saveCatalogPresets(target, workspaceSlug, list)
+      return list
+    }
+    if (cached) {
+      const key = `${target.id}:${target.coreId ?? ''}:${workspaceSlug ?? ''}`
+      if (Date.now() - cached.savedAt > PRESET_REVALIDATE_MS && !presetRefreshes.has(key)) {
+        presetRefreshes.add(key)
+        void fetchFresh()
+          .catch(error => console.warn('[Preset] 后台刷新失败:', error instanceof Error ? error.message : error))
+          .finally(() => presetRefreshes.delete(key))
+      }
+      return cached.presets
+    }
+    return await fetchFresh()
+  })
 
   registerCoreResourceHandler(AGENT_PRESET_IPC_CHANNELS.LIST_GLOBAL_PRESETS, async (): Promise<AgentPreset[]> => listGlobalAgentPresets())
 
