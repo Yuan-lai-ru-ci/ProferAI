@@ -1014,6 +1014,14 @@ export class CoreClient {
     const startedAt = performance.now()
     const method = options.method ?? 'GET'
     try {
+      return await this.performRequest(pathname, options)
+    } finally {
+      const elapsed = performance.now() - startedAt
+      if (elapsed >= SLOW_CORE_REQUEST_MS) console.warn(`[Core] 慢请求 ${method} ${pathname} ${Math.round(elapsed)}ms`)
+    }
+  }
+
+  private async performRequest(pathname: string, options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number; assertCurrent?: () => void; redirect?: RequestRedirect } = {}): Promise<unknown> {
     const response = await this.fetchWithTransportRetry(`${this.baseUrl}${pathname}`, {
       method: options.method ?? 'GET',
       ...(options.redirect ? { redirect: options.redirect } : {}),
@@ -1040,10 +1048,6 @@ export class CoreClient {
       })
     }
     return body
-    } finally {
-      const elapsed = performance.now() - startedAt
-      if (elapsed >= SLOW_CORE_REQUEST_MS) console.warn(`[Core] 慢请求 ${method} ${pathname} ${Math.round(elapsed)}ms`)
-    }
   }
 
   private async recover(socket: CoreWebSocket): Promise<void> {
