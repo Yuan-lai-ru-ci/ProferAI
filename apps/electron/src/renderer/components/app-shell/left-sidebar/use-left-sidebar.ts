@@ -311,7 +311,7 @@ export function useLeftSidebar() {
   const [moveTargetId, setMoveTargetId] = React.useState<string | null>(null)
   /** 每个项目额外展开显示的会话数量（每次点击"显示更多" +10），未点击则为 0 或无值 */
   const [expandedExtraCountMap, setExpandedExtraCountMap] = React.useState<Map<string, number>>(new Map())
-  /** 记录被用户手动折叠的工作区 ID（点击当前工作区标题时折叠/展开）。刻意不持久化：折叠被视为临时查看行为，刷新/重启后恢复默认展开 */
+  /** 记录被用户手动折叠的工作区 ID（点击项目行时折叠/展开）。刻意不持久化：折叠被视为临时查看行为，刷新/重启后恢复默认展开 */
   const [collapsedWorkspaceIds, setCollapsedWorkspaceIds] = React.useState<Set<string>>(new Set())
   /** 记录已展开的关联会话母行（委派子会话 / 探索分支共用）；默认收起，避免批量派遣后撑满侧栏 */
   const [expandedRelatedParentIds, setExpandedRelatedParentIds] = React.useState<Set<string>>(new Set())
