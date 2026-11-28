@@ -35,6 +35,7 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
     routeCoreResourceOrFallback: async () => { throw new Error('fixture route not configured') },
     isAgentSessionActive: () => false,
     ensureCoreSessionMirror: () => {},
+    killTerminalsBySession: () => {},
     getSettings: () => ({ agentRuntime: 'claude' }),
     ...dependencies,
     ipcMain: { handle: (_name: string, callback: typeof invoke) => { invoke = callback } },
