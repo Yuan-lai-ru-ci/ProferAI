@@ -253,7 +253,7 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
       // 同一个 client 的底层重连也必须使旧 scope/Renderer 缓存失效。
       if (status === 'open' && targetStatus !== 'connected') generation += 1
       if (status === 'open') remoteReconnectStates.delete(target.id)
-      targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
+      targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'connecting' : 'error'
       clearLatency()
       publishSnapshot()
       if (status === 'open') observeLatency(client)
@@ -327,7 +327,7 @@ function summaries(store: CoreTargetStore): CoreTargetSummary[] {
   const local = getLocalCoreState()
   const localName = local.status === 'failed' ? '本机 Core（启动失败）' : local.status === 'starting' ? '本机 Core（启动中）' : local.status === 'stopped' ? '本机 Core（已停止）' : '本机 Core'
   return [
-    { id: LOCAL_TARGET_ID, name: localName, kind: 'local', status: currentId === LOCAL_TARGET_ID && activeClient && local.status === 'running' ? targetStatus : local.status === 'failed' ? 'error' : 'disconnected',
+    { id: LOCAL_TARGET_ID, name: localName, kind: 'local', status: currentId === LOCAL_TARGET_ID && activeClient && local.status === 'running' ? targetStatus : local.status === 'failed' ? 'error' : local.status === 'starting' ? 'starting' : 'disconnected',
       executionOwner: isLocalCoreEnabled() ? 'core' : 'legacy',
       ...(isIndependentLocalCore() ? { independent: true } : {}),
       ...(localIdentity ? { coreId: localIdentity.coreId, version: localIdentity.version, capabilities: localIdentity.capabilities, platform: localIdentity.platform, osId: localIdentity.osId } : {}) },
@@ -555,7 +555,7 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   const previous = activeClient
   selectedId = LOCAL_TARGET_ID
   activeClient = localClient
-  targetStatus = localClient ? localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'disconnected' : 'error' : 'disconnected'
+  targetStatus = localClient ? localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'connecting' : 'error' : 'disconnected'
   clearLatency()
   if (changed || previous !== localClient) generation += 1
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
@@ -702,7 +702,7 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     // 非活动本机连接只记状态，不能使远程窗口的 route 或业务缓存失效。
     if (activeId() !== LOCAL_TARGET_ID || activeClient !== client || previous === status) return
     if (status === 'open') generation += 1
-    targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
+    targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'connecting' : 'error'
     clearLatency()
     publishSnapshot()
     if (status === 'open' && localIdentity?.capabilities.includes('chat')) {
@@ -744,7 +744,7 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     if (activeClient !== client) generation += 1
     if (activeClient && activeClient !== client) activeClient.close()
     activeClient = client
-    targetStatus = localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'disconnected' : 'error'
+    targetStatus = localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'connecting' : 'error'
     publishSnapshot()
     if (identity?.capabilities.includes('chat')) void client.refreshSnapshot().catch(error => console.error('[Core Chat] 本机快照恢复失败：', error))
   }

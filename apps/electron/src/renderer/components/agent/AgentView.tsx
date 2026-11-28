@@ -76,7 +76,7 @@ import { updateComposerRuntime, updateComposerSettings, openComposerFileDialog, 
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
 import { registerShortcut } from '@/lib/shortcut-registry'
 import { autoPreviewEnabledAtom, previewFileMapAtom, pendingQuoteInsertMapAtom, agentInterruptionMapAtom } from '@/atoms/preview-atoms'
-import { coreTargetsAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, ownsCoreResources, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreTargetsLoadedAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, coreTargetTransient, ownsCoreResources, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
 import { openFilePreviewTabForSession } from '@/components/diff/preview-opener'
 import type { AgentInterruptionState } from '@/atoms/preview-atoms'
 import {
@@ -481,6 +481,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const usesCoreCatalog = isRemoteCore || independentCore
   const supportsRewindReceipts = coreTarget.targets.find(item => item.id === coreTarget.currentId)?.capabilities?.includes('agent.rewind.recovery.v1') ?? false
   const catalogStatus = coreTarget.targets.find(target => target.id === coreTarget.currentId)?.status
+  const coreSnapshotLoaded = useAtomValue(coreTargetsLoadedAtom)
+  const catalogTransient = coreTargetTransient(catalogStatus)
   const catalogRevision = useAtomValue(coreCatalogRevisionAtom)
   const globalChannels = usesCoreCatalog ? remoteChannels : localChannels
   // 非本机内核的渠道归属所属 Core，桌面没有“已启用渠道”清单；
@@ -850,7 +852,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const sessionPresetId = sessionMeta?.presetId
   const sessionPresetReference = sessionMeta?.presetReference
   const presetCacheKey = coreScopedPresetCacheKey(workspaceSlug ?? undefined, coreTarget)
-  const coreConnectionLost = ownsCoreResources(coreTarget) && catalogStatus !== 'connected'
+  const coreConnectionLost = coreSnapshotLoaded && ownsCoreResources(coreTarget) && !catalogTransient && catalogStatus !== 'connected'
   const workspacePresetList = agentPresetsMap.get(presetCacheKey) ?? []
   const presetsLoaded = loadedPresetCaches.has(presetCacheKey)
   const sessionBoundPreset = React.useMemo(
@@ -869,7 +871,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   }, [presetSelectionRequired])
   // 仅真正未绑定的旧桌面数据允许自愈；显式 unknown/过期不可自动改派其他岗位。
   React.useEffect(() => {
-    if (ownsCoreResources(coreTarget) || !sessionMeta || !presetsLoaded || !isLegacyUnsetPreset(sessionPresetId, sessionPresetReference)) return
+    if (!coreSnapshotLoaded || catalogTransient || ownsCoreResources(coreTarget) || !sessionMeta || !presetsLoaded || !isLegacyUnsetPreset(sessionPresetId, sessionPresetReference)) return
     const fallback = sessionBoundPreset ?? selectableAgentPresets(workspacePresetList)[0]
     if (!fallback) return
     let active = true
@@ -3278,12 +3280,17 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               </div>
             )}
 
+            {coreSnapshotLoaded && ownsCoreResources(coreTarget) && catalogTransient && (
+              <div role="status" className="mx-3 mb-2 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                {catalogStatus === 'starting' ? '内核启动中，正在准备会话与模型…' : '正在恢复内核连接…'}
+              </div>
+            )}
             {coreConnectionLost && (
               <div className="mx-3 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                 当前 Core 未连接，正在等待内核恢复；恢复后会自动继续，无需重新选择预设。
               </div>
             )}
-            {!coreConnectionLost && showPresetSelectionRequired && (
+            {!coreConnectionLost && coreSnapshotLoaded && !catalogTransient && showPresetSelectionRequired && (
               <div className="mx-3 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                 当前会话尚未选择可用的 Agent 预设，请先点击工具栏的{' '}
                 <button
@@ -3309,7 +3316,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               placeholder={
                 coreConnectionLost
                   ? '当前 Core 未连接，正在等待内核恢复...'
-                  : showPresetSelectionRequired
+                  : showPresetSelectionRequired && !catalogTransient
                     ? '请先选择 Agent 预设，然后再开始对话'
                     : isCompacting
                     ? '正在压缩上下文，完成后可继续对话...'

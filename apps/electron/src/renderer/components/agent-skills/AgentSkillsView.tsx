@@ -359,6 +359,12 @@ function AgentSkillsBody(): React.ReactElement {
                 setGlobalConfigOpen(true);
               }}
             />
+          ) : data.error ? (
+            <div role="alert" className="mx-auto my-16 max-w-md rounded-lg border border-border/60 bg-card p-5 text-sm">
+              <p className="font-medium">工作区能力加载失败</p>
+              <p className="mt-2 break-words text-xs leading-5 text-muted-foreground">{data.error}</p>
+              <Button size="sm" variant="outline" className="mt-3" onClick={data.retry}>重试</Button>
+            </div>
           ) : data.loading ? (
             <div className="py-20 text-center text-sm text-muted-foreground">
               加载中...

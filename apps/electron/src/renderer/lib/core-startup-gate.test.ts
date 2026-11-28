@@ -8,10 +8,10 @@ function probe(initial: CoreStartupSnapshotLike, onChange?: (listener: (snapshot
   }
 }
 
-test('restoring 期间等待目标广播；已就绪目标立即放行', async () => {
+test('远程目标 restoring 期间等待广播；已就绪目标立即放行', async () => {
   let emit: ((snapshot: CoreStartupSnapshotLike) => void) | undefined
   let unsubscribed = false
-  const waiting = probe({ startup: 'restoring' }, listener => {
+  const waiting = probe({ startup: 'restoring', currentId: 'remote' }, listener => {
     emit = listener
     return () => { unsubscribed = true }
   })
@@ -19,7 +19,7 @@ test('restoring 期间等待目标广播；已就绪目标立即放行', async (
   const pending = waitForCoreStartupSettled(waiting, { pollMs: 60_000, timeoutMs: 5_000 }).then(() => { released = true })
   await Bun.sleep(10)
   expect(released).toBe(false)
-  emit?.({ startup: undefined })
+  emit?.({ startup: undefined, currentId: 'remote' })
   await pending
   expect(released).toBe(true)
   expect(unsubscribed).toBe(true)
@@ -29,15 +29,21 @@ test('restoring 期间等待目标广播；已就绪目标立即放行', async (
   expect(immediate).toBe(true)
 })
 
+test('本机内核启动中不阻塞首屏', async () => {
+  const startedAt = Date.now()
+  await waitForCoreStartupSettled(probe({ startup: 'restoring', currentId: 'local' }), { pollMs: 60_000, timeoutMs: 5_000 })
+  expect(Date.now() - startedAt).toBeLessThan(200)
+})
+
 test('没有广播时由轮询发现失败，最终也会超时放行', async () => {
-  let current: CoreStartupSnapshotLike = { startup: 'restoring' }
+  let current: CoreStartupSnapshotLike = { startup: 'restoring', currentId: 'remote' }
   const polling = { listCoreTargets: async () => current, onCoreTargetChanged: () => () => {} }
   const startedAt = Date.now()
-  setTimeout(() => { current = { startup: undefined } }, 20)
+  setTimeout(() => { current = { startup: undefined, currentId: 'remote' } }, 20)
   await waitForCoreStartupSettled(polling, { pollMs: 10, timeoutMs: 2_000 })
   expect(Date.now() - startedAt).toBeLessThan(1_000)
 
-  await waitForCoreStartupSettled(probe({ startup: 'restoring' }), { pollMs: 60_000, timeoutMs: 30 })
+  await waitForCoreStartupSettled(probe({ startup: 'restoring', currentId: 'remote' }), { pollMs: 60_000, timeoutMs: 30 })
 })
 
 test('读取目标瞬时报错时继续轮询，不提前放行', async () => {

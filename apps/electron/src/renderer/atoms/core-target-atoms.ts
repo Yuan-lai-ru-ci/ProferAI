@@ -8,7 +8,15 @@ export interface CoreTargetsState {
   targets: CoreTargetSummary[]
 }
 
-export const coreTargetsAtom = atom<CoreTargetsSnapshot>({ currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'disconnected' }] })
+export const coreTargetsAtom = atom<CoreTargetsSnapshot>({ currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'starting' }] })
+
+/** 第一份真实目标快照到达之前，界面不得把默认值当成“已断开/未选择预设”。 */
+export const coreTargetsLoadedAtom = atom(false)
+
+/** starting/connecting 都是启动或握手的中间态，不是故障。 */
+export function coreTargetTransient(status: CoreTargetSummary['status'] | undefined): boolean {
+  return status === 'starting' || status === 'connecting'
+}
 
 /** 比较同一窗口路由的快照版本；迟到查询不能覆盖已收到的较新切换。 */
 export function mergeWindowCoreSnapshot(current: CoreTargetsSnapshot, incoming: CoreTargetsSnapshot): CoreTargetsSnapshot {

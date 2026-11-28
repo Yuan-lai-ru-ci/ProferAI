@@ -7,7 +7,7 @@ import { Input } from '@profer/ui/primitives/input'
 import { Label } from '@profer/ui/primitives/label'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@profer/ui/primitives/alert-dialog'
 import { SettingsSection } from './primitives'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreTargetTransient } from '@/atoms/core-target-atoms'
 import { CoreConnectionSettings, authorizationExpiryLabel } from './CoreConnectionSettings'
 import { saveVerifiedConnection, validateCoreUrl } from './remote-core-connection'
 
@@ -130,12 +130,13 @@ export function RemoteCoreSettings(): React.ReactElement {
   const currentTarget = snapshot.targets.find(target => target.id === snapshot.currentId)
   const localSelected = snapshot.currentId === 'local'
   const reconnectSeconds = currentTarget?.reconnecting && currentTarget.nextRetryAt ? Math.max(0, Math.ceil((currentTarget.nextRetryAt - now) / 1000)) : undefined
-  const currentStatus = snapshot.startup === 'restoring' ? '正在恢复连接' : currentTarget?.reconnecting ? `连接中断，${reconnectSeconds ?? 3}s 后自动重连（第 ${currentTarget.reconnectAttempt ?? 1} 次）` : currentTarget?.status === 'connected' ? `已连接${currentTarget.latencyMs !== undefined ? ` · ${Math.max(1, Math.round(currentTarget.latencyMs))} ms` : ''}` : currentTarget?.status === 'error' ? '连接异常' : '未连接'
+  const currentStatus = snapshot.startup === 'restoring' ? '正在恢复连接' : currentTarget?.reconnecting ? `连接中断，${reconnectSeconds ?? 3}s 后自动重连（第 ${currentTarget.reconnectAttempt ?? 1} 次）` : currentTarget?.status === 'connected' ? `已连接${currentTarget.latencyMs !== undefined ? ` · ${Math.max(1, Math.round(currentTarget.latencyMs))} ms` : ''}` : currentTarget?.status === 'starting' ? '本机内核启动中…' : currentTarget?.status === 'connecting' ? '正在连接…' : currentTarget?.status === 'error' ? '连接异常' : '未连接'
+  const currentTransient = coreTargetTransient(currentTarget?.status)
 
   return (
     <section aria-label="Core 连接设置" className="min-w-0 space-y-5" aria-busy={busy || snapshot.startup === 'restoring'}>
       <header className="space-y-2"><h2 className="text-xl font-semibold tracking-tight">内核连接</h2><p className="text-sm leading-6 text-muted-foreground">连接已部署的远程 Core，或将本机内核共享给其他设备。</p></header>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-4"><div className="flex min-w-0 items-center gap-3"><CoreSystemIcon platform={currentTarget?.platform} osId={currentTarget?.osId} local={localSelected} className="size-5 shrink-0" /><div className="min-w-0"><p className="break-words text-sm font-medium">当前使用：{currentTarget?.name ?? '本机'}</p><p role="status" className="text-xs text-muted-foreground">{currentStatus}</p></div></div><div className="flex flex-wrap gap-2">{currentTarget?.status !== 'connected' && <Button size="sm" disabled={controlsDisabled} onClick={() => void run('current', async () => { await window.electronAPI.selectCoreTarget(snapshot.currentId); return '已重新连接。' })}>重试连接</Button>}{!localSelected && <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void run('current', async () => { await window.electronAPI.selectCoreTarget('local'); return '已切换到本机。' })}>使用本机</Button>}</div></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-4"><div className="flex min-w-0 items-center gap-3"><CoreSystemIcon platform={currentTarget?.platform} osId={currentTarget?.osId} local={localSelected} className="size-5 shrink-0" /><div className="min-w-0"><p className="break-words text-sm font-medium">当前使用：{currentTarget?.name ?? '本机'}</p><p role="status" className="text-xs text-muted-foreground">{currentStatus}</p></div></div><div className="flex flex-wrap gap-2">{currentTarget?.status !== 'connected' && !currentTransient && <Button size="sm" disabled={controlsDisabled} onClick={() => void run('current', async () => { await window.electronAPI.selectCoreTarget(snapshot.currentId); return '已重新连接。' })}>重试连接</Button>}{!localSelected && <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void run('current', async () => { await window.electronAPI.selectCoreTarget('local'); return '已切换到本机。' })}>使用本机</Button>}</div></div>
       {feedbackAt('current')}
       {currentTarget?.reconnecting && currentTarget.lastError && <p role="status" className="break-words text-xs text-muted-foreground">最近错误：{currentTarget.lastError}</p>}
       <CoreConnectionSettings />
@@ -191,7 +192,7 @@ export function RemoteCoreSettings(): React.ReactElement {
                 <p className="text-xs text-muted-foreground">{authorizationExpiryLabel(target.expiresAt)}{target.version ? ` · v${target.version}` : ''}</p>
               </div>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs">{current && connected && <Check className="size-3" aria-hidden="true" />}{current && target.reconnecting ? `重连中 · 第 ${target.reconnectAttempt ?? 1} 次` : current && connected ? `当前使用中${target.latencyMs !== undefined ? ` · ${Math.max(1, Math.round(target.latencyMs))} ms` : ''}` : connected ? '已连接' : '未连接'}</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs">{current && connected && <Check className="size-3" aria-hidden="true" />}{current && target.reconnecting ? `重连中 · 第 ${target.reconnectAttempt ?? 1} 次` : current && connected ? `当前使用中${target.latencyMs !== undefined ? ` · ${Math.max(1, Math.round(target.latencyMs))} ms` : ''}` : connected ? '已连接' : current && coreTargetTransient(target.status) ? '启动中' : '未连接'}</span>
           </header>
           <div className="flex justify-end pb-2">
             {(!current || !connected) && <Button size="sm" variant="outline" disabled={controlsDisabled} onClick={() => void run(target.id, async () => { await window.electronAPI.selectCoreTarget(target.id); return '已切换内核。' })}>{current ? '重试连接' : '连接使用'}<ArrowRight className="size-3.5" aria-hidden="true" /></Button>}

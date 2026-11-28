@@ -753,7 +753,8 @@ export interface CoreTargetSummary {
   endpoints?: CoreEndpointSummary[]
   selectedEndpointId?: string
   latencyMs?: number
-  status: 'connected' | 'disconnected' | 'error'
+  /** starting=本机内核进程启动中；connecting=已发起握手/重连；两者都不是故障。 */
+  status: 'starting' | 'connecting' | 'connected' | 'disconnected' | 'error'
   /** 当前目标断线后正在自动重连；用于线路选择页展示状态。 */
   reconnecting?: boolean
   reconnectAttempt?: number

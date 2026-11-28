@@ -23,6 +23,9 @@ export interface AgentSkillsData {
   workspaceName: string
   hasWorkspace: boolean
   loading: boolean
+  /** 加载失败原因；界面必须可见并能显式重试，不允许静默空列表。 */
+  error: string | null
+  retry: () => void
   skills: SkillMeta[]
   /** 列表刚切换工作区尚未刷新时，不允许旧列表发起当前作用域的写操作。 */
   skillsWorkspaceSlug: string
@@ -47,6 +50,7 @@ export function useAgentSkillsData(): AgentSkillsData {
   const workspaceSlug = currentWorkspace?.slug ?? ''
 
   const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
   const [skills, setSkills] = React.useState<SkillMeta[]>([])
   const [skillsWorkspaceSlug, setSkillsWorkspaceSlug] = React.useState('')
   const [defaultSkillSlugs, setDefaultSkillSlugs] = React.useState<Set<string>>(new Set())
@@ -61,9 +65,11 @@ export function useAgentSkillsData(): AgentSkillsData {
       setSkills([])
       setSkillsWorkspaceSlug('')
       setMcpConfig({ servers: {} })
+      setError(null)
       setLoading(false)
       return
     }
+    if (isCurrent()) setError(null)
     try {
       const [config, skillList, dir, defaultSlugs] = await Promise.all([
         window.electronAPI.getWorkspaceMcpConfig(workspaceSlug),
@@ -72,6 +78,7 @@ export function useAgentSkillsData(): AgentSkillsData {
         window.electronAPI.getDefaultSkillSlugs(),
       ])
       if (!isCurrent()) return
+      setError(null)
       setMcpConfig(config)
       setSkills(skillList)
       setSkillsWorkspaceSlug(workspaceSlug)
@@ -79,6 +86,7 @@ export function useAgentSkillsData(): AgentSkillsData {
       setDefaultSkillSlugs(new Set(defaultSlugs))
     } catch (error) {
       console.error('[Agent 技能] 加载工作区配置失败:', error)
+      if (isCurrent()) setError(error instanceof Error ? error.message : String(error))
     } finally {
       if (isCurrent()) setLoading(false)
     }
@@ -214,6 +222,9 @@ export function useAgentSkillsData(): AgentSkillsData {
     workspaceName: currentWorkspace?.name ?? '',
     hasWorkspace: !!currentWorkspace,
     loading,
+    error,
+    /** 失败后由界面显式重试；不再依赖静默退避/版本号变化。 */
+    retry: () => bumpCapabilitiesVersion((v) => v + 1),
     skills,
     skillsWorkspaceSlug,
     defaultSkillSlugs,

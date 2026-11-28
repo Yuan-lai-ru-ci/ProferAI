@@ -19,7 +19,7 @@ import React, { useEffect, useMemo, useRef } from 'react'
 import ReactDOM from 'react-dom/client'
 import { windowBootstrapAtom } from './atoms/app-windows'
 import { coreSessionNavigationPhaseAtom } from './atoms/core-target-atoms'
-import { coreTargetsAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreTargetsLoadedAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
 import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
@@ -347,6 +347,7 @@ function PlanningShortcutInitializer(): null {
 
 function PlanningInitializer(): null {
   const setCore = useSetAtom(coreTargetsAtom)
+  const setCoreLoaded = useSetAtom(coreTargetsLoadedAtom)
   const core = useAtomValue(coreTargetsAtom)
   const planningAvailable = core.currentId === 'local' || core.targets.some(target => target.id === core.currentId && target.capabilities?.includes('planning'))
   const setTodos = useSetAtom(todosAtom)
@@ -361,6 +362,7 @@ function PlanningInitializer(): null {
     const update = (snapshot: import('@/types/settings').CoreTargetsSnapshot): void => {
       if (disposed) return
       setCore(current => mergeWindowCoreSnapshot(current, snapshot))
+      setCoreLoaded(true)
       if (snapshot.startup === 'offline' && !fallbackShown) {
         fallbackShown = true
         toast.info('所选 Core 暂时离线，已保留原目标；可重试连接或主动切回本机', { id: 'core-startup-offline' })
@@ -369,7 +371,7 @@ function PlanningInitializer(): null {
     void window.electronAPI.listCoreTargets().then(update).catch(console.error)
     const unsubscribe = window.electronAPI.onCoreTargetChanged(update)
     return () => { disposed = true; unsubscribe() }
-  }, [setCore])
+  }, [setCore, setCoreLoaded])
 
   useEffect(() => {
     let disposed = false

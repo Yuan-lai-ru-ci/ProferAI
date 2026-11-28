@@ -164,6 +164,9 @@ const RETRYABLE_TRANSPORT_CODES = new Set([
   'EADDRNOTAVAIL', 'ENOBUFS', 'ECONNREFUSED', 'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH',
 ])
 
+/** 超过该耗时的 Core 请求打一条日志；用真实调用名定位“按钮转一会”的来源。 */
+const SLOW_CORE_REQUEST_MS = 100
+
 function transportErrorCode(error: unknown): string | undefined {
   const seen = new Set<unknown>()
   const visit = (value: unknown): string | undefined => {
@@ -1008,6 +1011,9 @@ export class CoreClient {
   private async request(pathname: string, options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number; assertCurrent?: () => void; redirect?: RequestRedirect } = {}): Promise<unknown> {
     // 对所属 Core 的读取在真正发出 HTTP 前及异步 body 完成后检查同一捕获路由。
     options.assertCurrent?.()
+    const startedAt = performance.now()
+    const method = options.method ?? 'GET'
+    try {
     const response = await this.fetchWithTransportRetry(`${this.baseUrl}${pathname}`, {
       method: options.method ?? 'GET',
       ...(options.redirect ? { redirect: options.redirect } : {}),
@@ -1034,6 +1040,10 @@ export class CoreClient {
       })
     }
     return body
+    } finally {
+      const elapsed = performance.now() - startedAt
+      if (elapsed >= SLOW_CORE_REQUEST_MS) console.warn(`[Core] 慢请求 ${method} ${pathname} ${Math.round(elapsed)}ms`)
+    }
   }
 
   private async recover(socket: CoreWebSocket): Promise<void> {
