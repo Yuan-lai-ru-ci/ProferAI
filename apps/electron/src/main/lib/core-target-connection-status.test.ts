@@ -35,6 +35,8 @@ function harness() {
     let generation = 0;
     let activeClient = null;
     let targetStatus = 'disconnected';
+    const remoteReconnectStates = new Map();
+    const refreshChatSnapshot = () => Promise.resolve();
     ${factory}
     return {
       clientFor,

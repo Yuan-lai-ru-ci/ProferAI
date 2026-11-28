@@ -75,7 +75,7 @@ app.getPath = () => root
 safeStorage.isEncryptionAvailable = () => true
 mock.module('./core-client', () => ({ CoreClient: FixtureCoreClient, CoreClientError }))
 mock.module('./core-discovery', () => ({ discoverPairedCore: async () => discoveredEndpoints.length ? { endpoints: discoveredEndpoints } : undefined }))
-mock.module('./core-local-bridge', () => ({ attachLocalCoreClient: () => {}, detachLocalCoreClient: () => {}, getLocalCoreClient: () => service.getManagedLocalCoreClient() }))
+mock.module('./core-local-bridge', () => ({ attachLocalCoreClient: () => {}, detachLocalCoreClient: () => {}, getLocalCoreClient: () => service.getManagedLocalCoreClient(), setLocalCorePublisher: () => {}, getLocalCoreStartFailure: () => null }))
 mock.module('./core-host-connection', () => ({ configureCoreHostConnection: (_client: unknown, options: { emitPreview: typeof emitPreview }) => { emitPreview = options.emitPreview } }))
 const { BrowserWindow } = await import('electron')
 const originalWindows = BrowserWindow.getAllWindows

@@ -4,11 +4,12 @@ import { CoreConnectionHost } from './connection-host'
 import { parseCoreConfig } from './config'
 import { createCoreAgentRuntime } from './runtime'
 import { seedCoreBuiltinGlobalSkills } from './default-skills'
+import { startDesktopPipeServer } from './desktop-pipe'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.10'
+const VERSION = '0.1.16'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -45,25 +46,34 @@ export async function startCore(argv = process.argv.slice(2)): Promise<void> {
 }
 
 async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, release: () => void | Promise<void>, independent: boolean, owner?: Awaited<ReturnType<typeof acquireLocalCoreOwner>>): Promise<void> {
+  // 管道模式下 stdout 只承载 RPC 帧；所有日志改走 stderr，避免污染协议流。
+  if (config.desktopPipe) {
+    const log = (...args: unknown[]): void => { process.stderr.write(args.map(value => typeof value === 'string' ? value : String(value)).join(' ') + '\n') }
+    console.log = log
+    console.info = log
+    console.debug = log
+  }
   const coreId = stableCoreId(config.configDir, config.coreId)
   if (config.host !== '127.0.0.1' && config.host !== 'localhost' && config.host !== '::1' && !config.apiKey) {
     throw new Error('PROFER_CORE_API_KEY is required when listening on a non-loopback address')
   }
+  const ownerToken = config.apiKey ?? (config.desktopPipe ? randomUUID() : undefined)
   const runtime = createCoreAgentRuntime({ ...config, coreId }, { independent })
   // 无头 Core 没有桌面参与播种；随包内置 Skill 必须先于任何 Agent/Skill 读取就位。
   try { seedCoreBuiltinGlobalSkills(config) }
   catch (error) { console.warn('[Core] 内置 Skill 初始化失败:', error instanceof Error ? error.message : error) }
   const startedAt = Date.now()
   let connection: CoreConnectionHost
-  try { connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: config.apiKey, coreId }, independent ? () => finishShutdown('owner request') : undefined) }
+  try { connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: ownerToken, coreId }, independent ? () => finishShutdown('owner request') : undefined) }
   catch (error) { await runtime.shutdown(); throw error }
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
-    version: VERSION, runtime, apiKey: config.apiKey, coreId,
+    version: VERSION, runtime, apiKey: ownerToken, coreId,
     ...(config.debug ? { debug: { configDir: config.configDir, workspaceRoot: config.workspaceRoot, mockAgent: config.mockAgent === true, startedAt } } : {}),
   })
 
   let shutdownPromise: Promise<void> | undefined
+  let pipeServer: { close(): Promise<void> } | undefined
   const shutdown = (signal: string): Promise<void> => {
     if (shutdownPromise) return shutdownPromise
     process.stdout.write(`[Core] 收到 ${signal}，正在关闭\n`)
@@ -71,6 +81,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     shutdownPromise = (async () => {
       try { await owner?.remove() } catch (error) { console.error('[Core] 无法撤下本机连接文件', error) }
       await connection.close()
+      await pipeServer?.close()
       await closeCoreServer(server)
       await runtime.shutdown()
       await release()
@@ -81,10 +92,11 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     void shutdown(signal).then(() => {
       process.removeListener('SIGINT', finishShutdown)
       process.removeListener('SIGTERM', finishShutdown)
-      process.exitCode = 0
+      // 管道/共享监听可能仍持有底层句柄；关闭完成即显式退出，避免“已停服但进程不退”。
+      process.exit(0)
     }).catch((error: unknown) => {
       console.error('[Core] 关闭失败', error)
-      process.exitCode = 1
+      process.exit(1)
     })
   }
 
@@ -99,24 +111,36 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
 
   let boundPort = config.port
   try {
-    await listenCoreServer(server, config.host, config.port)
-    const address = server.address()
-    if (address && typeof address !== 'string') boundPort = address.port
-    if (independent && !shutdownPromise) await owner!.publish({ version: 1, pid: process.pid, port: boundPort, coreId, token: config.apiKey! })
+    if (config.desktopPipe) {
+      if (!ownerToken) throw new Error('桌面管道需要内部 owner 凭据')
+      pipeServer = startDesktopPipeServer({
+        server, ownerToken,
+        input: process.stdin,
+        output: process.stdout,
+        onShutdown: signal => finishShutdown(signal),
+      })
+    } else {
+      await listenCoreServer(server, config.host, config.port)
+      const address = server.address()
+      if (address && typeof address !== 'string') boundPort = address.port
+      if (independent && !shutdownPromise) await owner!.publish({ version: 1, pid: process.pid, port: boundPort, coreId, token: config.apiKey! })
+    }
   } catch (error) {
     process.removeListener('SIGINT', finishShutdown)
     process.removeListener('SIGTERM', finishShutdown)
+    await pipeServer?.close()
     await connection.close()
     await closeCoreServer(server)
     await runtime.shutdown()
     throw error
   }
 
-  process.stdout.write(`[Core] listening on http://${config.host}:${boundPort}\n`)
-  process.stdout.write(`[Core] config directory: ${config.configDir}\n`)
+  if (!config.desktopPipe) process.stdout.write(`[Core] listening on http://${config.host}:${boundPort}\n`)
+  ;(config.desktopPipe ? process.stderr : process.stdout).write(`[Core] config directory: ${config.configDir}\n`)
   if (config.debug) {
-    process.stdout.write('[Core] debug routes enabled: GET /debug/state, POST /debug/reset\n')
-    if (config.mockAgent) process.stdout.write('[Core] mock agent enabled: replies are synthetic, no provider call\n')
+    const log = config.desktopPipe ? process.stderr : process.stdout
+    log.write('[Core] debug routes enabled: GET /debug/state, POST /debug/reset\n')
+    if (config.mockAgent) log.write('[Core] mock agent enabled: replies are synthetic, no provider call\n')
   }
 }
 

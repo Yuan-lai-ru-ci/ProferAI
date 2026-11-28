@@ -1,9 +1,9 @@
 /**
  * 桌面 ↔ 内嵌 Core 的本机管道协议（v1）。
  *
- * 桌面拉起 Core 时通过 fd 3（父→Core）与 fd 4（Core→父）传递帧，
- * 每帧是一个 UTF-8 JSON 对象，以 NUL 字节分隔。stdout/stderr 仍只做日志，
- * stdin 仍只做宿主存活信号，三者互不混用。
+ * 桌面拉起 Core 时通过标准输入（父→Core）与标准输出（Core→父）传递帧，
+ * 每帧是一个 UTF-8 JSON 对象，以 NUL 字节分隔。日志固定写 stderr，
+ * stdin 同时承担宿主存活信号（EOF 即关闭）。
  *
  * 本文件只依赖 TextEncoder/TextDecoder，Core 与 Electron 两侧共用，
  * 避免协议实现分叉。

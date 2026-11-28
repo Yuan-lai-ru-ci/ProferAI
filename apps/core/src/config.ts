@@ -46,6 +46,8 @@ export interface CoreConfig {
   browser?: { executablePath?: string }
   /** 管理员配置的 poppler pdftotext 绝对路径；未配置时使用内置 PDF.js 文本提取。 */
   pdfTextExecutable?: string
+  /** 由桌面通过 fd 3/4 直连；不监听 HTTP owner 端口。 */
+  desktopPipe?: boolean
   /** 临时调试开关：挂载 /debug/* 路由。 */
   debug?: boolean
   /** 临时调试开关：用合成回复替代真实模型调用。 */
@@ -173,6 +175,7 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
         ...(env.PROFER_CORE_WEB_SEARCH_ENABLED !== undefined ? { enabled: env.PROFER_CORE_WEB_SEARCH_ENABLED === '1' || env.PROFER_CORE_WEB_SEARCH_ENABLED.toLowerCase() === 'true' } : {}),
       },
     } : {}),
+    ...(env.PROFER_CORE_DESKTOP_PIPE === '1' && !independent ? { desktopPipe: true } : {}),
     ...(env.PROFER_CORE_DEBUG === '1' || argv.includes('--debug') ? { debug: true } : {}),
     ...(env.PROFER_CORE_MOCK_AGENT === '1' || argv.includes('--mock-agent') ? { mockAgent: true } : {}),
   }

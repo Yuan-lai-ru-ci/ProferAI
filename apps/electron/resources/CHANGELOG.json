@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.17.18",
+      "date": "2026-11-28",
+      "title": "v0.17.18",
+      "notes": "## 本机内核直连\n\n- 桌面与内嵌本机 Core 改为 stdin/stdout 管道 JSON-RPC（日志走 stderr）：不再分配本地监听端口、不再生成或交换 API Token，也不再经过 HTTP/WS 网络栈。请求、命令、事件与宿主请求复用同一套业务分发，行为与 HTTP 模式一致。\n- macOS / Linux 默认使用管道；Windows 在打包冒烟通过前保持 HTTP，可用 `PROFER_CORE_LOCAL_TRANSPORT=http` 回退。独立本机 Core、远程 Core、局域网共享与移动端仍使用 HTTP/WS/TCP，不受影响。\n- 修复管道模式下 SIGTERM 关闭后进程不退出、进而阻塞桌面自动重启的问题；Core 退出后自动重启与界面重连已实测通过。"
+    },
+    {
       "version": "0.17.17",
       "date": "2026-11-28",
       "title": "v0.17.17",

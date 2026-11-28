@@ -39,6 +39,7 @@ describe('Core lifecycle launch selection', () => {
       configDir: process.cwd(),
       workspaceRoot: process.cwd(),
       coreBinary: 'C:/profer-nonexistent-core-probe/core-missing.exe',
+      localTransport: 'http',
       fetchImpl: async () => { throw new Error('not listening') },
       healthTimeoutMs: 1_000,
     })

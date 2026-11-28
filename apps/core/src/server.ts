@@ -13,6 +13,7 @@ import { stopCoreAgent } from './agent-stop-operation'
 import type { CoreAgentRuntime, CoreEvent } from './runtime'
 import { CORE_ATTACHMENT_BODY_MAX_BYTES } from './core-attachment-service'
 import { attachCoreWebSocketGateway } from './gateway'
+import type { WebSocketServer } from 'ws'
 import { reference as validatePresetReference } from './resource-preset-validation'
 import { parseCoreMessageOptions } from './message-input'
 import { discoverCoreModels, testCoreChannel } from './channel-probe'
@@ -838,7 +839,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
   })
   coreServerSockets.set(server, sockets)
   if (runtime) coreServerBeginShutdown.set(server, () => runtime.beginShutdown())
-  if (options.runtime && options.apiKey) attachCoreWebSocketGateway({ server, runtime: options.runtime, token: options.apiKey })
+  if (options.runtime && options.apiKey) coreServerGateways.set(server, attachCoreWebSocketGateway({ server, runtime: options.runtime, token: options.apiKey }))
   return server
 }
 
@@ -853,11 +854,25 @@ export function listenCoreServer(server: Server, host: string, port: number): Pr
 }
 
 const coreServerBeginShutdown = new WeakMap<Server, () => void>()
+const coreServerGateways = new WeakMap<Server, WebSocketServer>()
+
+/** 管道/测试传输把自造 socket 接入与 HTTP upgrade 相同的网关分发。 */
+export function emitCoreServerConnection(server: Server, socket: unknown, request: unknown): boolean {
+  const gateway = coreServerGateways.get(server)
+  if (!gateway) return false
+  gateway.emit('connection', socket as never, request as never)
+  return true
+}
 const coreServerSockets = new WeakMap<Server, Set<Socket>>()
 const coreServerClosures = new WeakMap<Server, Promise<void>>()
 
 export function closeCoreServer(server: Server): Promise<void> {
   coreServerBeginShutdown.get(server)?.()
+  const gateway = coreServerGateways.get(server)
+  if (gateway) {
+    coreServerGateways.delete(server)
+    try { gateway.close() } catch { /* 已关闭或仍有客户端时由连接销毁收敛 */ }
+  }
   const pending = coreServerClosures.get(server)
   if (pending) return pending
   if (!server.listening) return Promise.resolve()

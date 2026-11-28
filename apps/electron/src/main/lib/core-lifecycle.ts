@@ -6,6 +6,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { ensureIndependentOwner, pickLocalCoreEnvironment, shutdownIndependentCore, type LocalCoreOwnerEndpoint } from '@profer/session-store/execution-lock'
 import { awaitQuitCleanup } from './quit-cleanup'
 import { CoreClient } from './core-client'
+import { createCorePipeClient, type CorePipeClient } from './core-pipe-transport'
 import type { ProviderType } from '@profer/shared'
 
 const LOCAL_CORE_PROTOCOL_VERSION = 1
@@ -42,6 +43,8 @@ export interface CoreLifecycleOptions {
   spawnImpl?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>
   healthTimeoutMs?: number
+  /** 内嵌本机 Core 的桌面通道；缺省由 PROFER_CORE_LOCAL_TRANSPORT 决定。 */
+  localTransport?: 'pipe' | 'http'
   onStatus?: (status: 'starting' | 'ready' | 'error' | 'stopped', error?: string) => void
   onOutput?: (line: string) => void
 }
@@ -49,6 +52,17 @@ export interface CoreLifecycleOptions {
 export interface StartedCore {
   baseUrl: string
   client: CoreClient
+}
+
+/**
+ * 内嵌 Core 的桌面通道：macOS/Linux 默认管道直连，Windows 在打包冒烟通过前保持 HTTP。
+ * PROFER_CORE_LOCAL_TRANSPORT=http 可回退；独立本机 Core 与远程 Core 不走这里。
+ */
+export function resolveLocalCoreTransport(explicit?: 'pipe' | 'http'): 'pipe' | 'http' {
+  if (explicit) return explicit
+  const env = process.env.PROFER_CORE_LOCAL_TRANSPORT
+  if (env === 'pipe' || env === 'http') return env
+  return process.platform === 'win32' ? 'http' : 'pipe'
 }
 
 function isExecutableFile(path: string | undefined): path is string {
@@ -101,6 +115,7 @@ export class LocalCoreLifecycle {
   private child: ChildProcess | null = null
   private attaching: CoreClient | null = null
   private started: StartedCore | null = null
+  private pipeClient: CorePipeClient | null = null
   private token: string | null = null
   private startupError: Error | null = null
   private starting: Promise<StartedCore> | null = null
@@ -127,6 +142,7 @@ export class LocalCoreLifecycle {
   private async startOnce(): Promise<StartedCore> {
     this.stopping = false
     if (this.options.independent) return this.attachIndependent()
+    if (resolveLocalCoreTransport(this.options.localTransport) === 'pipe') return this.startPipeOnce()
     const port = await reserveLoopbackPort()
     if (this.stopping) throw new Error('本机 Core 启动已取消')
     const token = randomUUID()
@@ -155,6 +171,8 @@ export class LocalCoreLifecycle {
     child.once('exit', (code, signal) => {
       if (this.child !== child || this.stopping) return
       this.started?.client.close()
+      this.pipeClient?.close()
+      this.pipeClient = null
       this.started = null
       this.token = null
       this.options.onStatus?.('error', `Profer Core 已退出（${signal ?? code ?? 'unknown'}）`)
@@ -182,6 +200,68 @@ export class LocalCoreLifecycle {
     }
     this.token = token
     this.started = { baseUrl, client }
+    this.options.onStatus?.('ready')
+    return this.started
+  }
+
+  /** 桌面与内嵌 Core 的 fd 3/4 管道：不分配端口、不生成 API Token、不走 HTTP/WS。 */
+  private async startPipeOnce(): Promise<StartedCore> {
+    const spec = resolveCoreLaunchSpec(this.options)
+    const env = {
+      ...pickLocalCoreEnvironment(this.options.env ?? process.env, process.platform, true),
+      PROFER_CORE_DESKTOP_PARENT_PIPE: '1',
+      PROFER_CORE_DESKTOP_PIPE: '1',
+      PROFER_CONFIG_DIR: resolve(this.options.configDir),
+      PROFER_CORE_WORKSPACE_ROOT: resolve(this.options.workspaceRoot),
+      PROFER_CORE_DESKTOP_WORKSPACE_INDEX: join(resolve(this.options.configDir), 'agent-workspaces.json'),
+      PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',
+      PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(this.options.channels && this.options.channels.length > 0 ? { PROFER_CORE_CHANNELS_JSON: JSON.stringify(this.options.channels) } : {}),
+    }
+    const child = this.spawnImpl(spec.command, spec.args, {
+      cwd: spec.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    })
+    this.child = child
+    this.startupError = null
+    child.on('error', error => { this.startupError = error })
+    child.once('exit', (code, signal) => {
+      if (this.child !== child || this.stopping) return
+      this.started?.client.close()
+      this.pipeClient?.close()
+      this.pipeClient = null
+      this.started = null
+      this.options.onStatus?.('error', `Profer Core 已退出（${signal ?? code ?? 'unknown'}）`)
+    })
+    // stdout 是 RPC 帧，不能当日志转发；日志只走 stderr。
+    let startupStderr = ''
+    child.stderr?.on('data', chunk => {
+      startupStderr = (startupStderr + String(chunk)).slice(-4096)
+      this.options.onOutput?.(String(chunk).trim())
+    })
+    const input = child.stdin, output = child.stdout
+    if (!input || !output) throw new Error('本机 Core 管道 stdin/stdout 不可用')
+    const pipeClient = createCorePipeClient({ input: input as import('node:stream').Writable, output: output as import('node:stream').Readable })
+    this.pipeClient = pipeClient
+    const client = new CoreClient({
+      baseUrl: 'http://core.pipe.local', token: 'pipe',
+      fetchImpl: pipeClient.fetchImpl, webSocketFactory: pipeClient.webSocketFactory,
+      recoverEvents: true, reconnect: false,
+    })
+    try {
+      await this.waitForHealth(client)
+      await client.connect()
+    } catch (error) {
+      client.close()
+      pipeClient.close()
+      this.pipeClient = null
+      await this.stop()
+      if (startupStderr.trim()) {
+        const cause = startupStderr.split(/\r?\n/).map(line => line.trim()).find(line => /^(?:error:|Error:|\[Core\] failed to start)/.test(line) && !/\d+ \|/.test(line))
+        if (cause && error instanceof Error) throw new Error(`${error.message}：${cause.slice(0, 300)}`)
+      }
+      throw error
+    }
+    this.started = { baseUrl: 'http://core.pipe.local', client }
     this.options.onStatus?.('ready')
     return this.started
   }
@@ -267,6 +347,8 @@ export class LocalCoreLifecycle {
     const child = this.child
     this.child = null
     this.started?.client.close()
+    this.pipeClient?.close()
+    this.pipeClient = null
     this.started = null
     this.token = null
     if (!child || child.exitCode !== null || this.startupError) return
