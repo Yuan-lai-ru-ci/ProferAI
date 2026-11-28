@@ -9,8 +9,8 @@ import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
-import { changeWorkSurface, rightWorkspaceSelectionAtom } from './right-workspace'
-import { captureBrowserOpenIntent, publishBrowserState, openBrowserTabManually, planBrowserTabReconcile } from './browser-tab'
+import { changeWorkSurface, rightWorkspaceSelectionAtom, selectRightWorkspace } from './right-workspace'
+import { captureBrowserOpenIntent, publishBrowserState, openBrowserTabManually, planBrowserTabReconcile, selectAgentBrowserPageToReveal } from './browser-tab'
 
 const agentTab = (id: string): TabItem => ({ id, type: 'agent', sessionId: id, title: id })
 
@@ -42,6 +42,18 @@ const page = (tabId: string, title: string) => ({
   loading: false,
   zoomFactor: 1,
   openedByAgent: false,
+})
+
+const agentActivity = (tabId: string, action: 'navigate' | 'tab' = 'navigate') => ({
+  id: 'trace-1',
+  action,
+  summary: '正在打开',
+  at: 1,
+  success: true,
+  status: 'dispatched' as const,
+  tabId,
+  domain: 'example.com',
+  executionSource: 'user' as const,
 })
 
 // 模拟主进程先发状态推送，再返回用户打开操作的 IPC 结果。
@@ -128,16 +140,112 @@ test('无变化时返回引用相同的数组', () => {
   expect(again).toBe(next)
 })
 
-test('Given Agent 首次推送 When 用户未打开浏览器 Then 每页有顶栏页签但不激活、不分屏', () => {
+test('自动展示只认 Agent 工作页的 navigate/tab 活动', () => {
+  const base = state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+  })
+  expect(selectAgentBrowserPageToReveal({ ...base, activity: agentActivity('t1') })).toBe('t1')
+  expect(selectAgentBrowserPageToReveal({ ...base, activity: agentActivity('t2') })).toBeNull()
+  expect(selectAgentBrowserPageToReveal({ ...base, activity: agentActivity('t1', 'tab') })).toBe('t1')
+  expect(selectAgentBrowserPageToReveal({ ...base, activity: { ...agentActivity('t1'), action: 'observe' } })).toBeNull()
+  expect(selectAgentBrowserPageToReveal({ ...base, activity: null })).toBeNull()
+  expect(selectAgentBrowserPageToReveal({ ...base, agentTabId: null, activity: agentActivity('t1') })).toBeNull()
+  expect(selectAgentBrowserPageToReveal({
+    ...base,
+    activity: agentActivity('t1'),
+    tabs: [page('t1', '用户页')],
+  })).toBeNull()
+})
+
+test('Given Agent 首次推送 When 用户未打开浏览器 Then 右栏打开工作页且主区焦点不变', () => {
   const store = createStore()
   store.set(appModeAtom, 'agent')
   store.set(currentAgentSessionIdAtom, 's1')
   store.set(tabsAtom, [agentTab('s1')])
   store.set(activeTabIdAtom, 's1')
-  publishBrowserState(store, state({ sessionId: 's1', activeTabId: 't1', agentTabId: 't1', tabs: [page('t1', '工作页')] }))
+  store.set(agentSidePanelOpenAtom, false)
+  store.set(windowWidthAtom, 1600)
+  store.set(panelVisibilityAtom, { filePanel: false })
+  const initial = state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+  })
+  // 初始建页广播本身不展示；真正的 navigate 推送才把右栏顶出来。
+  publishBrowserState(store, initial)
+  expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+  publishBrowserState(store, { ...initial, activity: agentActivity('t1'), loading: true })
   expect(store.get(tabsAtom).filter(tab => tab.type === 'browser').map(tab => tab.browserTabId)).toEqual(['t1'])
   expect(store.get(activeTabIdAtom)).toBe('s1')
   expect(store.get(tabGroupsAtom)).toEqual([])
+  expect(store.get(agentSidePanelOpenAtom)).toBe(true)
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe('__browser__:s1:t1')
+})
+
+test('同一 Agent 页后续推送不抢回用户主动选回的文件视图', () => {
+  const store = createStore()
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(tabsAtom, [agentTab('s1')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(agentSidePanelOpenAtom, false)
+  store.set(windowWidthAtom, 1600)
+  store.set(panelVisibilityAtom, { filePanel: false })
+  const initial = state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+  })
+  publishBrowserState(store, { ...initial, activity: agentActivity('t1') })
+  expect(store.get(agentSidePanelOpenAtom)).toBe(true)
+  selectRightWorkspace(store, null)
+  // 同一页后续导航不再反复顶右栏；用户已经主动退回文件视图。
+  publishBrowserState(store, { ...initial, activity: agentActivity('t1', 'tab'), tabs: [{ ...initial.tabs[0]!, title: '刷新后的标题' }] })
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+  expect(store.get(agentSidePanelOpenAtom)).toBe(true)
+})
+
+test('恢复快照（非实时推送）不自动打开右栏', () => {
+  const store = createStore()
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(tabsAtom, [agentTab('s1')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(agentSidePanelOpenAtom, false)
+  publishBrowserState(store, state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+    activity: agentActivity('t1'),
+  }), false)
+  expect(store.get(tabsAtom).filter(tab => tab.type === 'browser').map(tab => tab.browserTabId)).toEqual(['t1'])
+  expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+})
+
+test('只读活动不自动打开侧栏', () => {
+  const store = createStore()
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(tabsAtom, [agentTab('s1')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(agentSidePanelOpenAtom, false)
+  publishBrowserState(store, state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+    activity: { ...agentActivity('t1'), action: 'observe' },
+  }))
+  expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
 })
 
 test('已有浏览器页重排后再次同步状态不会重新建立已解散的组合', () => {
@@ -406,10 +514,19 @@ test('非当前会话新增工作页也登记到它自己的顶栏，不切走�
   store.set(tabsAtom, [agentTab('s1'), agentTab('s2')])
   store.set(activeTabIdAtom, 's1')
   store.set(currentAgentSessionIdAtom, 's1')
-  publishBrowserState(store, state({ sessionId: 's2', activeTabId: 't1', agentTabId: 't1', tabs: [page('t1', '二')] }))
+  store.set(agentSidePanelOpenAtom, false)
+  publishBrowserState(store, state({
+    sessionId: 's2',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '二'), openedByAgent: true }],
+    activity: agentActivity('t1'),
+  }))
   expect(store.get(tabsAtom).find(tab => tab.browserTabId === 't1')?.sessionId).toBe('s2')
   expect(store.get(currentAgentSessionIdAtom)).toBe('s1')
   expect(store.get(activeTabIdAtom)).toBe('s1')
+  expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+  expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
   expect(store.get(tabGroupsAtom)).toEqual([])
 })
 
