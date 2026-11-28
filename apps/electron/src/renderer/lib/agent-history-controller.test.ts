@@ -20,7 +20,7 @@ function fixture() {
   const target = (coreId = 'a', generation = 1) => ({ currentId: 'local', generation, targets: [{ id: 'local', coreId, name: 'Core', kind: 'local' as const, status: 'connected' as const, executionOwner: 'core' as const }] })
   store.set(coreTargetsAtom, target())
   store.set(agentSessionsAtom, [{ id: 's', title: 's', workspaceId: 'w', createdAt: 1, updatedAt: 1 }])
-  const reads: Array<{ options: { tail: number; before?: number }; response: ReturnType<typeof deferred<unknown>> }> = []
+  const reads: Array<{ options: { turns?: number; tail?: number; before?: number }; response: ReturnType<typeof deferred<unknown>> }> = []
   const bodies: Array<{ id: string; revision: string; response: ReturnType<typeof deferred<CoreMessagePayload>> }> = []
   let legacyCalls = 0
   function create() {
@@ -63,7 +63,7 @@ describe('actual Jotai/controller admission and raw windows', () => {
       f.store.set(agentPersistenceMapAtom, new Map([['s', { status: 'pending', startedAt: 5, runId: 'r' }]]))
       f.store.set(agentStreamingStatesAtom, new Map([['s',{ content: '', toolActivities: [], running: false, startedAt: 5 }]]))
       f.store.set(liveMessagesMapAtom, new Map([['s',[msg('live')]]]))
-      const first = c.refresh(); expect(f.reads[0]!.options).toEqual({ tail: 60 })
+      const first = c.refresh(); expect(f.reads[0]!.options).toEqual({ turns: 2 })
       f.reads[0]!.response.resolve(page()); await first
       c.appendOptimistic(msg('optimistic'))
       const cached = f.store.get(agentSDKMessagesCacheAtom).get('s')!
@@ -146,7 +146,7 @@ describe('actual Jotai/controller admission and raw windows', () => {
     const f = fixture(), c = f.controller
     try {
       const first = c.refresh(); f.reads[0]!.response.resolve(page(240, 300)); await first
-      const stale = c.loadEarlier(); expect(f.reads[1]!.options).toEqual({ tail: 60, before: 240 })
+      const stale = c.loadEarlier(); expect(f.reads[1]!.options).toEqual({ turns: 2, before: 240 })
       c.discardStaleReadsAfterRewind()
       // 旧版本的在途读取即使成功返回也不能把截断前的窗口拼回来。
       f.reads[1]!.response.resolve(page(120, 240)); await stale

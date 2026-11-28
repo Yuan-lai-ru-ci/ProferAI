@@ -917,7 +917,7 @@ export interface ElectronAPI {
   /** 获取 Agent 会话 SDKMessage（Phase 4 新格式）。传 opts.tail/before 时返回分页结果 */
   getAgentSessionSDKMessages: {
     (id: string): Promise<SDKMessage[]>
-    (id: string, opts: { tail?: number; before?: number }): Promise<{ messages: SDKMessage[]; messageIndexes?: number[]; total: number; startIndex: number; endIndex: number; hasMore: boolean; revision?: string; issues?: import('@profer/shared').CoreMessagePage['issues'] }>
+    (id: string, opts: { tail?: number; turns?: number; before?: number }): Promise<{ messages: SDKMessage[]; messageIndexes?: number[]; total: number; startIndex: number; endIndex: number; hasMore: boolean; revision?: string; issues?: import('@profer/shared').CoreMessagePage['issues'] }>
   }
 
   /** Core显示全文；revision为payload修订，不是native mutation CAS。 */

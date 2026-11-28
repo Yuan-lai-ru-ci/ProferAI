@@ -670,6 +670,7 @@ export class CoreClient {
   async getMessagePage(sessionId: string, input: import('@profer/shared').CoreMessagePageInput = {}, assertCurrent?: () => void): Promise<import('@profer/shared').CoreMessagePage> {
     const query = new URLSearchParams()
     if (input.tail !== undefined) query.set('tail', String(input.tail))
+    if (input.turns !== undefined) query.set('turns', String(input.turns))
     if (input.before !== undefined) query.set('before', String(input.before))
     const suffix = query.size ? `?${query}` : ''
     return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages/page${suffix}`, { assertCurrent }) as Promise<import('@profer/shared').CoreMessagePage>

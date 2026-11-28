@@ -718,10 +718,10 @@ export function createCoreServer(options: CoreServerOptions): Server {
       if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/messages/page')) {
         const sessionId = sessionIdFromPath(url.pathname, '/messages/page')
         if (!sessionId) { sendJson(response, 404, { error: 'session_not_found' }); return }
-        if ([...url.searchParams.keys()].some(key => !['tail', 'before'].includes(key))
-          || ['tail', 'before'].some(key => url.searchParams.getAll(key).length > 1)) throw new Error('INVALID_PAYLOAD_REQUEST')
-        const input: { tail?: number; before?: number } = {}
-        for (const key of ['tail', 'before'] as const) {
+        if ([...url.searchParams.keys()].some(key => !['tail', 'before', 'turns'].includes(key))
+          || ['tail', 'before', 'turns'].some(key => url.searchParams.getAll(key).length > 1)) throw new Error('INVALID_PAYLOAD_REQUEST')
+        const input: { tail?: number; before?: number; turns?: number } = {}
+        for (const key of ['tail', 'before', 'turns'] as const) {
           const value = url.searchParams.get(key)
           if (value !== null) {
             if (!/^(0|[1-9]\d*)$/.test(value)) throw new Error('INVALID_PAYLOAD_REQUEST')

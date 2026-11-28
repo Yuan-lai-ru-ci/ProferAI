@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
-import type { SDKMessage } from '@profer/shared'
+import type { SDKMessage, SDKUserMessage } from '@profer/shared'
 import { readSessionMessagesFromString } from '../../../packages/session-core/src/read'
+import { isUserInputMessage } from '../../../packages/session-core/src/group'
 import { createAgentPayloadCodec, type PayloadIssue } from '../../../packages/session-store/src/payload-codec'
 import { readBlob } from '../../../packages/session-store/src/blob-store'
 import { resolveOwnedSessionLayout } from '../../../packages/session-store/src/owned-session-layout'
@@ -123,13 +124,30 @@ export function createCorePayloadReader(options: {
     },
     // 当前实现仍完整读取JSONL字节以计算revision；只解析/返回所选页，不宣称bounded I/O。
     page(sessionId: string, input: unknown = {}) {
-      keys(input, ['tail', 'before'])
+      keys(input, ['tail', 'before', 'turns'])
       const tail = input.tail ?? 60
-      if (!Number.isSafeInteger(tail) || typeof tail !== 'number' || tail < 1 || tail > 200
+      const turns = input.turns
+      // turns 与 tail 二选一：前者按“用户+助手对话组”分页，后者是消息条数窗口。
+      if (turns !== undefined && input.tail !== undefined) throw new Error('INVALID_PAYLOAD_REQUEST')
+      if (turns !== undefined && (typeof turns !== 'number' || !Number.isSafeInteger(turns) || turns < 1 || turns > 20)) throw new Error('INVALID_PAYLOAD_REQUEST')
+      if (!Number.isSafeInteger(tail) || typeof tail !== 'number' || tail < 1 || tail > 1000
         || input.before !== undefined && (typeof input.before !== 'number' || !Number.isSafeInteger(input.before) || input.before < 0)) throw new Error('INVALID_PAYLOAD_REQUEST')
       const stored = snapshot(sessionId)
       const endIndex = Math.min(input.before as number | undefined ?? stored.lines.length, stored.lines.length)
-      const startIndex = Math.max(0, endIndex - tail)
+      // 对话组模式：从尾部向前找第 N 条“真实用户输入”，那是本页开始；tool_result 等 user 消息不算。
+      let turnStart: number | undefined
+      if (turns !== undefined) {
+        let remaining = turns
+        for (let index = endIndex - 1; index >= 0; index -= 1) {
+          const item = stored.parse(stored.lines[index]!, index)
+          if (item.message && item.message.type === 'user' && isUserInputMessage(item.message as SDKUserMessage)) {
+            remaining -= 1
+            if (remaining === 0) { turnStart = index; break }
+          }
+        }
+        if (turnStart === undefined) turnStart = 0
+      }
+      const startIndex = turnStart ?? Math.max(0, endIndex - tail)
       const messages: SDKMessage[] = [], messageIndexes: number[] = [], issues: IndexedIssue[] = []
       stored.lines.slice(startIndex, endIndex).forEach((line, index) => {
         const item = stored.parse(line, startIndex + index)

@@ -44,3 +44,37 @@ for (const principal of ['owner', 'paired'] as const) {
     } finally { await closeCoreServer(server); await runtime.shutdown(); rmSync(configDir, { recursive: true, force: true }) }
   }, 20_000)
 }
+
+test('对话组分页：turns 从倒数第 N 条真实用户输入开始，tool_result 不算用户轮', async () => {
+  const configDir = mkdtempSync(join(tmpdir(), 'core-turns-page-'))
+  const runtime = createCoreAgentRuntime({ configDir, workspaceRoot: join(configDir, 'workspaces'), host: '127.0.0.1', port: 0, mockAgent: true })
+  const server = createCoreServer({ runtime, version: 'test', apiKey: 'fixture-secret' })
+  try {
+    const workspace = runtime.workspaces.createManaged('turns')
+    const session = runtime.sessions.create({ workspaceId: workspace.id, title: 'turns', runtime: 'pi' })
+    const user = (uuid: string, text: string) => ({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] } })
+    runtime.sessions.appendMessages(session.id, [
+      user('u1', 'one'),
+      { type: 'user', uuid: 'tr', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'tool output' }] } },
+      user('u2', 'two'),
+      user('u3', 'three'),
+    ])
+    await listenCoreServer(server, '127.0.0.1', 0)
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const call = (path: string) => fetch(`${base}${path}`, { headers: { authorization: 'Bearer fixture-secret' } })
+    const latest = await (await call(`/sessions/${session.id}/messages/page?turns=2`)).json() as { startIndex: number; hasMore: boolean; messages: Array<{ uuid?: string }> }
+    // 倒数第 2 条真实用户输入是 u2（tool_result 的 user 消息不计组）。
+    expect(latest.startIndex).toBe(2)
+    expect(latest.hasMore).toBe(true)
+    expect(latest.messages.map(message => message.uuid)).toEqual(['u2', 'u3'])
+    const earlier = await (await call(`/sessions/${session.id}/messages/page?turns=2&before=${latest.startIndex}`)).json() as { startIndex: number; hasMore: boolean; messages: Array<{ uuid?: string }> }
+    expect(earlier.startIndex).toBe(0)
+    expect(earlier.hasMore).toBe(false)
+    expect(earlier.messages.map(message => message.uuid)).toEqual(['u1', 'tr'])
+    expect((await call(`/sessions/${session.id}/messages/page?turns=2&tail=60`)).status).toBe(400)
+  } finally {
+    await closeCoreServer(server)
+    await runtime.shutdown()
+    rmSync(configDir, { recursive: true, force: true })
+  }
+})

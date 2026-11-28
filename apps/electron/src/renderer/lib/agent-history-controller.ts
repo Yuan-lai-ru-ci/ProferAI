@@ -9,7 +9,7 @@ import { isTaskProgressTool } from '../components/agent/task-progress'
 
 type Store = ReturnType<typeof createStore>
 export interface HistoryPorts {
-  readPage: (id: string, options: { tail: number; before?: number }) => Promise<unknown>
+  readPage: (id: string, options: { turns?: number; tail?: number; before?: number }) => Promise<unknown>
   resolvePayload: (id: string, input: { messageUuid: string; expectedRevision: string }) => Promise<CoreMessagePayload>
   readLegacyPayload: (message: SDKMessage) => Promise<unknown>
   legacyHasMore?: (id: string) => boolean
@@ -25,6 +25,10 @@ export function createAgentHistoryController(options: HistoryPorts & {
 }) {
   const { store } = options
   const pageSize = options.pageSize ?? 60
+  // 首屏按“对话组”切：用户一句 + AI 回复算一组；向上每次再补同样组数。
+  const turnsPerPage = 2
+  /** tail 模式用于刷新已展开窗口；上限与 Core 的 tail 校验保持一致。 */
+  const MAX_TAIL = 1000
   let inputs = { sessionId: options.sessionId, workspaceId: options.workspaceId }
   let disposed = false, epoch = 0, scan = 0
   let active: AgentHistoryCacheEntry | undefined
@@ -136,7 +140,10 @@ export function createAgentHistoryController(options: HistoryPorts & {
     const generationAtLoad = store.get(agentStreamingStatesAtom).get(inputs.sessionId)?.startedAt
     emit({ loadingEarlier: earlier, error: undefined })
     try {
-      const value = await options.readPage(entry.scope.sessionId, { tail: earlier ? pageSize : Math.max(pageSize, span ? span + 100 : pageSize), ...(earlier ? { before } : {}) })
+      const value = await options.readPage(entry.scope.sessionId,
+        earlier ? { turns: turnsPerPage, before }
+          : span > 0 ? { tail: Math.min(MAX_TAIL, Math.max(pageSize, span + 100)) }
+            : { turns: turnsPerPage })
       if (!valid()) return false
       const streamNow = store.get(agentStreamingStatesAtom).get(entry.scope.sessionId)
       const persistenceNow = store.get(agentPersistenceMapAtom).get(entry.scope.sessionId)

@@ -1320,10 +1320,10 @@ function dropRecoveredEphemeralTransportErrors(messages: SDKMessage[]): SDKMessa
  * 无 opts 时保持旧行为返回全量数组（重试/分叉/回退等需要完整历史的调用方）。
  */
 export function getAgentSessionSDKMessages(id: string): SDKMessage[]
-export function getAgentSessionSDKMessages(id: string, opts: { tail?: number; before?: number }): SDKMessagePage
+export function getAgentSessionSDKMessages(id: string, opts: { tail?: number; turns?: number; before?: number }): SDKMessagePage
 export function getAgentSessionSDKMessages(
   id: string,
-  opts?: { tail?: number; before?: number },
+  opts?: { tail?: number; turns?: number; before?: number },
 ): SDKMessage[] | SDKMessagePage {
   const filePath = getAgentSessionMessagesPath(id)
   const emptyPage: SDKMessagePage = { messages: [], total: 0, startIndex: 0, endIndex: -1, hasMore: false }
@@ -1337,11 +1337,22 @@ export function getAgentSessionSDKMessages(
     const lines = raw.split('\n').filter((line) => line.trim())
 
     // 分页模式：只解析窗口内的行
-    if (opts && (opts.tail !== undefined || opts.before !== undefined)) {
+    if (opts && (opts.tail !== undefined || opts.turns !== undefined || opts.before !== undefined)) {
       const total = lines.length
-      const pageSize = opts.tail ?? DESKTOP_AGENT_PAGE_SIZE
       const before = opts.before !== undefined ? Math.max(0, Math.min(opts.before, total)) : total
-      const startLine = Math.max(0, before - pageSize)
+      let startLine = Math.max(0, before - (opts.tail ?? DESKTOP_AGENT_PAGE_SIZE))
+      if (opts.turns !== undefined) {
+        // 对话组模式：向后扫到第 N 条真实用户输入；扫描本身只解析行、不保留消息。
+        let remaining = Math.max(1, Math.min(20, Math.floor(opts.turns)))
+        startLine = 0
+        for (let i = before - 1; i >= 0; i--) {
+          const parsed = parseSDKMessageLine(lines[i]!, id)
+          if (parsed && parsed.type === 'user' && isUserInputMessage(parsed as SDKUserMessage)) {
+            remaining -= 1
+            if (remaining === 0) { startLine = i; break }
+          }
+        }
+      }
       const messages: SDKMessage[] = []
       for (let i = startLine; i < before; i++) {
         const parsed = parseSDKMessageLine(lines[i]!, id)
@@ -4079,13 +4090,15 @@ export interface SDKMessagePage {
 export interface PaginateSDKMessagesOptions {
   before?: number
   targetMessages?: number
+  /** 与 targetMessages 二选一：按“真实用户输入”分组，一页给 N 组。 */
+  turns?: number
 }
 
 export function paginateSDKMessages(
   messages: SDKMessage[],
   opts: PaginateSDKMessagesOptions = {},
 ): SDKMessagePage {
-  const { before, targetMessages = 10 } = opts
+  const { before, targetMessages = 10, turns } = opts
   const total = messages.length
   if (total === 0) {
     return { messages: [], total: 0, startIndex: 0, endIndex: -1, hasMore: false }
@@ -4097,6 +4110,18 @@ export function paginateSDKMessages(
 
   // 统一切窗口起点的原始位置（首帧取最新 N 条；续页取 before 前 N 条）
   let startIndex = Math.max(0, tailExclusive - targetMessages)
+  if (turns !== undefined) {
+    // 对话组模式：从尾部向前数真实用户输入，第 N 组用户输入就是本页起点。
+    let remaining = Math.max(1, Math.min(20, Math.floor(turns)))
+    startIndex = 0
+    for (let i = tailExclusive - 1; i >= 0; i--) {
+      const msg = messages[i]
+      if (msg && msg.type === 'user' && isUserInputMessage(msg as SDKUserMessage)) {
+        remaining -= 1
+        if (remaining === 0) { startIndex = i; break }
+      }
+    }
+  } else
   // 向前扩展到本页所属 turn 的 user-input 边界。原先向后跳到下一条用户输入会
   // 永久丢弃 startRaw 与该输入之间的 assistant/tool 事件，且会使上划历史的页间出现缺口。
   // 若该页开头属于会话最早的无 user 前缀，保持从 0 开始，保证所有持久化事件可达。

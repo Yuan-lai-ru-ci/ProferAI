@@ -1,8 +1,8 @@
 import type { SDKMessage } from './types/agent'
 import type { SessionPayloadIssue } from './constants/session-storage'
 
-/** before 是排他游标；每页 startIndex 包含、endIndex 排他。 */
-export interface CoreMessagePageInput { tail?: number; before?: number }
+/** before 是排他游标；每页 startIndex 包含、endIndex 排他。turns 与 tail 二选一。 */
+export interface CoreMessagePageInput { tail?: number; turns?: number; before?: number }
 export interface CoreMessagePage {
   messages: SDKMessage[]
   /** 与messages等长、严格递增的绝对raw槽位索引，均在[startIndex,endIndex)；旧Core可省略，不能由issues数量推断。 */
