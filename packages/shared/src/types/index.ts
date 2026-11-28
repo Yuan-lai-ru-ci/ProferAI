@@ -33,6 +33,7 @@ export * from './visualization'
 export * from './global-skill'
 export * from './skill-manifest'
 export * from './browser'
+export * from './terminal'
 export * from './pi-harness'
 
 // Lark 集成相关类型

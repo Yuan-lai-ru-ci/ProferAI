@@ -16,7 +16,7 @@ export function usePluginPage(): (pluginId: string, pageId: string, title: strin
     const sessionBoundPlacement = placement === 'tab' || placement === 'sidebar' || placement === 'settings'
     const sessionId: string | undefined = sessionBoundPlacement
       ? reference?.sessionId
-        ?? ((active?.type === 'chat' || active?.type === 'agent' || active?.type === 'preview' || active?.type === 'browser' || (active?.type === 'plugin' && active.pluginScope === 'session')) ? active.sessionId : undefined)
+        ?? ((active?.type === 'chat' || active?.type === 'agent' || active?.type === 'preview' || active?.type === 'browser' || active?.type === 'terminal' || (active?.type === 'plugin' && active.pluginScope === 'session')) ? active.sessionId : undefined)
         ?? currentAgentSessionId
         ?? currentConversationId
         ?? undefined

@@ -1,9 +1,11 @@
 import type { AgentSessionMeta } from '@profer/shared'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
+import type { TabType } from '@/atoms/tab-atoms'
 
 export interface ExternalAgentRunTab {
   id: string
-  type: 'chat' | 'agent' | 'scratch' | 'preview' | 'browser' | 'tutorial' | 'frp-guide' | 'plugin'
+  // 直接复用 TabType，避免新增标签类型时这里漏同步（终端 Tab 也属于工作页）。
+  type: TabType
   sessionId: string
   title: string
   pluginId?: string

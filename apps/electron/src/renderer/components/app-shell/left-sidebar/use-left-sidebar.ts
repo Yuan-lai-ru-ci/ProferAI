@@ -117,6 +117,7 @@ import type { AgentSessionMeta, AgentWorkspace, WorkspaceCapabilities } from '@p
 import { getVisibleAgentWorkspaces } from '@/lib/product-feature-flags'
 import { applySessionUnreadToMemoryIds, getSessionCompletionStateEntry } from '@/lib/session-unread-menu'
 import { resolveTabsAfterWorkspaceDelete } from './workspace-delete-tabs'
+import { killRemovedTerminalPtys } from '@/lib/terminal-tab'
 import { noteExplicitUnreadRead } from '@/lib/agent-unread-transition'
 
 import {
@@ -958,6 +959,7 @@ export function useLeftSidebar() {
         const currentActiveTabId = store.get(activeTabIdAtom)
         const wasActive = currentActiveTabId === id
         const tabResult = closeTab(currentTabs, currentActiveTabId, id, store.get(tabMruAtom))
+        killRemovedTerminalPtys(currentTabs, tabResult.tabs)
         setTabs(tabResult.tabs)
         setActiveTabId(tabResult.activeTabId)
         store.set(tabMruAtom, tabResult.mru)
@@ -1273,6 +1275,7 @@ export function useLeftSidebar() {
       })
       const { tabs: nextTabs, activeTabId: nextActiveTabId } = tabsAfterDelete
 
+      killRemovedTerminalPtys(currentTabs, nextTabs)
       setTabs(nextTabs)
       setActiveTabId(nextActiveTabId)
       syncActiveTabSideEffects(nextActiveTabId ? nextTabs.find((tab) => tab.id === nextActiveTabId) ?? null : null)

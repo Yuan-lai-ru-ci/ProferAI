@@ -27,7 +27,7 @@ export { getFileBaseName }
 // ===== 类型定义 =====
 
 /** 标签页类型（Settings 不作为 Tab，保留独立视图） */
-export type TabType = 'chat' | 'agent' | 'scratch' | 'preview' | 'browser' | 'tutorial' | 'frp-guide' | 'plugin'
+export type TabType = 'chat' | 'agent' | 'scratch' | 'preview' | 'browser' | 'terminal' | 'tutorial' | 'frp-guide' | 'plugin'
 
 /** Scratch Pad 专用的固定 sessionId */
 export const SCRATCH_PAD_ID = '__scratch-pad__'
@@ -45,6 +45,9 @@ const PREVIEW_TAB_PREFIX = '__preview__:'
 
 /** 会话浏览器 Tab 的 ID 前缀（每网页一个，对应主进程浏览器内部标签）：运行时临时入口，不参与持久化 */
 const BROWSER_TAB_PREFIX = '__browser__:'
+
+/** 本地终端 Tab 的 ID 前缀（每终端一个，对应主进程 PTY）：运行时临时入口，不参与持久化 */
+const TERMINAL_TAB_PREFIX = '__terminal__:'
 
 /** Scratch Pad 标签默认标题 */
 export const SCRATCH_PAD_TITLE = 'Scratch Pad'
@@ -70,6 +73,8 @@ export interface TabItem {
   filePath?: string
   /** 浏览器内部标签 id，仅 type=browser 时存在（对应主进程 BrowserViewState.tabs[].tabId） */
   browserTabId?: string
+  /** 终端 id，仅 type=terminal 时存在（对应主进程 PTY，由 Renderer 生成） */
+  terminalId?: string
   /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
   workSurface?: 'main' | 'right'
   /**
@@ -249,6 +254,10 @@ export function createBrowserTabId(sessionId: string, browserTabId: string): str
   return `${BROWSER_TAB_PREFIX}${sessionId}:${browserTabId}`
 }
 
+export function createTerminalTabId(sessionId: string, terminalId: string): string {
+  return `${TERMINAL_TAB_PREFIX}${sessionId}:${terminalId}`
+}
+
 export function getPreviewTabTitle(filePath: string): string {
   return `预览：${getFileBaseName(filePath)}`
 }
@@ -261,12 +270,16 @@ export function isBrowserTab(tab: TabItem): boolean {
   return tab.type === 'browser' || tab.id.startsWith(BROWSER_TAB_PREFIX)
 }
 
+export function isTerminalTab(tab: TabItem): boolean {
+  return tab.type === 'terminal' || tab.id.startsWith(TERMINAL_TAB_PREFIX)
+}
+
 /**
  * 会话绑定的工作 Tab：文件预览、浏览器与插件页面。
  * 它们属于某个 Agent 会话，跟随会话上下文展示，不参与持久化。
  */
 export function isSessionWorkTab(tab: TabItem): boolean {
-  return isPreviewTab(tab) || isBrowserTab(tab) || (isPluginTab(tab) && tab.pluginScope === 'session')
+  return isPreviewTab(tab) || isBrowserTab(tab) || isTerminalTab(tab) || (isPluginTab(tab) && tab.pluginScope === 'session')
 }
 
 function isSessionTab(tab: TabItem): boolean {
@@ -371,6 +384,8 @@ export type OpenTabInput = {
   filePath?: string
   /** 仅 type=browser 时必须提供（对应主进程浏览器内部标签） */
   browserTabId?: string
+  /** 仅 type=terminal 时必须提供（对应主进程 PTY） */
+  terminalId?: string
   /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
   workSurface?: 'main' | 'right'
   /** 子会话 Tab：传入父会话 sessionId（探索分支 / 委派子会话） */
@@ -410,10 +425,11 @@ export function openTab(
     }
   }
 
-  // 会话绑定的工作 Tab（文件预览 / 浏览器）：挂在 owner 会话 Tab 之后。
+  // 会话绑定的工作 Tab（文件预览 / 浏览器 / 终端）：挂在 owner 会话 Tab 之后。
   // - preview：每文件一个实例（id 含 filePath），重复打开同一文件 = 聚焦既有 Tab；
-  // - browser：每个网页一个实例。
-  if (item.type === 'preview' || item.type === 'browser') {
+  // - browser：每个网页一个实例；
+  // - terminal：每个终端一个实例（id 含 terminalId），terminalId 由调用方生成，不复用。
+  if (item.type === 'preview' || item.type === 'browser' || item.type === 'terminal') {
     const workTab: TabItem = item.type === 'preview'
       ? {
         id: createPreviewTabId(item.sessionId, item.filePath ?? item.title),
@@ -423,14 +439,23 @@ export function openTab(
         filePath: item.filePath,
         workSurface: item.workSurface,
       }
-      : {
-        id: createBrowserTabId(item.sessionId, item.browserTabId ?? ''),
-        type: 'browser',
-        sessionId: item.sessionId,
-        title: item.title,
-        ...(item.browserTabId ? { browserTabId: item.browserTabId } : {}),
-        workSurface: item.workSurface,
-      }
+      : item.type === 'browser'
+        ? {
+          id: createBrowserTabId(item.sessionId, item.browserTabId ?? ''),
+          type: 'browser',
+          sessionId: item.sessionId,
+          title: item.title,
+          ...(item.browserTabId ? { browserTabId: item.browserTabId } : {}),
+          workSurface: item.workSurface,
+        }
+        : {
+          id: createTerminalTabId(item.sessionId, item.terminalId ?? ''),
+          type: 'terminal',
+          sessionId: item.sessionId,
+          title: item.title,
+          ...(item.terminalId ? { terminalId: item.terminalId } : {}),
+          workSurface: item.workSurface,
+        }
     const existing = tabs.find((tab) => tab.id === workTab.id)
     if (existing) {
       return {
@@ -557,7 +582,7 @@ export function detachTab(
     // 拆窗与关闭一样优先同模式，但最后会话移走时保留原模式空态，不跳 Chat/Scratch。
     const sameMode = nextMru.map(id => nextTabs.find(item => item.type === tab.type && (item.id === id || item.sessionId === id)))
       .find(Boolean) ?? nextTabs.find(item => item.type === tab.type)
-    const workFallback = tab.type === 'agent' ? nextTabs.find(item => item.id === nextActiveTabId && (item.type === 'preview' || item.type === 'browser')) : undefined
+    const workFallback = tab.type === 'agent' ? nextTabs.find(item => item.id === nextActiveTabId && (item.type === 'preview' || item.type === 'browser' || item.type === 'terminal')) : undefined
     nextActiveTabId = sameMode?.id ?? workFallback?.id ?? null
   }
   return { tabs: nextTabs, activeTabId: nextActiveTabId, mru: nextMru }

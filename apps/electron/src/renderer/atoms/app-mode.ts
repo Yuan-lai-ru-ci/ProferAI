@@ -44,7 +44,7 @@ export const appModeIntentAtom = atomWithStorage<AppMode>('profer-app-mode', 'ag
 export function appModeForTab(tab: TabItem | null): AppMode | null {
   if (!tab) return null
   if (tab.type === 'chat') return 'chat'
-  if (tab.type === 'agent' || tab.type === 'preview' || tab.type === 'browser') return 'agent'
+  if (tab.type === 'agent' || tab.type === 'preview' || tab.type === 'browser' || tab.type === 'terminal') return 'agent'
   if (tab.id === SCRATCH_PAD_ID) return 'scratch'
   return null
 }

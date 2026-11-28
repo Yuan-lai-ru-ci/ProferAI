@@ -38,6 +38,8 @@ asarUnpack:
   - "node_modules/@mariozechner/**"
   - "node_modules/@napi-rs/**"
   - "node_modules/@earendil-works/pi-tui/native/**"
+  # 终端 PTY：node-pty 的 pty.node 与 spawn-helper 必须解包，asar 内路径无法 exec/require。
+  - "node_modules/node-pty/**"
 
 # 跳过 npm install（代码已被 esbuild/Vite 打包，npm 不识别 workspace:* 协议）
 npmRebuild: false

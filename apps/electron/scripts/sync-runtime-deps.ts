@@ -53,6 +53,9 @@ export const EXTERNAL_RUNTIME_PACKAGES: readonly string[] = [
   // 必须随 appDir node_modules 同步，否则 electron-builder 的生产依赖收集会中断打包。
   '@silurus/ooxml',
   'pdfjs-dist',
+  // 终端 PTY 原生模块由 terminal-runtime.cjs 以 external 方式 require；
+  // workspace 提升后打包目录（apps/electron）里必须有真实依赖，否则安装包缺 .node。
+  'node-pty',
 ]
 
 const appDir = resolve(import.meta.dir, '..')

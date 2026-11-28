@@ -106,3 +106,20 @@ test('确认关闭前保持选中；IPC 拒绝或返回仍存在的网页时不�
   store.set(tabsAtom, [owner, file])
   expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
 })
+
+test('终端工作页可以在主区与右栏之间迁移', () => {
+  const store = createStore()
+  const sessionId = 'one'
+  const owner: TabItem = { type: 'agent', id: sessionId, sessionId, title: '会话' }
+  const terminal: TabItem = { type: 'terminal', id: '__terminal__:one:t1', sessionId, terminalId: 't1', title: '终端', workSurface: 'right' }
+  store.set(appModeAtom, 'agent')
+  store.set(tabsAtom, [owner, terminal])
+  store.set(activeTabIdAtom, owner.id)
+  store.set(currentAgentSessionIdAtom, sessionId)
+  store.set(agentSidePanelOpenAtom, true)
+
+  expect(changeWorkSurface(store, terminal.id, 'main')).toBe(true)
+  expect(store.get(tabsAtom).find(tab => tab.id === terminal.id)?.workSurface).toBe('main')
+  expect(changeWorkSurface(store, terminal.id, 'right')).toBe(true)
+  expect(store.get(tabsAtom).find(tab => tab.id === terminal.id)?.workSurface).toBe('right')
+})

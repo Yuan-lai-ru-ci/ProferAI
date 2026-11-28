@@ -8,6 +8,7 @@ import { reportWindowPhase } from '@/lib/window-phase'
  */
 
 import * as React from 'react'
+import { useRestoreTerminalTabs } from '@/hooks/useRestoreTerminalTabs'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { LeftSidebar } from './LeftSidebar'
 import { RightSidePanel } from './RightSidePanel'
@@ -60,6 +61,8 @@ export interface AppShellProps {
 
 export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
   React.useEffect(installBrowserDownloadNotifications, [])
+  // Cmd+R / 刷新重建渲染进程后，把主进程里仍在跑的终端补回工作页。
+  useRestoreTerminalTabs()
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => { reportWindowPhase('app-ready') })
     return () => cancelAnimationFrame(frame)

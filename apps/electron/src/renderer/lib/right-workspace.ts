@@ -93,7 +93,7 @@ export function resetRightWorkspace(store: WorkspaceStore): void {
 export function changeWorkSurface(store: WorkspaceStore, tabId: string, workSurface: 'main' | 'right'): boolean {
   const tabs = store.get(tabsAtom)
   const target = tabs.find(tab => tab.id === tabId)
-  if (!target || (target.type !== 'browser' && target.type !== 'preview')) return false
+  if (!target || (target.type !== 'browser' && target.type !== 'preview' && target.type !== 'terminal')) return false
   if ((target.workSurface ?? 'main') === workSurface) return true
   if (target.type === 'preview') {
     if (workSurface === 'right' && store.get(previewFilesByTabAtom).get(tabId)?.previewRequestId) return false

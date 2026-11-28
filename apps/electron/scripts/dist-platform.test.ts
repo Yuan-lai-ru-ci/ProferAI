@@ -20,6 +20,7 @@ describe('dist.ts 发行版构建链', () => {
       target === 'commercial' ? 'build:main-commercial' : 'build:main',
       `verify:build-target:${target}`,
       target === 'commercial' ? 'verify:commercial-includes-commercial' : 'verify:oss-excludes-commercial:strict',
+      'build:terminal-runtime',
       'build:preload',
       target === 'commercial' ? 'build:renderer:commercial' : 'build:renderer',
       `verify:renderer-edition:${target}`,
@@ -28,6 +29,7 @@ describe('dist.ts 发行版构建链', () => {
       'build:pen-ocr',
       'build:resources',
       'sync:runtime-deps',
+      'ensure:node-pty-helper',
     ])
     // 真实执行的命令必须在 package.json 中存在，避免测试与入口一起拼错名字。
     for (const command of commands) expect(typeof scripts[command]).toBe('string')
@@ -53,7 +55,7 @@ describe('dist.ts 构建执行（注入替身，不启动外部命令）', () =>
       return { name: step.name, duration: 0, success: true, skipped: false }
     })
     expect(called).toEqual(resolveBuildSteps(target).map((step) => step.script))
-    expect(results).toHaveLength(11)
+    expect(results).toHaveLength(13)
     expect(results.every((result) => result.success)).toBe(true)
   })
 

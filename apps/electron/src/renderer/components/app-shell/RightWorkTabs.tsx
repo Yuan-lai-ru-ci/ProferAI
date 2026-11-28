@@ -9,7 +9,7 @@
  */
 
 import * as React from 'react'
-import { ArrowLeftToLine, FileText, Globe2, Volume2, X } from 'lucide-react'
+import { ArrowLeftToLine, FileText, Globe2, SquareTerminal, Volume2, X } from 'lucide-react'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
   ContextMenu,
@@ -82,7 +82,9 @@ export function RightWorkTabs({
               ? <FileText className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
               : tab.type === 'browser'
                 ? <Globe2 className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-                : null}
+                : tab.type === 'terminal'
+                  ? <SquareTerminal className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                  : null}
             {page?.loading && (
               <span className="size-2 shrink-0 animate-spin rounded-full border border-current border-t-transparent" aria-label="加载中" />
             )}

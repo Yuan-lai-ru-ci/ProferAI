@@ -274,7 +274,7 @@ export function TabBar(): React.ReactElement {
         // 只认 agent 会导致点击浏览器 Tab 把前台置成 null，而 MainArea 的同步 effect
         // 以 browserSessionId 为依赖、同会话内切换不重跑，null 永久滞留 →
         // 主进程对所有布局算出 visible=false，网页无论如何不渲染。
-        const foregroundSession = tab.type === "agent" || tab.type === "preview" || tab.type === "browser"
+        const foregroundSession = tab.type === "agent" || tab.type === "preview" || tab.type === "browser" || tab.type === "terminal"
           ? tab.sessionId
           : null;
         setForeground(foregroundSession);
@@ -677,14 +677,14 @@ function TabBarInner({
   // 预览/浏览器等工作 Tab 激活时，入口仍归口到其宿主会话，不能凭空消失。
   const activeSessionId = !activeTab
     ? null
-    : (activeTab.type === 'chat' || activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser' || (activeTab.type === 'plugin' && activeTab.pluginScope === 'session'))
+    : (activeTab.type === 'chat' || activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser' || activeTab.type === 'terminal' || (activeTab.type === 'plugin' && activeTab.pluginScope === 'session'))
       ? activeTab.sessionId
       : null
   const activeAgentSessionId = !activeTab
     ? null
     : activeTab.type === "agent"
       ? activeTab.sessionId
-      : (activeTab.type === "preview" || activeTab.type === "browser") &&
+      : (activeTab.type === "preview" || activeTab.type === "browser" || activeTab.type === "terminal") &&
           agentSessions.some((session) => session.id === activeTab.sessionId)
         ? activeTab.sessionId
         : null;
@@ -1565,7 +1565,7 @@ function TabBarInner({
                 }
                 onMoveToRight={
                   // 顶栏只列主区工作页；正式回执预览必须留在主区，编辑中的预览由 changeWorkSurface 拦截。
-                  (tab.type === "preview" || tab.type === "browser") &&
+                  (tab.type === "preview" || tab.type === "browser" || tab.type === "terminal") &&
                   !(tab.type === "preview" && previewFiles.get(tab.id)?.previewRequestId)
                     ? () => {
                         if (!showRightWorkTab(store, tab)) toast.info("当前无法移到右栏，请检查窗口宽度或是否仍在编辑");

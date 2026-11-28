@@ -27,12 +27,13 @@ import { SidePanel } from '@/components/agent/SidePanel'
 import { TabContent } from '@/components/tabs/TabContent'
 import { FileViewTabs } from '@/components/diff/FileViewTabs'
 import { RightWorkTabs } from '@/components/app-shell/RightWorkTabs'
-import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus } from 'lucide-react'
+import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus, SquareTerminal } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { createBrowserPage } from '@/lib/browser-tab'
+import { openTerminalTab } from '@/lib/terminal-tab'
 import { changeWorkSurface, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, rightWorkspaceVisibleAtom, selectRightWorkspace } from '@/lib/right-workspace'
 import { resolveSidePanelTab } from '@/lib/side-panel-tab'
 import { useCloseTab } from '@/hooks/useCloseTab'
@@ -199,6 +200,13 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
                 <Globe2 />
                 新建浏览器页
               </DropdownMenuItem>
+              {/* 终端跑在 Electron 本机 PTY 上：远端 Core 会话的目录不在本机，不提供入口。 */}
+              {!isRemoteCore && (
+                <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => openTerminalTab(store, currentSessionId)}>
+                  <SquareTerminal />
+                  新建终端
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
                 void addFilesToSession().catch((error: unknown) => {
                   toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })

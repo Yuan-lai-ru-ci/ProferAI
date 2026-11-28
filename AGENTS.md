@@ -317,6 +317,37 @@ bun run generate:icons    # 生成应用图标
 渲染层同样有两道兜底：`AboutSettings` 的 `CHECK_UI_DEADLINE_MS` 保证按钮一定会恢复可点，
 `update-deadline.test.ts` / `auto-updater-timeout.test.ts` 守住上述行为。
 
+### 本地终端（命令行 Tab）
+
+终端是「会话绑定的工作页」，与浏览器页同层，但底层是真实 PTY 进程：
+
+| 层 | 文件 | 职责 |
+|----|------|------|
+| 契约 | `packages/shared/src/types/terminal.ts` | `TERMINAL_IPC_CHANNELS` + 创建/输入/尺寸/快照/退出事件类型 |
+| 主进程门面 | `main/lib/terminal-service.ts` | 终端表、会话与窗口所有权、回放缓冲、退出与回收 |
+| 运行时客户端 | `main/lib/terminal-runtime-client.ts` | 启动/复用 `utilityProcess`，转发请求与事件，崩溃上报 |
+| PTY 运行时 | `src/utility/terminal-runtime.ts` | 唯一 `require('node-pty')` 的地方：默认 shell 解析、输出 16ms 批量上抛 |
+| 视图 | `renderer/components/terminal/TerminalTabContent.tsx` | xterm.js、fit、快照回放、退出/重试状态 |
+| Tab 登记 | `renderer/lib/terminal-tab.ts` | 打开终端工作页、回收被移除终端的 PTY |
+
+必须遵守的约束：
+
+1. **PTY 只在 Electron 本机**：远端 Core 会话不提供「新建终端」入口（会话目录不在本机）。
+2. **视图卸载不杀 PTY**：切标签/移到主区只是重新挂载，靠 `getTerminalSnapshot` 回放（缓冲上限 1M 字符）；
+   只有关闭 Tab、归档会话、删除会话/工作区、关闭窗口、应用退出才回收。
+   渲染进程重载（Cmd+R / 菜单「重新加载」）同样不杀 PTY：`useRestoreTerminalTabs` 用
+   `terminal:list` 把仍在运行的终端挂回工作页，屏幕由 snapshot 回放（shell 进程不重启）。
+   冷启动时主进程终端表为空，所以「重启应用不恢复终端」的约定不受影响。
+3. **首帧尺寸**：PTY 用实测行列创建；不可见（0×0）时禁止 `fit()`，否则 ConPTY 会缩成 2×1 并错行。
+4. **原生模块**：`node-pty` 在 main / terminal-runtime 两个 bundle 里都必须 `--external:node-pty`；
+   `electron-builder.yml` 的 `asarUnpack` 必须包含 `node_modules/node-pty/**`，且
+   `sync:runtime-deps` 要把 `node-pty` 复制进 `apps/electron/node_modules`。
+5. **spawn-helper 执行位**：Bun 安装会丢 `prebuilds/*/spawn-helper` 的 0o100，缺了终端一律
+   `posix_spawnp failed`；`ensure:node-pty-helper` 已接入 dev / build / 打包链路，勿删。
+6. **node-pty 1.1.0 是 N-API 预构建**：与 Electron 43 ABI 兼容，不需要 electron-rebuild；
+   但 `patches/node-pty@1.1.0.patch` 修补了 asar 路径二次替换（`app.asar.unpacked.unpacked`），
+   打包后终端才能找到 spawn-helper。
+
 ### AI Provider 适配器（`packages/core/src/providers/`）
 
 基于适配器模式的多 Provider 支持，通过注册表统一管理：
@@ -493,6 +524,13 @@ bun run generate:icons    # 生成应用图标
 - macOS 具备 `macos-14` Apple Silicon (`darwin-arm64`) 的手动验收 workflow：`.github/workflows/macos-package.yml`。它只跑便携测试、typecheck、Mac 构建与包验证，并上传 Actions Artifact；不自动创建 Release。
 - macOS 当前仅支持无签名、无公证的 arm64 验收包。只有用户明确要求时，才可将该 Artifact 作为测试版资产加入 GitHub Pre-release；不能把它当作正式稳定 Mac 发布。
 - macOS 正式签名/公证发布仍未接入。Apple Silicon runner 不会构建 darwin-x64；Intel 需要 x64 runner 单独构建。
+
+**原生模块（node-pty）打包要求：**
+- `node_modules/node-pty/**` 必须进 `asarUnpack`：`pty.node` 无法从 asar 内 require，
+  `spawn-helper` 必须能以真实路径 exec。
+- `sync-runtime-deps` 的 `EXTERNAL_RUNTIME_PACKAGES` 必须包含 `node-pty`；
+  打包脚本（`scripts/dist.ts` 与各 `pack`/`dist` 命令）执行 `ensure:node-pty-helper`。
+- 漏掉任一项的症状是：开发态终端正常，安装包内「新建终端」直接失败或 shell 起不来。
 
 **不使用 extraResources 放 binary 的原因：**
 - `extraResources` 会将文件复制到 `Contents/Resources/` 目录，路径与 node_modules 解析不一致
