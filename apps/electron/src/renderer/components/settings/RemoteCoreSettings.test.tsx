@@ -69,4 +69,13 @@ describe('远程内核设置', () => {
     expect(markup).toContain('使用本机')
     expect(markup).toMatch(/<button[^>]+disabled=""[^>]*title="请先切回本机"[^>]*>移除连接/)
   })
+
+  test('自动重连显示尝试次数、倒计时与最近错误；线路可单独测速', () => {
+    const markup = render({ currentId: 'remote', targets: [{ ...remote, status: 'error', reconnecting: true, reconnectAttempt: 2, nextRetryAt: Date.now() + 2_000, lastError: 'connect ECONNREFUSED' }] })
+    expect(markup).toContain('连接中断')
+    expect(markup).toContain('自动重连（第 2 次）')
+    expect(markup).toContain('最近错误：connect ECONNREFUSED')
+    expect(markup).toContain('重连中 · 第 2 次')
+    expect(markup.match(/>测速</g)?.length).toBe(2)
+  })
 })

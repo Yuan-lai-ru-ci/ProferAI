@@ -717,6 +717,15 @@ export interface CoreEndpointSummary {
   baseUrl: string
 }
 
+/** 单条线路的独立探活结果；不切换当前连接。 */
+export interface CoreEndpointTestResult {
+  latencyMs: number
+  coreId: string
+  version: string
+  platform?: string
+  osId?: string
+}
+
 export interface CoreTargetInput {
   name: string
   baseUrl: string
@@ -745,6 +754,13 @@ export interface CoreTargetSummary {
   selectedEndpointId?: string
   latencyMs?: number
   status: 'connected' | 'disconnected' | 'error'
+  /** 当前目标断线后正在自动重连；用于线路选择页展示状态。 */
+  reconnecting?: boolean
+  reconnectAttempt?: number
+  /** 下次自动重连的本地时间戳。 */
+  nextRetryAt?: number
+  /** 最近一次连接/重连失败原因，仅本机可见。 */
+  lastError?: string
   version?: string
   coreId?: string
   capabilities?: string[]
@@ -776,6 +792,7 @@ export const CORE_TARGET_IPC_CHANNELS = {
   UPDATE: 'core-target:update',
   SAVE_ENDPOINT: 'core-target:save-endpoint',
   SELECT_ENDPOINT: 'core-target:select-endpoint',
+  TEST_ENDPOINT: 'core-target:test-endpoint',
   REMOVE_ENDPOINT: 'core-target:remove-endpoint',
   SELECT: 'core-target:select',
   REMOVE: 'core-target:remove',

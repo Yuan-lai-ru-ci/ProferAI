@@ -678,6 +678,8 @@ export interface ElectronAPI {
   updateCoreTarget: (id: string, input: {name: string}) => Promise<import('../types').CoreTargetsSnapshot>
   saveCoreEndpoint: (id: string, input: import('../types').CoreEndpointInput) => Promise<import('../types').CoreTargetsSnapshot>
   selectCoreEndpoint: (id: string, endpointId: string) => Promise<import('../types').CoreTargetsSnapshot>
+  /** 只探活指定线路并返回延迟，不切换内核或线路。 */
+  testCoreEndpoint: (id: string, endpointId: string) => Promise<import('../types').CoreEndpointTestResult>
   removeCoreEndpoint: (id: string, endpointId: string) => Promise<import('../types').CoreTargetsSnapshot>
   /** 切换当前 Core 目标。 */
   selectCoreTarget: (id: string) => Promise<import('../types').CoreTargetsSnapshot>
@@ -2453,6 +2455,7 @@ const electronAPI: ElectronAPI = {
   updateCoreTarget: (id, input) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.UPDATE, id, input),
   saveCoreEndpoint: (id, input) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.SAVE_ENDPOINT, id, input),
   selectCoreEndpoint: (id, endpointId) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.SELECT_ENDPOINT, id, endpointId),
+  testCoreEndpoint: (id, endpointId) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.TEST_ENDPOINT, id, endpointId),
   removeCoreEndpoint: (id, endpointId) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.REMOVE_ENDPOINT, id, endpointId),
   selectCoreTarget: (id) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.SELECT, id),
   removeCoreTarget: (id) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.REMOVE, id),

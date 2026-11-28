@@ -16,7 +16,7 @@ import { getLocalCoreState, retryLocalCore } from './core-local-service'
 import { discoverPairedCore } from './core-discovery'
 import { CoreClient, CoreClientError, type CoreChatEvent, type CoreConnectionStatus } from './core-client'
 import { configureCoreHostConnection } from './core-host-connection'
-import type { CoreEndpointInput, CoreTargetInput, CoreTargetSummary, CoreTargetsSnapshot } from '../../types'
+import type { CoreEndpointInput, CoreEndpointTestResult, CoreTargetInput, CoreTargetSummary, CoreTargetsSnapshot } from '../../types'
 import { attachLocalCoreClient, detachLocalCoreClient } from './core-local-bridge'
 import { readCoreTargetStore, writeCoreTargetStore, type CoreTargetStore, type StoredCoreEndpoint, type StoredCoreTarget } from './core-target-store'
 
@@ -68,6 +68,8 @@ let startup: CoreTargetsSnapshot['startup']
 let startupRestore: Promise<void> | undefined
 let startupRetry: ReturnType<typeof setTimeout> | undefined
 let pairedRecoveryTimer: ReturnType<typeof setTimeout> | undefined
+interface RemoteReconnectState { attempts: number; nextRetryAt: number; lastError?: string }
+const remoteReconnectStates = new Map<string, RemoteReconnectState>()
 let explicitSelection = 0
 let generation = 0
 let revision = 0
@@ -250,6 +252,7 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
       if (disposed || activeClient !== client || activeId() !== target.id) return
       // 同一个 client 的底层重连也必须使旧 scope/Renderer 缓存失效。
       if (status === 'open' && targetStatus !== 'connected') generation += 1
+      if (status === 'open') remoteReconnectStates.delete(target.id)
       targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
       clearLatency()
       publishSnapshot()
@@ -270,8 +273,19 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
   return client
 }
 
-function schedulePairedRecovery(client: CoreClient, targetId: string): void {
-  if (pairedRecoveryTimer) return
+function schedulePairedRecovery(client: CoreClient, targetId: string, lastError?: string): void {
+  const previous = remoteReconnectStates.get(targetId)
+  if (previous && pairedRecoveryTimer) {
+    if (lastError && lastError !== previous.lastError) {
+      previous.lastError = lastError
+      publishSnapshot()
+    }
+    return
+  }
+  const attempts = (previous?.attempts ?? 0) + 1
+  const state = { attempts, nextRetryAt: Date.now() + 3_000, ...(lastError ?? previous?.lastError ? { lastError: lastError ?? previous?.lastError } : {}) }
+  remoteReconnectStates.set(targetId, state)
+  publishSnapshot()
   pairedRecoveryTimer = setTimeout(() => {
     pairedRecoveryTimer = undefined
     if (disposed || activeClient !== client || activeId() !== targetId || client.isConnected) return
@@ -281,9 +295,13 @@ function schedulePairedRecovery(client: CoreClient, targetId: string): void {
       const target = requireTarget(store, targetId)
       try {
         await connectTarget(store, target, { accept: () => activeClient === client && activeId() === targetId && !client.isConnected })
+        remoteReconnectStates.delete(targetId)
+        publishSnapshot()
       } catch (error) {
-        if (error instanceof PairedBindingRejected) return
-        if (activeClient === client && activeId() === targetId && !client.isConnected) schedulePairedRecovery(client, targetId)
+        if (error instanceof PairedBindingRejected) { remoteReconnectStates.delete(targetId); publishSnapshot(); return }
+        if (activeClient === client && activeId() === targetId && !client.isConnected) {
+          schedulePairedRecovery(client, targetId, error instanceof Error ? error.message : String(error))
+        }
       }
     })
   }, 3_000)
@@ -319,6 +337,9 @@ function summaries(store: CoreTargetStore): CoreTargetSummary[] {
       selectedEndpointId: target.selectedEndpointId,
       status: currentId === target.id ? targetStatus : 'disconnected' as const,
       ...(currentId === target.id && targetStatus === 'connected' && latencyMs !== undefined ? { latencyMs } : {}),
+      ...(currentId === target.id && targetStatus !== 'connected' && remoteReconnectStates.get(target.id)
+        ? (() => { const state = remoteReconnectStates.get(target.id)!; return { reconnecting: true, reconnectAttempt: state.attempts, nextRetryAt: state.nextRetryAt, ...(state.lastError ? { lastError: state.lastError } : {}) } })()
+        : {}),
       expiresAt: target.expiresAt, coreId: target.coreId, version: target.version, capabilities: target.capabilities, platform: target.platform, osId: target.osId,
     })),
   ]
@@ -494,6 +515,25 @@ function selectCoreEndpoint(id: string, endpointId: string): Promise<CoreTargets
     writeStore(store)
     publishSnapshot()
     return listCoreTargets()
+  })
+}
+
+/** 只探活指定线路并测延迟，不切换当前内核或线路。 */
+function testCoreEndpoint(id: string, endpointId: string): Promise<CoreEndpointTestResult> {
+  return serialize(async () => {
+    const store = readStore()
+    const target = requireTarget(store, id)
+    const endpoint = target.endpoints.find(item => item.id === endpointId)
+    if (!endpoint) throw new Error('找不到指定的 Core 地址')
+    const startedAt = performance.now()
+    const identity = await verifyEndpoint(endpoint.baseUrl, decryptToken(endpoint.encryptedToken), target.coreId, endpoint.identityPin)
+    return {
+      latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+      coreId: identity.coreId,
+      version: identity.version,
+      ...(identity.platform ? { platform: identity.platform } : {}),
+      ...(identity.osId ? { osId: identity.osId } : {}),
+    }
   })
 }
 
@@ -790,6 +830,7 @@ function removeCoreTarget(id: string): Promise<CoreTargetsSnapshot> {
     if ([defaultContext, ...windowContexts.values()].some(target => target.getCurrentCoreTargetId() === id)) throw new Error('请先切回本机内核，再移除此连接')
     store.targets = store.targets.filter(target => target.id !== id)
     if (store.preferredId === id) store.preferredId = LOCAL_TARGET_ID
+    remoteReconnectStates.delete(id)
     writeStore(store)
     publishSnapshot()
     return listCoreTargets()
@@ -817,7 +858,7 @@ function restoreInheritedTarget(): Promise<void> {
   })
 }
 
-return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
+return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
  disposed = true
  explicitSelection += 1
  clearTimeout(probeTimer); clearTimeout(startupRetry); clearTimeout(pairedRecoveryTimer)
@@ -855,6 +896,7 @@ export const savePairedCoreTarget: ReturnType<typeof createCoreContext>["savePai
 export const updateCoreTarget: ReturnType<typeof createCoreContext>["updateCoreTarget"] = async (...args) => { const result = await context().updateCoreTarget(...args); publishAllContextSnapshots(); return result }
 export const saveCoreEndpoint: ReturnType<typeof createCoreContext>["saveCoreEndpoint"] = async (...args) => { const result = await context().saveCoreEndpoint(...args); publishAllContextSnapshots(); return result }
 export const selectCoreEndpoint: ReturnType<typeof createCoreContext>["selectCoreEndpoint"] = (...args) => context().selectCoreEndpoint(...args)
+export const testCoreEndpoint: ReturnType<typeof createCoreContext>["testCoreEndpoint"] = (...args) => context().testCoreEndpoint(...args)
 export const removeCoreEndpoint: ReturnType<typeof createCoreContext>["removeCoreEndpoint"] = async (...args) => { const result = await context().removeCoreEndpoint(...args); publishAllContextSnapshots(); return result }
 export const selectCoreTarget: ReturnType<typeof createCoreContext>["selectCoreTarget"] = (...args) => context().selectCoreTarget(...args)
 export const clearLocalCoreTargetClient: ReturnType<typeof createCoreContext>["clearLocalCoreTargetClient"] = (...args) => {
