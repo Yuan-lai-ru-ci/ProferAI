@@ -93,7 +93,7 @@ export function resetRightWorkspace(store: WorkspaceStore): void {
 export function changeWorkSurface(store: WorkspaceStore, tabId: string, workSurface: 'main' | 'right'): boolean {
   const tabs = store.get(tabsAtom)
   const target = tabs.find(tab => tab.id === tabId)
-  if (!target || (target.type !== 'browser' && target.type !== 'preview')) return false
+  if (!target || (target.type !== 'browser' && target.type !== 'preview' && target.type !== 'terminal')) return false
   if ((target.workSurface ?? 'main') === workSurface) return true
   if (target.type === 'preview') {
     if (workSurface === 'right' && store.get(previewFilesByTabAtom).get(tabId)?.previewRequestId) return false
@@ -115,6 +115,45 @@ export function changeWorkSurface(store: WorkspaceStore, tabId: string, workSurf
   // 否则工作页以后在右栏重建时会命中陈旧 MRU，让后台同路径文件重新抢占选中项。
   forgetRightWorkTabs(store, [tabId])
   store.set(tabsAtom, tabs.map(tab => tab.id === tabId ? { ...tab, workSurface } : tab))
+  return true
+}
+
+/**
+ * 调整右栏内容标签的先后顺序。
+ *
+ * 右栏只展示 `workSurface === 'right'` 的标签，但顺序仍由全局 `tabsAtom` 决定；
+ * 这里把「移除被拖项后的目标位置」映射回全局数组，只移动被拖项，其余标签的
+ * 相对顺序（包括主区标签）不变。
+ */
+export function reorderRightWorkspaceTab(
+  store: WorkspaceStore,
+  tabId: string,
+  targetIndex: number,
+): boolean {
+  const tabs = store.get(tabsAtom)
+  const target = tabs.find(tab => tab.id === tabId)
+  if (!target || target.workSurface !== 'right') return false
+
+  const rightIds = store.get(rightWorkspaceTabsAtom).map(tab => tab.id)
+  const fromIndex = rightIds.indexOf(tabId)
+  if (fromIndex === -1) return false
+
+  const ordered = rightIds.filter(id => id !== tabId)
+  const clamped = Math.max(0, Math.min(Math.trunc(targetIndex), ordered.length))
+  if (clamped === fromIndex) return false
+
+  const next = tabs.filter(tab => tab.id !== tabId)
+  const anchorId = ordered[clamped]
+  const lastId = ordered[ordered.length - 1]
+  const insertAt = anchorId
+    ? next.findIndex(tab => tab.id === anchorId)
+    : lastId
+      ? next.findIndex(tab => tab.id === lastId) + 1
+      : next.length
+  if (insertAt < 0) return false
+
+  next.splice(insertAt, 0, target)
+  store.set(tabsAtom, next)
   return true
 }
 

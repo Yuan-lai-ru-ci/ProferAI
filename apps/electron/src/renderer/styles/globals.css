@@ -1172,6 +1172,30 @@
   display: none;
 }
 
+/* 跨栏拖动落点：主顶栏与右栏顶栏/标签带共用 `data-tab-surface` 协议。
+ * 只画柔和描边与淡底，不改标签本身的浮起表面；指针事件一律穿透。 */
+[data-tab-surface][data-tab-drop-active='true'],
+[data-tab-drop-target][data-tab-drop-active='true'] {
+  background-color: hsl(var(--primary) / 0.05);
+}
+
+[data-tab-surface][data-tab-drop-active='true']::after,
+[data-tab-drop-target][data-tab-drop-active='true']::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  z-index: 30;
+  border: 1px dashed hsl(var(--primary) / 0.5);
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+/* 右栏标签拖动时只剩半透明占位；插入线单独绘制，避免整条标签带重排抖动。 */
+button[data-right-tab-id][data-tab-dragging='true'] {
+  cursor: grabbing;
+  opacity: 0.4;
+}
+
 /* 顶栏共用表面：选中态浮起，未选中态无框融入背景。颜色与阴影跟随主题。 */
 .topbar-editorial .topbar-tab-active,
 .topbar-editorial .topbar-tab-inactive {

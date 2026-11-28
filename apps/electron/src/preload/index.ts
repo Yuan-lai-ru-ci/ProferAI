@@ -14,7 +14,7 @@ import type { ProferPluginPagePlacement, ProferPluginPagePlacementPreference, Pr
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
+import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, TERMINAL_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
 import { CORE_CONNECTION_IPC_CHANNELS } from '../types'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, CORE_TARGET_IPC_CHANNELS, SKIN_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, NOTIFICATION_SOUND_IPC_CHANNELS, DESKTOP_NOTIFICATION_IPC_CHANNELS } from '../types'
 import { PROFER_PLUGIN_IPC_CHANNELS, type ProferInstalledPlugin, type ProferPluginOperationResult, type ProferPluginViewInstance, type ProferPluginViewLayout } from '@profer/plugin-api'
@@ -168,6 +168,13 @@ import type {
   AgentSessionReferenceSearchResult,
   DetachedPreviewWindowData,
   DetachedPreviewWindowInput,
+  TerminalCreateInput,
+  TerminalInput,
+  TerminalResizeInput,
+  TerminalSnapshot,
+  TerminalState,
+  TerminalOutputEvent,
+  TerminalExitEvent,
   FeishuConfig,
   FeishuConfigInput,
   FeishuBridgeState,
@@ -229,6 +236,22 @@ export interface ElectronAPI {
 
   /** 手写笔墨迹识别：传入 PNG dataURL，返回识别文本（macOS Vision，离线） */
   recognizeHandwriting: (pngBase64: string) => Promise<{ text: string; error?: 'unsupported-platform' | 'helper-missing' | 'recognize-failed' }>
+
+  /**
+   * 本地终端（命令行 Tab）。
+   *
+   * PTY 只在 Electron 本机存在，远端 Core 会话不提供终端能力。
+   * 视图卸载不会终止进程，重新挂载用 getTerminalSnapshot 回放。
+   */
+  createTerminal: (input: TerminalCreateInput) => Promise<TerminalState>
+  writeTerminal: (input: TerminalInput) => Promise<void>
+  resizeTerminal: (input: TerminalResizeInput) => Promise<void>
+  killTerminal: (terminalId: string) => Promise<void>
+  getTerminalSnapshot: (terminalId: string) => Promise<TerminalSnapshot>
+  /** 当前窗口仍在运行的终端：渲染进程重载后据此恢复终端工作页。 */
+  listTerminals: () => Promise<TerminalState[]>
+  onTerminalOutput: (callback: (event: TerminalOutputEvent) => void) => () => void
+  onTerminalExit: (callback: (event: TerminalExitEvent) => void) => () => void
 
   /** 输入区工具栏按业务域收敛的宿主能力；底层仍复用现有 IPC channel。 */
   composer: {
@@ -4208,6 +4231,24 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.on(AUTOMATION_IPC_CHANNELS.CHANGED, listener)
     return () => { ipcRenderer.removeListener(AUTOMATION_IPC_CHANNELS.CHANGED, listener) }
   },
+  // ===== 本地终端（命令行 Tab）=====
+  createTerminal: (input: TerminalCreateInput) => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.CREATE, input),
+  writeTerminal: (input: TerminalInput) => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.INPUT, input),
+  resizeTerminal: (input: TerminalResizeInput) => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.RESIZE, input),
+  killTerminal: (terminalId: string) => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.KILL, terminalId),
+  getTerminalSnapshot: (terminalId: string) => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.SNAPSHOT, terminalId),
+  listTerminals: () => ipcRenderer.invoke(TERMINAL_IPC_CHANNELS.LIST),
+  onTerminalOutput: (callback: (event: TerminalOutputEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: TerminalOutputEvent): void => callback(payload)
+    ipcRenderer.on(TERMINAL_IPC_CHANNELS.OUTPUT, listener)
+    return () => { ipcRenderer.removeListener(TERMINAL_IPC_CHANNELS.OUTPUT, listener) }
+  },
+  onTerminalExit: (callback: (event: TerminalExitEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: TerminalExitEvent): void => callback(payload)
+    ipcRenderer.on(TERMINAL_IPC_CHANNELS.EXIT, listener)
+    return () => { ipcRenderer.removeListener(TERMINAL_IPC_CHANNELS.EXIT, listener) }
+  },
+
   listRecommendations: () => ipcRenderer.invoke(RECOMMENDATION_IPC_CHANNELS.LIST),
   refreshRecommendations: () => ipcRenderer.invoke(RECOMMENDATION_IPC_CHANNELS.REFRESH),
   respondToRecommendation: (input: import('@profer/shared').RecommendationFeedbackInput) => ipcRenderer.invoke(RECOMMENDATION_IPC_CHANNELS.FEEDBACK, input),

@@ -193,6 +193,7 @@ export function resolveBuildSteps(target: DistOptions['target']): { name: string
     { name: '校验主进程发行版', script: `verify:build-target:${target}` },
     // OSS 侧用 strict：基线已清空，任何商业内容回流都应直接阻断出包。
     { name: '校验发行版边界', script: commercial ? 'verify:commercial-includes-commercial' : 'verify:oss-excludes-commercial:strict' },
+    { name: '构建终端运行时 (esbuild)', script: 'build:terminal-runtime' },
     { name: '构建 Preload (esbuild)', script: 'build:preload' },
     { name: '构建渲染进程 (Vite)', script: commercial ? 'build:renderer:commercial' : 'build:renderer' },
     { name: '校验界面发行版', script: `verify:renderer-edition:${target}` },
@@ -201,6 +202,8 @@ export function resolveBuildSteps(target: DistOptions['target']): { name: string
     { name: '编译手写笔 OCR', script: 'build:pen-ocr' },
     { name: '复制资源文件', script: 'build:resources' },
     { name: '同步主进程运行时依赖', script: 'sync:runtime-deps' },
+    // Bun 安装/复制依赖时可能丢失 spawn-helper 执行位，缺它则终端一律 posix_spawnp 失败。
+    { name: '恢复 node-pty helper 执行位', script: 'ensure:node-pty-helper' },
   ]
 }
 

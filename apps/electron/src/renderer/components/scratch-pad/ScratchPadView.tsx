@@ -186,7 +186,7 @@ export function ScratchPadView(): React.ReactElement {
 
   const activeSessionId = React.useMemo(() => {
     const activeTab = tabs.find((t) => t.id === activeTabId)
-    if (activeTab?.type === 'agent' || activeTab?.type === 'preview' || activeTab?.type === 'browser') return activeTab.sessionId
+    if (activeTab?.type === 'agent' || activeTab?.type === 'preview' || activeTab?.type === 'browser' || activeTab?.type === 'terminal') return activeTab.sessionId
     const agentTab = [...tabs].reverse().find((t) => t.type === 'agent')
     return agentTab?.sessionId ?? null
   }, [tabs, activeTabId])

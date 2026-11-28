@@ -847,9 +847,11 @@ export interface AssistantTurnRendererProps {
   showThinking?: boolean
   /** 该 turn 是否为当前会话最新一轮 assistant 回复（「确认已读」按钮的可见性判据之一）。 */
   isLatestAssistantTurn?: boolean
+  /** 本轮运行的绝对开始时间戳（epoch ms）；仅流式 turn 需要，用于过程计时与状态条保持连续。 */
+  startedAt?: number
 }
 
-export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessages, historicalTaskSubjects, basePath, basePaths, draftRoot, onFork, onExplore, onRewind, onRetry, onRetryInNewSession, onCompact, isStreaming, stoppedByUser, sessionModelId, showThinking = true, isLatestAssistantTurn = false }: AssistantTurnRendererProps): React.ReactElement | null {
+export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessages, historicalTaskSubjects, basePath, basePaths, draftRoot, onFork, onExplore, onRewind, onRetry, onRetryInNewSession, onCompact, isStreaming, stoppedByUser, sessionModelId, showThinking = true, isLatestAssistantTurn = false, startedAt }: AssistantTurnRendererProps): React.ReactElement | null {
   // 折叠区状态属于当前 turn，而不是瞬时的窗口/工具块组件；工具完成导致内容重算时保留用户选择。
   const [expandedProcessSegments, setExpandedProcessSegments] = React.useState(false)
   const [expandedReplySegments, setExpandedReplySegments] = React.useState(false)
@@ -958,6 +960,13 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
     () => windowedItems.findIndex((item) => item.type !== 'process-group'),
     [windowedItems],
   )
+  // 运行中文字外置后一轮可能有多个过程组；只让最后一个（当前推进点）显示「正在执行任务」状态条。
+  const lastProcessGroupIndex = React.useMemo(() => {
+    for (let index = windowedItems.length - 1; index >= 0; index--) {
+      if (windowedItems[index]?.type === 'process-group') return index
+    }
+    return -1
+  }, [windowedItems])
   // 与本轮工具调用同源的映射，让正文内联的裸文件名可靠定位真实文件。
   const turnFileMap = React.useMemo(
     () => buildTurnFileNameMap(turn.turnMessages),
@@ -982,6 +991,12 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
   // 不再挂一个「头像 + 时间 + 空内容」的空壳消息。流式中不早退，避免首帧闪烁。
   if (!isStreaming && renderItems.length === 0 && turnVisualizations.length === 0 && taskActivities.length === 0 && !hasError) return null
 
+  // 流式时只有「正在增长的最后一块」才算真正在产出：尾块之前的思考块已经写完，
+  // 不应再显示「思考中…」。以顶层块身份判定，过程组内的子块同样命中。
+  const streamingTailIdentity = isStreaming && topLevelItems.length > 0
+    ? topLevelItems[topLevelItems.length - 1]!.identity
+    : undefined
+
   const renderTopLevelBlock = (item: StableContentBlock): React.ReactNode => {
     const { block, index: i, identity } = item
     const isAgentTool = block.type === 'tool_use'
@@ -1002,6 +1017,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
           dimmed={hasTextContent && block.type !== 'text'}
           childBlocks={childBlocks}
           isStreaming={isStreaming}
+          isTailBlock={identity === streamingTailIdentity}
           showThinking={showThinking}
           forceExpandThinking={expandThinkingByDefault}
           imageAttachments={block.type === 'tool_use'
@@ -1071,6 +1087,8 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
                   isStreaming={isStreaming}
                   keepExpandedAfterComplete={processGroupsKeepExpanded}
                   isMessageTail={itemIndex === windowedItems.length - 1}
+                  startedAt={startedAt}
+                  showLiveStatus={itemIndex === lastProcessGroupIndex}
                   onContentVisibilityChange={processFoldGate.reportContentVisibility}
                 >
                   {/* 折叠占位符只渲染一次（第一个可见过程组），随过程组隐藏，展开状态仍由 turn 保留。 */}
@@ -1894,6 +1912,8 @@ export interface MessageGroupRendererProps {
   showThinking?: boolean
   /** 该 group 是否为会话中最后一个 assistant-turn（「确认已读」按钮的可见性判据之一）。 */
   isLatestAssistantTurn?: boolean
+  /** 本轮运行的绝对开始时间戳（epoch ms）；仅对正在流式的 turn 传入，用于过程计时连续。 */
+  runStartedAt?: number
 }
 
 /**
@@ -2014,7 +2034,7 @@ export function getGroupPreview(group: MessageGroup): string {
   return preview.slice(0, GROUP_PREVIEW_LIMIT)
 }
 
-function MessageGroupRendererView({ sessionId, group, allMessages, historicalTaskSubjects, basePath, basePaths, draftRoot, onFork, onExplore, onRewind, onRetry, onRetryInNewSession, onCompact, onEditUserMessage, onSubmitEditUserMessage, onCancelEditUserMessage, editingUserMessageUuid, isStreaming, stoppedByUser, sessionModelId, showThinking, isLatestAssistantTurn }: MessageGroupRendererProps): React.ReactElement | null {
+function MessageGroupRendererView({ sessionId, group, allMessages, historicalTaskSubjects, basePath, basePaths, draftRoot, onFork, onExplore, onRewind, onRetry, onRetryInNewSession, onCompact, onEditUserMessage, onSubmitEditUserMessage, onCancelEditUserMessage, editingUserMessageUuid, isStreaming, stoppedByUser, sessionModelId, showThinking, isLatestAssistantTurn, runStartedAt }: MessageGroupRendererProps): React.ReactElement | null {
   const groupId = getGroupId(group)
   // 主进程导航索引与本地 DOM 的共同匹配键（无 uuid 的系统消息靠它对上号）。
   const navKey = getGroupNavKey(group)
@@ -2091,6 +2111,7 @@ function MessageGroupRendererView({ sessionId, group, allMessages, historicalTas
         sessionModelId={sessionModelId}
         showThinking={showThinking}
         isLatestAssistantTurn={isLatestAssistantTurn}
+        startedAt={runStartedAt}
       />
     </div>
   )
@@ -2146,6 +2167,7 @@ export const MessageGroupRenderer = React.memo(MessageGroupRendererView, (prev, 
   if (prev.isStreaming !== next.isStreaming || prev.stoppedByUser !== next.stoppedByUser) return false
   if (prev.sessionModelId !== next.sessionModelId || prev.showThinking !== next.showThinking) return false
   if (prev.isLatestAssistantTurn !== next.isLatestAssistantTurn) return false
+  if (prev.runStartedAt !== next.runStartedAt) return false
   return prev.onFork === next.onFork
     && prev.onExplore === next.onExplore
     && prev.onRewind === next.onRewind

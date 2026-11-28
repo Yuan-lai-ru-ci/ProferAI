@@ -12,9 +12,9 @@ import { FRP_GUIDE_TAB_ID, SCRATCH_PAD_ID, TUTORIAL_TAB_ID, type TabItem } from 
 /** 常驻文档标签：用户没有主动点选时，不应成为删除后的落点 */
 const PINNED_DOCUMENT_TAB_IDS = new Set([SCRATCH_PAD_ID, TUTORIAL_TAB_ID, FRP_GUIDE_TAB_ID])
 
-/** 会随会话一起消失的标签类型（预览/浏览器标签的 sessionId 就是会话 id；
+/** 会随会话一起消失的标签类型（预览/浏览器/终端标签的 sessionId 就是会话 id；
  *  chat 标签挂在 conversationId 上，不在本函数的删除范围内） */
-const SESSION_BOUND_TAB_TYPES = new Set<TabItem['type']>(['agent', 'preview', 'browser'])
+const SESSION_BOUND_TAB_TYPES = new Set<TabItem['type']>(['agent', 'preview', 'browser', 'terminal'])
 
 export interface TabsAfterWorkspaceDelete {
   tabs: TabItem[]

@@ -9,7 +9,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useAtomValue } from 'jotai'
-import { Blocks, BookOpen, Bot, ChevronRight, FileText, GitBranch, GitFork, Globe2, Volume2, MessageSquare, StickyNote, X, XCircle, Clock, Pencil, Check, AppWindow, ArrowRightToLine } from 'lucide-react'
+import { Blocks, BookOpen, Bot, ChevronRight, FileText, GitBranch, GitFork, Globe2, SquareTerminal, Volume2, MessageSquare, StickyNote, X, XCircle, Clock, Pencil, Check, AppWindow, ArrowRightToLine } from 'lucide-react'
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -266,6 +266,8 @@ export function TabBarItem({
           ? audible
             ? <Volume2 className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
             : <Globe2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          : type === 'terminal'
+            ? <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           : (type === 'tutorial' || type === 'frp-guide')
           ? <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           : type === 'plugin'

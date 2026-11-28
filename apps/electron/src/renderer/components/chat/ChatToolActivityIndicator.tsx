@@ -27,9 +27,12 @@ interface MergedActivity {
 export function ChatToolActivityIndicator({
   activities,
   isStreaming = false,
+  startedAt,
 }: {
   activities: ChatToolActivity[]
   isStreaming?: boolean
+  /** 本轮流式开始时间戳；用于「持续 X 秒」跨会话切换保持连续。 */
+  startedAt?: number
 }): React.ReactElement | null {
   const [expanded, setExpanded] = React.useState(false)
   const merged = React.useMemo(() => {
@@ -54,7 +57,7 @@ export function ChatToolActivityIndicator({
     }
     return Array.from(map.entries())
   }, [activities])
-  const elapsedSeconds = useStreamElapsed(isStreaming, isStreaming && merged.length > 1 && !expanded)
+  const elapsedSeconds = useStreamElapsed(isStreaming, isStreaming && merged.length > 1 && !expanded, startedAt)
 
   if (merged.length === 0) return null
 

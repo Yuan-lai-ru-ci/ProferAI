@@ -24,7 +24,7 @@ import { writeFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
-import { buildAgentSessionUiProjection, IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, normalizeAgentRuntime, isAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, normalizePathForCompare, DEFAULT_PRESET_ID, type AgentThinkingLevel, type AgentEffort, PLANNING_CONFLICT_ERROR, type Todo, type TodoListQuery, type CalendarEvent, type CalendarEventListQuery, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type StartTodoAgentInput, type StartTodoAgentResult, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type SnoozePlanningReminderInput, type TodoAgentSessionActivation, type ProviderType, type ReasoningCapability, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult, type OtherWorkspacePresetsGroup, type PresetReference, type PresetReferenceReport, type PresetScopeRebindResult } from '@profer/shared'
+import { buildAgentSessionUiProjection, IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, normalizeAgentRuntime, isAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, normalizePathForCompare, DEFAULT_PRESET_ID, type AgentThinkingLevel, type AgentEffort, PLANNING_CONFLICT_ERROR, type Todo, type TodoListQuery, type CalendarEvent, type CalendarEventListQuery, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type StartTodoAgentInput, type StartTodoAgentResult, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type SnoozePlanningReminderInput, type TodoAgentSessionActivation, type ProviderType, type ReasoningCapability, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult, type OtherWorkspacePresetsGroup, type PresetReference, type PresetReferenceReport, type PresetScopeRebindResult, TERMINAL_IPC_CHANNELS, type TerminalCreateInput, type TerminalInput, type TerminalResizeInput, type TerminalSnapshot, type TerminalState } from '@profer/shared'
 import { SETTINGS_IPC_CHANNELS, SKIN_IPC_CHANNELS, DEFAULT_AGENT_RUNTIME } from '../types'
 import { registerRuntimeGitIpc } from './lib/runtime-git-ipc'
 import { getBuildTarget } from './lib/build-target'
@@ -108,6 +108,7 @@ import type {
 import type { AppSettings } from '../types'
 import { browserWindows } from './lib/browser-controller'
 import { registerBrowserWindowIpc } from './lib/browser-window-ipc'
+import { createTerminal, getTerminalSnapshot, killTerminal, killTerminalsBySession, listTerminalsForOwner, resizeTerminal, writeTerminal } from './lib/terminal-service'
 import type { ViewerPreviewTheme } from './lib/browser-preview-service'
 import { listBookmarks, addBookmark, removeBookmark, listHistory, clearHistory } from './lib/browser-start-page-store'
 import { getMainRepoRoot } from './lib/git-diff-service'
@@ -1419,6 +1420,60 @@ export function registerIpcHandlers(): void {
     onRendererReady: (sender) => rendererReadyHandler?.(sender),
   })
 
+  // ===== 本地终端（命令行 Tab）=====
+  // 终端只在 Electron 本机存在：PTY 由 utilityProcess 承载，远端 Core 会话不提供入口。
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.CREATE,
+    async (event, input: TerminalCreateInput): Promise<TerminalState> => {
+      assertSensitiveAgentIpcSender(event)
+      return createTerminal(input, event.sender)
+    }
+  )
+
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.INPUT,
+    async (event, input: TerminalInput): Promise<void> => {
+      assertSensitiveAgentIpcSender(event)
+      if (!input || typeof input.terminalId !== 'string') throw new Error('终端输入参数无效')
+      await writeTerminal(input)
+    }
+  )
+
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.RESIZE,
+    async (event, input: TerminalResizeInput): Promise<void> => {
+      assertSensitiveAgentIpcSender(event)
+      if (!input || typeof input.terminalId !== 'string') throw new Error('终端尺寸参数无效')
+      await resizeTerminal(input)
+    }
+  )
+
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.KILL,
+    async (event, terminalId: string): Promise<void> => {
+      assertSensitiveAgentIpcSender(event)
+      if (typeof terminalId !== 'string') throw new Error('终端 ID 无效')
+      killTerminal(terminalId)
+    }
+  )
+
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.SNAPSHOT,
+    async (event, terminalId: string): Promise<TerminalSnapshot> => {
+      assertSensitiveAgentIpcSender(event)
+      if (typeof terminalId !== 'string') throw new Error('终端 ID 无效')
+      return getTerminalSnapshot(terminalId)
+    }
+  )
+
+  ipcMain.handle(
+    TERMINAL_IPC_CHANNELS.LIST,
+    async (event): Promise<TerminalState[]> => {
+      assertSensitiveAgentIpcSender(event)
+      return listTerminalsForOwner(event.sender.id)
+    }
+  )
+
   // 打开独立预览窗口
   ipcMain.handle(
     IPC_CHANNELS.OPEN_DETACHED_PREVIEW,
@@ -2626,6 +2681,8 @@ export function registerIpcHandlers(): void {
     async (event, id: string, scope?: { targetId: string; generation: number }) => {
       assertSensitiveAgentIpcSender(event)
       if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未发送删除操作')
+      // 会话删除后它的终端标签不再可访问，PTY 必须先回收，否则 shell 进程会残留。
+      killTerminalsBySession(id)
       const route = captureCoreNativeRoute(id)
       if (route) {
         const receipt = await route.client.deleteSession(route.sessionId, route.assertCurrent)

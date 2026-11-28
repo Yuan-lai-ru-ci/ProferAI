@@ -1458,7 +1458,7 @@ export const AgentProjectGroupItem = React.memo(function AgentProjectGroupItem({
           <div
             className={cn(
               sidebarRowClass({ active: isCurrent, tall: true }),
-              'min-w-0 flex-1 gap-1 text-left group-hover/project:pl-4 group-hover/project:pr-11',
+              'min-w-0 flex-1 gap-1 text-left pr-[52px] group-hover/project:pl-4',
               isCurrent && 'agent-project-item-current',
             )}
           >
@@ -1474,116 +1474,110 @@ export const AgentProjectGroupItem = React.memo(function AgentProjectGroupItem({
             />
           </div>
         ) : (
-          <button
-            type="button"
-            data-profer-navigation-item="project"
-            data-profer-navigation-active={isCurrent ? 'true' : undefined}
-            aria-expanded={!collapsed}
-            aria-controls={`project-sessions-${group.workspace.id}`}
-            title={projectPathUnavailable ? '项目路径不可用，请先重新定位' : undefined}
-            onClick={(e) => {
-              e.stopPropagation()
-              if (e.target instanceof Element && e.target.closest('[data-project-collapse]')) {
-                onToggleProjectCollapse(group.workspace.id)
-                return
-              }
-              // 路径失效时不进入项目：进入会拉起草稿会话，等于在错误路径上新建会话（设计 §8.5）
-              if (projectPathUnavailable) return
-              // 切换项目不再等双击窗口：折叠只走右侧 chevron，单击立即生效。
-              void onSelectProject(group.workspace.id)
-            }}
-            className={cn(
-              sidebarRowClass({ active: isCurrent, tall: true }),
-              'min-w-0 flex-1 gap-1 text-left transition-[padding] group-hover/project:pl-4 group-hover/project:pr-11',
-              isCurrent && 'agent-project-item-current',
-              justSwitchedTo && 'animate-workspace-highlight bg-primary/15',
-            )}
-          >
-            {renderWorkspaceIcon(14, 'flex-shrink-0 text-foreground/40')}
-            <span className="flex-1 min-w-0 truncate text-[14px] font-medium leading-[19px]">
-              {group.workspace.name}
-            </span>
-            {isProjectWorkspace && (
-              <span
-                data-project-local-badge
-                className="flex-shrink-0 rounded border border-foreground/20 bg-foreground/[0.03] px-1 text-[10px] leading-4 text-foreground/50"
-              >
-                本地项目
-              </span>
-            )}
-            <span
-              data-project-collapse
-              title={collapsed ? '展开项目会话' : '收起项目会话'}
-              className="-m-1 flex-shrink-0 p-1 text-foreground/30 transition-colors hover:text-foreground/70"
-            >
-              <ChevronRight
-                size={12}
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <button
+                type="button"
+                data-profer-navigation-item="project"
+                data-profer-navigation-active={isCurrent ? 'true' : undefined}
+                aria-expanded={!collapsed}
+                aria-controls={`project-sessions-${group.workspace.id}`}
+                title={projectPathUnavailable ? '项目路径不可用' : undefined}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  // 单击项目行只负责展开/收起，不再切换当前项目。
+                  onToggleProjectCollapse(group.workspace.id)
+                }}
                 className={cn(
-                  'transition-transform duration-150',
-                  collapsed ? '-rotate-90' : 'rotate-90',
+                  sidebarRowClass({ active: isCurrent, tall: true }),
+                  'min-w-0 flex-1 gap-1 text-left pr-[52px] transition-[padding] group-hover/project:pl-4',
+                  isCurrent && 'agent-project-item-current',
+                  justSwitchedTo && 'animate-workspace-highlight bg-primary/15',
                 )}
-              />
-            </span>
-          </button>
+              >
+                {renderWorkspaceIcon(14, 'flex-shrink-0 text-foreground/40')}
+                <span className="flex-1 min-w-0 truncate text-[14px] font-medium leading-[19px]">
+                  {group.workspace.name}
+                </span>
+                {isProjectWorkspace && (
+                  <span
+                    data-project-local-badge
+                    className="flex-shrink-0 rounded border border-foreground/20 bg-foreground/[0.03] px-1 text-[10px] leading-4 text-foreground/50"
+                  >
+                    本地项目
+                  </span>
+                )}
+              </button>
+            </ContextMenuTrigger>
+            {/* “...”按钮已移除；项目重命名/收纳/移除等低频操作收纳到右键菜单。 */}
+            <ContextMenuContent className="w-44 z-[9999] min-w-0 p-0.5">
+              <ContextMenuItem
+                className="text-xs py-1 [&>svg]:size-3.5"
+                onSelect={() => onSelectProject(group.workspace.id)}
+              >
+                {renderWorkspaceIcon(14, '')}
+                设为当前项目
+              </ContextMenuItem>
+              <ContextMenuItem
+                className="text-xs py-1 [&>svg]:size-3.5"
+                onSelect={handleStartWorkspaceRename}
+              >
+                <Pencil size={14} />
+                重命名
+              </ContextMenuItem>
+              <ContextMenuItem
+                className="text-xs py-1 [&>svg]:size-3.5"
+                onSelect={() => onToggleArchiveWorkspace(group.workspace.id)}
+              >
+                <Archive size={14} />
+                收纳工作区
+              </ContextMenuItem>
+              <ContextMenuSeparator className="my-0.5" />
+              <ContextMenuItem
+                disabled={!canDeleteWorkspace}
+                className={cn(
+                  'text-xs py-1 [&>svg]:size-3.5',
+                  canDeleteWorkspace && 'text-destructive focus:text-destructive',
+                )}
+                onSelect={() => onRequestDeleteWorkspace(group.workspace.id)}
+              >
+                <Trash2 size={14} />
+                {getWorkspaceRemoveMenuLabel(group.workspace)}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
         )}
 
-        <button
-          type="button"
-          aria-label={`在「${group.workspace.id}」中新建会话`}
-          title={projectPathUnavailable ? '项目路径不可用，无法新建会话' : undefined}
-          disabled={projectPathUnavailable}
-          onClick={() => { void onNewSession(group.workspace.id) }}
-          className="absolute right-5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-foreground/30 opacity-0 transition-colors hover:bg-foreground/[0.055] hover:text-foreground/65 group-hover/project:opacity-100 data-[state=open]:opacity-100 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-foreground/30 titlebar-no-drag"
-        >
-          <Plus size={13} />
-        </button>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="项目菜单"
-              className="absolute right-0 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-foreground/30 opacity-0 transition-colors hover:bg-foreground/[0.055] hover:text-foreground/60 group-hover/project:opacity-100 data-[state=open]:opacity-100 titlebar-no-drag"
-            >
-              <MoreHorizontal size={13} />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-44 z-[9999] min-w-0 p-0.5">
-            <DropdownMenuItem
-              className="text-xs py-1 [&>svg]:size-3.5"
-              onSelect={() => onSelectProject(group.workspace.id)}
-            >
-              {renderWorkspaceIcon(14, '')}
-              设为当前项目
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-xs py-1 [&>svg]:size-3.5"
-              onSelect={handleStartWorkspaceRename}
-            >
-              <Pencil size={14} />
-              重命名
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-xs py-1 [&>svg]:size-3.5"
-              onSelect={() => onToggleArchiveWorkspace(group.workspace.id)}
-            >
-              <Archive size={14} />
-              收纳工作区
-            </DropdownMenuItem>
-            <DropdownMenuSeparator className="my-0.5" />
-            <DropdownMenuItem
-              disabled={!canDeleteWorkspace}
+        <div data-project-actions className="absolute right-2 top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5">
+          <button
+            type="button"
+            data-project-collapse
+            aria-expanded={!collapsed}
+            aria-controls={`project-sessions-${group.workspace.id}`}
+            aria-label={collapsed ? '展开项目会话' : '收起项目会话'}
+            title={collapsed ? '展开项目会话' : '收起项目会话'}
+            onClick={() => onToggleProjectCollapse(group.workspace.id)}
+            className="flex size-5 items-center justify-center rounded-md text-foreground/30 transition-colors hover:bg-foreground/[0.055] hover:text-foreground/65 titlebar-no-drag"
+          >
+            <ChevronRight
+              size={12}
               className={cn(
-                'text-xs py-1 [&>svg]:size-3.5',
-                canDeleteWorkspace && 'text-destructive focus:text-destructive',
+                'transition-transform duration-150',
+                collapsed ? '-rotate-90' : 'rotate-90',
               )}
-              onSelect={() => onRequestDeleteWorkspace(group.workspace.id)}
-            >
-              <Trash2 size={14} />
-              {getWorkspaceRemoveMenuLabel(group.workspace)}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            />
+          </button>
+          <button
+            type="button"
+            aria-label={`在「${group.workspace.id}」中新建会话`}
+            title={projectPathUnavailable ? '项目路径不可用，无法新建会话' : undefined}
+            disabled={projectPathUnavailable}
+            onClick={() => { void onNewSession(group.workspace.id) }}
+            className="flex size-5 items-center justify-center rounded-md text-foreground/30 transition-colors hover:bg-foreground/[0.055] hover:text-foreground/65 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-foreground/30 titlebar-no-drag"
+          >
+            <Plus size={13} />
+          </button>
+        </div>
       </div>
 
       {isProjectWorkspace && projectPathUnavailable && (

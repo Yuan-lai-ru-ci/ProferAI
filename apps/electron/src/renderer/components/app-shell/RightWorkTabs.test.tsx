@@ -60,7 +60,11 @@ function mount(overrides: Partial<RightWorkTabsProps> = {}) {
     })
   }
   const click = (title: string) => {
-    (tabButton(title).props.onClick as () => void)()
+    (tabButton(title).props.onClick as (event: unknown) => void)({
+      currentTarget: { dataset: {} },
+      preventDefault() {},
+      stopPropagation() {},
+    })
   }
   return { closed, selected, mouseDown, click }
 }

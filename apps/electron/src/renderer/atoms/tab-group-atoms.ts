@@ -71,7 +71,7 @@ export type TabGroupsState = TabGroupState[]
  * - scratch / tutorial / frp-guide：单例固定 tab，不能有两份；
  * - plugin：PluginViewport 是独立宿主视口，同屏两份会冲突。
  */
-export const GROUP_ELIGIBLE_TAB_TYPES: readonly string[] = ['agent', 'chat', 'preview', 'browser']
+export const GROUP_ELIGIBLE_TAB_TYPES: readonly string[] = ['agent', 'chat', 'preview', 'browser', 'terminal']
 
 /** 组合内分栏缝宽度，与浏览器/预览分栏保持一致 */
 export const GROUP_SPLIT_GAP = 8

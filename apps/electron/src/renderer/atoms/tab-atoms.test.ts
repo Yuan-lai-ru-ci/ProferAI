@@ -346,3 +346,30 @@ test('迷你地图按 Tab 切片：别的会话写入不改变本 Tab 的引用'
   expect(store.get(tabMinimapItemsAtomFamily('missing-1')))
     .toBe(store.get(tabMinimapItemsAtomFamily('missing-2')))
 })
+
+test('终端工作页：按 terminalId 唯一登记、不参与持久化、可随会话一起关闭', () => {
+  const first = openTab([tab('s1')], { type: 'terminal', sessionId: 's1', terminalId: 't1', title: '终端', workSurface: 'right' })
+  expect(first.activeTabId).toBe('__terminal__:s1:t1')
+  const terminalTab = first.tabs.find((item) => item.type === 'terminal')
+  expect(terminalTab?.terminalId).toBe('t1')
+  expect(terminalTab?.workSurface).toBe('right')
+
+  // 同一个 terminalId 重复打开只聚焦既有 Tab；不同 terminalId 则新开。
+  const again = openTab(first.tabs, { type: 'terminal', sessionId: 's1', terminalId: 't1', title: '终端', workSurface: 'right' })
+  expect(again.tabs.filter((item) => item.type === 'terminal')).toHaveLength(1)
+  const second = openTab(again.tabs, { type: 'terminal', sessionId: 's1', terminalId: 't2', title: '终端 2', workSurface: 'right' })
+  expect(second.tabs.filter((item) => item.type === 'terminal')).toHaveLength(2)
+
+  // 运行期资源：即使它是当前激活项，也不能写进持久化状态。
+  expect(getPersistableTabState(second.tabs, second.activeTabId)).toEqual({
+    tabs: [expect.objectContaining({ id: 's1' })],
+    activeTabId: 's1',
+  })
+
+  // 关闭会话 Tab 连带拆除终端；关闭单个终端只移除它自己。
+  const closedTerminal = closeTab(second.tabs, second.activeTabId, '__terminal__:s1:t2')
+  expect(closedTerminal.tabs.some((item) => item.id === '__terminal__:s1:t2')).toBe(false)
+  expect(closedTerminal.tabs.some((item) => item.id === '__terminal__:s1:t1')).toBe(true)
+  const closedSession = closeTab(second.tabs, second.activeTabId, 's1')
+  expect(closedSession.tabs.some((item) => item.type === 'terminal')).toBe(false)
+})

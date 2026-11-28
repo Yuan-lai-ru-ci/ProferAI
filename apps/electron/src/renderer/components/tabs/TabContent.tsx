@@ -29,6 +29,9 @@ const PreviewTabContent = React.lazy(() =>
 const BrowserTabContent = React.lazy(() =>
   import('@/components/browser/BrowserTabContent').then((module) => ({ default: module.BrowserTabContent })),
 )
+const TerminalTabContent = React.lazy(() =>
+  import('@/components/terminal/TerminalTabContent').then((module) => ({ default: module.TerminalTabContent })),
+)
 const ScratchPadView = React.lazy(() =>
   import('@/components/scratch-pad/ScratchPadView').then((module) => ({ default: module.ScratchPadView })),
 )
@@ -114,6 +117,20 @@ export function TabContent({ tabId, surface = 'main' }: TabContentProps): React.
           <div className="min-h-0 flex-1">
             <React.Suspense fallback={LAZY_TAB_FALLBACK}>
               <BrowserTabContent surface={surface} tabId={tab.id} sessionId={tab.sessionId} browserTabId={tab.browserTabId ?? ''} />
+            </React.Suspense>
+          </div>
+        </div>
+      </TabErrorBoundary>
+    )
+  }
+
+  if (tab.type === 'terminal') {
+    return (
+      <TabErrorBoundary key={tab.id} sessionId={tab.sessionId}>
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="min-h-0 flex-1">
+            <React.Suspense fallback={LAZY_TAB_FALLBACK}>
+              <TerminalTabContent terminalId={tab.terminalId ?? ''} sessionId={tab.sessionId} />
             </React.Suspense>
           </div>
         </div>

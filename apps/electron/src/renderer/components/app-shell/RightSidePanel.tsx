@@ -27,13 +27,14 @@ import { SidePanel } from '@/components/agent/SidePanel'
 import { TabContent } from '@/components/tabs/TabContent'
 import { FileViewTabs } from '@/components/diff/FileViewTabs'
 import { RightWorkTabs } from '@/components/app-shell/RightWorkTabs'
-import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus } from 'lucide-react'
+import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus, SquareTerminal } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { createBrowserPage } from '@/lib/browser-tab'
-import { changeWorkSurface, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, rightWorkspaceVisibleAtom, selectRightWorkspace } from '@/lib/right-workspace'
+import { openTerminalTab } from '@/lib/terminal-tab'
+import { changeWorkSurface, reorderRightWorkspaceTab, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, rightWorkspaceVisibleAtom, selectRightWorkspace } from '@/lib/right-workspace'
 import { resolveSidePanelTab } from '@/lib/side-panel-tab'
 import { useCloseTab } from '@/hooks/useCloseTab'
 import { toast } from 'sonner'
@@ -105,6 +106,9 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
     if (changeWorkSurface(store, tabId, 'main')) store.set(activeTabIdAtom, tabId)
     else toast.info('请先结束编辑，再移动预览')
   }
+  const reorderWorkTab = React.useCallback((tabId: string, index: number): void => {
+    reorderRightWorkspaceTab(store, tabId, index)
+  }, [store])
   // 切到文件视图 = 退回右栏的无内容态；已打开的工作 Tab 保留在内容标签里。
   const changeView = (view: AgentSidePanelTab): void => {
     setActiveTab(view)
@@ -157,17 +161,21 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
   }, [currentSessionId, setAttachedDirsMap])
 
   // 与主界面顶栏同高（40px 外框 / 37px 内容行）、同底色 token，让两条带在视觉上连成一条。
+  // 顶栏本身是窗口拖拽区：FileViewTabs、右栏标签按钮和右侧操作组各自声明 no-drag，
+  // 其余空白（含标签尾部）直接拖动窗口。
   const header = (
-    <div className="topbar-editorial tabbar-bg relative flex h-10 shrink-0 items-center">
+    <div className="topbar-editorial tabbar-bg relative flex h-10 shrink-0 items-center" data-tab-drop-target="right">
       <div className="pointer-events-none absolute inset-0 titlebar-drag-region" aria-hidden="true" />
-      <div className="titlebar-no-drag relative flex h-[37px] min-w-0 flex-1 items-center gap-1 px-2">
-        <FileViewTabs
-          activeView={selected ? null : visibleTab}
-          currentView={visibleTab}
-          onChangeView={changeView}
-          hideChanges={isRemoteCore}
-          showSystemFiles={isRemoteCore}
-        />
+      <div className="relative flex h-[37px] min-w-0 flex-1 items-center gap-1 px-2">
+        <div className="titlebar-no-drag flex shrink-0 items-center">
+          <FileViewTabs
+            activeView={selected ? null : visibleTab}
+            currentView={visibleTab}
+            onChangeView={changeView}
+            hideChanges={isRemoteCore}
+            showSystemFiles={isRemoteCore}
+          />
+        </div>
         <span className="mx-0.5 h-4 w-px shrink-0 bg-foreground/10" aria-hidden="true" />
         <RightWorkTabs
           tabs={workTabs}
@@ -182,8 +190,9 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
           }}
           onClose={requestClose}
           onMoveToMain={moveToMain}
+          onReorder={reorderWorkTab}
         />
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 titlebar-no-drag">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="icon" variant="ghost" className="size-7 shrink-0" title="新建…" aria-label="新建">
@@ -199,6 +208,13 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
                 <Globe2 />
                 新建浏览器页
               </DropdownMenuItem>
+              {/* 终端跑在 Electron 本机 PTY 上：远端 Core 会话的目录不在本机，不提供入口。 */}
+              {!isRemoteCore && (
+                <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => openTerminalTab(store, currentSessionId)}>
+                  <SquareTerminal />
+                  新建终端
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
                 void addFilesToSession().catch((error: unknown) => {
                   toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })

@@ -9,7 +9,7 @@ import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
 import { searchDialogOpenAtom } from '@/atoms/search-atoms'
 import { selectContextTabs } from '@/components/tabs/tab-context'
-import { changeWorkSurface, forgetRightWorkTabs, getBrowserShortcutTab, isWorkTabVisible, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, selectRightWorkspace, showRightWorkTab } from './right-workspace'
+import { changeWorkSurface, forgetRightWorkTabs, getBrowserShortcutTab, isWorkTabVisible, reorderRightWorkspaceTab, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, selectRightWorkspace, showRightWorkTab } from './right-workspace'
 
 function setup() {
   const store = createStore()
@@ -105,4 +105,40 @@ test('确认关闭前保持选中；IPC 拒绝或返回仍存在的网页时不�
   })
   store.set(tabsAtom, [owner, file])
   expect(store.get(rightWorkspaceSelectionAtom)).toBeNull()
+})
+
+test('右栏标签拖动排序只改右栏相对顺序，主区标签位置保持', () => {
+  const { store, owner, page, file } = setup()
+  expect(store.get(rightWorkspaceTabsAtom).map(tab => tab.id)).toEqual([page.id, file.id])
+
+  expect(reorderRightWorkspaceTab(store, page.id, 1)).toBe(true)
+  expect(store.get(rightWorkspaceTabsAtom).map(tab => tab.id)).toEqual([file.id, page.id])
+  expect(store.get(tabsAtom).map(tab => tab.id)).toEqual([owner.id, file.id, page.id])
+
+  expect(reorderRightWorkspaceTab(store, page.id, 0)).toBe(true)
+  expect(store.get(rightWorkspaceTabsAtom).map(tab => tab.id)).toEqual([page.id, file.id])
+  expect(store.get(tabsAtom).map(tab => tab.id)).toEqual([owner.id, page.id, file.id])
+
+  // 同一位置、非右栏标签、越界位置都不产生无效写入。
+  expect(reorderRightWorkspaceTab(store, page.id, 0)).toBe(false)
+  expect(reorderRightWorkspaceTab(store, owner.id, 0)).toBe(false)
+  expect(reorderRightWorkspaceTab(store, page.id, 99)).toBe(true)
+  expect(store.get(rightWorkspaceTabsAtom).map(tab => tab.id)).toEqual([file.id, page.id])
+})
+
+test('终端工作页可以在主区与右栏之间迁移', () => {
+  const store = createStore()
+  const sessionId = 'one'
+  const owner: TabItem = { type: 'agent', id: sessionId, sessionId, title: '会话' }
+  const terminal: TabItem = { type: 'terminal', id: '__terminal__:one:t1', sessionId, terminalId: 't1', title: '终端', workSurface: 'right' }
+  store.set(appModeAtom, 'agent')
+  store.set(tabsAtom, [owner, terminal])
+  store.set(activeTabIdAtom, owner.id)
+  store.set(currentAgentSessionIdAtom, sessionId)
+  store.set(agentSidePanelOpenAtom, true)
+
+  expect(changeWorkSurface(store, terminal.id, 'main')).toBe(true)
+  expect(store.get(tabsAtom).find(tab => tab.id === terminal.id)?.workSurface).toBe('main')
+  expect(changeWorkSurface(store, terminal.id, 'right')).toBe(true)
+  expect(store.get(tabsAtom).find(tab => tab.id === terminal.id)?.workSurface).toBe('right')
 })

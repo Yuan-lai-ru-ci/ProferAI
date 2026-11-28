@@ -30,7 +30,7 @@ export function ModeSwitcher(): React.ReactElement {
   const tabs = useAtomValue(tabsAtom)
   const originId = useAtomValue(scratchPadOriginTabIdAtom)
   const origin = tabs.find(tab => tab.id === originId)
-  const scratchMode = origin?.type === 'chat' ? 'chat' : origin?.type === 'agent' || origin?.type === 'preview' || origin?.type === 'browser' ? 'agent' : intent === 'chat' ? 'chat' : 'agent'
+  const scratchMode = origin?.type === 'chat' ? 'chat' : origin?.type === 'agent' || origin?.type === 'preview' || origin?.type === 'browser' || origin?.type === 'terminal' ? 'agent' : intent === 'chat' ? 'chat' : 'agent'
   const mode = actualMode === 'scratch' ? scratchMode : actualMode
   const switchAppMode = useSwitchAppMode()
   const interfaceVariant = useAtomValue(interfaceVariantAtom)

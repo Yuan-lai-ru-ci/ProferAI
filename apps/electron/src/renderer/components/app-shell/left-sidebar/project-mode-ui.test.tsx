@@ -419,6 +419,24 @@ describe('项目行展示', () => {
     expect(html).toContain('从列表移除')
   })
 
+  test('Given project 工作区 When 渲染 Then 不出现三点菜单，新建会话按钮常显', () => {
+    const html = renderProjectGroup({ workspace: projectWorkspace(), pathStatus: 'ok' })
+
+    expect(html).not.toContain('aria-label="项目菜单"')
+    const actionsStart = html.indexOf('data-project-actions')
+    expect(actionsStart).toBeGreaterThan(-1)
+    const actions = html.slice(actionsStart, actionsStart + 800)
+    expect(actions).toContain('data-project-collapse')
+    expect(actions).toContain('aria-label="在「ws-project」中新建会话"')
+    expect(actions).toContain('gap-0.5')
+
+    const marker = 'aria-label="在「ws-project」中新建会话"'
+    const start = html.indexOf(marker)
+    expect(start).toBeGreaterThan(-1)
+    const button = html.slice(start, start + 500)
+    expect(button).not.toContain('opacity-0')
+  })
+
   test('Given 路径不可用 When 渲染 Then 新建会话按钮禁用（避免在错误路径上建会话）', () => {
     const html = renderProjectGroup({ workspace: projectWorkspace(), pathStatus: 'missing' })
     const marker = 'aria-label="在「ws-project」中新建会话"'

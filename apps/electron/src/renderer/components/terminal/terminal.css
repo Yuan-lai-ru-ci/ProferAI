@@ -1,0 +1,12 @@
+/**
+ * 终端表面样式。
+ *
+ * @xterm/xterm/css/xterm.css 给 `.xterm-viewport` 写死了 `background-color: #000`
+ * （为 macOS 滚动条不透明），即使主题背景设成纯透明，终端里仍会留一块很明显的黑底。
+ * 这里把滚动视口与 IME 组合层改成透明，让终端直接坐在内容区表面上。
+ */
+
+.terminal-surface .xterm .xterm-viewport,
+.terminal-surface .xterm .composition-view {
+  background-color: transparent !important;
+}

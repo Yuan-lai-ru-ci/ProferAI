@@ -123,7 +123,7 @@ export function MainArea(): React.ReactElement {
   // 「当前处于 agent 模式」和「Core 导航就绪」。否则 toggle-mode 快捷键（只切 appMode 不切 tab）会造成
   // appMode 与 activeTab 撕裂，让浏览器状态在已切到 Chat 的界面上错误残留。
   const browserSessionId = appMode === 'agent' && coreNavigationPhase === 'ready' && activeTab
-    && (activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser')
+    && (activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser' || activeTab.type === 'terminal')
     ? activeTab.sessionId
     : null
   currentBrowserSessionIdRef.current = browserSessionId

@@ -50,7 +50,16 @@ import { browserStateMapAtom } from "@/atoms/browser-atoms";
 import { previewFilesByTabAtom } from "@/atoms/preview-atoms";
 import { appModeAtom } from "@/atoms/app-mode";
 import { openFilePanel } from "@/hooks/usePanelAutoLayout";
-import { changeWorkSurface, showRightWorkTab } from '@/lib/right-workspace';
+import { changeWorkSurface, reorderRightWorkspaceTab, showRightWorkTab } from '@/lib/right-workspace';
+import {
+  clearTabDropHighlights,
+  computeTabDropIndex,
+  findTabDropTarget,
+  isPointInsideTabSurface,
+  readTabDropMetrics,
+  setTabDropHighlight,
+  showTabDropIndicator,
+} from '@/lib/tab-surface-drag';
 import {
   findTabGroup,
   groupTabIds,
@@ -224,6 +233,10 @@ export function TabBar(): React.ReactElement {
     lastX: number;
     pointerOffsetX: number;
     latestX: number;
+    /** 拖动主区工作标签时，指针是否落在右栏标签带上。 */
+    dropSurface: 'right' | null;
+    /** 右栏标签带内的插入位置（尚未扣除被拖项）。 */
+    dropIndex: number | null;
   } | null>(null);
   const dragSettleCleanupRef = React.useRef<ReturnType<
     typeof setTimeout
@@ -274,7 +287,7 @@ export function TabBar(): React.ReactElement {
         // 只认 agent 会导致点击浏览器 Tab 把前台置成 null，而 MainArea 的同步 effect
         // 以 browserSessionId 为依赖、同会话内切换不重跑，null 永久滞留 →
         // 主进程对所有布局算出 visible=false，网页无论如何不渲染。
-        const foregroundSession = tab.type === "agent" || tab.type === "preview" || tab.type === "browser"
+        const foregroundSession = tab.type === "agent" || tab.type === "preview" || tab.type === "browser" || tab.type === "terminal"
           ? tab.sessionId
           : null;
         setForeground(foregroundSession);
@@ -391,7 +404,10 @@ export function TabBar(): React.ReactElement {
         lastX: e.clientX,
         pointerOffsetX: tabRect ? e.clientX - tabRect.left : 0,
         latestX: e.clientX,
+        dropSurface: null,
+        dropIndex: null,
       };
+      clearTabDropHighlights();
 
       const getNaturalTabLeft = (node: HTMLElement): number => {
         const offsetParent = node.offsetParent as HTMLElement | null;
@@ -430,6 +446,30 @@ export function TabBar(): React.ReactElement {
         current.latestX = me.clientX;
         me.preventDefault();
         applyDraggedTransform();
+
+        // 主区工作标签向右拖到右栏标签带：停止主区排序，改为右栏插入位置提示。
+        // 只有预览/浏览器页具备跨栏语义；会话标签拖到右栏没有归属，不显示落点。
+        const draggedTab = tabs.find((tab) => tab.id === current.tabId);
+        const canDropRight = draggedTab?.type === 'preview' || draggedTab?.type === 'browser' || draggedTab?.type === 'terminal';
+        const rightSurface = canDropRight ? findTabDropTarget('right') : null;
+        if (rightSurface && isPointInsideTabSurface(rightSurface, me.clientX, me.clientY, 4)) {
+          current.lastX = me.clientX;
+          if (current.dropSurface !== 'right') {
+            clearTabDropHighlights();
+            setTabDropHighlight(rightSurface, true);
+            current.dropSurface = 'right';
+          }
+          const metrics = readTabDropMetrics(rightSurface, '[data-right-tab-id]');
+          const dropIndex = computeTabDropIndex(metrics, me.clientX);
+          current.dropIndex = dropIndex;
+          showTabDropIndicator(rightSurface, metrics, dropIndex);
+          return;
+        }
+        if (current.dropSurface === 'right') {
+          clearTabDropHighlights();
+          current.dropSurface = null;
+          current.dropIndex = null;
+        }
 
         // 只根据拖动标签的视觉中心与相邻标签中心线比较，不再用 elementFromPoint。
         // 这样拖动长标签时，即使它暂时覆盖了其他标签，也不会被自己的命中区域反复触发交换。
@@ -527,6 +567,17 @@ export function TabBar(): React.ReactElement {
         if (latestMove) processMove(latestMove);
 
         const current = dragState.current;
+        if (current?.dragging && current.dropSurface === 'right') {
+          const tab = tabs.find((item) => item.id === current.tabId);
+          if (tab && (tab.type === 'preview' || tab.type === 'browser' || tab.type === 'terminal')) {
+            if (showRightWorkTab(store, tab)) {
+              if (current.dropIndex !== null) reorderRightWorkspaceTab(store, tab.id, current.dropIndex);
+            } else {
+              toast.info("当前无法移到右栏，请检查窗口宽度或是否仍在编辑");
+            }
+          }
+        }
+        clearTabDropHighlights();
         if (current?.dragging) settleDraggedNode(current.tabId);
         dragState.current = null;
       };
@@ -542,6 +593,7 @@ export function TabBar(): React.ReactElement {
         }
         pendingMove = null;
         const current = dragState.current;
+        clearTabDropHighlights();
         if (current?.dragging) settleDraggedNode(current.tabId);
         dragState.current = null;
       };
@@ -550,7 +602,7 @@ export function TabBar(): React.ReactElement {
       document.addEventListener("pointerup", handleUp);
       document.addEventListener("pointercancel", handleUp);
     },
-    [setTabs, tabs],
+    [setTabs, tabs, store],
   );
 
   React.useEffect(() => {
@@ -565,6 +617,7 @@ export function TabBar(): React.ReactElement {
     return (
       <div
         className="topbar-editorial relative tabbar-bg"
+        data-tab-surface="main"
         style={{ height: TOPBAR_HEIGHT }}
       >
         <div
@@ -677,14 +730,14 @@ function TabBarInner({
   // 预览/浏览器等工作 Tab 激活时，入口仍归口到其宿主会话，不能凭空消失。
   const activeSessionId = !activeTab
     ? null
-    : (activeTab.type === 'chat' || activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser' || (activeTab.type === 'plugin' && activeTab.pluginScope === 'session'))
+    : (activeTab.type === 'chat' || activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser' || activeTab.type === 'terminal' || (activeTab.type === 'plugin' && activeTab.pluginScope === 'session'))
       ? activeTab.sessionId
       : null
   const activeAgentSessionId = !activeTab
     ? null
     : activeTab.type === "agent"
       ? activeTab.sessionId
-      : (activeTab.type === "preview" || activeTab.type === "browser") &&
+      : (activeTab.type === "preview" || activeTab.type === "browser" || activeTab.type === "terminal") &&
           agentSessions.some((session) => session.id === activeTab.sessionId)
         ? activeTab.sessionId
         : null;
@@ -1406,6 +1459,7 @@ function TabBarInner({
     <div
       ref={barRef}
       className="topbar-editorial relative tabbar-bg"
+      data-tab-surface="main"
       style={{ height: TOPBAR_HEIGHT }}
     >
       {/* 顶栏不整条声明 drag：整条 drag 只能靠从大矩形里扣除小块矩形来放行交互，正是
@@ -1565,7 +1619,7 @@ function TabBarInner({
                 }
                 onMoveToRight={
                   // 顶栏只列主区工作页；正式回执预览必须留在主区，编辑中的预览由 changeWorkSurface 拦截。
-                  (tab.type === "preview" || tab.type === "browser") &&
+                  (tab.type === "preview" || tab.type === "browser" || tab.type === "terminal") &&
                   !(tab.type === "preview" && previewFiles.get(tab.id)?.previewRequestId)
                     ? () => {
                         if (!showRightWorkTab(store, tab)) toast.info("当前无法移到右栏，请检查窗口宽度或是否仍在编辑");
