@@ -225,3 +225,21 @@ test('Main空页显式空mapping保持，不把[]当作缺协议', async () => {
     expect(f.legacy).toEqual([])
   } finally { f.dispose() }
 })
+
+test('Main对话组页直接透传 turns，不做 tail 二次切页', async () => {
+  const f = fixture()
+  try {
+    f.response(async url => {
+      expect(url.searchParams.get('turns')).toBe('2')
+      expect(url.searchParams.get('tail')).toBeNull()
+      return Response.json({
+        messages: [{ type: 'user', uuid: 'u2' }, { type: 'user', uuid: 'u3' }], messageIndexes: [2, 3],
+        total: 4, startIndex: 2, endIndex: 4, hasMore: true, revision: 'a'.repeat(64), issues: [],
+      })
+    })
+    expect(await f.invoke(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, 's', { turns: 2 }, scope())).toMatchObject({ startIndex: 2, endIndex: 4, hasMore: true })
+    expect(f.requests[0]?.path).toBe('/sessions/raw-id/messages/page?turns=2')
+    await expect(f.invoke(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, 's', { turns: 2, tail: 5 }, scope())).rejects.toThrow('INVALID_PAYLOAD_REQUEST')
+    await expect(f.invoke(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, 's', { turns: 21 }, scope())).rejects.toThrow('INVALID_PAYLOAD_REQUEST')
+  } finally { f.dispose() }
+})

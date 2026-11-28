@@ -2775,7 +2775,7 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.ENSURE_PROJECT_DRAFT_SESSION, workspaceId, channelId, modelId)
   },
 
-  getAgentSessionSDKMessages: (id: string, opts?: { tail?: number; before?: number }) => {
+  getAgentSessionSDKMessages: (id: string, opts?: { tail?: number; turns?: number; before?: number }) => {
     return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_SDK_MESSAGES, id, opts)
   },
 

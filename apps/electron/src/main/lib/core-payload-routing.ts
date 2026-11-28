@@ -31,9 +31,29 @@ export function captureCorePayloadRoute<T extends unknown[]>(input: unknown[]): 
 
 /** Renderer可保留超过200条；单次Core读取仍按真实页限额，禁止跨revision拼历史。 */
 export async function readCorePayloadPage(route: CoreNativeRoute, input: CoreMessagePageInput, assertCurrent: () => void): Promise<CoreMessagePage> {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'tail' && key !== 'before')
-    || input.tail !== undefined && (!Number.isSafeInteger(input.tail) || input.tail < 1)
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['tail', 'turns', 'before'].includes(key))
+    || input.tail !== undefined && (input.turns !== undefined || !Number.isSafeInteger(input.tail) || input.tail < 1)
+    || input.turns !== undefined && (!Number.isSafeInteger(input.turns) || input.turns < 1 || input.turns > 20)
     || input.before !== undefined && (!Number.isSafeInteger(input.before) || input.before < 0)) throw new Error('INVALID_PAYLOAD_REQUEST')
+  const assertPage = (page: CoreMessagePage, tail: number | undefined, before: number | undefined): void => {
+    if (!Array.isArray(page.messages) || !Array.isArray(page.issues) || !/^[a-f0-9]{64}$/.test(page.revision)
+      || !Number.isSafeInteger(page.total) || page.total < 0 || page.endIndex !== Math.min(before ?? page.total, page.total)
+      || (tail !== undefined
+        ? page.startIndex !== Math.max(0, page.endIndex - tail)
+        : !Number.isSafeInteger(page.startIndex) || page.startIndex < 0 || page.startIndex > page.endIndex)
+      || page.hasMore !== (page.startIndex > 0)) throw new Error('INVALID_PAYLOAD_PAGE')
+    if (Object.hasOwn(page, 'messageIndexes') && (!Array.isArray(page.messageIndexes) || page.messageIndexes.length !== page.messages.length
+      || page.messageIndexes.some((index, offset, indexes) => !Number.isSafeInteger(index) || index < page.startIndex || index >= page.endIndex
+        || offset > 0 && index <= indexes[offset - 1]!))) throw new Error('INVALID_PAYLOAD_PAGE')
+  }
+  if (input.turns !== undefined) {
+    // 对话组模式由 Core 负责轮次边界，桌面只校验响应形状，不再按消息条数二次切页。
+    assertCurrent()
+    const page = await route.client.getMessagePage(route.sessionId, { turns: input.turns, ...(input.before !== undefined ? { before: input.before } : {}) }, assertCurrent)
+    assertCurrent()
+    assertPage(page, undefined, input.before)
+    return page
+  }
   const chunks: CoreMessagePage[] = []
   let before = input.before, targetStart: number | undefined
   for (;;) {
@@ -43,12 +63,7 @@ export async function readCorePayloadPage(route: CoreNativeRoute, input: CoreMes
     assertCurrent()
     const first = chunks[0]
     if (first && (page.revision !== first.revision || page.total !== first.total)) throw new Error('PAYLOAD_REVISION_CONFLICT')
-    if (!Array.isArray(page.messages) || !Array.isArray(page.issues) || !/^[a-f0-9]{64}$/.test(page.revision)
-      || !Number.isSafeInteger(page.total) || page.total < 0 || page.endIndex !== Math.min(before ?? page.total, page.total)
-      || page.startIndex !== Math.max(0, page.endIndex - tail) || page.hasMore !== (page.startIndex > 0)) throw new Error('INVALID_PAYLOAD_PAGE')
-    if (Object.hasOwn(page, 'messageIndexes') && (!Array.isArray(page.messageIndexes) || page.messageIndexes.length !== page.messages.length
-      || page.messageIndexes.some((index, offset, indexes) => !Number.isSafeInteger(index) || index < page.startIndex || index >= page.endIndex
-        || offset > 0 && index <= indexes[offset - 1]!))) throw new Error('INVALID_PAYLOAD_PAGE')
+    assertPage(page, tail, before)
     chunks.push(page)
     targetStart ??= Math.max(0, page.endIndex - (input.tail ?? page.endIndex))
     if (page.startIndex <= targetStart) break
