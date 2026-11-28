@@ -3,6 +3,7 @@ import { acquireCoreExecutionLock, acquireLocalCoreOwner, requireLocalCoreOwnerP
 import { CoreConnectionHost } from './connection-host'
 import { parseCoreConfig } from './config'
 import { createCoreAgentRuntime } from './runtime'
+import { seedCoreBuiltinGlobalSkills } from './default-skills'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -49,6 +50,9 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     throw new Error('PROFER_CORE_API_KEY is required when listening on a non-loopback address')
   }
   const runtime = createCoreAgentRuntime({ ...config, coreId }, { independent })
+  // 无头 Core 没有桌面参与播种；随包内置 Skill 必须先于任何 Agent/Skill 读取就位。
+  try { seedCoreBuiltinGlobalSkills(config) }
+  catch (error) { console.warn('[Core] 内置 Skill 初始化失败:', error instanceof Error ? error.message : error) }
   const startedAt = Date.now()
   let connection: CoreConnectionHost
   try { connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: config.apiKey, coreId }, independent ? () => finishShutdown('owner request') : undefined) }

@@ -47,6 +47,8 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   cpSync(join(coreDir, 'resources', 'HEADLESS-README.md'), join(plan.outDir, 'README.md'))
   cpSync(join(coreDir, 'resources', 'profer-core.service.example'), join(plan.outDir, 'profer-core.service.example'))
   cpSync(join(repoRoot, 'LICENSE'), join(plan.outDir, 'LICENSE'))
+  // 无头 Core 必须自带内置 Skill 模板：桌面不在场时也要能播种 global-skills/builtin。
+  cpSync(join(repoRoot, 'apps/electron/default-skills'), join(plan.outDir, 'default-skills'), { recursive: true })
   writeFileSync(join(plan.outDir, marker), JSON.stringify({ format: 1, edition, ...(plan.platform === 'win32' ? { ownerHelper: OWNER_HELPER } : {}), coreVersion, platform: plan.platform, arch: plan.arch, bun: Bun.version, executable: 'profer-core' + (process.platform === 'win32' ? '.exe' : ''), copiedPackages: deps.copiedPackageCount }, null, 2) + '\n')
   return plan
 }
