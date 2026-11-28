@@ -1142,23 +1142,24 @@ export function useLeftSidebar() {
   const handleSelectProject = React.useCallback(async (workspaceId: string): Promise<void> => {
     if (!visibleWorkspaceIds.has(workspaceId)) return
     const requestId = ++projectSelectionRequestRef.current
-    setCurrentWorkspaceId(workspaceId)
-    setActiveView('conversations')
     setCollapsedWorkspaceIds((prev) => deleteSetEntry(prev, workspaceId))
+    const openProjectSession = async (session: { id: string; title: string }): Promise<void> => {
+      if (await openSession('agent', session.id, session.title) !== 'local' || requestId !== projectSelectionRequestRef.current) return
+      setCurrentWorkspaceId(workspaceId)
+      if (!isRemoteCore) window.electronAPI.updateSettings({ agentWorkspaceId: workspaceId }).catch(console.error)
+    }
     if (isRemoteCore) {
       try {
         const meta = await window.electronAPI.createAgentSession(undefined, agentChannelId || undefined, workspaceId, agentModelId || undefined, undefined, true)
         if (requestId !== projectSelectionRequestRef.current) return
         setAgentSessions(previous => [meta, ...previous.filter(item => item.id !== meta.id)])
-        setCurrentAgentSessionId(meta.id)
-        openSession('agent', meta.id, meta.title)
+        await openProjectSession(meta)
       } catch (error) {
         console.error('[侧边栏] 创建远程工作区会话失败:', error)
         toast.error(error instanceof Error ? error.message : '创建远程工作区会话失败')
       }
       return
     }
-    if (!isRemoteCore) window.electronAPI.updateSettings({ agentWorkspaceId: workspaceId }).catch(console.error)
 
     try {
       const session = await window.electronAPI.ensureProjectDraftAgentSession(
@@ -1179,13 +1180,12 @@ export function useLeftSidebar() {
         return syncDraftSessionId(previous, session)
       })
       if (requestId !== projectSelectionRequestRef.current) return
-      setCurrentAgentSessionId(session.id)
-      openSession('agent', session.id, session.title)
+      await openProjectSession(session)
     } catch (error) {
       console.error('[侧边栏] 创建项目草稿会话失败:', error)
       toast.error(error instanceof Error ? error.message : '创建项目草稿会话失败')
     }
-  }, [agentChannelId, agentModelId, isRemoteCore, openSession, setActiveView, setAgentSessions, setCollapsedWorkspaceIds, setCurrentAgentSessionId, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
+  }, [agentChannelId, agentModelId, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
 
   const handleToggleProjectCollapse = React.useCallback((workspaceId: string): void => {
     setCollapsedWorkspaceIds((previous) => toggleSetEntry(previous, workspaceId))

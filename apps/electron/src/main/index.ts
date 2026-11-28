@@ -1,5 +1,6 @@
+import { runCoreWindow } from './lib/core-window-scope'
 import './lib/core-ipc-scope'
-import { windowUsesLocalCore } from './lib/core-target-service'
+import { currentCoreId, parseCoreSessionId, setWindowCoreChangedHandler, windowUsesLocalCore } from './lib/core-target-service'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
 import './lib/core-local-bootstrap'
 import { configureLocalCoreRetry, retryLocalCore, updateLocalCoreStatus } from './lib/core-local-service'
@@ -162,8 +163,8 @@ import { setLocalCoreClient, clearLocalCoreTargetClient, publishCoreTargetsSnaps
 import { configureGlobalSkillSystem, ensureGlobalSkillSystemReady } from './lib/global-skill-manager'
 import { ensurePresetSystemReady } from './lib/agent-preset-manager'
 import { getMainWindow, setMainWindow } from './lib/main-window-state'
-import { focusSessionWindow, getSessionWindowSummaries, hasOtherVisibleMainWindow, findPrimaryWindowSuccessor, registerMainAppWindow, setPrimaryWindowCloseHandler, setPrimaryWindowChangedHandler, setMainAppWindowsChangedHandler } from './lib/main-app-windows'
-import { stopAllAgents, killOrphanedClaudeSubprocesses, initializeAgentRunLedger } from './lib/agent-service'
+import { isWindowTabHandoffPending, getSessionWindowInitialTab, browserSessionWindow, setBrowserHostCreatedHandler, focusSessionWindow, getSessionWindowSummaries, hasOtherVisibleMainWindow, findPrimaryWindowSuccessor, registerMainAppWindow, setPrimaryWindowCloseHandler, setPrimaryWindowChangedHandler, setMainAppWindowsChangedHandler } from './lib/main-app-windows'
+import { getSessionWebContents, stopAllAgents, killOrphanedClaudeSubprocesses, initializeAgentRunLedger } from './lib/agent-service'
 import {
   reconcileWorkspaceShadowOnStartup,
   SHADOW_RECONCILE_DELAY_MS,
@@ -172,7 +173,7 @@ import { runStartupAgentTranscriptAudit } from './lib/agent-transcript-audit'
 import { disposePiMcpConnections, startMcpConnectionReaper } from './lib/adapters/pi-mcp-tools'
 import { disposeLarkCliService } from './lib/lark-cli-service'
 import { disposeLarkMcpService } from './lib/lark-mcp-service'
-import { browserController } from './lib/browser-controller'
+import { browserWindows } from './lib/browser-controller'
 import { stopAllGenerations } from './lib/chat-service'
 import { initAutoUpdater, cleanupUpdater } from './lib/updater/auto-updater'
 import { startWorkspaceWatcher, stopWorkspaceWatcher } from './lib/workspace-watcher'
@@ -430,10 +431,27 @@ function saveMainWindowState(): void {
   })
 }
 
+// 两种完整窗口都在加载页面前注册 guest 宿主，接任只更换主窗角色，不重挂其他窗口的 guest。
+setBrowserHostCreatedHandler(win => browserWindows.register(win))
+setWindowCoreChangedHandler(sender => browserWindows.onWindowCoreChanged(sender))
+browserWindows.sessionWindow = browserSessionWindow
+browserWindows.canClaimSession = (sender, id) => {
+  if (isWindowTabHandoffPending(sender, id)) return false
+  const initial = getSessionWindowInitialTab(sender)
+  return (initial?.type === 'agent' && initial.sessionId === id) || sender === getSessionWebContents(id)
+}
+browserWindows.acceptsSession = (sender, id) => {
+  const remote = parseCoreSessionId(id)
+  return remote ? !windowUsesLocalCore(sender.id) && runCoreWindow(sender.id, currentCoreId) === remote.coreId : windowUsesLocalCore(sender.id)
+}
+browserWindows.backgroundWindow = () => {
+  const fallback = getMainWindow()
+  if (fallback && !fallback.isDestroyed() && windowUsesLocalCore(fallback.webContents.id)) return fallback.webContents
+  return BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && browserWindows.has(win.webContents) && windowUsesLocalCore(win.webContents.id))?.webContents
+}
 setPrimaryWindowChangedHandler(win => {
   mainWindow = win
   if (win) {
-    browserController.setOwnerWindow(win)
     pluginViewManager.setOwnerWindow(win)
     // 监听器原先捕获旧窗口，重新绑定后文件变化仍可到达接任窗口。
     stopWorkspaceWatcher()
@@ -451,7 +469,6 @@ setPrimaryWindowChangedHandler(win => {
     win.on('move', saveIfPrimary)
     win.once('closed', () => { if (saveTimer) clearTimeout(saveTimer) })
   } else {
-    browserController.dispose()
     pluginViewManager.dispose()
   }
 })
@@ -643,7 +660,6 @@ function createWindow(): void {
   installWindowsZoomInFallback(createdWindow)
   installMacTrafficLightZoomSync(createdWindow)
   updateWindowFrameAppearance(createdWindow)
-  browserController.setOwnerWindow(createdWindow)
 
   // 主窗口隐藏加载 renderer；独立 splash 窗口覆盖整个初始化阶段，避免导航替换掉启动画面。
   const isDev = !app.isPackaged
@@ -843,7 +859,7 @@ function createWindow(): void {
     // 刷新期间保持主窗口可见，只隐藏原生网页 View，待新 renderer 重新发布布局即可恢复。
     splashShown = true
     rendererReady = false
-    browserController.hideAll()
+    browserWindows.forWindow(createdWindow.webContents).hideAll()
     pluginViewManager.hideAll()
     if (startupSplashWindow && !startupSplashWindow.isDestroyed()) startupSplashWindow.close()
     startupSplashWindow = null
@@ -968,7 +984,11 @@ async function bootstrap(): Promise<void> {
   // ─── 第一梯队：必须在窗口显示前完成的关键路径 ───
 
   // Electron 不会自动提供文本右键菜单；先注册监听，确保主窗口和后续子窗口都能使用。
-  installTextContextMenus((contents, params, owner) => browserController.buildLinkSaveMenuItem(contents, params, owner))
+  installTextContextMenus((contents, params, owner) => {
+    // 拆窗后每个窗口有自己的控制器；保存菜单按内容所属窗口的宿主判定，拿不到宿主就不提供。
+    const host = owner && browserWindows.has(owner.webContents) ? browserWindows.forWindow(owner.webContents) : undefined
+    return host?.buildLinkSaveMenuItem(contents, params, owner)
+  })
 
   // 初始化 Profer 版本号（供 User-Agent 等全局标识使用）
   setProferVersion(app.getVersion())
@@ -1009,7 +1029,10 @@ async function bootstrap(): Promise<void> {
       ]))
     }
   }
-  setMainAppWindowsChangedHandler(refreshWindowMenu)
+  setMainAppWindowsChangedHandler(() => {
+    browserWindows.reconcileSessions()
+    refreshWindowMenu()
+  })
   refreshWindowMenu()
 
   // 仅注入全局 Skill 的 bundle 来源；真正的 seed/迁移必须在窗口创建后执行。
@@ -1487,7 +1510,7 @@ app.on('before-quit', (event) => {
   void disposePiMcpConnections()
   disposeLarkCliService()
   disposeLarkMcpService()
-  browserController.dispose()
+  browserWindows.dispose()
   pluginViewManager.dispose()
   pluginFloatingWindowManager.dispose()
   disposeAgentPreviewRenderer()

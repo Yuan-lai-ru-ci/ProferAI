@@ -15,9 +15,9 @@ import { tabsAtom, activeTabIdAtom, activeTabAtom, tabIndicatorMapAtom, createBr
 import { BrowserShortcutBridge } from '@/components/browser/BrowserShortcutBridge'
 import { isWorkTabVisible, rightWorkspaceFocusAtom, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
 import { agentSessionsAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
-import { Panel } from '@/components/app-shell/Panel'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
-import { openBrowserTabFromPush } from '@/lib/browser-tab'
+import { Panel } from '@/components/app-shell/Panel'
+import { publishBrowserState } from '@/lib/browser-tab'
 import type { BrowserViewState } from '@profer/shared'
 import { TabBar } from './TabBar'
 import { TabContent } from './TabContent'
@@ -116,28 +116,33 @@ export function MainArea(): React.ReactElement {
   const contentTabId = resolveContentTabId(tabs, activeTabId)
 
   // ===== 受管浏览器（Tab 化）=====
-  const setBrowserStateMap = useSetAtom(browserStateMapAtom)
   const core = useAtomValue(coreTargetsAtom)
-  const sessionId = useAtomValue(currentAgentSessionIdAtom)
   const uncovered = useAtomValue(workSurfacesUncoveredAtom)
-  const browserSessionId = appMode === 'agent' && coreNavigationPhase === 'ready' ? sessionId : null
+  const currentBrowserSessionIdRef = React.useRef<string | null>(null)
+  // 浏览器仅属于 Agent 会话；必须同时满足「激活 tab 绑定了 agent 会话」（agent / 预览 / 浏览器 Tab）、
+  // 「当前处于 agent 模式」和「Core 导航就绪」。否则 toggle-mode 快捷键（只切 appMode 不切 tab）会造成
+  // appMode 与 activeTab 撕裂，让浏览器状态在已切到 Chat 的界面上错误残留。
+  const browserSessionId = appMode === 'agent' && coreNavigationPhase === 'ready' && activeTab
+    && (activeTab.type === 'agent' || activeTab.type === 'preview' || activeTab.type === 'browser')
+    ? activeTab.sessionId
+    : null
+  currentBrowserSessionIdRef.current = browserSessionId
+  // 当前布局里是否真的有一栏在展示浏览器页。组合两栏都算，后台组合不算。
+  const browserPaneVisible = activeTab?.type === 'browser'
+    || (tabGroup ? groupTabIds(tabGroup).some((id) => tabs.find((tab) => tab.id === id)?.type === 'browser') : false)
 
+  // 会话元数据或模式变化会换掉副作用回调，不应反复解绑浏览器推送或重读后台快照。
+  const syncBrowserFallback = React.useRef(syncActiveTabSideEffects)
+  React.useLayoutEffect(() => { syncBrowserFallback.current = syncActiveTabSideEffects }, [syncActiveTabSideEffects])
   const pendingRestore = React.useRef<string | null>(null)
-  const publishBrowserState = React.useCallback((state: BrowserViewState, followUserLink: boolean) => {
+  const handleBrowserState = React.useCallback((state: BrowserViewState, followUserLink: boolean) => {
     if (pendingRestore.current === state.sessionId) pendingRestore.current = null
-    const previousState = store.get(browserStateMapAtom).get(state.sessionId) ?? null
-    setBrowserStateMap((previous) => {
-      const next = new Map(previous)
-      if (state.tabs.length) next.set(state.sessionId, state)
-      else next.delete(state.sessionId)
-      return next
-    })
     const previousActive = store.get(activeTabIdAtom)
-    openBrowserTabFromPush(state, followUserLink ? previousState : null, store)
+publishBrowserState(store, state, followUserLink)
     if (previousActive && !store.get(tabsAtom).some(tab => tab.id === previousActive) && store.get(activeTabIdAtom) !== previousActive) {
-      syncActiveTabSideEffects(store.get(activeTabAtom))
+      syncBrowserFallback.current(store.get(activeTabAtom))
     }
-  }, [setBrowserStateMap, store, syncActiveTabSideEffects])
+  }, [store])
 
   React.useLayoutEffect(() => {
     // 前台会话仅作为用户输入和 popup 的上下文，不获得页面展示权。
@@ -154,13 +159,13 @@ export function MainArea(): React.ReactElement {
     // 但绝不能让整个主界面崩溃。完整 Electron preload 就绪后会正常订阅。
     const subscribe = (window.electronAPI as Partial<typeof window.electronAPI>).onAgentBrowserStateChanged
     if (typeof subscribe !== 'function') return
-    return subscribe(state => {
+return subscribe(state => {
       const target = store.get(coreTargetsAtom)
       if (target.currentId !== core.currentId || target.generation !== core.generation || store.get(coreSessionNavigationPhaseAtom) !== 'ready') return
       if (!store.get(agentSessionsAtom).some(session => session.id === state.sessionId) && !store.get(browserStateMapAtom).has(state.sessionId)) return
-      publishBrowserState(state, true)
+      handleBrowserState(state, true)
     })
-  }, [core.currentId, core.generation, publishBrowserState, store])
+  }, [core.currentId, core.generation, handleBrowserState, store])
 
   React.useEffect(() => {
     if (!browserSessionId) return
@@ -174,13 +179,13 @@ export function MainArea(): React.ReactElement {
         if (!cancelled && target.currentId === core.currentId && target.generation === core.generation
           && store.get(currentAgentSessionIdAtom) === browserSessionId && state?.sessionId === browserSessionId && pendingRestore.current === browserSessionId) {
           // 恢复只对账页签，不跟随链接；迟到的读取不能覆盖更新的推送。
-          publishBrowserState(state, false)
+          handleBrowserState(state, false)
         }
       })
       // 后台会话及已删除会话会被主进程拒绝或返回空状态；无需打断当前界面。
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [browserSessionId, core.currentId, core.generation, publishBrowserState, store])
+}, [browserSessionId, core.currentId, core.generation, handleBrowserState, store])
 
   // 文件面板可见性由 usePanelAutoLayout 按主区栏数和窗口宽度统一计算；
   // 组合视图不能回写用户的展开意图，否则会与顶栏打开动作冲突。

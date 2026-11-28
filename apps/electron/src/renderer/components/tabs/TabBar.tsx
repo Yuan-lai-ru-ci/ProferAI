@@ -14,8 +14,9 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { PluginTopBarEntries } from '@/components/plugins/PluginEntries'
 import { resolvePluginPageSurfaceVisibility } from '@profer/plugin-api'
 import { installedPluginsAtom } from '@/atoms/plugin-system'
-import { PanelRight, Ungroup, Volume2 } from "lucide-react";
+import { Globe2, PanelRight, Ungroup, Volume2 } from "lucide-react";
 import { toast } from "sonner";
+import { captureBrowserOpenIntent, openBrowserTabManually } from "@/lib/browser-tab";
 import {
   tabsAtom,
   activeTabIdAtom,
@@ -693,7 +694,22 @@ function TabBarInner({
   // 文件栏开关跨会话保留；草稿/Chat 等非 Agent 标签不会实际渲染右侧栏，
   // 不能因此让 TabBar 隐藏窗口控制按钮或预留不存在的侧栏空间。
   const rightSidePanelIsVisible = useAtomValue(layoutScopeActiveAtom) && filePanelVisible && !!activeAgentSessionId;
-  // 受管浏览器页面：顶栏「+」新建一页，已打开页的切换放在右栏内容标签里。
+  // 受管浏览器页面：右栏「+」新建一页，已打开页的切换放在右栏内容标签里；
+  // 顶栏入口在浏览器页未展示时用于打开或聚焦。
+  // 每页一个浏览器 Tab 后「浏览器 Tab」是一组页：首个页 Tab 用于入口聚焦，
+  // 「正在展示」指激活的本来就是该会话的浏览器页 Tab。右栏工作页不进顶栏上下文，按全量查找。
+  const activeBrowserTab = activeAgentSessionId
+    ? allTabs.find((t) => t.type === "browser" && t.sessionId === activeAgentSessionId) ?? null
+    : null;
+  const activeIsSessionBrowserPage = activeTab?.type === "browser" && activeTab.sessionId === activeAgentSessionId;
+  // 浏览器页 Tab 正在展示时收起入口；存在但未激活时高亮提示「浏览器还在后台运行」
+  const showBrowserButton = Boolean(
+    activeAgentSessionId && !activeIsSessionBrowserPage,
+  );
+  const browserBackgroundActive = Boolean(
+    activeAgentSessionId && !activeIsSessionBrowserPage &&
+      (activeBrowserTab || browserStateMap.get(activeAgentSessionId)?.tabs.length),
+  );
   // MainArea 的右边界会随着右侧文件面板提前结束；
   // 这种情况下窗口控制按钮已经不在当前 TabBar 内，工具组应贴近 MainArea 右缘。
   const hasRightSideContent = rightSidePanelIsVisible;
@@ -710,7 +726,40 @@ function TabBarInner({
       // A=false 手动收起 → 点击打开意图；窗口不足时仅不可见并 toast，A 保持 true
       openFilePanel();
     }
-  }, [activeAgentSessionId, isPanelOpen, setSidePanelOpen]);
+}, [activeAgentSessionId, isPanelOpen, setSidePanelOpen]);
+
+  const openBrowser = React.useCallback(async () => {
+    if (!activeAgentSessionId) return;
+    const open = (window.electronAPI as Partial<typeof window.electronAPI>)
+      .openAgentBrowser;
+    if (typeof open !== "function") return;
+    // 用户明确点击打开时，即使主进程刚热重启、前台所有权状态已丢失，也先同步声明当前会话。
+    // 不能只依赖 MainArea 的会话切换 effect：当前 sessionId 未变化时它不会再次执行。
+    const setForeground = (
+      window.electronAPI as Partial<typeof window.electronAPI>
+    ).setAgentBrowserForeground;
+    if (typeof setForeground === "function")
+      setForeground(activeAgentSessionId);
+    const intent = captureBrowserOpenIntent(store, activeAgentSessionId);
+    try {
+      const state = await open(activeAgentSessionId);
+      // 显式点击入口才激活网页，普通状态推送只登记页签。
+      openBrowserTabManually(store, activeAgentSessionId, state, undefined, intent);
+    } catch (error) {
+      toast.error("打开受管浏览器失败", { description: error instanceof Error ? error.message : undefined });
+    }
+  }, [activeAgentSessionId, store]);
+
+  // 浏览器图标在浏览器 Tab 未展示时出现：存在后台浏览器 Tab → 点击聚焦；不存在 → 打开。
+  const toggleBrowser = React.useCallback(() => {
+    if (!activeAgentSessionId) return;
+    if (activeBrowserTab) {
+      // 已有页 Tab：走统一激活路径（handleActivate 内含主进程激活页同步）
+      onActivate(activeBrowserTab.id);
+    } else {
+      void openBrowser();
+    }
+  }, [activeAgentSessionId, activeBrowserTab, openBrowser, onActivate]);
 
   // ===== 组合 tab =====
   // 唯一创建入口是手势：把标签向下拖出标签栏，在主区左右投放区选位置。
@@ -772,6 +821,17 @@ function TabBarInner({
       id: "background-audio",
       visible: audioSources.length > 0,
       element: <BackgroundAudioButton sources={audioSources} onActivate={onActivate} />,
+    },
+    {
+      id: "managed-browser",
+      // 工具优先于标签：浏览器分栏压窄会话区时仍保留完整入口，标签区自行滚动压缩。
+      visible: showBrowserButton,
+      label: "打开受管浏览器",
+      tooltip: "打开受管浏览器",
+      icon: <Globe2 className="size-3.5" />,
+      onClick: toggleBrowser,
+      // 浏览器 Tab 存在但未激活：高亮提示浏览器还在后台
+      highlighted: browserBackgroundActive,
     },
     {
       id: "file-panel",

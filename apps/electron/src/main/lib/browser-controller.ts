@@ -238,6 +238,12 @@ function describeBrowserScriptException(response: CdpResponse): string {
   return textValue(record.exception) || textValue(record.text) || '页面 JavaScript 执行失败。'
 }
 
+// Electron stores one handler per Session (shared profile), not per window.
+// Keep partition-wide gates installed; route guest-specific checks to the live owner.
+const partitionHosts = new WeakMap<Session, Set<BrowserController>>()
+const previewProtocolSessions = new WeakSet<Session>()
+const dialogProtocols = new WeakMap<Session, BrowserDialogProtocol>()
+
 export class BrowserController {
   private owner: BrowserWindow | null = null
   private foregroundSessionId: string | null = null
@@ -252,11 +258,7 @@ export class BrowserController {
   /** 已派发但结果未知的不可逆动作，按 session/tab/ref 隔离，禁止隐式重复执行。 */
   private readonly actionGuards = new BrowserActionGuard()
   private readonly configurations = new Map<string, BrowserSessionConfiguration>()
-  /** Electron persistent partition 生命周期长于 Agent session；同一 Session 只安装一次 guard。 */
-  private readonly guardedSessions = new WeakSet<Session>()
-  /** 自定义 partition 不继承 default session 的协议处理器，必须单独注册本地预览协议。 */
-  private readonly previewProtocolSessions = new WeakSet<Session>()
-  private readonly dialogProtocols = new WeakMap<Session, BrowserDialogProtocol>()
+  private readonly hostGroups = new Set<Set<BrowserController>>()
   /**
    * 渲染进程最近同步过来的主题参数。
    *
@@ -793,9 +795,31 @@ export class BrowserController {
     return undefined
   }
 
+  /** 分区共享时跨宿主定位标签：只能从 webContents 找到真正持有它的窗口控制器。 */
+  private findHostEntry(browserSession: Session, webContentsId: number | undefined): { sessionId: string; tab: BrowserTabRecord; host: BrowserController } | undefined {
+    for (const host of partitionHosts.get(browserSession) ?? new Set<BrowserController>([this])) {
+      const entry = host.findTabEntryByWebContentsId(webContentsId)
+      if (entry) return { ...entry, host }
+    }
+    return undefined
+  }
+
   private installSessionGuards(browserSession: Session): void {
-    if (this.guardedSessions.has(browserSession)) return
-    this.guardedSessions.add(browserSession)
+    const registered = partitionHosts.get(browserSession)
+    if (registered) {
+      registered.add(this)
+      this.hostGroups.add(registered)
+      return
+    }
+    const hosts = new Set<BrowserController>([this])
+    partitionHosts.set(browserSession, hosts)
+    this.hostGroups.add(hosts)
+    const lookup = (id: number | undefined) => {
+      for (const host of hosts) {
+        const entry = host.findTabEntryByWebContentsId(id)
+        if (entry) return { ...entry, host }
+      }
+    }
     browserSession.setPermissionRequestHandler((_contents, _permission, callback) => {
       // 安全边界：受管网页不获得任何浏览器权限（摄像头、地理位置、通知、midi 等）。
       // 剪贴板曾经放行 clipboard-read / clipboard-sanitized-write，但任意页面可借此读取
@@ -806,21 +830,21 @@ export class BrowserController {
     // Electron 收不到 Chrome 的 CRLSet 推送，泄露 CA 的拉黑必须自己做。
     installDistrustedCertificateGuard(browserSession, { cacheDir: app.getPath('userData') })
     browserSession.webRequest.onBeforeRequest((details, callback) => {
-      if (this.guestManager?.isProvisional(details.webContentsId)) {
+      if ([...hosts].some(host => host.guestManager?.isProvisional(details.webContentsId))) {
         callback({ cancel: details.url !== 'about:blank' })
         return
       }
       let protocol = ''
       try { protocol = new URL(details.url).protocol } catch { callback({ cancel: true }); return }
       if (protocol === `${BROWSER_DIALOG_SCHEME}:`) {
-        callback({ cancel: !this.dialogProtocols.get(browserSession)?.authorize(details) })
+        callback({ cancel: !dialogProtocols.get(browserSession)?.authorize(details) })
         return
       }
       if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'ws:' && protocol !== 'wss:') {
         callback({ cancel: false })
         return
       }
-      const tab = this.findTabEntryByWebContentsId(details.webContentsId)?.tab
+      const tab = lookup(details.webContentsId)?.tab
       // 顶层 URL 决定「公网页面不得访问私网子资源」的判定基准。定位不到标签时传 null，
       // 由校验函数退化为「只拦私网子资源」——绝不能在这里把整页子资源一律 cancel。
       const topLevelUrl = tab?.lastRequestedUrl ?? tab?.state.url ?? null
@@ -849,10 +873,12 @@ export class BrowserController {
         item.cancel()
         return
       }
-      const entry = this.findTabEntryByWebContentsId(contents.id)
-      const record = entry && this.sessions.get(entry.sessionId)
+      const found = this.findHostEntry(browserSession, contents.id)
+      const record = found && found.host.sessions.get(found.sessionId)
+      const owner = found?.host.owner
       // 不允许的来源（后台页、Agent 操作的页、非当前前台会话）静默拦截，不给提示。
-      if (!entry || !record || !this.owner || !this.canOfferLinkSave(record, entry.tab, contents, this.owner)) {
+      // 分区共享时由真正持有该标签的窗口判定，不能拿安装处理器时的 this.owner 代判。
+      if (!found || !record || !owner || owner.isDestroyed() || !found.host.canOfferLinkSave(record, found.tab, contents, owner)) {
         event.preventDefault()
         item.cancel()
         return
@@ -863,22 +889,22 @@ export class BrowserController {
       if (parseBrowserDownloadLink(url) && parseBrowserDownloadLink(pageUrl)) {
         event.preventDefault()
         item.cancel()
-        this.startUserLinkSave(this.owner, record, entry.tab, contents, url, pageUrl, suggestedBrowserDownloadName(url, fileName))
+        found.host.startUserLinkSave(owner, record, found.tab, contents, url, pageUrl, suggestedBrowserDownloadName(url, fileName))
         return
       }
       // 页面脚本生成的文件（blob:/data:）没有可复用的网络地址，改由 Chromium 自己的保存对话框落盘；
       // 内容本来就来自页面内存，不存在独立 GET 的 SSRF/重定向问题。
       if (isSelfContainedDownload(url) && parseBrowserDownloadLink(pageUrl)) {
-        this.trackChromiumDownload(item, entry.sessionId, entry.tab.tabId)
+        found.host.trackChromiumDownload(item, found.sessionId, found.tab.tabId)
         return
       }
       event.preventDefault()
       item.cancel()
       const now = Date.now()
-      if (now - (this.blockedDownloadNoticeAt.get(contents) ?? 0) < 4_000) return
-      this.blockedDownloadNoticeAt.set(contents, now)
+      if (now - (found.host.blockedDownloadNoticeAt.get(contents) ?? 0) < 4_000) return
+      found.host.blockedDownloadNoticeAt.set(contents, now)
       console.warn('[受管浏览器] 已阻止下载：链接不可直接获取', { url, pageUrl })
-      this.sendDownloadEvent({ sessionId: entry.sessionId, tabId: entry.tab.tabId, id: randomUUID(), status: 'blocked' })
+      found.host.sendDownloadEvent({ sessionId: found.sessionId, tabId: found.tab.tabId, id: randomUUID(), status: 'blocked' })
     })
   }
 
@@ -1006,9 +1032,9 @@ export class BrowserController {
   }
 
   private installPreviewProtocol(browserSession: Session): void {
-    if (this.previewProtocolSessions.has(browserSession)) return
+    if (previewProtocolSessions.has(browserSession)) return
     browserSession.protocol.handle('profer-file', handleProferFileRequest)
-    this.previewProtocolSessions.add(browserSession)
+    previewProtocolSessions.add(browserSession)
   }
 
   private createSession(sessionId: string, allowedRoots: string[] = []): BrowserSessionRecord {
@@ -1035,7 +1061,7 @@ export class BrowserController {
     }
     this.installSessionGuards(browserSession)
     this.installPreviewProtocol(browserSession)
-    if (!this.dialogProtocols.has(browserSession)) this.dialogProtocols.set(browserSession, new BrowserDialogProtocol(browserSession))
+    if (!dialogProtocols.has(browserSession)) dialogProtocols.set(browserSession, new BrowserDialogProtocol(browserSession))
     this.sessions.set(sessionId, record)
     return record
   }
@@ -1149,7 +1175,7 @@ export class BrowserController {
       && this.sessions.get(browserSession.sessionId) === browserSession
       && browserSession.tabs.get(tab.tabId) === tab
     const interactions = new BrowserPageInteractions(contents, () => { if (isCurrentGuest()) this.emit(browserSession) })
-    const protocol = this.dialogProtocols.get(browserSession.browserSession)
+    const protocol = dialogProtocols.get(browserSession.browserSession)
     const dialogEndpoint = protocol?.register({ contents, current: isCurrentGuest, request: (input, alive, signal) => interactions.requestDialog(input, alive, signal) })
     tab.interactions = interactions
     tab.dialogEndpoint = dialogEndpoint
@@ -2590,9 +2616,44 @@ export class BrowserController {
     if (!browserSession.tabs.size) this.finishClosedSession(browserSession)
   }
 
+  /** 跨宿主不能复用 guest/CDP。仅移交已校验地址与页签元数据，旧操作和票据立即作废。 */
+  moveSessionTo(sessionId: string, destination: BrowserController): void {
+    if (this === destination) return
+    const configuration = this.configurations.get(sessionId)
+    if (configuration) destination.configureSession(sessionId, configuration)
+    const record = this.sessions.get(sessionId)
+    if (!record) { this.configurations.delete(sessionId); return }
+    const next = destination.createSession(sessionId, record.allowedRoots)
+    this.configurations.delete(sessionId)
+    record.agentAbortController.abort()
+    next.activeTabId = record.activeTabId
+    next.agentTabId = record.agentTabId
+    next.tabMru = [...record.tabMru]
+    next.userOpenedAt = record.userOpenedAt
+    next.ledger = [...record.ledger]
+    for (const old of [...record.tabs.values()]) {
+      const page: BrowserTabRecord = {
+        ...old, contents: null, ready: undefined, debuggerReady: undefined, interactions: undefined,
+        dialogEndpoint: undefined, dialogScripts: undefined, highlightTimer: undefined,
+        frameCount: 0, frameIds: new Set(), pendingNetworkRequestIds: new Set(), refs: new Map(), generation: old.generation + 1,
+        restoreOnGuestAttach: true, commandTail: Promise.resolve(), state: { ...old.state, visible: false, loading: false },
+      }
+      this.disposeTab(record, old)
+      next.tabs.set(page.tabId, page)
+    }
+    this.finishClosedSession(record)
+    for (const page of next.tabs.values()) void destination.prepareTab(next, page).catch(() => undefined)
+    if (next.tabs.size) destination.emit(next)
+  }
+
   dispose(): void {
+    for (const group of this.hostGroups) group.delete(this)
+    this.hostGroups.clear()
     this.foregroundSessionId = null
-    for (const sessionId of [...this.sessions.keys()]) void this.close(sessionId)
+    for (const [id, record] of this.sessions) {
+      record.agentAbortController.abort()
+      void this.close(id).catch(error => console.warn('[受管浏览器] 回收宿主页面失败:', error))
+    }
     this.configurations.clear()
     this.agentOperatingTabs.clear()
     if (this.owner && !this.owner.isDestroyed()) {
@@ -2609,4 +2670,126 @@ export class BrowserController {
   }
 }
 
-export const browserController = new BrowserController()
+/** 原生宿主由窗口创建回调登记；renderer 不能传窗口 id，也不能借子 frame 或辅助窗取得控制器。 */
+export class BrowserWindowRegistry {
+  private readonly hosts = new Map<WebContents, BrowserController>()
+  private readonly owners = new Map<string, BrowserController>()
+  acceptsSession: (sender: WebContents, id: string) => boolean = () => true
+  canClaimSession: (sender: WebContents, id: string) => boolean = () => false
+  private readonly headless = new BrowserController()
+  sessionWindow: (id: string) => WebContents | undefined = () => undefined
+  backgroundWindow: () => WebContents | undefined = () => undefined
+
+  register(window: BrowserWindow): void {
+    const sender = window.webContents
+    if (this.hosts.has(sender)) return
+    const controller = new BrowserController()
+    controller.setOwnerWindow(window)
+    this.hosts.set(sender, controller)
+    window.once('closed', () => {
+      if (!this.hosts.delete(sender)) return
+      for (const [id, owner] of this.owners) if (owner === controller) this.owners.delete(id)
+      controller.dispose()
+    })
+  }
+  has(sender: WebContents): boolean { return this.hosts.has(sender) && !sender.isDestroyed() }
+  forWindow(sender: WebContents): BrowserController {
+    const controller = this.hosts.get(sender)
+    if (!controller || sender.isDestroyed()) throw new Error('仅完整应用窗口可以操作受管浏览器。')
+    return controller
+  }
+  fromEvent(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): BrowserController {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主界面顶层 frame 可以操作受管浏览器。')
+    return this.forWindow(event.sender)
+  }
+  assertSessionOwner(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, sessionId: string): void {
+    const host = this.fromEvent(event)
+    const assigned = this.assignedWindow(sessionId)
+    const existing = this.owners.get(sessionId)
+    if (!this.acceptsSession(event.sender, sessionId)) throw new Error('浏览器会话不属于当前 Core。')
+    if (assigned && assigned !== event.sender) throw new Error('浏览器会话属于其他窗口。')
+    if (!assigned && existing !== host && !this.canClaimSession(event.sender, sessionId)) throw new Error('窗口尚未取得浏览器会话归属。')
+  }
+  forRendererSession(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, sessionId: string): BrowserController {
+    this.assertSessionOwner(event, sessionId)
+    return this.bind(sessionId, this.forWindow(event.sender))
+  }
+  /** 交接 commit 后即重建 guest，不依赖目标 renderer 重新点开原网页。 */
+  reconcileSessions(): void {
+    for (const [id, existing] of this.owners) {
+      const sender = this.assignedWindow(id)
+      if (sender && this.has(sender) && this.hosts.get(sender) !== existing) this.bind(id, this.forWindow(sender))
+    }
+  }
+  /** Core 切换时 renderer 不一定再上报标签，先撤销旧窗口的页面与票据。 */
+  onWindowCoreChanged(sender: WebContents): void {
+    const host = this.hosts.get(sender)
+    if (!host) return
+    for (const [id, owner] of this.owners) {
+      if (host !== owner || this.acceptsSession(sender, id)) continue
+      const assigned = this.assignedWindow(id)
+      if (assigned && assigned !== sender && this.has(assigned)) this.bind(id, this.forWindow(assigned))
+      else {
+        this.owners.delete(id)
+        void host.close(id).catch(error => console.warn('[受管浏览器] 关闭旧 Core 页面失败:', error))
+      }
+    }
+  }
+  private assignedWindow(id: string): WebContents | undefined {
+    const sender = this.sessionWindow(id)
+    return sender && this.has(sender) && this.acceptsSession(sender, id) ? sender : undefined
+  }
+  private acceptsSessionForHost(host: BrowserController, id: string): boolean {
+    for (const [sender, controller] of this.hosts) if (controller === host) return this.has(sender) && this.acceptsSession(sender, id)
+    return false
+  }
+  forTool(sessionId: string): BrowserController {
+    const assigned = this.assignedWindow(sessionId)
+    const previous = this.owners.get(sessionId)
+    if (assigned) return this.bind(sessionId, this.forWindow(assigned))
+    if (previous && this.acceptsSessionForHost(previous, sessionId)) return previous
+    const fallback = this.backgroundWindow()
+    const host = fallback && this.acceptsSession(fallback, sessionId) ? this.forWindow(fallback) : this.headless
+    return this.bind(sessionId, host)
+  }
+  private bind(id: string, host: BrowserController): BrowserController {
+    const previous = this.owners.get(id)
+    if (previous && previous !== host) previous.moveSessionTo(id, host)
+    this.owners.set(id, host)
+    return host
+  }
+  dispose(): void {
+    for (const host of this.hosts.values()) host.dispose()
+    this.hosts.clear()
+    this.owners.clear()
+    this.headless.dispose()
+  }
+}
+export const browserWindows = new BrowserWindowRegistry()
+
+/** 保留工具侧的强类型调用约定，按会话解析宿主；不得把此入口用于 renderer IPC。 */
+export const browserController = {
+  cancelSession: (...args: Parameters<BrowserController['cancelSession']>) => browserWindows.forTool(args[0]).cancelSession(...args),
+  click: (...args: Parameters<BrowserController['click']>) => browserWindows.forTool(args[0]).click(...args),
+  close: (...args: Parameters<BrowserController['close']>) => browserWindows.forTool(args[0]).close(...args),
+  closeAgentTab: (...args: Parameters<BrowserController['closeAgentTab']>) => browserWindows.forTool(args[0]).closeAgentTab(...args),
+  configureSession: (...args: Parameters<BrowserController['configureSession']>) => browserWindows.forTool(args[0]).configureSession(...args),
+  createNewTab: (...args: Parameters<BrowserController['createNewTab']>) => browserWindows.forTool(args[0]).createNewTab(...args),
+  domAction: (...args: Parameters<BrowserController['domAction']>) => browserWindows.forTool(args[0]).domAction(...args),
+  evaluate: (...args: Parameters<BrowserController['evaluate']>) => browserWindows.forTool(args[0]).evaluate(...args),
+  extract: (...args: Parameters<BrowserController['extract']>) => browserWindows.forTool(args[0]).extract(...args),
+  fill: (...args: Parameters<BrowserController['fill']>) => browserWindows.forTool(args[0]).fill(...args),
+  getUserContext: (...args: Parameters<BrowserController['getUserContext']>) => browserWindows.forTool(args[0]).getUserContext(...args),
+  goBack: (...args: Parameters<BrowserController['goBack']>) => browserWindows.forTool(args[0]).goBack(...args),
+  goForward: (...args: Parameters<BrowserController['goForward']>) => browserWindows.forTool(args[0]).goForward(...args),
+  listTabs: (...args: Parameters<BrowserController['listTabs']>) => browserWindows.forTool(args[0]).listTabs(...args),
+  navigate: (...args: Parameters<BrowserController['navigate']>) => browserWindows.forTool(args[0]).navigate(...args),
+  observe: (...args: Parameters<BrowserController['observe']>) => browserWindows.forTool(args[0]).observe(...args),
+  press: (...args: Parameters<BrowserController['press']>) => browserWindows.forTool(args[0]).press(...args),
+  previewOpen: (...args: Parameters<BrowserController['previewOpen']>) => browserWindows.forTool(args[0]).previewOpen(...args),
+  reload: (...args: Parameters<BrowserController['reload']>) => browserWindows.forTool(args[0]).reload(...args),
+  screenshot: (...args: Parameters<BrowserController['screenshot']>) => browserWindows.forTool(args[0]).screenshot(...args),
+  scroll: (...args: Parameters<BrowserController['scroll']>) => browserWindows.forTool(args[0]).scroll(...args),
+  selectAgentTab: (...args: Parameters<BrowserController['selectAgentTab']>) => browserWindows.forTool(args[0]).selectAgentTab(...args),
+  waitFor: (...args: Parameters<BrowserController['waitFor']>) => browserWindows.forTool(args[0]).waitFor(...args),
+}

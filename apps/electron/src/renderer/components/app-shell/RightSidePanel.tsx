@@ -192,7 +192,7 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="z-[9999] min-w-[9.5rem]">
               <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
-                void createBrowserPage(currentSessionId).catch((error: unknown) => {
+                void createBrowserPage(store, currentSessionId).catch((error: unknown) => {
                   toast.error('无法新建浏览器页', { description: error instanceof Error ? error.message : String(error) })
                 })
               }}>

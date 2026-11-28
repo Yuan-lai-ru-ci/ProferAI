@@ -412,6 +412,7 @@ export const IPC_CHANNELS = {
   WINDOW_REPORT_SESSIONS: 'window:report-sessions',
   WINDOW_APP_WINDOWS_CHANGED: 'window:app-windows-changed',
   WINDOW_FOCUS_SESSION: 'window:focus-session',
+  WINDOW_SESSION_NAVIGATION: 'window:session-navigation',
   WINDOW_MOVE_SESSION_HERE: 'window:move-session-here',
   WINDOW_MOVE_PREPARE: 'window:move-prepare',
   WINDOW_MOVE_ACCEPT: 'window:move-accept',
@@ -473,6 +474,13 @@ export interface PrepareWindowSessionMove {
   session: AppWindowSession
   core: WindowMoveCore
 }
+
+/** probe/activate must inspect an existing exact (type, sessionId) tab; never create one. */
+export interface WindowSessionNavigation extends PrepareWindowSessionMove {
+  action: 'probe' | 'activate' | 'open-local'
+  intentId: string
+}
+export type WindowNavigationResult = 'local' | 'other' | 'blocked'
 
 export interface AcceptWindowSessionMove {
   handoffId: string

@@ -1,7 +1,5 @@
 import { getActiveCoreClient, getCoreTargetGeneration, listCoreTargets } from './core-target-service'
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { getAgentSessionMeta } from './agent-session-manager'
-import { getConversationMeta } from './conversation-manager'
 import { IPC_CHANNELS, type MainWindowBootstrap, type OpenTabInNewWindowResult } from '@profer/shared'
 import {
   createSecondaryMainWindow,
@@ -50,19 +48,10 @@ export function registerWindowIpc(): void {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error('仅应用主页面可以上报会话')
     reportWindowSessions(event.sender, sessions)
   })
-  ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_SESSION, (event, session: unknown) => focusWindowForSession(event.sender, session, async (target) => {
-    if (/^core(?:-chat)?:[^:]+:.+$/.test(target.sessionId)) {
-      const client = getActiveCoreClient()
-      if (!client) return null
-      const rawId = target.sessionId.replace(/^core(?:-chat)?:[^:]+:/, "")
-      const values = target.type === "agent" ? await client.listSessions() : await client.chatOperation<Array<{ id: string; title: string }>>('chat:list-conversations', [])
-      const meta = values.find(value => value.id === rawId)
-      return meta ? { id: target.sessionId, ...target, title: meta.title } : null
-    }
-    const meta = target.type === 'agent' ? getAgentSessionMeta(target.sessionId) : getConversationMeta(target.sessionId)
-    if (!meta) return null
-    return { id: target.sessionId, ...target, title: meta.title }
-  }))
+  ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_SESSION, (event, session: unknown, intentId: unknown, focusOther: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame || typeof intentId !== 'string' || !intentId || intentId.length > 100 || typeof focusOther !== 'boolean') throw new Error('无效的会话导航请求')
+    return focusWindowForSession(event.sender, session, intentId, focusOther)
+  })
   ipcMain.handle(IPC_CHANNELS.WINDOW_CONFIRM_BOOTSTRAP, (event, handoffId?: string) => confirmWindowBootstrap(event.sender, handoffId))
   ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)

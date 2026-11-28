@@ -1,11 +1,12 @@
 /** 独立进程验证真实 controller 的后台目标/窗口行为；只使用临时 profile 与本机 fixture。 */
 import { app, BrowserWindow, ipcMain, protocol, webContents } from 'electron'
-import { AGENT_IPC_CHANNELS, type BrowserGuestVisibility } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, type BrowserViewState } from '@profer/shared'
 import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BrowserController } from '../src/main/lib/browser-controller'
+import { registerBrowserWindowIpc } from '../src/main/lib/browser-window-ipc'
+import { BrowserWindowRegistry, type BrowserController } from '../src/main/lib/browser-controller'
 import { BROWSER_RISK_DISCLAIMER_VERSION } from '../src/types/settings'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'profer-browser-dialog', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }])
@@ -32,7 +33,8 @@ const server = createServer((req, res) => {
   }
   res.end(`<!doctype html><meta charset="utf-8"><title>${req.url}</title><input id="field" value="initial"><h1>${req.url}</h1><p>Needle needle Needle</p><a href="/popup" target="_blank">新页</a>`)
 })
-const controller = new BrowserController()
+const registry = new BrowserWindowRegistry()
+let controller: BrowserController
 let owner: BrowserWindow | undefined
 let guardWindow: BrowserWindow | undefined
 let finished = false
@@ -43,7 +45,7 @@ function finish(error?: unknown): void {
   clearTimeout(deadline)
   writeFileSync(join(artifacts, 'results.json'), JSON.stringify({ electron: process.versions.electron, platform: process.platform, root, checks, error: error instanceof Error ? error.stack : error ?? null }, null, 2))
   console.log(JSON.stringify({ artifacts, checks, error: error instanceof Error ? error.message : error ?? null }))
-  controller.dispose()
+  registry.dispose()
   owner?.destroy()
   guardWindow?.destroy()
   server.closeAllConnections()
@@ -57,32 +59,20 @@ async function run(): Promise<void> {
   if (!address || typeof address === 'string') throw new Error('fixture 未监听')
   const base = `http://127.0.0.1:${address.port}`
   owner = new BrowserWindow({ show: false, width: 1000, height: 750, webPreferences: { preload: join(__dirname, 'preload.cjs'), webviewTag: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-  controller.setOwnerWindow(owner)
-  ipcMain.handle(AGENT_IPC_CHANNELS.CONNECT_BROWSER_GUEST_HOST, event => {
-    if (event.sender !== owner?.webContents) throw new Error('not fixture owner')
-    return controller.connectGuestHost()
-  })
-  ipcMain.handle(AGENT_IPC_CHANNELS.BIND_BROWSER_GUEST, (event, claim: import('@profer/shared').BrowserGuestClaim) => {
-    if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('not fixture owner')
-    controller.bindGuest(claim)
-  })
-  ipcMain.on(AGENT_IPC_CHANNELS.SET_BROWSER_GUEST_VISIBILITY, (event, pages: BrowserGuestVisibility[]) => {
-    if (owner && !owner.isDestroyed() && event.sender === owner.webContents) controller.setGuestVisibility(pages)
-  })
-  ipcMain.on(AGENT_IPC_CHANNELS.SET_BROWSER_SHORTCUT_CONTEXT, (event, context: import('@profer/shared').BrowserShortcutContext) => {
-    if (!owner || event.sender !== owner.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('not fixture owner')
-    controller.setShortcutContext(context)
+  registry.register(owner)
+  const primarySession = (id: string) => id === 's1' ? owner?.webContents : undefined
+  registry.sessionWindow = primarySession
+  registry.canClaimSession = (sender, id) => sender === owner?.webContents && id === 's1'
+  controller = registry.forWindow(owner.webContents)
+  // Only replace Core persistence and file authority with isolated fixture metadata;
+  // the renderer passes real sender frames to the production browser IPC handlers.
+  registerBrowserWindowIpc(ipcMain, registry, {
+    assertCoreScope(id) { if (id !== 's1' && id !== 's2') throw new Error('Unknown fixture session') },
+    loadSession: async () => ({}), assertLocalWorkspaceFiles() { throw new Error('Not a fixture operation') },
+    normalizeFileAccessOptions: () => undefined, getAllowedCandidateBasePaths: () => [],
   })
   ipcMain.handle('smoke:get-settings', () => ({ browserRiskDisclaimerVersion: BROWSER_RISK_DISCLAIMER_VERSION }))
   ipcMain.handle('smoke:get-browser-start-page', () => ({ bookmarks: [], recentHistory: [], defaultHomeUrl: null }))
-  ipcMain.handle(AGENT_IPC_CHANNELS.NAVIGATE_BROWSER, (_event, input: { sessionId: string; tabId?: string; url: string }) => controller.navigateDisplay(input.sessionId, input.url, input.tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.GO_BACK_BROWSER, (_event, sessionId: string, tabId?: string) => controller.goBackDisplay(sessionId, tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.GO_FORWARD_BROWSER, (_event, sessionId: string, tabId?: string) => controller.goForwardDisplay(sessionId, tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.RELOAD_BROWSER, (_event, sessionId: string, tabId?: string) => controller.reloadDisplay(sessionId, tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.STOP_BROWSER_PAGE, (_event, input: { sessionId: string; tabId: string }) => controller.stopDisplay(input.sessionId, input.tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.FIND_BROWSER_PAGE, (_event, input: { sessionId: string; tabId: string } & import('@profer/shared').BrowserFindInput) => controller.findDisplay(input.sessionId, input.tabId, input))
-  ipcMain.handle(AGENT_IPC_CHANNELS.CLEAR_BROWSER_FIND, (_event, input: { sessionId: string; tabId: string }) => controller.clearFindDisplay(input.sessionId, input.tabId))
-  ipcMain.handle(AGENT_IPC_CHANNELS.RESPOND_BROWSER_DIALOG, (_event, input: { sessionId: string; tabId: string } & import('@profer/shared').BrowserDialogResponse) => controller.respondToDialog(input.sessionId, input.tabId, input))
   await owner.loadFile(join(__dirname, 'index.html'))
   const js = <T>(expression: string): Promise<T> => owner!.webContents.executeJavaScript(expression) as Promise<T>
   const wait = async (expression: string): Promise<void> => {
@@ -105,6 +95,24 @@ async function run(): Promise<void> {
   controller.setForegroundSession('s1')
   const nativeChildrenBefore = owner.contentView.children.length
   const display = await controller.createDisplayTab('s1', `${base}/user`)
+  // Identical renderer, two real BrowserWindows sharing the profile. Check the guest's
+  // embedding host, not merely the returned page state or a focused window id.
+  const secondary = new BrowserWindow({ show: false, webPreferences: { preload: join(__dirname, 'preload.cjs'), webviewTag: true, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  registry.register(secondary)
+  registry.sessionWindow = id => id === 's1' ? owner?.webContents : id === 's2' ? secondary.webContents : undefined
+  try {
+    await secondary.loadFile(join(__dirname, 'index.html'), { query: { layout: 'detached-session' } })
+    const second = registry.forWindow(secondary.webContents)
+    second.configureSession('s2', { profileKey: 'controller-smoke-only' })
+    const secondaryPage: BrowserViewState = await secondary.webContents.executeJavaScript(`window.electronAPI.createAgentBrowserTab(${JSON.stringify({ sessionId: 's2', url: `${base}/second` })})`)
+    const next = await secondary.webContents.executeJavaScript(`window.electronAPI.navigateAgentBrowser(${JSON.stringify({ sessionId: 's2', tabId: secondaryPage.activeTabId, url: `${base}/second-next` })})`)
+    check('secondary-navigates-its-own-page', next.url === `${base}/second-next` && controller.getState('s1')?.url === `${base}/user`)
+    const guest = await secondary.webContents.executeJavaScript(`document.querySelector('webview').getWebContentsId()`)
+    check('secondary-owns-real-webview', webContents.fromId(guest)?.hostWebContents === secondary.webContents)
+    check('no-secondary-tab-in-primary', !controller.getState('s2') && second !== controller)
+  } finally { secondary.destroy(); registry.sessionWindow = primarySession }
+  check('closing-secondary-preserves-primary', controller.getState('s1')?.activeTabId === display.activeTabId)
+  if (process.env.PROFER_TWO_WINDOW_SMOKE_ONLY === '1') { finish(); return }
   console.log('[smoke] display created')
   const work = await controller.createNewTab('s1', `${base}/agent`)
   console.log('[smoke] worker created')
@@ -151,7 +159,7 @@ async function run(): Promise<void> {
   // 同一测试进程里的另一窗口模拟用户正在别处工作；不激活/读取用户其它应用。
   guardWindow = new BrowserWindow({ show: false, width: 400, height: 200 })
   await guardWindow.loadURL('data:text/html,<h1>用户当前工作窗口 fixture</h1>')
-  // macOS 可以异步派发 show；先消费测试自身触发的事件，再开始统计产品操作。
+// macOS 可以异步派发 show；先消费测试自身触发的事件，再开始统计产品操作。
   const ownerShown = new Promise<void>(resolve => owner!.once('show', resolve))
   owner.showInactive()
   await ownerShown

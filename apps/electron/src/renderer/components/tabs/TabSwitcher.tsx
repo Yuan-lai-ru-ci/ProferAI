@@ -7,29 +7,23 @@
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import { useAtomValue, useSetAtom, useStore } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import type { AgentSessionMeta, ConversationMeta } from '@profer/shared'
 import { cn } from '@/lib/utils'
 import {
-  activeTabIdAtom,
   activeSessionIdAtom,
-  openTab,
   tabMruAtom,
-  tabsAtom,
 } from '@/atoms/tab-atoms'
 import { getInitialTabSwitchIndex, promoteTabMru } from '@/lib/tab-switching'
-import { appModeAtom } from '@/atoms/app-mode'
+import { useOpenSession } from '@/hooks/useOpenSession'
 import {
   conversationsAtom,
-  currentConversationIdAtom,
   streamingConversationIdsAtom,
 } from '@/atoms/chat-atoms'
 import {
   agentSessionIndicatorMapAtom,
   agentSessionsAtom,
   agentWorkspacesAtom,
-  currentAgentSessionIdAtom,
-  currentAgentWorkspaceIdAtom,
   unviewedCompletedSessionIdsAtom,
 } from '@/atoms/agent-atoms'
 import type { SessionIndicatorStatus } from '@/atoms/agent-atoms'
@@ -63,11 +57,7 @@ interface SwitcherModel {
 }
 
 export function TabSwitcher(): ReactElement | null {
-  const store = useStore()
-  const tabs = useAtomValue(tabsAtom)
-  const setTabs = useSetAtom(tabsAtom)
-  const activeTabId = useAtomValue(activeTabIdAtom)
-  const setActiveTabId = useSetAtom(activeTabIdAtom)
+  const openSession = useOpenSession()
   // MRU 与 Ctrl+Tab 起始定位均按会话 ID 归一化：预览 Tab 复用其 owner 会话 ID，
   // 与候选列表（会话 ID）对齐，避免处于预览 Tab 时需按两下才能切换。
   const activeSessionId = useAtomValue(activeSessionIdAtom)
@@ -85,12 +75,6 @@ export function TabSwitcher(): ReactElement | null {
     () => new Set(getVisibleAgentWorkspaces(agentWorkspaces).map((workspace) => workspace.id)),
     [agentWorkspaces],
   )
-
-  const setAppMode = useSetAtom(appModeAtom)
-  const setCurrentConversationId = useSetAtom(currentConversationIdAtom)
-  const setCurrentAgentSessionId = useSetAtom(currentAgentSessionIdAtom)
-  const setCurrentAgentWorkspaceId = useSetAtom(currentAgentWorkspaceIdAtom)
-  const setUnviewedCompleted = useSetAtom(unviewedCompletedSessionIdsAtom)
 
   const [isOpen, setIsOpen] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -180,7 +164,6 @@ export function TabSwitcher(): ReactElement | null {
   const activeSessionIdRef = useRef<string | null>(activeSessionId)
   const candidatesRef = useRef<SwitchCandidate[]>(switcherModel.candidates)
   const tabMruRef = useRef<string[]>(tabMru)
-  const tabsRef = useRef(tabs)
   const lastMousePosRef = useRef({ x: 0, y: 0 })
 
   isOpenRef.current = isOpen
@@ -188,7 +171,6 @@ export function TabSwitcher(): ReactElement | null {
   activeSessionIdRef.current = activeSessionId
   candidatesRef.current = switcherModel.candidates
   tabMruRef.current = tabMru
-  tabsRef.current = tabs
 
   useEffect(() => {
     setTabMru((prev) => {
@@ -205,65 +187,10 @@ export function TabSwitcher(): ReactElement | null {
     setMouseActivated(false)
   }, [])
 
-  const activateCandidate = useCallback(
-    (candidate: SwitchCandidate): void => {
-      const nextTab = openTab(tabsRef.current, {
-        type: candidate.type,
-        sessionId: candidate.id,
-        title: candidate.title,
-      })
-      setTabs(nextTab.tabs)
-      setActiveTabId(nextTab.activeTabId)
-      // MRU/起始定位按会话 ID 归一化：激活会话后以 candidate.id（会话 ID）记账，
-      // 保证与候选列表对齐。
-      activeSessionIdRef.current = candidate.id
-      setTabMru((prev) => {
-        const next = promoteTabMru(prev, candidate.id)
-        tabMruRef.current = next
-        return next
-      })
-
-      if (candidate.type === 'chat') {
-        setAppMode('chat')
-        setCurrentConversationId(candidate.id)
-        setCurrentAgentSessionId(null)
-        return
-      }
-
-      setAppMode('agent')
-      setCurrentAgentSessionId(candidate.id)
-      setCurrentConversationId(null)
-
-      setUnviewedCompleted((prev) => {
-        if (!prev.has(candidate.id)) return prev
-        const next = new Set(prev)
-        next.delete(candidate.id)
-        return next
-      })
-
-      if (candidate.workspaceId) {
-        setCurrentAgentWorkspaceId(candidate.workspaceId)
-        window.electronAPI
-          .updateSettings({ agentWorkspaceId: candidate.workspaceId })
-          .catch(console.error)
-      }
-    },
-    [
-      setActiveTabId,
-      setAppMode,
-      setCurrentAgentSessionId,
-      setCurrentAgentWorkspaceId,
-      setCurrentConversationId,
-      setTabMru,
-      setTabs,
-      setUnviewedCompleted,
-    ],
-  )
-
   const activateAndClose = useCallback((candidate: SwitchCandidate): void => {
-    activateCandidate(candidate)
+    void openSession(candidate.type, candidate.id, candidate.title)
     closeSwitcher()
-  }, [activateCandidate, closeSwitcher])
+  }, [openSession, closeSwitcher])
 
   useEffect(() => {
     const getNextIndex = (direction: 1 | -1): number => {
@@ -318,8 +245,8 @@ export function TabSwitcher(): ReactElement | null {
     const confirmSelection = (): void => {
       if (!isOpenRef.current) return
       const selectedCandidate = candidatesRef.current[selectedIndexRef.current]
-      if (selectedCandidate) activateCandidate(selectedCandidate)
-      closeSwitcher()
+      if (selectedCandidate) activateAndClose(selectedCandidate)
+      else closeSwitcher()
     }
 
     const handleKeyUp = (event: KeyboardEvent): void => {
@@ -349,7 +276,7 @@ export function TabSwitcher(): ReactElement | null {
       window.removeEventListener('blur', confirmSelection)
       window.removeEventListener('mousemove', handleMouseMove, true)
     }
-  }, [activateCandidate, closeSwitcher])
+  }, [activateAndClose, closeSwitcher])
 
   useLayoutEffect(() => {
     if (!isOpen) return

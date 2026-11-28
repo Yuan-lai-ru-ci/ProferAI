@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Provider, createStore } from 'jotai'
+import type { AppWindowSession } from '@profer/shared'
+import { handleWindowSessionNavigation } from '../lib/app-windows'
 import { useSwitchAppMode } from './useSwitchAppMode'
 import { coreSessionNavigationPhaseAtom } from '../atoms/core-target-atoms'
 import { tabsAtom, activeTabIdAtom } from '../atoms/tab-atoms'
@@ -14,10 +16,10 @@ test('模式切换跳过其他窗口正承载的会话，选择可在本地打�
  store.set(tabsAtom,[{id:'chat',sessionId:'chat',type:'chat',title:'chat'}]);store.set(activeTabIdAtom,'chat')
  store.set(agentSessionsAtom,[{id:'agent',title:'agent',createdAt:1,updatedAt:1,agentRuntime:'pi'},{id:'local-agent',title:'local',createdAt:1,updatedAt:1,agentRuntime:'pi'}])
  store.set(windowBootstrapAtom,{windowId:'own',kind:'main',isPrimary:true,initialTab:null,openWindows:[]})
- store.set(appWindowsAtom,[{windowId:'other',isPrimary:false,sessions:[{type:'agent',sessionId:'agent'}]}])
+ store.set(appWindowsAtom,[]) // stale negative must not authorize local restore
  const previous=globalThis.window
  let focused=0
- globalThis.window={electronAPI:{clearAgentCompletionState:async()=>store.get(agentSessionsAtom)[0],getAgentSessionMeta:async()=>store.get(agentSessionsAtom)[0],focusSessionWindow:async()=>{focused++;return true}}} as unknown as Window & typeof globalThis
+ globalThis.window={electronAPI:{clearAgentCompletionState:async()=>store.get(agentSessionsAtom)[0],getAgentSessionMeta:async()=>store.get(agentSessionsAtom)[0],focusSessionWindow:async(session: AppWindowSession,intentId:string,focusOther:boolean)=>{if(focusOther)focused++;if(session.sessionId==='agent')return 'other';return handleWindowSessionNavigation(store,{session,intentId,handoffId:'h',action:'open-local',core:{targetId:'local',generation:0}},()=>{}) ? 'local' : 'blocked'}}} as unknown as Window & typeof globalThis
  try {
   let switchMode!:ReturnType<typeof useSwitchAppMode>
   function Harness(){switchMode=useSwitchAppMode();return null}

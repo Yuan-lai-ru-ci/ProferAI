@@ -133,3 +133,23 @@ describe('受管浏览器子资源路由', () => {
       .resolves.toEqual({ cancel: true })
   })
 })
+
+test('两个窗口共用 partition，只装一份拦截，资源校验按 guest 路由、非前台页下载静默拦截', async () => {
+  const { internals: left } = twoSharedSessions(), right = new BrowserController() as unknown as Internals
+  const provisional = new Set([999]); const frames = [[],[]] as string[][]
+  Object.assign(right, { guestManager: { isProvisional: (id: number) => provisional.has(id) } })
+  right.sessions.set('right', { tabs: new Map([['r', makeTab('r',303,'http://localhost:3000/')]]) })
+  ;[left,right].forEach((h,i) => Object.assign(h, { owner: { isDestroyed: () => false, isVisible: () => false, webContents: { send: (_: unknown,p: {sessionId:string}) => frames[i]!.push(p.sessionId) } } }))
+  let installs = 0
+  let before!: (d:object, cb:(r:{cancel:boolean})=>void)=>void
+  let download!: (event:object, item:object, contents:object)=>void
+  const shared = { setPermissionRequestHandler() {}, setCertificateVerifyProc() {}, webRequest: { onBeforeRequest(cb:typeof before) { before = cb; installs++ } }, on(_name:string, cb:typeof download) { download=cb } }
+  left.installSessionGuards(shared); right.installSessionGuards(shared)
+  expect(installs).toBe(1)
+  const decide = (id:number) => new Promise(resolve => before({url:'http://localhost:3000/style.css',resourceType:'stylesheet',webContentsId:id},resolve))
+  expect(await decide(303)).toEqual({cancel:false}); expect(await decide(202)).toEqual({cancel:true}); expect(await decide(999)).toEqual({cancel:true})
+  let blocked = 0
+  for (const id of [202,303,777]) download({ preventDefault() {} },{ cancel(){blocked++},getFilename(){return 'file'} },{id, isDestroyed: () => false})
+  // 合并后的产品规则：后台页、Agent 页与非前台会话的下载一律静默拦截，不向任何窗口发提示。
+  expect(blocked).toBe(3); expect(frames).toEqual([[], []])
+})

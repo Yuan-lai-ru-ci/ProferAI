@@ -89,7 +89,7 @@ describe('渲染层自动清除点（R1–R10）一个都不能少', () => {
     {
       id: 'R4 TabSwitcher 切换器激活',
       file: 'src/renderer/components/tabs/TabSwitcher.tsx',
-      snippets: ['setUnviewedCompleted((prev) => {', 'next.delete(candidate.id)'],
+      snippets: ['const openSession = useOpenSession()', 'openSession(candidate.type, candidate.id, candidate.title)'],
     },
     {
       id: 'R5 useSyncActiveTabSideEffects 新激活副作用',
@@ -124,7 +124,7 @@ describe('渲染层自动清除点（R1–R10）一个都不能少', () => {
     {
       id: 'R10 个人工作区切换会话',
       file: 'src/renderer/components/app-shell/left-sidebar/use-left-sidebar.ts',
-      snippets: ['setCurrentWorkspaceId(workspaceId)', 'setCurrentAgentSessionId(session.id)'],
+      snippets: ['setCurrentWorkspaceId(workspaceId)', "await openSession('agent', session.id, session.title)"],
     },
   ]
 

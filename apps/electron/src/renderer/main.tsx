@@ -770,7 +770,7 @@ function AgentListenersInitializer(): null {
 /** 主窗口接收「移回主窗口」的会话：先恢复草稿，再打开/聚焦 Tab。 */
 function ReattachTabListener(): null {
   const store = useStore()
-  const openSession = useOpenSession({ localOnly: true })
+  const openSession = useOpenSession({ routing: 'reattach' })
   useEffect(() => {
     return window.electronAPI.onReattachTab((tab) => {
       if (tab.type === 'agent') {

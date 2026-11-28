@@ -1,3 +1,4 @@
+import { navigateWindowSession } from '@/lib/app-windows'
 import { agentWindowListenersReadyAtom } from '@/lib/confirm-window-handoff'
 import { getWindowBootstrap } from '@/lib/window-bootstrap'
 import { decidePersistenceAck, decideStreamFinalize } from '@/lib/agent-persistence'
@@ -591,15 +592,18 @@ export function installGlobalAgentListeners(
       const session = sessions.find((s) => s.id === sessionId)
       if (!isAgentWorkspaceIdVisible(session?.workspaceId, store.get(agentWorkspacesAtom))) return
 
-      const tabs = store.get(tabsAtom)
-      const result = openTab(tabs, { type: 'agent', sessionId, title: sessionTitle })
-      store.set(tabsAtom, result.tabs)
-      store.set(activeTabIdAtom, result.activeTabId)
-      store.set(appModeAtom, 'agent')
-      store.set(currentAgentSessionIdAtom, sessionId)
-      if (session?.workspaceId) {
-        store.set(currentAgentWorkspaceIdAtom, session.workspaceId)
-      }
+      return navigateWindowSession(store, { type: 'agent', sessionId }, () => {
+        if (!effectActive) return
+        const tabs = store.get(tabsAtom)
+        const result = openTab(tabs, { type: 'agent', sessionId, title: sessionTitle })
+        store.set(tabsAtom, result.tabs)
+        store.set(activeTabIdAtom, result.activeTabId)
+        store.set(appModeAtom, 'agent')
+        store.set(currentAgentSessionIdAtom, sessionId)
+        if (session?.workspaceId) {
+          store.set(currentAgentWorkspaceIdAtom, session.workspaceId)
+        }
+      })
     }
 
     /** 获取会话标题 */
@@ -832,28 +836,27 @@ export function installGlobalAgentListeners(
     // - 按持久化 delegationStatus='running' 兜底：重启后磁盘 meta 残留 running（死委派，
     //   主进程只在内存收敛为 interrupted 不回写磁盘），会在启动时冒出假活跃 Tab。
     // 用「血缘 + 实时指示」作为唯一判据：创建、阻塞、重跑都能覆盖；死委派不冒 Tab。
+    const pendingChildTabs = new Set<string>()
     const ensureDelegationChildTabs = (): void => {
-      if (!effectActive) return
-      // 独立会话窗口没有顶栏 Tab，不自动为委派子会话建 Tab。
-      if (standaloneSessionId) return
-      const sessions = store.get(agentSessionsAtom)
-      const indicatorMap = store.get(ownerSessionIndicatorMapAtom)
-      store.set(tabsAtom, (tabs) => {
-        let next = tabs
-        for (const child of sessions) {
-          if (!child.parentSessionId || !child.sourceDelegationId) continue
-          const status = indicatorMap.get(child.id)
-          if (status !== 'running' && status !== 'blocked') continue
-          if (next.some((tab) => tab.type === 'agent' && tab.sessionId === child.id)) continue
-          next = openTab(next, {
-            type: 'agent',
-            sessionId: child.id,
-            title: child.title,
-            parentSessionId: child.parentSessionId,
-          }).tabs
-        }
-        return next
-      })
+      if (!effectActive || standaloneSessionId) return
+      const isLive = (id: string): boolean => {
+        const status = store.get(ownerSessionIndicatorMapAtom).get(id)
+        return status === 'running' || status === 'blocked'
+      }
+      for (const child of store.get(agentSessionsAtom)) {
+        if (!child.parentSessionId || !child.sourceDelegationId || !isLive(child.id) || pendingChildTabs.has(child.id)) continue
+        const hasTab = () => store.get(tabsAtom).some(tab => tab.type === 'agent' && tab.sessionId === child.id)
+        if (hasTab()) continue
+        pendingChildTabs.add(child.id)
+        // A live delegation can already have moved to another window. This is
+        // background decoration: never focus that owner or resurrect a local copy.
+        void navigateWindowSession(store, { type: 'agent', sessionId: child.id }, () => {
+          if (!effectActive || hasTab() || !isLive(child.id)) return
+          store.set(tabsAtom, tabs => openTab(tabs, {
+            type: 'agent', sessionId: child.id, title: child.title, parentSessionId: child.parentSessionId,
+          }).tabs)
+        }, false).finally(() => pendingChildTabs.delete(child.id))
+      }
     }
     const unsubscribeDelegationSessionTabs = store.sub(agentSessionsAtom, ensureDelegationChildTabs)
     const unsubscribeDelegationIndicatorTabs = store.sub(ownerSessionIndicatorMapAtom, ensureDelegationChildTabs)
@@ -1910,17 +1913,17 @@ export function installGlobalAgentListeners(
     // 这里接管：写入会话列表、定位到 agent Tab、切到执行工作区、再注入待发送的任务提示。
     // 与 PlanningView.startTodoInWorkspace（主窗口中启动）保持同等效果，补齐跨窗口断链。
     const cleanupTodoSessionReady = window.electronAPI.onTodoAgentSessionReady(
-      ({ todo, session }) => {
+      async ({ todo, session }) => {
         // Todo Agent 交接是主窗口职责：需要侧边栏/Tab 定位；独立会话窗口不接管。
         if (standaloneSessionId) return
         if (!isAgentWorkspaceIdVisible(session.workspaceId, store.get(agentWorkspacesAtom))) return
         store.set(agentSessionsAtom, (previous) => upsertAgentSession(previous, session))
+        if (await makeNavigateToSession(session.id, session.title)() !== 'local') return
         if (session.workspaceId) {
           store.set(currentAgentWorkspaceIdAtom, session.workspaceId)
           window.electronAPI.updateSettings({ agentWorkspaceId: session.workspaceId })
             .catch(console.error)
         }
-        makeNavigateToSession(session.id, session.title)()
         store.set(agentPendingPromptAtom, {
           sessionId: session.id,
           // non-Pi runtime 需要内联 Todo 快照，Pi 走 mcp__planning__get_todo。

@@ -28,7 +28,6 @@ import {
   currentAgentSessionIdAtom,
 } from '@/atoms/agent-atoms'
 import { tabsAtom } from '@/atoms/tab-atoms'
-import { windowSessionKeysAtom } from '@/atoms/app-windows'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { useOpenSession } from './useOpenSession'
 import { useCreateSession } from './useCreateSession'
@@ -50,14 +49,13 @@ export interface SwitchAppModeResult {
 
 export function useSwitchAppMode(): (target: AppMode) => Promise<SwitchAppModeResult> {
   const phase = useAtomValue(coreSessionNavigationPhaseAtom)
-  const openSession = useOpenSession({ localOnly: true })
+  const openSession = useOpenSession({ routing: 'skip-other' })
   const { createChat, createAgent } = useCreateSession()
   const conversations = useAtomValue(conversationsAtom)
   const agentSessions = useAtomValue(agentSessionsAtom)
   const currentConversationId = useAtomValue(currentConversationIdAtom)
   const currentAgentSessionId = useAtomValue(currentAgentSessionIdAtom)
   const tabs = useAtomValue(tabsAtom)
-  const otherWindowSessions = useAtomValue(windowSessionKeysAtom)
   const draftSessionIds = useAtomValue(draftSessionIdsAtom)
 
   return React.useCallback(
@@ -73,33 +71,20 @@ export function useSwitchAppMode(): (target: AppMode) => Promise<SwitchAppModeRe
 
       const isChat = target === 'chat'
       // 切换模式不是跨窗前往，也不是移入请求。只挑本窗可打开的候选，否则新建草稿。
-      const candidates: RestorableSession[] = isChat ? conversations : agentSessions.filter(isVisibleAgentSession)
-      const sessions = candidates.filter(session => !otherWindowSessions.has(`${target}:${session.id}`))
+      const sessions: RestorableSession[] = isChat ? conversations : agentSessions.filter(isVisibleAgentSession)
 
-      // 1. 上次在该模式下查看的会话仍在 → 直接恢复
       const lastId = isChat ? currentConversationId : currentAgentSessionId
-      if (lastId) {
-        const remembered = sessions.find((session) => session.id === lastId)
-        if (remembered) {
-          openSession(target, remembered.id, remembered.title)
-          return { switched: true, createdDraft: false }
-        }
-      }
-
-      // 2. 已打开的同类型标签 → 聚焦（用户明确打开过，比"最近"更贴近意图）
-      const openTabForMode = tabs.find((tab) => tab.type === target)
-      if (openTabForMode) {
-        openSession(target, openTabForMode.sessionId, openTabForMode.title)
-        return { switched: true, createdDraft: false }
-      }
-
-      // 3. 最近的未归档、非内存草稿会话 → 打开
-      const recent = sessions.find(
-        (session) => !session.archived && !session.draft && !draftSessionIds.has(session.id),
-      )
-      if (recent) {
-        openSession(target, recent.id, recent.title)
-        return { switched: true, createdDraft: false }
+      const remembered = sessions.find(session => session.id === lastId)
+      const opened = tabs.find(tab => tab.type === target)
+      const ordered = [remembered, opened && { id: opened.sessionId, title: opened.title },
+        ...sessions.filter(session => !session.archived && !session.draft && !draftSessionIds.has(session.id))]
+      const visited = new Set<string>()
+      for (const candidate of ordered) {
+        if (!candidate || visited.has(candidate.id)) continue
+        visited.add(candidate.id)
+        const result = await openSession(target, candidate.id, candidate.title)
+        if (result === 'local') return { switched: true, createdDraft: false }
+        if (result !== 'other') return { switched: false, createdDraft: false }
       }
 
       // 4. 一个会话都没有 → 建草稿会话，而不是留一个没有标签页的模式
@@ -117,7 +102,6 @@ export function useSwitchAppMode(): (target: AppMode) => Promise<SwitchAppModeRe
       currentAgentSessionId,
       tabs,
       draftSessionIds,
-      otherWindowSessions,
     ],
   )
 }

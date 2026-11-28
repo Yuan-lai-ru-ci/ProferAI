@@ -15,6 +15,8 @@ import type {
   AppWindowSession,
   PrepareWindowSessionMove,
   WindowMoveCore,
+  WindowSessionNavigation,
+  WindowNavigationResult,
   WindowMoveResult,
   AppWindowSummary,
   MainWindowBootstrap,
@@ -63,6 +65,20 @@ function getRecordBySender(sender: WebContents | undefined | null): MainAppWindo
   return records.get(sender.id) ?? null
 }
 
+/** 应用启动时安装：在任一完整窗口加载 renderer 之前安装原生页面 attach 安全门。 */
+let onBrowserHostCreated: ((win: BrowserWindow) => void) | undefined
+export function setBrowserHostCreatedHandler(handler: typeof onBrowserHostCreated): void { onBrowserHostCreated = handler }
+
+/** 浏览器优先跟随明确持有 Agent 标签的完整窗口，未上报时不猜测其他窗口。 */
+export function browserSessionWindow(sessionId: string): WebContents | undefined {
+  // 仅过滤已持有的 Agent 标签，不为每次滚动/布局声明重读 Core 目标配置。
+  // Core 归属由 browserWindows.acceptsSession 检查（包括切 Core 中尚未重报的旧标签）。
+  const session: AppWindowSession = { type: 'agent', sessionId }
+  const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && ownsSession(getRecordBySender(win.webContents), session)
+    && !isWindowTabHandoffPending(win.webContents, sessionId))
+  return (windows.find(win => !getRecordBySender(win.webContents)?.isPrimary) ?? windows[0])?.webContents
+}
+
 /** 注册一个主应用窗口；必须在创建后、加载 renderer 前调用。 */
 export function registerMainAppWindow(
   win: BrowserWindow,
@@ -76,6 +92,7 @@ export function registerMainAppWindow(
     sessions: [],
   }
   const webContentsId = win.webContents.id
+  onBrowserHostCreated?.(win)
   records.set(webContentsId, record)
   registerCoreWindow(webContentsId)
   if (options.isPrimary) void initializeWindowCore(webContentsId, undefined, true)
@@ -358,12 +375,14 @@ function installNavigationHandlers(win: BrowserWindow): void {
   })
 }
 
-function loadRenderer(win: BrowserWindow, query?: Record<string, string>): void {
+/** UI 布局提示，不参与窗口授权、Core 路由或接任判断。仅由拆窗路径调用。 */
+function loadRenderer(win: BrowserWindow): void {
+  const query = { layout: 'detached-session' }
   if (app.isPackaged) {
-    void win.loadFile(join(__dirname, 'renderer', 'index.html'), query ? { query } : undefined)
+    void win.loadFile(join(__dirname, 'renderer', 'index.html'), { query })
     return
   }
-  const url = query ? `${VITE_DEV_SERVER_URL}?${new URLSearchParams(query).toString()}` : VITE_DEV_SERVER_URL
+  const url = `${VITE_DEV_SERVER_URL}?${new URLSearchParams(query).toString()}`
   void win.loadURL(url)
 }
 
@@ -389,7 +408,7 @@ export function createSecondaryMainWindow(
     if (existing.sourceId !== sourceWindow?.webContents.id || JSON.stringify(existing.tab) !== JSON.stringify(initialTab)) return Promise.resolve({ ok: false, error: '此会话已有待完成交接，请保留当前草稿' })
     return Promise.resolve({ ok: true, accepted: true, handoffId: existing.id })
   }
-  if (movingSessions.has(key)) return Promise.resolve({ ok: false, error: '会话正在移窗' })
+  if (movingSessions.has(key) || navigatingSessions.has(key)) return Promise.resolve({ ok: false, error: '会话正在移窗' })
   const owner = findOtherOwners(sourceWindow?.webContents, initialTab)[0]
   if (owner && focusSessionWindow(records.get(owner.webContents.id)!.id)) {
     // 只聚焦不代表草稿交付；不能返回 ok 触发源 renderer 清除标签和草稿。
@@ -590,14 +609,14 @@ function ownsSession(record: MainAppWindowRecord | null | undefined, session: Ap
 }
 
 /** 不使用过期上报把实际窗口切到另一个 Core；原始（无 namespace）ID 只属于本机。 */
-function sessionRoute(sender: WebContents, session: AppWindowSession): WindowMoveCore | undefined {
+function sessionRoute(sender: WebContents, session: AppWindowSession, requireReady = true): WindowMoveCore | undefined {
   if (!getRecordBySender(sender)) return
   const state = runCoreWindow(sender.id, listCoreTargets)
   const target = state.targets.find(item => item.id === state.currentId)
-  if (!target || state.startup === 'restoring' || state.startup === 'offline') return
+  if (!target || (requireReady && (state.startup === 'restoring' || state.startup === 'offline'))) return
   if (/^core(?:-chat)?:/.test(session.sessionId)) {
     const match = /^(core|core-chat):([^:]+):(.+)$/.exec(session.sessionId)
-    if (!match || (match[1] === 'core') !== (session.type === 'agent') || target.status !== 'connected') return
+    if (!match || (match[1] === 'core') !== (session.type === 'agent') || (requireReady && target.status !== 'connected')) return
     try { if (decodeURIComponent(match[2]!) !== target.coreId) return } catch { return }
   } else if (target.id !== 'local') return
   return { targetId: target.id, coreId: target.coreId, generation: state.generation }
@@ -615,27 +634,53 @@ function findOtherOwners(sender: WebContents | undefined, session: AppWindowSess
   })
 }
 
+// Keep the decision and the actual renderer mutation under one lock. Returning a
+// naked "not found" would leave a second window free to open before the first reports.
+const navigatingSessions = new Set<string>()
 export async function focusWindowForSession(
-  sender: WebContents, input: unknown,
-  resolveTab: (session: AppWindowSession) => MainWindowTabPayload | null | Promise<MainWindowTabPayload | null>,
-): Promise<boolean> {
-  if (!getRecordBySender(sender)) throw new Error('仅 Profer 主应用窗口可以聚焦会话')
+  sender: WebContents, input: unknown, intentId: string, focusOther: boolean,
+): Promise<WindowNavigationResult> {
   const [session] = normalizeWindowSessions([input])
-  if (!session) return false
+  if (!session) throw new Error('无效的会话')
   const origin = sessionRoute(sender, session)
-  if (!origin) return false
-  for (const win of findOtherOwners(sender, session)) {
-    const target = win.webContents
-    const route = sessionRoute(target, session)!
-    const payload = await runCoreWindow(target.id, () => resolveTab(session))
-    if (!sameRoute(sessionRoute(sender, session), origin)) return false
-    if (!payload || win.isDestroyed() || !sameRoute(sessionRoute(target, session), route)) continue
-    const record = getRecordBySender(target)
-    if (!record || !ownsSession(record, session) || !focusSessionWindow(record.id)) continue
-    target.send(IPC_CHANNELS.WINDOW_REATTACH_TAB, payload)
-    return true
+  if (!origin) throw new Error('当前窗口 Core 尚未就绪')
+  const key = `${origin.coreId ?? origin.targetId}:${session.type}:${session.sessionId}`
+  if (pending.has(key) || movingSessions.has(key) || navigatingSessions.has(key)) return 'blocked'
+  navigatingSessions.add(key)
+  const controller = new AbortController()
+  const abort = (): void => controller.abort()
+  const stops = [watchMoveWindow(sender, abort)]
+  const ask = async (contents: WebContents, core: WindowMoveCore, action: WindowSessionNavigation['action']): Promise<boolean> => {
+    if (!sameRoute(sessionRoute(sender, session), origin) || !sameRoute(sessionRoute(contents, session), core)) throw new Error('会话导航期间 Core 已变化')
+    const answer = await askMoveWindow(contents, IPC_CHANNELS.WINDOW_SESSION_NAVIGATION, { handoffId: randomUUID(), intentId, action, session, core }, controller.signal)
+    if (typeof answer !== 'boolean' || controller.signal.aborted || !sameRoute(sessionRoute(sender, session), origin) || !sameRoute(sessionRoute(contents, session), core)) throw new Error('无法确认窗口会话状态')
+    return answer
   }
-  return false
+  try {
+    const peers = BrowserWindow.getAllWindows().flatMap(win => {
+      if (win.isDestroyed() || win.webContents === sender) return []
+      // Include matching routes even while offline/restoring: an unavailable peer
+      // is not evidence that it has no tab. ask() will fail closed in this case.
+      const core = sessionRoute(win.webContents, session, false)
+      if (!core) return []
+      stops.push(watchMoveWindow(win.webContents, abort))
+      return [{ win, core }]
+    })
+    // Neither a stale report nor filtered/archived metadata can prove absence.
+    const present = await Promise.all(peers.map(({ win, core }) => ask(win.webContents, core, 'probe')))
+    const owners = peers.filter((_, i) => present[i])
+    if (owners.length > 1 || !sameRoute(sessionRoute(sender, session), origin)) return 'blocked'
+    const owner = owners[0]
+    if (!owner) return await ask(sender, origin, 'open-local') ? 'local' : 'blocked'
+    if (!focusOther) return 'other'
+    if (!await ask(owner.win.webContents, owner.core, 'activate') || owner.win.isDestroyed()) return 'blocked'
+    const record = getRecordBySender(owner.win.webContents)
+    return record && focusSessionWindow(record.id) ? 'other' : 'blocked'
+  } finally {
+    controller.abort()
+    for (const stop of stops) stop()
+    navigatingSessions.delete(key)
+  }
 }
 
 const movingSessions = new Set<string>()
@@ -650,7 +695,7 @@ export function replyToWindowMove(sender: WebContents, id: unknown, value: unkno
 }
 
 /** 仅指定窗口可答复；reload、关闭、崩溃和超时都清理待决请求。 */
-function askMoveWindow(sender: WebContents, channel: string, request: PrepareWindowSessionMove | AcceptWindowSessionMove, signal: AbortSignal): Promise<unknown> {
+function askMoveWindow(sender: WebContents, channel: string, request: PrepareWindowSessionMove | AcceptWindowSessionMove | WindowSessionNavigation, signal: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const finish = (fn: () => void): void => {
       clearTimeout(timer)
@@ -685,7 +730,7 @@ export async function moveSessionToThisWindow(
     const sourceCore = sessionRoute(source, session)!
     if (sourceCore.targetId !== destCore.targetId || sourceCore.coreId !== destCore.coreId) throw new Error('交接窗口的 Core 不匹配')
     const key = `${sourceCore.coreId ?? sourceCore.targetId}:${session.type}:${session.sessionId}`
-    if (movingSessions.has(key) || incomingMoves.has(destination.id) || pending.has(key)) throw new Error('会话正在移窗')
+    if (navigatingSessions.has(key) || movingSessions.has(key) || incomingMoves.has(destination.id) || pending.has(key)) throw new Error('会话正在移窗')
     const handoffId = randomUUID()
     const controller = new AbortController()
     let sourceGone = false
@@ -737,6 +782,7 @@ export async function moveSessionToThisWindow(
         runCoreWindow(destination.id, () => localHandoffRestore?.(destination, session.sessionId))
       }
       finishWindowHandoff(destination, true)
+      notifyMainAppWindowsChanged()
       buffered = false
       return { ok: true }
     } catch (error) {

@@ -8,7 +8,8 @@
  * - 用户点击已有可见页的新窗口链接时，新页可沿用原栏；关闭页签关闭实际网页。
  */
 
-import { getDefaultStore, useStore } from 'jotai'
+import type { useStore } from 'jotai'
+import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import {
   activeTabIdAtom,
   createBrowserTabId,
@@ -24,7 +25,6 @@ import { appModeAtom } from '@/atoms/app-mode'
 import { activeViewAtom } from '@/atoms/active-view'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
-import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import type { BrowserViewState } from '@profer/shared'
 
 import { changeWorkSurface, forgetRightWorkTabs, isWorkTabVisible, rightWorkspaceSelectionAtom, showRightWorkTab, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
@@ -149,13 +149,15 @@ function shouldFollowNewDisplayPage(store: JotaiStore, state: BrowserViewState, 
   return isWorkTabVisible(store, previousTopId)
 }
 
-/** 所有实际页面（含后台会话的页面）独立登记；新页不等于选中或分屏。 */
-export function openBrowserTabFromPush(
-  state: BrowserViewState,
-  previousState: BrowserViewState | null = null,
-  store = getDefaultStore(),
-): void {
-  const followUserLink = store.get(appModeAtom) === 'agent' && store.get(activeViewAtom) === 'conversations'
+/** 主进程只向宿主窗口发送状态；在同一个窗口 store 发布页面快照、对账页签，后台页不抢焦点。
+ *  所有实际页面（含后台会话的页面）独立登记；新页不等于选中或分屏。 */
+export function publishBrowserState(store: JotaiStore, state: BrowserViewState, allowFollowUserLink = true): void {
+  const states = new Map(store.get(browserStateMapAtom))
+  const previousState = states.get(state.sessionId) ?? null
+  if (state.tabs.length) states.set(state.sessionId, state)
+  else states.delete(state.sessionId)
+  store.set(browserStateMapAtom, states)
+  const followUserLink = allowFollowUserLink && store.get(appModeAtom) === 'agent' && store.get(activeViewAtom) === 'conversations'
     && state.sessionId === store.get(currentAgentSessionIdAtom) && shouldFollowNewDisplayPage(store, state, previousState)
   reconcileBrowserTabs(store, state)
   if (followUserLink) followReplacedBrowserPage(store, state, previousState)
@@ -195,16 +197,15 @@ export interface BrowserOpenIntent {
   sourceTabId?: string
 }
 
-export function captureBrowserOpenIntent(sessionId: string, sourcePageId?: string): BrowserOpenIntent {
+export function captureBrowserOpenIntent(store: JotaiStore, sessionId: string, sourcePageId?: string): BrowserOpenIntent {
   return {
-    revision: browserIntentRevision(getDefaultStore()),
+    revision: browserIntentRevision(store),
     sourceTabId: sourcePageId ? createBrowserTabId(sessionId, sourcePageId) : undefined,
   }
 }
 
 /** 手动打开/聚焦页面，保留同栏分屏；必须校验发起意图，拒绝过期的异步唤起。 */
-export function openBrowserTabManually(sessionId: string, state: BrowserViewState, browserTabId: string | undefined, intent: BrowserOpenIntent): void {
-  const store = getDefaultStore()
+export function openBrowserTabManually(store: JotaiStore, sessionId: string, state: BrowserViewState, browserTabId: string | undefined, intent: BrowserOpenIntent): void {
   if (state.sessionId !== sessionId || !store.get(workSurfacesUncoveredAtom) || store.get(currentAgentSessionIdAtom) !== sessionId) return
   const targetPageId = browserTabId ?? state.activeTabId
   if (!state.tabs.some((page) => page.tabId === targetPageId)) return
@@ -278,20 +279,19 @@ function focusOpenedPage(store: JotaiStore, topTabId: string, intent: BrowserOpe
  * 用户显式新建浏览器页：已有浏览器会话就在其中新建一页；首次使用先建立会话
  * （open 会带出首页）。失败时抛出，由调用方 toast。
  */
-export async function createBrowserPage(sessionId: string): Promise<void> {
-  const store = getDefaultStore()
+export async function createBrowserPage(store: JotaiStore, sessionId: string): Promise<void> {
   const api = window.electronAPI as Partial<typeof window.electronAPI>
   const setForeground = api.setAgentBrowserForeground
   if (typeof setForeground === 'function') setForeground(sessionId)
-  const intent = captureBrowserOpenIntent(sessionId)
+  const intent = captureBrowserOpenIntent(store, sessionId)
   const create = api.createAgentBrowserTab
   if (typeof create === 'function' && store.get(browserStateMapAtom).has(sessionId)) {
     const state = await create({ sessionId })
-    openBrowserTabManually(sessionId, state, state.activeTabId, intent)
+    openBrowserTabManually(store, sessionId, state, state.activeTabId, intent)
     return
   }
   const open = api.openAgentBrowser
   if (typeof open !== 'function') return
   const state = await open(sessionId)
-  openBrowserTabManually(sessionId, state, undefined, intent)
+  openBrowserTabManually(store, sessionId, state, undefined, intent)
 }

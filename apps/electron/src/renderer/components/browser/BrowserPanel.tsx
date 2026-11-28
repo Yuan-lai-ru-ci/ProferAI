@@ -43,6 +43,7 @@ interface BrowserPanelProps {
 }
 
 export function BrowserPanel({ sessionId, state, visible, active = false, avoidWindowControls = false, layoutKey = '', onClose }: BrowserPanelProps): React.ReactElement {
+  const store = useStore()
   const isWindows = React.useMemo(() => detectIsWindows(), [])
   // 只有 Windows 自定义窗口按钮实际存在时，才需要给它们预留右侧空间。
   const shouldAvoidWindowControls = avoidWindowControls && isWindows
@@ -196,7 +197,6 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
 
   const runId = useAtomValue(agentSessionStreamingStateAtomFamily(sessionId))?.runId
   const core = useAtomValue(coreTargetsAtom)
-  const store = useStore()
   const stopBackgroundRun = React.useCallback(async () => {
     if (state?.executionSource === 'user') return
     try {
@@ -307,12 +307,12 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
   const createPage = React.useCallback(async () => {
     const create = (window.electronAPI as Partial<typeof window.electronAPI>).createAgentBrowserTab
     if (typeof create !== 'function') return
-    const intent = captureBrowserOpenIntent(sessionId, state?.activeTabId)
+    const intent = captureBrowserOpenIntent(store, sessionId, state?.activeTabId)
     try {
       const next = await create({ sessionId })
-      openBrowserTabManually(sessionId, next, next.activeTabId, intent)
+      openBrowserTabManually(store, sessionId, next, next.activeTabId, intent)
     } catch (error) { console.error('[受管浏览器] 新建标签失败:', error) }
-  }, [sessionId, state?.activeTabId])
+  }, [store, sessionId, state?.activeTabId])
 
   // OFV 本地预览会复用受管浏览器标签，但不应把用户困在文件页面里。
   // 有历史记录先后退，保留 Agent 工作标签；没有历史时才关闭预览标签。

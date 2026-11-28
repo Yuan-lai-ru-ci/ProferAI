@@ -67,7 +67,7 @@ export function useCreateSession(): CreateSessionActions {
       )
       if (store.get(coreTargetsAtom).currentId !== target.currentId || store.get(coreTargetsAtom).generation !== target.generation) return undefined
       setConversations((prev) => [meta, ...prev])
-      openSession('chat', meta.id, meta.title)
+      if (await openSession('chat', meta.id, meta.title) !== 'local') return undefined
       setActiveView('conversations')
       if (promptConfig.defaultPromptId) {
         setSelectedPromptId(promptConfig.defaultPromptId)
@@ -94,7 +94,7 @@ export function useCreateSession(): CreateSessionActions {
       )
       if (store.get(coreTargetsAtom).currentId !== target.currentId || store.get(coreTargetsAtom).generation !== target.generation) return undefined
       setAgentSessions((prev) => [meta, ...prev])
-      openSession('agent', meta.id, meta.title)
+      if (await openSession('agent', meta.id, meta.title) !== 'local') return undefined
       setActiveView('conversations')
       if (options?.draft) {
         setDraftSessionIds((prev: Set<string>) => { const next = new Set(prev); next.add(meta.id); return next })

@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const source = readFileSync(resolve(import.meta.dir, 'ipc.ts'), 'utf8')
+const browserSource = readFileSync(resolve(import.meta.dir, 'lib/browser-window-ipc.ts'), 'utf8')
 
 function handlerBody(channel: string): string {
   const escaped = channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = new RegExp(`ipcMain\\.handle\\(\\s*${escaped}\\s*,[\\s\\S]*?=> \\{([\\s\\S]*?)\\n    \\}\\s*\\)`,'m').exec(source)
+  const match = new RegExp(`ipcMain\\.handle\\(\\s*${escaped}\\s*,[\\s\\S]*?=> \\{([\\s\\S]*?)\\n\\s*\\},?\\s*\\)`,'m').exec(channel === 'AGENT_IPC_CHANNELS.OPEN_FILE_IN_BROWSER' ? browserSource : source)
   if (!match?.[1]) throw new Error(`IPC handler not found: ${channel}`)
   return match[1]
 }
