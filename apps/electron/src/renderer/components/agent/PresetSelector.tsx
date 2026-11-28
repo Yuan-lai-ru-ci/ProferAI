@@ -10,7 +10,7 @@
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { BriefcaseBusiness, AlertTriangle, Loader2, Settings2 } from 'lucide-react'
+import { BriefcaseBusiness, Loader2, Settings2 } from 'lucide-react'
 import { AgentComposerToolMenuItem, AgentComposerToolPopover, AgentComposerToolTrigger } from '@/components/ai-elements/composer/ComposerTool'
 import { Switch } from '@profer/ui/primitives/switch'
 import { coreScopedPresetCacheKey, agentPresetsLoadedAtom, workspacePresetsAtom } from '@/atoms/agent-preset-atoms'
@@ -119,16 +119,6 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   const current = presetsLoaded && !loadError
     ? resolveSelectableSessionPreset(presets, persistedPresetId, persistedPresetReference, workspaceSlug)
     : undefined
-  const presetRequired = presetsLoaded && !current
-  const [showPresetRequired, setShowPresetRequired] = React.useState(false)
-  React.useEffect(() => {
-    if (!presetRequired) {
-      setShowPresetRequired(false)
-      return
-    }
-    const timer = window.setTimeout(() => setShowPresetRequired(true), 500)
-    return () => window.clearTimeout(timer)
-  }, [presetRequired])
 
   const closeMenu = React.useCallback(() => {
     setInternalOpen(false)
@@ -176,15 +166,15 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
           // 打开时刷新，保证技能页导入/编辑后的最新预设可见
           if (nextOpen) void loadPresets()
       }}
-      tooltip={showPresetRequired ? '请先选择 Agent 预设' : `预设 · ${statusLabel}`}
+      tooltip={`预设 · ${statusLabel}`}
       align="start"
       className="w-72"
       trigger={
           <AgentComposerToolTrigger
-            label={showPresetRequired ? '请先选择 Agent 预设' : `预设：${statusLabel}`}
-            state={showPresetRequired || loadError ? 'warning' : 'default'}
+            label={`预设：${statusLabel}`}
+            state={loadError ? 'warning' : 'default'}
           >
-            {showPresetRequired ? <AlertTriangle className="size-5" /> : <BriefcaseBusiness className="size-5" />}
+            <BriefcaseBusiness className="size-5" />
           </AgentComposerToolTrigger>
         }
       >

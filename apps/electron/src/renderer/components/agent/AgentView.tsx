@@ -40,7 +40,7 @@ import { BackgroundTaskControls } from './BackgroundTaskControls'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { applyAuthoritativeSessionPermission, resolveSessionPermissionMode } from '@/lib/agent-session-permission'
 import { PresetSelector } from './PresetSelector'
-import { isLegacyUnsetPreset, referenceForSelectablePreset, requiresSessionPresetSelection, resolveSelectableSessionPreset, selectableAgentPresets } from './preset-selector-utils'
+import { isLegacyUnsetPreset, referenceForSelectablePreset, resolveSelectableSessionPreset, selectableAgentPresets } from './preset-selector-utils'
 import { coreScopedPresetCacheKey, agentPresetsAtom, agentPresetsLoadedAtom } from '@/atoms/agent-preset-atoms'
 import { AskUserBanner } from './AskUserBanner'
 import { GoalProposalBanner } from './GoalProposalBanner'
@@ -859,16 +859,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     () => resolveSelectableSessionPreset(workspacePresetList, sessionPresetId, sessionPresetReference, workspaceSlug ?? undefined),
     [workspacePresetList, sessionPresetId, sessionPresetReference, workspaceSlug],
   )
-  const presetSelectionRequired = Boolean(sessionMeta && requiresSessionPresetSelection(presetsLoaded, sessionBoundPreset))
-  const [showPresetSelectionRequired, setShowPresetSelectionRequired] = React.useState(false)
-  React.useEffect(() => {
-    if (!presetSelectionRequired) {
-      setShowPresetSelectionRequired(false)
-      return
-    }
-    const timer = window.setTimeout(() => setShowPresetSelectionRequired(true), 500)
-    return () => window.clearTimeout(timer)
-  }, [presetSelectionRequired])
   // 仅真正未绑定的旧桌面数据允许自愈；显式 unknown/过期不可自动改派其他岗位。
   React.useEffect(() => {
     if (!coreSnapshotLoaded || catalogTransient || ownsCoreResources(coreTarget) || !sessionMeta || !presetsLoaded || !isLegacyUnsetPreset(sessionPresetId, sessionPresetReference)) return
@@ -1820,7 +1810,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // ===== 队列操作（运行中追加的消息）=====
 
   /** 队列发送硬前置：与 Agent 是否在跑无关（渠道/模型/加载/预设/停止中） */
-  const queueSendPrerequisitesMet = !runtimeSwitchInFlight && messagesLoaded && !presetSelectionRequired
+  const queueSendPrerequisitesMet = !runtimeSwitchInFlight && messagesLoaded
     && Boolean(agentChannelId) && hasAvailableModel && streamState?.stopping !== true
 
   /** 自动发送队首：必须真正空闲。运行中/后台等待都不发，否则每轮都会被自己打断重开 */
@@ -2003,10 +1993,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 插入过引用时正文至少是 `[n]`，非空，因此不会再被系统建议顶替
     const effectiveText = text || (hasQuotedSelections ? '' : suggestion) || ''
     if (!messagesLoaded || (!effectiveText && pendingFilesSnapshot.length === 0 && !hasQuotedSelections) || !agentChannelId || !hasAvailableModel) return
-    if (presetSelectionRequired) {
-      toast.warning('请先选择可用的 Agent 预设', { description: '当前会话尚未绑定有效预设，选择后才能发送消息。' })
-      return
-    }
     if (streamState?.stopping) {
       toast.info('Agent 正在停止', { description: '停止完成前不会发送或清除你的草稿。' })
       return
@@ -2601,7 +2587,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 任何被拦下的情况都保留编辑态（编辑框里的草稿不会丢）。
    */
   const handleSubmitEditUserMessage = React.useCallback(async (request: EditResendRequest): Promise<boolean> => {
-    if (!messagesLoaded || !agentChannelId || !hasAvailableModel || presetSelectionRequired) return false
+    if (!messagesLoaded || !agentChannelId || !hasAvailableModel) return false
     const target = resolveRewriteTarget(persistedSDKMessages, request.userMessageUuid)
     if (!target) {
       toast.error('修改重发失败', { description: '在当前已加载的历史里找不到这条消息，请刷新会话后重试' })
@@ -2627,7 +2613,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
     return false
-  }, [backgroundWaiting, hasAvailableModel, messagesLoaded, persistedSDKMessages, presetSelectionRequired, sessionId, streaming, streamState?.stopping, coreTarget])
+  }, [backgroundWaiting, hasAvailableModel, messagesLoaded, persistedSDKMessages, sessionId, streaming, streamState?.stopping, coreTarget])
 
   /** 重试：在当前会话中重新发送最后一条用户消息（不截断历史，追加新一轮） */
   const handleRetry = React.useCallback((): void => {
@@ -2995,7 +2981,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
   const hasTextInput = hasInputDraft
   const isCompacting = streamState?.isCompacting ?? false
-  const canSend = !runtimeSwitchInFlight && messagesLoaded && !presetSelectionRequired && (hasTextInput || pendingFiles.length > 0 || !!suggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
+  const canSend = !runtimeSwitchInFlight && messagesLoaded && (hasTextInput || pendingFiles.length > 0 || !!suggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
   const voiceDictationEnabled = useAtomValue(voiceDictationEnabledAtom)
   const composerToolbarPreferences = useAtomValue(composerToolbarPreferencesAtom)
   useLoadVoiceDictationSettings()
@@ -3290,19 +3276,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                 当前 Core 未连接，正在等待内核恢复；恢复后会自动继续，无需重新选择预设。
               </div>
             )}
-            {!coreConnectionLost && coreSnapshotLoaded && !catalogTransient && showPresetSelectionRequired && (
-              <div className="mx-3 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                当前会话尚未选择可用的 Agent 预设，请先点击工具栏的{' '}
-                <button
-                  type="button"
-                  className="font-medium underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-100"
-                  onClick={openPresetMenu}
-                >
-                  预设按钮
-                </button>
-                {' '}完成选择，再开始对话。
-              </div>
-            )}
             <RichTextInput
               ref={richTextInputRef}
               onEditorReady={setComposerReady}
@@ -3316,8 +3289,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               placeholder={
                 coreConnectionLost
                   ? '当前 Core 未连接，正在等待内核恢复...'
-                  : showPresetSelectionRequired && !catalogTransient
-                    ? '请先选择 Agent 预设，然后再开始对话'
                     : isCompacting
                     ? '正在压缩上下文，完成后可继续对话...'
                     : agentChannelId && hasAvailableModel

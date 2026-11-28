@@ -27,7 +27,7 @@ const { PresetSelector } = await import('./PresetSelector')
 const { coreTargetsAtom } = await import('../../atoms/core-target-atoms')
 const { agentPresetsAtom, agentPresetsLoadedAtom } = await import('../../atoms/agent-preset-atoms')
 const { agentSessionsAtom, agentPermissionModeMapAtom } = await import('../../atoms/agent-atoms')
-const { resolveSelectableSessionPreset, requiresSessionPresetSelection, isLegacyUnsetPreset, selectablePresetKey } = await import('./preset-selector-utils')
+const { resolveSelectableSessionPreset, isLegacyUnsetPreset, selectablePresetKey } = await import('./preset-selector-utils')
 
 const candidate: AgentPreset = { id: 'code', name: '代码岗位', description: '', scope: 'workspace', workspaceSlug: 'a', version: '2', isBuiltin: false, createdAt: 1, updatedAt: 1 }
 const original: AgentSessionMeta = { id: 's', title: 's', createdAt: 1, updatedAt: 1, revision: 4, presetId: 'code', presetReference: { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'a', presetVersion: '1' }, permissionMode: 'auto' }
@@ -197,13 +197,7 @@ describe('PresetSelector 实际回调', () => {
   })
 })
 
-describe('共享发送门禁与 legacy 边界', () => {
-  test('Given 空目录、无可用预设、加载中 When 解析发送资格 Then 全部阻止', () => {
-    for (const presets of [[], [{ ...candidate, enabledInWorkspace: false }], [{ ...candidate, migrationStatus: 'invalid-base' as const }]]) {
-      expect(requiresSessionPresetSelection(true, resolveSelectableSessionPreset(presets, 'code', undefined, 'a'))).toBe(true)
-    }
-    expect(requiresSessionPresetSelection(false, candidate)).toBe(true)
-  })
+describe('预设自愈边界', () => {
   test('Given 显式 unknown/过期/裸ID歧义 When 判断自愈 Then 仅真正 unset 可自愈', () => {
     expect(isLegacyUnsetPreset()).toBe(true)
     expect(isLegacyUnsetPreset('unknown')).toBe(false)

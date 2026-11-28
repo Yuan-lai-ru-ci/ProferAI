@@ -52,11 +52,6 @@ export function resolveSelectableSessionPreset(
   return match
 }
 
-/** 加载中、加载失败、空目录和无效引用都不可发送。 */
-export function requiresSessionPresetSelection(loaded: boolean, preset: AgentPreset | undefined): boolean {
-  return !loaded || !preset
-}
-
 export function isLegacyUnsetPreset(presetId?: string, reference?: PresetReference): boolean {
   return presetId === undefined && reference === undefined
 }
