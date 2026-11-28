@@ -593,3 +593,25 @@ test('owner 写入渠道 OAuth 凭据：新建与重授权都不回传凭据，p
     await rm(configDir, { recursive: true, force: true })
   }
 })
+
+test('会话列表默认只下发活动会话，归档视图按需单独取', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'profer-core-session-filter-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: join(configDir, 'workspaces'), mockAgent: true })
+  const server = createCoreServer({ version: 'fixture', runtime, apiKey: 'fixture-owner' })
+  try {
+    await listenCoreServer(server, '127.0.0.1', 0)
+    const port = (server.address() as AddressInfo).port
+    const workspace = runtime.workspaces.createManaged('session-filter')
+    const active = runtime.sessions.create({ title: 'active', runtime: 'claude', workspaceId: workspace.id })
+    const archived = runtime.sessions.create({ title: 'archived', runtime: 'claude', workspaceId: workspace.id })
+    runtime.sessions.updateMeta(archived.id, { archived: true })
+    const ids = (body: unknown): string[] => ((body as { sessions?: Array<{ id: string }> }).sessions ?? []).map(session => session.id)
+    expect(ids((await requestJson(port, '/sessions', { apiKey: 'fixture-owner' })).body)).toEqual(expect.arrayContaining([active.id, archived.id]))
+    expect(ids((await requestJson(port, '/sessions?includeArchived=0', { apiKey: 'fixture-owner' })).body)).toEqual([active.id])
+    expect(ids((await requestJson(port, '/sessions?archived=only', { apiKey: 'fixture-owner' })).body)).toEqual([archived.id])
+  } finally {
+    await closeCoreServer(server)
+    runtime.dispose()
+    await rm(configDir, { recursive: true, force: true })
+  }
+})

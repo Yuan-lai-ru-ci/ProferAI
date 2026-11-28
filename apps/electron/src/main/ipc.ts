@@ -277,12 +277,20 @@ import { createVisualizationCoreRoute } from './lib/visualization-core-routing'
 import { registerAutomationIpc } from './lib/automation-ipc'
 import { registerSettingsIpc } from './lib/settings-ipc'
 import { getLocalCoreClient, getLocalCoreStartFailure } from './lib/core-local-bridge'
+import { saveCatalogSessions, saveCatalogWorkspaces } from './lib/core-catalog-cache'
 import { ensureCoreSessionMirror, startCoreSessionMirror, stopCoreSessionMirror } from './lib/core-session-mirror'
 
 /** 本机 Core 不可用时，把启动失败原因一并带出，避免只剩“未就绪”。 */
 function localCoreNotReadyMessage(): string {
   const reason = getLocalCoreStartFailure()
   return reason ? `本机Core尚未就绪：${reason}` : '本机Core尚未就绪'
+}
+
+/** 目录缓存跟随当前目标；coreId 已知时写入/校验，未知时按 targetId 先复用。 */
+function catalogCacheTarget(): { id: string; coreId?: string } {
+  const snapshot = listCoreTargets()
+  const target = snapshot.targets.find(item => item.id === snapshot.currentId)
+  return { id: snapshot.currentId, ...(target?.coreId ? { coreId: target.coreId } : {}) }
 }
 import { routeGoalToCore } from './lib/goal-core-routing'
 import { registerCoreTargetIpc } from './lib/core-target-ipc'
@@ -2010,18 +2018,22 @@ export function registerIpcHandlers(): void {
         if (!client) throw new Error('当前远程内核未连接')
         const coreId = currentCoreId()
         if (!coreId) throw new Error('当前远程内核身份未确认')
-        const sessions = await client.listSessions()
+        const sessions = await client.listSessions({ includeArchived: includeArchived === true })
         if (getActiveCoreClient() !== client || currentCoreId() !== coreId || getCurrentCoreTargetId() === 'local') throw new Error('Core已切换，丢弃旧会话列表')
-        return sessions.filter(session => includeArchived || !session.archived).map(session => projectCoreSessionMeta(session, coreId))
+        const summary = sessions.filter(session => includeArchived || !session.archived).map(session => projectCoreSessionMeta(session, coreId))
+        if (!includeArchived) saveCatalogSessions(catalogCacheTarget(), summary)
+        return summary
       }
       const localCoreClient = getLocalCoreClient()
       if (localCoreClient || isLocalCoreEnabled()) {
         if (!localCoreClient) throw new Error('本地Core未就绪')
-        const sessions = await localCoreClient.listSessions()
-        return sessions.filter(session => includeArchived || !session.archived).map(session => toAgentSessionSummary({
+        const sessions = await localCoreClient.listSessions({ includeArchived: includeArchived === true })
+        const summary = sessions.filter(session => includeArchived || !session.archived).map(session => toAgentSessionSummary({
           ...session,
           agentRuntime: session.agentRuntime === 'pi' ? 'pi' : 'claude',
         } as AgentSessionMeta))
+        if (!includeArchived) saveCatalogSessions(catalogCacheTarget(), summary)
+        return summary
       }
       // 列表不下发 Pi 检查点/分叉映射（约占载荷 90%），需要的界面走专用查询。
       const sessions = listAgentSessions(includeArchived ?? false).map(toAgentSessionSummary)
@@ -3240,6 +3252,7 @@ export function registerIpcHandlers(): void {
       if (!client) throw new Error(getCurrentCoreTargetId() === 'local' ? localCoreNotReadyMessage() : '当前远程内核未连接')
       const workspaces = await client.listWorkspaces()
       if (getCoreTargetGeneration() !== generation || (local ? getCurrentCoreTargetId() !== 'local' || getLocalCoreClient() !== client : getActiveCoreClient() !== client)) throw new Error('Core已切换，丢弃旧工作区响应')
+      saveCatalogWorkspaces(catalogCacheTarget(), workspaces)
       return workspaces
     }
   )

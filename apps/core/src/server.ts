@@ -386,7 +386,14 @@ export function createCoreServer(options: CoreServerOptions): Server {
         return
       }
       if (request.method === 'GET' && url.pathname === '/sessions') {
-        sendJson(response, 200, { sessions: runtime.sessions.list().map(projectSessionForTransport) })
+        // 归档会话默认不随列表下发：常规视图只传活动会话，PC 端切到“已归档”再单独取。
+        const mode = url.searchParams.get('archived')
+        const includeArchived = url.searchParams.get('includeArchived') !== '0' && mode !== 'exclude' && mode !== 'only'
+        const sessions = runtime.sessions.list()
+        const filtered = mode === 'only'
+          ? sessions.filter(session => session.archived === true)
+          : includeArchived ? sessions : sessions.filter(session => session.archived !== true)
+        sendJson(response, 200, { sessions: filtered.map(projectSessionForTransport) })
         return
       }
       if (request.method === 'POST' && (url.pathname === '/sessions' || url.pathname === '/sessions/configured')) {

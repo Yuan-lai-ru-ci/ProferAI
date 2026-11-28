@@ -665,6 +665,7 @@ export interface ElectronAPI {
 
   /** 获取当前 Core 目标目录（不包含 Token）。 */
   listCoreTargets: () => Promise<import('../types').CoreTargetsSnapshot>
+  getCoreCatalogCache: () => Promise<import('../types').CoreCatalogCacheSnapshot | null>
   listCoreChannels: () => Promise<Array<Omit<import('@profer/shared').Channel, 'apiKey' | 'createdAt' | 'updatedAt'>>>
   createCoreChannel: (input: import('@profer/shared').ChannelCreateInput) => Promise<Omit<import('@profer/shared').Channel, 'apiKey' | 'createdAt' | 'updatedAt'>>
   updateCoreChannel: (id: string, input: import('@profer/shared').ChannelUpdateInput) => Promise<Omit<import('@profer/shared').Channel, 'apiKey' | 'createdAt' | 'updatedAt'>>
@@ -2444,6 +2445,7 @@ const electronAPI: ElectronAPI = {
   pairCoreInvitation: (invitation, tunnelUrl) => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.PAIR, invitation, tunnelUrl),
   revokeCoreBinding: id => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.REVOKE, id),
   listCoreTargets: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.LIST),
+  getCoreCatalogCache: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.CATALOG_CACHE),
   listCoreChannels: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.CHANNELS),
   createCoreChannel: input => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.CREATE_CHANNEL, input),
   updateCoreChannel: (id, input) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.UPDATE_CHANNEL, id, input),

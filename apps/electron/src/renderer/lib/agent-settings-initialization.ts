@@ -7,7 +7,7 @@ import {
   agentThinkingAtom, agentEffortAtom, agentMaxBudgetUsdAtom, agentMaxTurnsAtom,
   agentSettingsReadyAtom, agentWorkspacesAtom, currentAgentWorkspaceIdAtom,
 } from '../atoms/agent-atoms'
-import { coreTargetsAtom } from '../atoms/core-target-atoms'
+import { coreTargetsAtom, coreCatalogCacheWorkspacesAtom } from '../atoms/core-target-atoms'
 import { channelsAtom, channelsLoadedAtom } from '../atoms/chat-atoms'
 import { authStatusAtom } from '../atoms/identity-atoms'
 import { resolveAgentRuntimeSelection } from './agent-channel-selection'
@@ -87,7 +87,11 @@ export function initializeAgentSettings(
       if (store.get(agentMaxTurnsAtom) === turns && settings.agentMaxTurns !== undefined) store.set(agentMaxTurnsAtom, settings.agentMaxTurns)
       const currentCore = store.get(coreTargetsAtom)
       const sameCore = currentCore.currentId === coreTarget.currentId && currentCore.generation === coreTarget.generation
-      if (sameCore && store.get(agentWorkspacesAtom) === workspaceSnapshot) store.set(agentWorkspacesAtom, workspaces)
+      const hydratedWorkspaces = store.get(coreCatalogCacheWorkspacesAtom)
+      if (sameCore && (store.get(agentWorkspacesAtom) === workspaceSnapshot || store.get(agentWorkspacesAtom) === hydratedWorkspaces)) {
+        store.set(agentWorkspacesAtom, workspaces)
+        store.set(coreCatalogCacheWorkspacesAtom, null)
+      }
       if (sameCore && !settings.coreTabStates && store.get(currentAgentWorkspaceIdAtom) === workspaceId) {
         const currentWorkspaces = store.get(agentWorkspacesAtom)
         const saved = currentWorkspaces.find((workspace) => workspace.id === settings.agentWorkspaceId)

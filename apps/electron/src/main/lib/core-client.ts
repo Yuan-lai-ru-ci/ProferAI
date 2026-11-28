@@ -419,8 +419,9 @@ export class CoreClient {
     return this.request('/workspaces/projects', { method: 'POST', body: input }) as Promise<ProjectWorkspaceOpenResult>
   }
 
-  async listSessions(): Promise<CoreSession[]> {
-    const body = await this.request('/sessions', { timeoutMs: 15_000 }) as { sessions?: CoreSession[] }
+  async listSessions(options: { includeArchived?: boolean } = {}): Promise<CoreSession[]> {
+    const suffix = options.includeArchived === false ? '?includeArchived=0' : ''
+    const body = await this.request(`/sessions${suffix}`, { timeoutMs: 15_000 }) as { sessions?: CoreSession[] }
     return body.sessions ?? []
   }
 

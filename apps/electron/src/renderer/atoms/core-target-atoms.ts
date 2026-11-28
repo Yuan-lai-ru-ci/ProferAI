@@ -1,5 +1,5 @@
 import { atom } from 'jotai'
-import { coreCapabilitiesOwnBusinessData, supportsCoreResourceOperation, type Channel } from '@profer/shared'
+import { coreCapabilitiesOwnBusinessData, supportsCoreResourceOperation, type AgentWorkspace, type Channel } from '@profer/shared'
 import type { CoreTargetsSnapshot, CoreTargetSummary } from '@/types/settings'
 
 export interface CoreTargetsState {
@@ -17,6 +17,9 @@ export const coreTargetsLoadedAtom = atom(false)
 export function coreTargetTransient(status: CoreTargetSummary['status'] | undefined): boolean {
   return status === 'starting' || status === 'connecting'
 }
+
+/** 缓存水合过的工作区引用；真实目录到达时允许覆盖它（否则启动期快照相等判断会挡住刷新）。 */
+export const coreCatalogCacheWorkspacesAtom = atom<AgentWorkspace[] | null>(null)
 
 /** 比较同一窗口路由的快照版本；迟到查询不能覆盖已收到的较新切换。 */
 export function mergeWindowCoreSnapshot(current: CoreTargetsSnapshot, incoming: CoreTargetsSnapshot): CoreTargetsSnapshot {

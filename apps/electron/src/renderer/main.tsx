@@ -19,7 +19,7 @@ import React, { useEffect, useMemo, useRef } from 'react'
 import ReactDOM from 'react-dom/client'
 import { windowBootstrapAtom } from './atoms/app-windows'
 import { coreSessionNavigationPhaseAtom } from './atoms/core-target-atoms'
-import { coreTargetsAtom, coreTargetsLoadedAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreTargetsLoadedAtom, coreCatalogCacheWorkspacesAtom, mergeWindowCoreSnapshot, ownsCoreChat } from '@/atoms/core-target-atoms'
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
 import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
@@ -426,6 +426,31 @@ function PlanningInitializer(): null {
     return () => { disposed = true; unsubscribe() }
   }, [core.currentId, core.generation, core.startup, planningAvailable, setCalendarEvents, setCalendarGroups, setTags, setTodoGroups, setTodos])
 
+  return null
+}
+
+/**
+ * Core 目录缓存初始化组件
+ *
+ * 冷启动时先用上次缓存的会话与工作区填满界面；真实目录由各数据源在 Core 就绪后替换。
+ * 缓存由主进程按当前目标与 coreId 校验，渲染层不自行跨内核复用。
+ */
+function CoreCatalogCacheInitializer(): null {
+  const store = useStore()
+  useEffect(() => {
+    let active = true
+    void window.electronAPI.getCoreCatalogCache().then((cache) => {
+      if (!active || !cache) return
+      if (cache.targetId !== store.get(coreTargetsAtom).currentId) return
+      // 只在空态水合：窗口内已有真实数据时不覆盖。
+      if (cache.sessions?.length) store.set(agentSessionsAtom, previous => previous.length ? previous : cache.sessions!)
+      if (cache.workspaces?.length) {
+        store.set(agentWorkspacesAtom, previous => previous.length ? previous : cache.workspaces!)
+        store.set(coreCatalogCacheWorkspacesAtom, cache.workspaces!)
+      }
+    }).catch(() => {})
+    return () => { active = false }
+  }, [store])
   return null
 }
 
@@ -1224,6 +1249,7 @@ if (isQuickTaskWindow) {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ThemeInitializer />
+      <CoreCatalogCacheInitializer />
       <CoreStartupGate>
         <AgentSettingsInitializer />
       <NotificationsInitializer />

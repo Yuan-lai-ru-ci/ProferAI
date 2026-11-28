@@ -1,4 +1,5 @@
 import { isIndependentLocalCore } from './core-local-mode'
+import { readCatalogCache } from './core-catalog-cache'
 import { getLocalCoreClient } from './core-local-bridge'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { addCoreTarget, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
@@ -14,6 +15,18 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
   ipcMain.handle(CORE_CONNECTION_IPC_CHANNELS.PAIR_AND_SELECT, (event, invitation, tunnelUrl) => { authorize(event); return pairAndSelectCoreInvitation(invitation, tunnelUrl) })
   ipcMain.handle(CORE_CONNECTION_IPC_CHANNELS.REVOKE, (event, id) => { authorize(event); return revokeCoreBinding(id) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.LIST, () => listCoreTargets())
+  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CATALOG_CACHE, () => {
+    const state = listCoreTargets()
+    const target = state.targets.find(item => item.id === state.currentId)
+    const entry = readCatalogCache({ id: state.currentId, ...(target?.coreId ? { coreId: target.coreId } : {}) })
+    if (!entry) return null
+    return {
+      targetId: entry.targetId, savedAt: entry.savedAt,
+      ...(entry.coreId ? { coreId: entry.coreId } : {}),
+      ...(entry.sessions ? { sessions: entry.sessions } : {}),
+      ...(entry.workspaces ? { workspaces: entry.workspaces } : {}),
+    }
+  })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CHANNELS, async () => {
     const state = listCoreTargets()
     const selected = state.targets.find(target => target.id === state.currentId)

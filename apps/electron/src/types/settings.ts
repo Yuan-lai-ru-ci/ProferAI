@@ -4,7 +4,7 @@
  * 主题模式、IPC 通道等设置相关定义。
  */
 
-import type { EnvironmentCheckResult, ThinkingConfig, AgentEffort, FeishuSessionMirrorSettings, AgentRuntime } from '@profer/shared'
+import type { EnvironmentCheckResult, ThinkingConfig, AgentEffort, FeishuSessionMirrorSettings, AgentRuntime, AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 
 /** 通知音场景类型 */
 export type NotificationSoundType = 'taskComplete' | 'permissionRequest' | 'exitPlanMode' | 'planningReminder'
@@ -779,6 +779,15 @@ export interface CoreTargetsSnapshot {
   targets: CoreTargetSummary[]
 }
 
+/** 冷启动先用上次目录填充界面；身份由主进程校验，渲染层不自行跨内核复用。 */
+export interface CoreCatalogCacheSnapshot {
+  targetId: string
+  coreId?: string
+  savedAt: number
+  sessions?: AgentSessionMeta[]
+  workspaces?: AgentWorkspace[]
+}
+
 /** 当前 Core 内核目标管理。 */
 export const CORE_TARGET_IPC_CHANNELS = {
   LIST: 'core-target:list',
@@ -794,6 +803,7 @@ export const CORE_TARGET_IPC_CHANNELS = {
   SAVE_ENDPOINT: 'core-target:save-endpoint',
   SELECT_ENDPOINT: 'core-target:select-endpoint',
   TEST_ENDPOINT: 'core-target:test-endpoint',
+  CATALOG_CACHE: 'core-target:catalog-cache',
   REMOVE_ENDPOINT: 'core-target:remove-endpoint',
   SELECT: 'core-target:select',
   REMOVE: 'core-target:remove',
