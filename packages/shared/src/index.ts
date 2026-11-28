@@ -5,6 +5,7 @@
 export * from './remote-connection'
 export * from './core-connection'
 export * from './core-payload'
+export * from './core-pipe-protocol'
 export * from './core-chat'
 export * from './core-account'
 export * from './core-resource-capabilities'
