@@ -56,16 +56,19 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given streaming turn with pending tool when grouping then keeps trailing text inside the process group', () => {
+  test('given streaming turn with pending tool when grouping then surfaces text as visible feedback', () => {
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
       text('可能还是中间说明'),
     ], { isStreaming: true })
 
-    // 工具结果未到，尾部 text 仍可能是过程说明：先收在过程组里。
-    expect(items.map((item) => item.type)).toEqual(['process-group'])
+    // 运行中把助手文字外置为可见反馈，只有工具留在过程组；完成后中间文字再收拢。
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block'])
     if (items[0]?.type === 'process-group') {
-      expect(items[0].items.map((item) => item.index)).toEqual([0, 1])
+      expect(items[0].items.map((item) => item.index)).toEqual([0])
+    }
+    if (items[1]?.type === 'block') {
+      expect(items[1].item.index).toBe(1)
     }
   })
 
@@ -119,16 +122,16 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given streaming turn with only thinking before trailing text when grouping then keeps text inside until completion', () => {
-    // 过程阶段的正文不提前外置；本轮完成后才作为最终回复展示。
+  test('given streaming turn with only thinking before text when grouping then surfaces text and keeps thinking folded', () => {
+    // 运行中文字可见；思考留在过程组。完成后文字是收尾正文，结构保持不变。
     const streaming = buildAssistantTurnRenderItems([
       thinking(),
       text('暂时的回答片段'),
     ], { isStreaming: true })
 
-    expect(streaming.map((item) => item.type)).toEqual(['process-group'])
+    expect(streaming.map((item) => item.type)).toEqual(['process-group', 'block'])
     if (streaming[0]?.type === 'process-group') {
-      expect(streaming[0].items.map((item) => item.index)).toEqual([0, 1])
+      expect(streaming[0].items.map((item) => item.index)).toEqual([0])
     }
 
     const completed = buildAssistantTurnRenderItems([
@@ -156,18 +159,32 @@ describe('Agent 过程块折叠分组', () => {
     }
   })
 
-  test('given intermediate narration between tool steps when grouping then folds it into the process group', () => {
-    // 「我先只做检查……」属于过程；只有整轮收尾的正文留在外面。
+  test('given intermediate narration between tool steps during streaming when grouping then surfaces it between process groups', () => {
+    // 运行中文字外置（可见反馈），过程被文字切成前后两个过程组；完成后文字再收拢。
     const items = buildAssistantTurnRenderItems([
       tool('tool-1'),
       text('可能的中间说明'),
       tool('tool-2'),
     ], { isStreaming: true })
 
-    expect(items.map((item) => item.type)).toEqual(['process-group'])
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'process-group'])
     if (items[0]?.type === 'process-group') {
-      expect(items[0].items.map((item) => item.index)).toEqual([0, 1, 2])
+      expect(items[0].items.map((item) => item.index)).toEqual([0])
     }
+    if (items[1]?.type === 'block') {
+      expect(items[1].item.index).toBe(1)
+    }
+    if (items[2]?.type === 'process-group') {
+      expect(items[2].items.map((item) => item.index)).toEqual([2])
+    }
+
+    // 完成后（未处于运行中）文字收拢回过程组。
+    const completed = buildAssistantTurnRenderItems([
+      tool('tool-1'),
+      text('可能的中间说明'),
+      tool('tool-2'),
+    ])
+    expect(completed.map((item) => item.type)).toEqual(['process-group'])
   })
 
   test('given final answer followed by a trailing thinking block when grouping then keeps the answer outside the process group', () => {

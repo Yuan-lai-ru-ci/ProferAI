@@ -102,15 +102,14 @@ describe('窗口与分组保留派生身份', () => {
     const derived = derive([message('m1', [tool('tool-1'), text('最终输出')])])
     const streaming = buildAssistantTurnRenderItems(derived.topLevelItems, { isStreaming: true })
     const completed = buildAssistantTurnRenderItems(derived.topLevelItems)
-    // 流式期工具结果未到：尾部 text 仍可能是过程说明，先收在过程组里；
-    // 完成后再外置为正文。移动前后身份一致，不会重挂载。
-    expect(streaming.map((item) => item.type)).toEqual(['process-group'])
+    // 运行中文字已经外置为正文；完成后它仍是收尾正文。
+    // 移动前后身份一致，不会重挂载。
+    expect(streaming.map((item) => item.type)).toEqual(['process-group', 'block'])
     expect(completed.map((item) => item.type)).toEqual(['process-group', 'block'])
-    const streamingProcess = streaming[0]!
+    const streamingReply = streaming[1]!
     const completedReply = completed[1]!
-    if (streamingProcess.type === 'process-group' && completedReply.type === 'block') {
-      const streamedText = streamingProcess.items.find((item) => item.block.type === 'text')!
-      expect(completedReply.item.identity).toBe(streamedText.identity)
+    if (streamingReply.type === 'block' && completedReply.type === 'block') {
+      expect(completedReply.item.identity).toBe(streamingReply.item.identity)
     }
   })
 
@@ -257,9 +256,9 @@ describe('空白思考块', () => {
     }
   })
 
-  test('流式中过程阶段的正文留在过程组，只有收尾正文才外置', () => {
-    // 过程说明（「我先查一下」「改用命令行」）属于过程，流式期先收进过程组；
-    // 尾部连续正文在完成时才外置为最终回复。只有纯正文流不产生过程组。
+  test('流式中助手文字都外置为可见反馈，思考/工具留在过程组', () => {
+    // 运行中不能让「能用了。开始演示：」这类关键进展被收进「执行过程」。
+    // 思考与工具仍折叠；本轮完成后再按既有规则收拢中间文字。
     const onlyText = buildAssistantTurnRenderItems(deriveBlocks([thinking(' '), text('正在输出的正文')]), {
       isStreaming: true,
     })
@@ -267,8 +266,12 @@ describe('空白思考块', () => {
       isStreaming: true,
     })
 
-    expect(onlyText.map((item) => item.type)).toEqual(['process-group'])
-    expect(withTool.map((item) => item.type)).toEqual(['process-group'])
+    expect(onlyText.map((item) => item.type)).toEqual(['block'])
+    // 文字在前、工具在后：文字外置为正文，工具仍在过程组（保持原始顺序）。
+    expect(withTool.map((item) => item.type)).toEqual(['block', 'process-group'])
+    if (withTool[1]?.type === 'process-group') {
+      expect(withTool[1].items.map((item) => item.block.type)).toEqual(['tool_use'])
+    }
   })
 
   test('完成态的中间说明折叠，最终正文外置', () => {
@@ -362,5 +365,60 @@ describe('空输出回合的思考', () => {
 
     expect(folded.map((item) => item.type)).toEqual(['process-group'])
     expect(promoted.map((item) => item.type)).toEqual(['block'])
+  })
+})
+
+describe('AskUserQuestion 提问背景不随过程折叠', () => {
+  const askUser = (id = 'q1'): SDKContentBlock => tool(id, 'AskUserQuestion')
+  const deriveBlocks = (blocks: SDKContentBlock[]) => derive([message('m1', blocks)]).topLevelItems
+  const textItems = (items: ReturnType<typeof buildAssistantTurnRenderItems>) =>
+    items.flatMap((item) => item.type === 'block' && item.item.block.type === 'text' ? [item.item.block.text] : [])
+
+  test('完成态：提问前的背景正文外置为可见回复，不被折叠进过程组', () => {
+    const items = buildAssistantTurnRenderItems(deriveBlocks([thinking('分析'), text('这是要问你的背景说明'), askUser()]))
+
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'process-group'])
+    expect(textItems(items)).toEqual(['这是要问你的背景说明'])
+  })
+
+  test('流式中（等用户回答）也外置背景正文，不等 result', () => {
+    const items = buildAssistantTurnRenderItems(
+      deriveBlocks([thinking('分析'), text('这是要问你的背景说明'), askUser()]),
+      { isStreaming: true },
+    )
+
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'process-group'])
+    expect(textItems(items)).toEqual(['这是要问你的背景说明'])
+  })
+
+  test('提问前更早的中间说明仍随过程折叠，只外置紧邻提问的那段正文', () => {
+    const items = buildAssistantTurnRenderItems(deriveBlocks([
+      text('我先读一下文件'),
+      tool('r1', 'Read'),
+      text('这是要问你的背景说明'),
+      askUser(),
+    ]))
+
+    expect(items.map((item) => item.type)).toEqual(['process-group', 'block', 'process-group'])
+    expect(textItems(items)).toEqual(['这是要问你的背景说明'])
+    if (items[0]?.type === 'process-group') {
+      expect(items[0].items.map((item) => item.block.type)).toEqual(['text', 'tool_use'])
+    }
+  })
+
+  test('普通工具前的中间说明不受影响，仍折叠进过程组（未放宽通用规则）', () => {
+    const items = buildAssistantTurnRenderItems(deriveBlocks([thinking('分析'), text('我将读取文件'), tool('r1', 'Read')]))
+
+    expect(items.map((item) => item.type)).toEqual(['process-group'])
+    expect(textItems(items)).toEqual([])
+  })
+
+  test('MCP 命名空间下的 AskUserQuestion 也识别为提问工具', () => {
+    const items = buildAssistantTurnRenderItems(deriveBlocks([
+      text('背景'),
+      tool('q-mcp', 'mcp__profer__AskUserQuestion'),
+    ]))
+
+    expect(textItems(items)).toEqual(['背景'])
   })
 })

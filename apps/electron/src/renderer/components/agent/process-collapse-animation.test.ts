@@ -58,7 +58,7 @@ function harness(reducedMotion = false) {
   return {
     frames, timers,
     measurements: () => measurements,
-    render(streaming = true, keepExpandedAfterComplete = false) {
+    render(streaming = true, keepExpandedAfterComplete = false, showLiveStatus = true) {
       cursor = 0
       jobs = []
       const previous = internals.ReactCurrentDispatcher.current
@@ -66,7 +66,7 @@ function harness(reducedMotion = false) {
       let tree: React.ReactElement
       try {
         tree = ProcessBlockGroup({
-          blocks: [], isStreaming: streaming, keepExpandedAfterComplete,
+          blocks: [], isStreaming: streaming, keepExpandedAfterComplete, showLiveStatus,
           children: React.createElement('span', null, '执行内容'),
         })
       } finally { internals.ReactCurrentDispatcher.current = previous }
@@ -118,6 +118,12 @@ describe('执行过程收起动画', () => {
     expect(showsStatusBar(tree)).toBe(true)
     expect(content).toBeUndefined()
     expect(h.measurements()).toBe(0)
+  }))
+
+  test('非尾部过程组（showLiveStatus=false）不显示「正在执行任务」状态条，避免多组多条', () => run(false, h => {
+    const { tree, content } = h.render(true, false, false)
+    expect(showsStatusBar(tree)).toBe(false)
+    expect(content).toBeUndefined()
   }))
 
   test('中断后状态条变回摘要，续跑时状态条重新出现', () => run(false, h => {

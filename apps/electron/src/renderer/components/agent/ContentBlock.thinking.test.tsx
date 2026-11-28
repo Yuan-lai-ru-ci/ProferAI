@@ -29,4 +29,22 @@ describe('思考块渲染', () => {
     expect(html).not.toContain('先确认存储路径')
     expect(html).toContain('aria-expanded="false"')
   })
+
+  test('流式中尾块显示“思考中…”', () => {
+    const html = renderToStaticMarkup(
+      <ContentBlock block={thinkingBlock('正在推理…')} allMessages={[]} isStreaming isTailBlock />,
+    )
+
+    expect(html).toContain('思考中')
+    expect(html).not.toContain('思考摘要')
+  })
+
+  test('流式中非尾块（已经写完的思考）显示“思考摘要”，不误报思考中', () => {
+    const html = renderToStaticMarkup(
+      <ContentBlock block={thinkingBlock('这段思考已经结束')} allMessages={[]} isStreaming isTailBlock={false} />,
+    )
+
+    expect(html).toContain('思考摘要')
+    expect(html).not.toContain('思考中')
+  })
 })

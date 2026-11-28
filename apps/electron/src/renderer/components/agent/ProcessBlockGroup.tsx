@@ -30,6 +30,14 @@ interface ProcessBlockGroupProps {
   onContentVisibilityChange?: (visible: boolean) => void
   /** 用于摘要与工具图标的完整过程块；未传时退化为当前可见 blocks。 */
   summaryBlocks?: SDKContentBlock[]
+  /** 本轮运行的绝对开始时间戳（epoch ms）。用于「持续 X 秒」计时跨会话切换/重挂载保持连续。 */
+  startedAt?: number
+  /**
+   * 流式时是否显示「正在执行任务 · 已完成 N 步 · 持续 X 秒」状态条。
+   * 运行中把文字外置后，一轮可能出现多个过程组；只让最后一个（尾部/当前推进点）
+   * 显示状态条，其余渲染为折叠摘要行，避免冒出多条「正在执行任务」。缺省 true。
+   */
+  showLiveStatus?: boolean
   children: React.ReactNode
 }
 
@@ -153,7 +161,7 @@ export function selectVisibleToolBadges(
   return { visible, hidden: badges.length - visible.length }
 }
 
-export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExpandedAfterComplete, isMessageTail = false, onContentVisibilityChange, summaryBlocks, children }: ProcessBlockGroupProps): React.ReactElement {
+export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExpandedAfterComplete, isMessageTail = false, onContentVisibilityChange, summaryBlocks, startedAt, showLiveStatus = true, children }: ProcessBlockGroupProps): React.ReactElement {
   // 折叠只由显式意图驱动：默认态取「保持展开」偏好，之后只响应用户手动展开/收起。
   // 旧的「流式自动展开 + 完成后倒计时自动收起」已弃置——一行摘要体系下，
   // 过程中或完成后自动收起会在阅读时把内容抽走，收益为零。
@@ -238,8 +246,8 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
     })
 
   // 流式中且收起时：「正在执行任务 · 已完成 N 步 · 持续 X 秒」+ 当前步骤一行。
-  const liveStatusVisible = !!isStreaming && !expanded
-  const elapsedSeconds = useStreamElapsed(!!isStreaming, liveStatusVisible)
+  const liveStatusVisible = !!isStreaming && !expanded && showLiveStatus
+  const elapsedSeconds = useStreamElapsed(!!isStreaming, liveStatusVisible, startedAt)
   const currentBlock = blocks[blocks.length - 1]
   const currentActivity = React.useMemo(() => {
     if (!currentBlock) return null

@@ -1117,6 +1117,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
                   sessionModelId={sessionModelId}
                   showThinking={showThinking}
                   isLatestAssistantTurn={isLatestAssistantTurn}
+                  runStartedAt={isLive ? startedAt : undefined}
                 />
               )
             })}
@@ -1161,6 +1162,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
                             index={index}
                             dimmed={hasVisibleTextContent && block.type !== 'text'}
                             isStreaming={streaming}
+                            isTailBlock={index === visibleContentBlocks.length - 1}
                             showThinking={showThinking}
                           />
                         ))}

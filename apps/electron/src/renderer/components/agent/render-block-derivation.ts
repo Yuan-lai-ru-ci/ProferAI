@@ -8,6 +8,7 @@ import type {
   SDKUserMessage,
 } from '@profer/shared'
 import { isGoalUpdateToolName } from '@profer/shared'
+import { canonicalAgentToolName } from '@profer/shared'
 import { normalizeThinkTagsInContentBlocks } from './thinking-tag-parser'
 import { isTaskProgressTool } from './task-progress'
 import type { ParsedAgentImageAttachment } from './image-attachment-marker'
@@ -169,13 +170,21 @@ interface TrailingOutputSplit {
   textEndIndex: number
 }
 
+/** 尾部提问工具（AskUserQuestion）：其前面的正文是本轮要展示给用户的问题背景，
+ *  不是「给工具看的中间说明」，应外置为可见回复而不是随过程折叠。 */
+function isAskUserQuestionTool(block: SDKContentBlock | undefined): boolean {
+  return block?.type === 'tool_use'
+    && canonicalAgentToolName((block as SDKToolUseBlock).name) === 'AskUserQuestion'
+}
+
 /**
  * 定位「最终正文」区间：数组里最后一段连续的 text 块。
  *
  * 过程阶段的中间说明（「我先查一下」「浏览器不可用，改用命令行」）必须随过程折叠；
  * 只有整轮收尾的那段正文外置。判据沿用旧链路：
  * - 最后一段 text 之后只允许是 thinking（模型可能先写正文、后补思考）；
- * - 若正文之后还跟着 tool_use，这段 text 是给工具看的中间说明，不算最终回复；
+ * - 也允许是 AskUserQuestion 提问工具（正文是向用户提出的问题背景，需常驻可见）；
+ * - 若正文之后还跟着其它 tool_use，这段 text 是给工具看的中间说明，不算最终回复；
  * - 没有 text 时整轮都是过程。
  */
 function getTrailingOutputSplit(blocks: SDKContentBlock[]): TrailingOutputSplit | null {
@@ -189,7 +198,10 @@ function getTrailingOutputSplit(blocks: SDKContentBlock[]): TrailingOutputSplit 
   if (textEndIndex < 0) return null
 
   for (let index = textEndIndex + 1; index < blocks.length; index++) {
-    if (blocks[index]?.type !== 'thinking') return null
+    const trailing = blocks[index]
+    if (trailing?.type === 'thinking') continue
+    if (isAskUserQuestionTool(trailing)) continue
+    return null
   }
 
   let textStartIndex = textEndIndex
@@ -361,7 +373,11 @@ export function buildAssistantTurnRenderItems(
     && outputSplit !== null
     && outputSplit.textStartIndex > 0
     && areToolsBeforeIndexCompleted(renderBlocks, outputSplit.textStartIndex, options.completedToolResultIds)
-  const canTreatTrailingTextAsReply = !options.isStreaming || canSplitStreamingFinalOutput || !hasProcessBlock
+  // 尾部正文后跟提问工具（AskUserQuestion）时，这段正文是向用户提问的背景。
+  // 提问期间本轮仍显示为流式（等在用户回答），不能等收到 result 才外置，否则背景会一直折在过程里。
+  const outputSplitEndsWithQuestion = outputSplit !== null
+    && renderBlocks.slice(outputSplit.textEndIndex + 1).some((block) => isAskUserQuestionTool(block))
+  const canTreatTrailingTextAsReply = !options.isStreaming || canSplitStreamingFinalOutput || !hasProcessBlock || outputSplitEndsWithQuestion
   const replyTextIndexes = new Set<number>()
   if (outputSplit && canTreatTrailingTextAsReply) {
     for (let index = outputSplit.textStartIndex; index <= outputSplit.textEndIndex; index++) {
@@ -377,6 +393,14 @@ export function buildAssistantTurnRenderItems(
         replyTextIndexes.add(index)
         index += step
       }
+    }
+  }
+  // 运行中把助手所有文字都外置为可见反馈：像「能用了。开始演示：」这种关键进展
+  // 不能被收进「执行过程」里等用户展开。思考与工具仍留在过程组；本轮完成后
+  // 中间文字再按既有规则收拢回过程组，收尾正文照旧外置。
+  if (options.isStreaming) {
+    for (const [index, entry] of visibleBlocks.entries()) {
+      if (entry.block.type === 'text') replyTextIndexes.add(index)
     }
   }
 

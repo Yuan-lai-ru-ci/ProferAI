@@ -220,6 +220,12 @@ export interface ContentBlockProps {
   childBlocks?: SDKContentBlock[]
   /** 是否正在流式输出中（仅流式中的未完成工具调用才显示 spinner） */
   isStreaming?: boolean
+  /**
+   * 当前活动块是否为「正在增长的最后一块」。
+   * 流式 turn 里只有尾块才算真正在产出：尾块之前的思考块已经写完，应显示「思考摘要」
+   * 而不是「思考中…」。缺省 true，兼容非流式调用。
+   */
+  isTailBlock?: boolean
   /** 是否展示模型返回的 thinking 内容；只回摘要型 reasoning 的内核+模型组合由上层关闭。 */
   showThinking?: boolean
   /**
@@ -740,7 +746,7 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
 
 // ===== ContentBlock 主组件 =====
 
-const ContentBlockView = function ContentBlock({ block, allMessages, basePath, basePaths, animate = false, index = 0, dimmed = false, childBlocks, isStreaming, showThinking = true, forceExpandThinking = false, imageAttachments }: ContentBlockProps): React.ReactElement | null {
+const ContentBlockView = function ContentBlock({ block, allMessages, basePath, basePaths, animate = false, index = 0, dimmed = false, childBlocks, isStreaming, isTailBlock = true, showThinking = true, forceExpandThinking = false, imageAttachments }: ContentBlockProps): React.ReactElement | null {
   // text 块 — 主要内容，不受 dimmed 影响
   if (block.type === 'text') {
     const textBlock = block as SDKTextBlock
@@ -794,7 +800,7 @@ const ContentBlockView = function ContentBlock({ block, allMessages, basePath, b
     const thinkingBlock = block as SDKThinkingBlock
     // 只有空白字符（或非字符串）的思考块渲染出来就是空框，按「没有思考」处理。
     if (!showThinking || !hasRenderableThinking(thinkingBlock)) return null
-    return <ThinkingBlock block={thinkingBlock} dimmed={dimmed} streaming={isStreaming} forceExpanded={forceExpandThinking} />
+    return <ThinkingBlock block={thinkingBlock} dimmed={dimmed} streaming={!!isStreaming && isTailBlock} forceExpanded={forceExpandThinking} />
   }
 
   return null
@@ -810,6 +816,7 @@ export const ContentBlock = React.memo(ContentBlockView, (prev, next) => (
   && prev.dimmed === next.dimmed
   && prev.childBlocks === next.childBlocks
   && prev.isStreaming === next.isStreaming
+  && prev.isTailBlock === next.isTailBlock
   && prev.showThinking === next.showThinking
   && prev.forceExpandThinking === next.forceExpandThinking
   && prev.imageAttachments === next.imageAttachments

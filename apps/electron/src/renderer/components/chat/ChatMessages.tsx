@@ -420,7 +420,7 @@ export function ChatMessages({
                 />
                 <MessageContent>
                   {/* 工具活动指示器 */}
-                  <ChatToolActivityIndicator activities={toolActivities} isStreaming={streaming} />
+                  <ChatToolActivityIndicator activities={toolActivities} isStreaming={streaming} startedAt={startedAt} />
 
                   {/* 推理内容（如果有） */}
                   {visibleReasoning && (
