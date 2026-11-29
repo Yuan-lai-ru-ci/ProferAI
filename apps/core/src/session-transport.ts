@@ -13,3 +13,22 @@ export function projectSessionForTransport(meta: AgentSessionMeta): AgentSession
   const { piEntryBindings: _entryBindings, piFileCheckpoints: _fileCheckpoints, ...light } = meta
   return light
 }
+
+/**
+ * 合并 Pi entry 绑定。
+ *
+ * Provider 的 `onPiEntryBindings` 是**增量**上报（只含上次扫描游标之后的新 assistant 消息），
+ * 而 `updateMeta` 是浅合并。直接把增量当整份写入，会把此前的绑定全部覆盖掉，
+ * 表现为「只能回退最近几轮」：目标消息的 entry 锚点没了，Pi 对话回退会以
+ * `recovery-required` 失败。因此宿主侧必须先与当前映射合并。
+ *
+ * 同 key 以新值为准（重新生成的 assistant 消息会拿到新 entry id）。
+ */
+export function mergePiEntryBindings(
+  current: Record<string, string> | undefined,
+  incoming: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!incoming) return current
+  if (!current) return { ...incoming }
+  return { ...current, ...incoming }
+}

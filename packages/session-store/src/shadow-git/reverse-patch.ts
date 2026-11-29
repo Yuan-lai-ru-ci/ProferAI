@@ -67,6 +67,7 @@ export type ShadowRestoreReason =
   | 'already-restored'
   | 'unconfirmed-change'
   | 'root-introduced'
+  | 'capture-skipped'
   | 'partial-evidence'
   | 'preexisting-file'
   | 'current-unreadable'
@@ -76,6 +77,35 @@ export type ShadowRestoreReason =
   | 'merge-unavailable'
   | 'concurrent-modification'
   | 'write-failed'
+
+/**
+ * 记录级判定：只看归属记录本身，不读文件。
+ *
+ * 计划阶段（弹窗统计）与执行阶段必须用同一份规则，否则会出现「弹窗说保留、
+ * 执行却写了」的漂移。文件级细化（当前内容是否仍是 agent 产物、能否合并）
+ * 仍由执行阶段在判定之后追加。
+ */
+export type ShadowChangeVerdict =
+  | { kind: 'skip'; reason: ShadowRestoreReason }
+  | { kind: 'keep-current'; reason: ShadowRestoreReason }
+  | { kind: 'restore'; reason: ShadowRestoreReason }
+  | { kind: 'delete'; reason: ShadowRestoreReason }
+
+export function classifyShadowChange(
+  record: Pick<ShadowTurnAttributionRecord, 'partial'>,
+  change: ShadowTurnChange,
+): ShadowChangeVerdict {
+  if (change.attribution !== 'confirmed') return { kind: 'skip', reason: 'unconfirmed-change' }
+  if (change.rootIntroduced) return { kind: 'skip', reason: 'root-introduced' }
+  // 采集时明确跳过的路径：树里的缺失不是删除证据，当前文件也可能仍在。
+  if (change.captureSkipped) return { kind: 'skip', reason: 'capture-skipped' }
+  // partial 语义：只恢复、不删除。`added` 的撤销动作就是删除，因此整条跳过。
+  if (record.partial && change.status === 'added') return { kind: 'skip', reason: 'partial-evidence' }
+  // 树差异说是新增，但写入前已有内容：那是用户自己建的文件，撤「新建」会删掉它。
+  if (change.status === 'added' && change.preexisting) return { kind: 'keep-current', reason: 'preexisting-file' }
+  if (change.status === 'added') return { kind: 'delete', reason: 'restored-verbatim' }
+  return { kind: 'restore', reason: 'restored-verbatim' }
+}
 
 export interface RestoreShadowTurnResult {
   ok: boolean
@@ -368,15 +398,16 @@ async function restoreOneChange(
   const maxBytes = input.maxMergeBytes ?? DEFAULT_MAX_MERGE_BYTES
   const { record } = input
 
-  if (change.attribution !== 'confirmed') {
-    return { entry: decide(change, 'skip', 'unconfirmed-change') }
+  // 记录级判定与计划阶段共用同一份规则（classifyShadowChange），避免两边漂移。
+  const verdict = classifyShadowChange(record, change)
+  if (verdict.kind === 'skip') {
+    const detail = verdict.reason === 'capture-skipped'
+      ? `采集时跳过：${change.captureSkipped}`
+      : verdict.reason === 'partial-evidence' ? '快照不完整，不删除文件' : undefined
+    return { entry: decide(change, 'skip', verdict.reason, detail) }
   }
-  if (change.rootIntroduced) {
-    return { entry: decide(change, 'skip', 'root-introduced') }
-  }
-  // partial 语义：只恢复、不删除。`added` 的撤销动作就是删除，因此整条跳过。
-  if (deletionBlockedByPartial(record) && change.status === 'added') {
-    return { entry: decide(change, 'skip', 'partial-evidence', '快照不完整，不删除文件') }
+  if (verdict.kind === 'keep-current') {
+    return { entry: decide(change, 'keep-current', verdict.reason) }
   }
 
   const rootPath = input.rootPaths.get(change.rootId)
@@ -408,10 +439,6 @@ async function restoreOneChange(
     if (current.kind === 'absent') return { entry: decide(change, 'skip', 'already-restored') }
     if (current.kind === 'unknown') {
       return { entry: decide(change, 'keep-current', 'current-unreadable', current.detail) }
-    }
-    if (change.preexisting) {
-      // 树差异说是新增，但写入前已有内容：这个文件是用户自己建的，撤「新建」会删掉它。
-      return { entry: decide(change, 'keep-current', 'preexisting-file') }
     }
     if (!sameAsAgent) {
       // Agent 新建、用户又改过：删除会连用户的修改一起删掉。

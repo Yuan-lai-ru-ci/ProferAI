@@ -631,3 +631,53 @@ test('早期记录缺少 roots/changes 时读取边界补齐为空数组', () =>
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('诊断信息原样落盘：证据失败与快照不完整可以分开排查', () => {
+  const record = buildShadowTurnAttribution({
+    workspaceId: 'w', sessionId: 's', turnId: 'message:s:u1', runtime: 'pi',
+    startedAt: 1, endedAt: 2, diff: [], roots: [], evidence: [],
+    partial: true,
+    note: '写入证据持久化失败 3 次；快照不完整：跳过 7 个文件',
+    diagnostics: {
+      evidenceFailures: [{ code: 'ENOSPC', message: '磁盘已满' }],
+      evidenceFailureCount: 3,
+      capturePartial: true,
+      skippedFiles: 7,
+      skippedReasons: { 'file-too-large': 7 },
+    },
+  })
+  expect(record.partial).toBe(true)
+  expect(record.diagnostics?.evidenceFailureCount).toBe(3)
+  expect(record.diagnostics?.evidenceFailures?.[0]?.code).toBe('ENOSPC')
+  expect(record.diagnostics?.capturePartial).toBe(true)
+  expect(record.diagnostics?.skippedReasons).toEqual({ 'file-too-large': 7 })
+})
+
+test('没有诊断时不写入空字段（保持旧记录形状）', () => {
+  const record = buildShadowTurnAttribution({
+    workspaceId: 'w', sessionId: 's', turnId: 'message:s:u1', runtime: 'pi',
+    startedAt: 1, endedAt: 2, diff: [], roots: [], evidence: [], partial: false,
+  })
+  expect('diagnostics' in record).toBe(false)
+  expect('note' in record).toBe(false)
+})
+
+test('采集时跳过的文件在变化上逐条标记，而不是让整轮不可用', () => {
+  const record = buildShadowTurnAttribution({
+    workspaceId: 'w', sessionId: 's', turnId: 'message:s:u1', runtime: 'pi',
+    startedAt: 1, endedAt: 2,
+    roots: [{ rootId: 'r', rootPath: '/tmp/r', kind: 'managed' }],
+    evidence: [{ seq: 1, path: '/tmp/r/big.bin', source: 'write' }],
+    diff: [
+      { rootId: 'r', path: 'big.bin', status: 'deleted' },
+      { rootId: 'r', path: 'normal.ts', status: 'modified' },
+    ],
+    skipped: [{ path: 'r/big.bin', reason: 'file-too-large' }],
+    partial: false,
+  })
+  const skipped = record.changes.find(change => change.path === 'big.bin')
+  const normal = record.changes.find(change => change.path === 'normal.ts')
+  expect(skipped?.captureSkipped).toBe('file-too-large')
+  expect(skipped?.attribution).toBe('confirmed')
+  expect(normal?.captureSkipped).toBeUndefined()
+})

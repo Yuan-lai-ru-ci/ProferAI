@@ -57,6 +57,11 @@ import { workspaceShadowExclusions } from '../apps/electron/src/main/lib/workspa
 const PROBE_WORKSPACE_ID = 'shadow-p3-probe'
 const PROBE_SESSION_ID = 'probe-session'
 const CONFIG_DIR = (process.env.PROFER_CONFIG_DIR?.trim() || join(homedir(), '.profer-dev')).replace(/\/+$/, '')
+// 与 verify-shadow-git-dev 同一道保护：shell 里预置的 PROFER_CONFIG_DIR
+// 不能把“默认只跑 dev”静默变成对正式库写入。
+if (!process.argv.includes('--allow-prod') && resolve(CONFIG_DIR) === resolve(join(homedir(), '.profer'))) {
+  throw new Error(`拒绝对正式配置目录运行：${CONFIG_DIR}。确需如此请显式加 --allow-prod`)
+}
 
 const GIT_PATH = (() => {
   for (const candidate of ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git']) {

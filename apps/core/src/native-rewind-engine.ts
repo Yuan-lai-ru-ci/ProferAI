@@ -81,7 +81,7 @@ export interface RewindServicePorts {
     persistPlan?(input: { sessionId: string; plan: RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> }): Promise<void>
     readPlan?(sessionId: string, planId: string): Promise<{ plan: RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> } | undefined>
     readRecovery?(sessionId: string, recoveryId: string): Promise<RecoveryRecord | undefined>
-    updateRecovery?(input: { sessionId: string; recoveryId: string; patch: { status?: RewindResult['status']; result?: RewindResult; undone?: RewindResult } }): Promise<void>
+    updateRecovery?(input: { sessionId: string; recoveryId: string; patch: { status?: RewindResult['status']; result?: RewindResult; undone?: RewindResult; failure?: { code?: string; message: string } } }): Promise<void>
     bindOwner?(input: { sessionId: string; recoveryId: string; callerKey: string }): Promise<void>
   }
   /**
@@ -545,13 +545,18 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
           // 保留原始业务错误；恢复记录仍由宿主在重启后发现。
         }
         if (codeOf(error) === 'CONFLICT' && restored.length === 0 && deleted.length === 0) throw error
+        // 失败原因必须跟着恢复记录落盘：`recovery-required` 只是状态，没有原因时
+        // 现场只能靠反推数据（Pi 锚点、根授权、快照）才能定位。
+        const failure = error instanceof RewindServiceError
+          ? { ...(error.code ? { code: error.code } : {}), message: error.message }
+          : { message: error instanceof Error ? error.message : String(error) }
         const result: RewindResult = {
           status: 'recovery-required', sessionId: input.sessionId, planId: plan.planId,
           recoveryId, revision: plan.revision, mode: plan.mode,
           ...(plan.files ? { files: { restored, deleted, conflicts } } : {}),
         }
         recoveries.set(recoveryId, { recoveryId, sessionId: input.sessionId, planId: plan.planId, mode: plan.mode, status: result.status, result })
-        await ports.recovery.updateRecovery?.({ sessionId: input.sessionId, recoveryId, patch: { status: result.status, result } })
+        await ports.recovery.updateRecovery?.({ sessionId: input.sessionId, recoveryId, patch: { status: result.status, result, failure } })
         await notifyAfterExecute(ports.afterExecute, result)
         result.revision = (await readSession(input.sessionId)).revision
         await ports.recovery.updateRecovery?.({ sessionId: input.sessionId, recoveryId, patch: { status: result.status, result } })

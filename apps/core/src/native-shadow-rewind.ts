@@ -10,7 +10,7 @@
  */
 
 import type { RewindFilePlanItem } from '@profer/shared'
-import { readShadowTurnAttributions, type ShadowTurnAttributionRecord } from '@profer/session-store'
+import { classifyShadowChange, readShadowTurnAttributions, type ShadowTurnAttributionRecord } from '@profer/session-store'
 import type { CoreShadowPorts } from './native-shadow-restore'
 
 import { restoreWorkspaceShadowTurn, type RestoreWorkspaceShadowTurnResult } from './native-shadow-restore'
@@ -52,20 +52,24 @@ function recordsFrom(records: ShadowTurnAttributionRecord[], fromTurnIndex: numb
   return records.slice(Math.max(0, fromTurnIndex))
 }
 
-/** 单条变化 → 计划动作。判定口径与 reverse-patch 一致，但不读文件。 */
+/**
+ * 单条变化 → 计划动作。
+ *
+ * 记录级判定直接复用执行侧的 `classifyShadowChange`：计划与执行必须是同一份规则，
+ * 否则会出现「弹窗统计说删 3 个、实际只删 1 个」这类漂移。
+ * 执行阶段还会追加文件级判定（当前内容是否仍是 agent 产物），这里不读文件。
+ */
 function planActionFor(record: ShadowTurnAttributionRecord, change: ShadowTurnAttributionRecord['changes'][number]): {
   action: RewindFilePlanItem['action']
   reason: string
 } {
-  if (change.attribution !== 'confirmed') return { action: 'keep', reason: 'unconfirmed-change' }
-  if (change.rootIntroduced) return { action: 'keep', reason: 'root-introduced' }
-  // partial 记录只恢复、不删除：撤销「新建」等于删除文件，不能做。
-  if (record.partial && change.status === 'added') return { action: 'keep', reason: 'partial-evidence' }
-  // 树差异说是新增，但写入前已有内容：那是用户自己建的文件，撤销「新建」会删掉它。
-  // 口径必须与 reverse-patch 的 keep-current 一致，否则弹窗统计的 delete 比实际做得多。
-  if (change.status === 'added' && change.preexisting) return { action: 'keep', reason: 'preexisting-file' }
-  if (change.status === 'added') return { action: 'delete', reason: 'agent-created' }
-  return { action: 'restore', reason: 'agent-changed' }
+  const verdict = classifyShadowChange(record, change)
+  if (verdict.kind === 'skip' || verdict.kind === 'keep-current') {
+    return { action: 'keep', reason: verdict.reason }
+  }
+  return verdict.kind === 'delete'
+    ? { action: 'delete', reason: 'agent-created' }
+    : { action: 'restore', reason: 'agent-changed' }
 }
 
 export async function resolveWorkspaceShadowRewind(ports: CoreShadowPorts, input: {

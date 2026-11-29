@@ -127,9 +127,21 @@ export async function restoreWorkspaceShadowTurn(
           error: '归属记录缺少根路径快照，无法安全定位文件',
         }
       }
+      // 只保留当前仍被授权的根：会话级附加目录可能在回退前被移除。
+      // 不能因为一个根失效就整轮抛错——底层对缺失根已有 `skip/missing-root` 降级，
+      // 把仍可撤的根撤掉比让用户什么都回退不了更诚实；两者都不可用才报错。
       const allowed = new Map(ports.roots(workspace, input.sessionId).map(root => [root.rootId, resolve(root.rootPath)]))
-      for (const root of record.roots) if (allowed.get(root.rootId) !== resolve(root.rootPath)) throw new Error('历史根目录不属于当前工作区授权范围')
-      const rootPaths = new Map(record.roots.map((root) => [root.rootId, root.rootPath]))
+      const authorizedRoots = record.roots.filter(root => allowed.get(root.rootId) === resolve(root.rootPath))
+      if (authorizedRoots.length === 0) {
+        return {
+          ok: false,
+          restoreId,
+          counts: emptyCounts(),
+          entries: [],
+          error: '历史根目录不属于当前工作区授权范围',
+        }
+      }
+      const rootPaths = new Map(authorizedRoots.map((root) => [root.rootId, root.rootPath]))
 
       let protectionCommitId: string | undefined
       if (!input.dryRun) {

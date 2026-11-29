@@ -24,6 +24,11 @@ import type {
 /** 保留上限。journal 只服务「重启后找最近状态」，再多就是噪声。 */
 export const MAX_JOURNAL_ENTRIES = 200
 
+/** 超过这个时长仍 pending 的采集视为无法再恢复，收敛成 failed。 */
+export const STALE_PENDING_MS = 24 * 60 * 60 * 1000
+
+const STALE_PENDING_ERROR = 'stale-pending: 采集超时未完成，已放弃恢复线索'
+
 const SCHEMA_VERSION = 1 as const
 
 /**
@@ -72,9 +77,30 @@ export class ShadowJournal {
 
   /**
    * 读取（或初始化）journal。绝不 throw：坏文件留证后按空 journal 启动。
+   *
+   * 打开时顺便收敛过期 pending：崩溃/被杀留下的 pending 永远不会自己结束，
+   * 而裁剪规则又保留 pending，长期会无限堆积（已见 9 条、最早跨 12 天）。
+   * 超过保留期的 pending 已无恢复意义（latestCompleted 就是兜底），
+   * 标为 failed 并写原因，既保留诊断又能被裁剪。
    */
-  static open(path: string, workspaceId: string): ShadowJournal {
-    return new ShadowJournal(path, workspaceId, loadEntries(path, workspaceId))
+  static open(path: string, workspaceId: string, now = Date.now()): ShadowJournal {
+    const journal = new ShadowJournal(path, workspaceId, loadEntries(path, workspaceId))
+    journal.#expireStalePending(now)
+    return journal
+  }
+
+  #expireStalePending(now: number): void {
+    const stale = this.#entries.filter(entry => entry.status === 'pending' && now - entry.startedAt > STALE_PENDING_MS)
+    if (stale.length === 0) return
+    const captureIds = new Set(stale.map(entry => entry.captureId))
+    const next = this.#entries.map((entry): ShadowJournalEntry => captureIds.has(entry.captureId) && entry.status === 'pending'
+      ? { ...entry, status: 'failed', completedAt: now, error: STALE_PENDING_ERROR }
+      : entry)
+    try {
+      this.#commit(next)
+    } catch {
+      /* 收敛失败不能阻止仓库打开：下次 open 还会重试 */
+    }
   }
 
   /** 记录一次采集开始；同 captureId 重复 begin 视为两次独立采集，由调用方负责去重。 */

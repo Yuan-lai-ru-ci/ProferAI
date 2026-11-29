@@ -39,10 +39,16 @@ export interface ShadowTurnEvidenceItem {
    */
   source: 'write' | 'edit' | 'bash' | 'unknown'
   /**
+   * 写入前该路径是否已存在。
+   *
+   * 只判 `added` 是否是用户刚建的（preexisting），不需要保存内容引用。
+   * 内容一律以 git 树里的 blob 为准，避免同一份内容在对象库里存两遍。
+   */
+  beforeExisted?: boolean
+  /**
    * 写入前后内容的对象引用（内容对象库里的 id）。
    *
-   * 只记 id、不复制内容：同一个文件已经在 rewind 对象库里存过一份，
-   * 再往归属记录里塞一份会让存储翻倍，并且两份内容的生命周期还不同步。
+   * @deprecated 仅用于读取历史记录；新记录不再写入，回退一律用 git 树里的 sha。
    */
   beforeRef?: string
   afterRef?: string
@@ -80,6 +86,12 @@ export interface ShadowTurnChange {
    * 回退时绝不能据此删除整棵树。
    */
   rootIntroduced?: boolean
+  /**
+   * 采集时这个路径被跳过（例如文件超过单文件上限），所以树里的“不存在”不能当成删除。
+   *
+   * 值是可读的跳过原因。回退时必须整条不动：既不能恢复也不能删除。
+   */
+  captureSkipped?: string
 }
 
 /** 有证据但没有落成树差异的写入（写入后改回、写入失败、写到了采集排除路径）。 */
@@ -150,6 +162,26 @@ export interface ShadowTurnAttributionRecord {
   partial: boolean
   /** 没有可用 diff 时的说明；有它时 changes/unchangedEvidence 一定为空。 */
   note?: string
+  /**
+   * 这一轮为什么不可信 / 有什么丢失。
+   *
+   * `partial` 只有一个布尔，排查时无法区分「写了 3 次证据失败」与「工作区里有 7 个超大文件」。
+   * 把原因结构化落盘（而不是只拼进 note），后续才能统计「哪类失败最常见」并针对性修。
+   */
+  diagnostics?: ShadowTurnDiagnostics
+}
+
+export interface ShadowTurnDiagnostics {
+  /** 证据写入失败的样本（最多保留前几条，避免记录膨胀）。 */
+  evidenceFailures?: Array<{ code?: string; message: string }>
+  /** 证据写入失败总次数（可能大于样本数）。 */
+  evidenceFailureCount?: number
+  /** 快照本身不完整（超限/不可读），来自 capture 的 root partial。 */
+  capturePartial?: boolean
+  /** 被跳过的文件数（超限、符号链接、不可读）。 */
+  skippedFiles?: number
+  /** 跳过原因计数，例如 { 'file-too-large': 7 }。 */
+  skippedReasons?: Record<string, number>
 }
 
 /** 树差异的原始条目（还没判归属）。 */
@@ -268,6 +300,15 @@ export interface BuildShadowTurnAttributionInput {
   previousRootIds?: string[]
   partial: boolean
   note?: string
+  /** 结构性诊断（证据失败 / 快照不完整），原样落盘以便事后定位。 */
+  diagnostics?: ShadowTurnDiagnostics
+  /**
+   * 本次采集明确跳过的**文件级**条目（`<rootId>/<relativePath>`）。
+   *
+   * 只收“能定位到具体文件”的跳过（超大/非常规文件）；目录不可读等无法枚举的情况
+   * 仍由 `partial` 整体兜底，否则会错误地把一个没采到的目录当成“文件全删了”。
+   */
+  skipped?: Array<{ path: string; reason: string }>
   forkOf?: ShadowTurnAttributionRecord['forkOf']
 }
 
@@ -302,6 +343,7 @@ export function buildShadowTurnAttribution(
     ...(input.forkOf ? { forkOf: input.forkOf } : {}),
     partial: input.partial,
     ...(input.note ? { note: input.note } : {}),
+    ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
   }
   // diff 拿不到时也要落一条记录：知道「这个 turn 没留下可用的边界」本身就是事实，
   // 比事后把缺失当成「没有改动」安全得多。
@@ -322,6 +364,13 @@ export function buildShadowTurnAttribution(
   const introducedRoots = new Set(addedRoots)
 
   const matched = new Set<number>()
+  // 被明确跳过的文件：树里看不到它不代表它被删了。按 `<rootId>\0<path>` 建索引。
+  const skippedByKey = new Map<string, string>()
+  for (const skipped of input.skipped ?? []) {
+    const separator = skipped.path.indexOf('/')
+    if (separator <= 0) continue
+    skippedByKey.set(`${skipped.path.slice(0, separator)}\u0000${skipped.path.slice(separator + 1)}`, skipped.reason)
+  }
   // 被移除的根：tree 里整段消失，但那是「不再采集」，不是删除证据，直接从 changes 剔除。
   const scopedDiff = diff.filter((entry) => currentRootIds.has(entry.rootId))
   const changes: ShadowTurnChange[] = scopedDiff.map((entry) => {
@@ -334,6 +383,7 @@ export function buildShadowTurnAttribution(
     const strongest = hits.find((item) => item.source === 'write' || item.source === 'edit') ?? hits[0]
     const beforeRefs = [...new Set(hits.map((item) => item.beforeRef).filter((ref): ref is string => Boolean(ref)))]
     const afterRefs = [...new Set(hits.map((item) => item.afterRef).filter((ref): ref is string => Boolean(ref)))]
+    const captureSkipped = skippedByKey.get(`${entry.rootId}\u0000${entry.path}`)
     return {
       rootId: entry.rootId,
       path: entry.path,
@@ -341,10 +391,12 @@ export function buildShadowTurnAttribution(
       status: entry.status,
       attribution: hits.length > 0 ? 'confirmed' : 'unconfirmed',
       evidenceSeq: hits.map((item) => item.seq),
+      ...(captureSkipped ? { captureSkipped } : {}),
       ...(strongest ? { evidenceSource: strongest.source } : {}),
       ...(beforeRefs.length > 0 ? { beforeRefs } : {}),
-      // 有 before 内容引用 = 工具执行时这个文件已经存在（可能是用户刚建的）。
-      ...(entry.status === 'added' && beforeRefs.length > 0 ? { preexisting: true } : {}),
+      // 有 before 内容引用 = 工具执行时这个文件已经存在（可能是用户刚建的）；
+      // 新证据改用轻量的 beforeExisted，两种形状都要认。
+      ...(entry.status === 'added' && (beforeRefs.length > 0 || hits.some((item) => item.beforeExisted === true)) ? { preexisting: true } : {}),
       ...(afterRefs.length > 0 ? { afterRefs } : {}),
       ...(introducedRoots.has(entry.rootId) ? { rootIntroduced: true } : {}),
     }

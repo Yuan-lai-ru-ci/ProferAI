@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { MAX_JOURNAL_ENTRIES, ShadowJournal } from './journal'
+import { MAX_JOURNAL_ENTRIES, STALE_PENDING_MS, ShadowJournal } from './journal'
 import { WorkspaceTaskQueue } from './queue'
 import type { ShadowCaptureReason, ShadowJournalRoot } from './types'
 
@@ -205,7 +205,7 @@ describe('ShadowJournal', () => {
     expect(journal.list()).toHaveLength(MAX_JOURNAL_ENTRIES)
     expect(journal.list()[0]?.captureId).toBe('capture-5')
 
-    journal.begin({ captureId: 'pending-new', reason: 'turn-before', startedAt: 9_999 })
+    journal.begin({ captureId: 'pending-new', reason: 'turn-before', startedAt: Date.now() })
     const entries = journal.list()
     expect(entries).toHaveLength(MAX_JOURNAL_ENTRIES)
     // 再超一条时丢的是最旧的 completed（capture-5），不是刚写进去的 pending。
@@ -350,5 +350,36 @@ describe('WorkspaceTaskQueue', () => {
     const queue = new WorkspaceTaskQueue()
     expect(() => queue.run('', async () => undefined)).toThrow('key 不能为空字符串')
     expect(queue.pending('')).toBe(0)
+  })
+})
+
+describe('journal 过期 pending 收敛', () => {
+  test('超过保留期的 pending 在 open 时标为 failed，保留原因', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'stale-1', reason: 'turn-before', startedAt: now - STALE_PENDING_MS - 1000 })
+    journal.begin({ captureId: 'fresh-1', reason: 'turn-before', startedAt: now - 1000 })
+    expect(journal.list().map(entry => entry.status)).toEqual(['pending', 'pending'])
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    const [stale, fresh] = reopened.list()
+    expect(stale?.status).toBe('failed')
+    expect(stale?.error).toContain('stale-pending')
+    expect(stale?.completedAt).toBe(now)
+    expect(fresh?.status).toBe('pending')
+    // 未超期的那条仍然是恢复线索。
+    expect(reopened.hasPending()).toBe(true)
+  })
+
+  test('全部过期后 hasPending 归零，裁剪不再被 pending 永久挡住', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'stale-2', reason: 'startup-reconcile', startedAt: now - STALE_PENDING_MS - 5000 })
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    expect(reopened.hasPending()).toBe(false)
+    expect(reopened.latestCompleted()).toBeUndefined()
   })
 })

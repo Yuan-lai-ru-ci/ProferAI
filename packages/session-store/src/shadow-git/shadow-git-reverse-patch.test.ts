@@ -586,3 +586,33 @@ test.skipIf(!GIT_PATH)(
   },
   30_000,
 )
+
+test.skipIf(!GIT_PATH)(
+  '采集时跳过的文件：既不恢复也不删除，保持用户当前状态',
+  async () => {
+    const fixture = await setupTurn({
+      files: { 'keep.md': 'keep\n' },
+      mutate: () => {},
+    })
+    const record = await attributionFor(fixture, [])
+    const huge = join(fixture.rootPath, 'huge.bin')
+    writeFileSync(huge, 'still-here', 'utf8')
+    // 模拟「文件超过单文件上限，after 采集跳过了它」：树里没有，但它其实还在。
+    record.changes = [{
+      rootId: WORKSPACE_ID,
+      path: 'huge.bin',
+      absolutePath: huge,
+      status: 'deleted',
+      attribution: 'confirmed',
+      evidenceSeq: [1],
+      captureSkipped: 'file-too-large',
+    }]
+
+    const result = await restore(fixture, record)
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]?.action).toBe('skip')
+    expect(result.entries[0]?.reason).toBe('capture-skipped')
+    expect(readFileSync(huge, 'utf8')).toBe('still-here')
+  },
+  30_000,
+)

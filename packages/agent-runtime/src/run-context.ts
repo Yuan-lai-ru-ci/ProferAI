@@ -1,6 +1,7 @@
 import type { ActorRef, MessageProvenance } from '@profer/agent-fabric'
 import type { AgentRunInitiator, AgentSendInput, SDKMessage } from '@profer/shared'
 import type { AgentRun, TaskTrigger } from './run-ledger'
+import { messageTurnId } from './turn-identity'
 
 export interface AgentRunContext {
   trigger: TaskTrigger
@@ -34,7 +35,7 @@ export function createAgentRunContext(
   return {
     trigger: {
       schemaVersion: 1,
-      id: input.triggerId ?? (input.uuid ? `message:${input.sessionId}:${input.uuid}` : createId()),
+      id: input.triggerId ?? (input.uuid ? messageTurnId(input.sessionId, input.uuid) : createId()),
       kind,
       actor,
       ...(input.taskOrigin?.source ? { source: input.taskOrigin.source } : {}),

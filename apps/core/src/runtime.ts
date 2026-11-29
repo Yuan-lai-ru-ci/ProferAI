@@ -103,6 +103,7 @@ import { createCoreNativeSessionPorts } from './native-session-store'
 import { createCorePayloadReader } from './payload-read-service'
 import { createCoreAgentPayloadHost, type CoreAgentPayloadHost } from './core-agent-payload-host'
 import { CoreNativeSessionService } from './native-session-service'
+import { mergePiEntryBindings } from './session-transport'
 
 function isSessionDescendant(sessions: readonly AgentSessionMeta[], candidateId: string, ancestorId: string): boolean {
   const byId = new Map(sessions.map(session => [session.id, session]))
@@ -1091,7 +1092,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           ...(credential.xaiApiProtocol ? { xaiApiProtocol: credential.xaiApiProtocol } : {}),
           customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
           prepared,
-          onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: bindings }) },
+          onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: mergePiEntryBindings(sessions.getMeta(input.sessionId)?.piEntryBindings, bindings) }) },
           onSessionId: (sdkSessionId, sessionFile) => {
             sessions.updateMeta(input.sessionId, { sdkSessionId, ...(sessionFile ? { piSessionFile: sessionFile } : {}) })
           },

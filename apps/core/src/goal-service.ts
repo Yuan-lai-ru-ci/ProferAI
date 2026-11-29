@@ -1,4 +1,4 @@
-import { createAgentRunContext } from '@profer/agent-runtime'
+import { createAgentRunContext, goalTurnId } from '@profer/agent-runtime'
 import { GoalController } from '@profer/agent-runtime/goal-controller'
 import { buildGoalIterationPrompt, DEFAULT_GOAL_LIMITS } from '@profer/agent-runtime/goal-loop'
 import type { AgentGoalContract, AgentGoalLimits, AgentGoalState, AgentGoalIterationResult, AgentGoalUsage } from '@profer/shared'
@@ -128,7 +128,7 @@ export class CoreGoalService {
     const base = runtime.createQuery(session, buildGoalIterationPrompt(input.state, { previousSummary: input.previousSummary, idleCheckin: input.idleCheckin }))
     const handle = runtime.coordinator.run({ ...base, runId: input.runId, taskId: input.state.id,
       persistedUserMessage: undefined, initiator: 'goal',
-      context: createAgentRunContext({ sessionId: input.sessionId, initiator: 'goal', taskId: input.state.id, triggerId: `goal:${input.state.id}:${input.runId}` }, () => crypto.randomUUID()),
+      context: createAgentRunContext({ sessionId: input.sessionId, initiator: 'goal', taskId: input.state.id, triggerId: goalTurnId(input.state.id, input.runId) }, () => crypto.randomUUID()),
       goalRunId: input.state.id, goalIteration: input.state.iteration,
       onGoalResult: value => {
         const current = this.controller.get(input.sessionId)

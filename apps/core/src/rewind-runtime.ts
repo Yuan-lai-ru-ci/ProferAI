@@ -1,16 +1,70 @@
-import { createHash } from 'node:crypto'
-import { lstat, readFile } from 'node:fs/promises'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { AgentSessionMeta } from '@profer/shared'
 import type { AgentRuntimeQuery } from '@profer/agent-runtime'
 import type { PiAgentQueryOptions } from '@profer/agent-provider-pi'
-import type { ClaudeRewindEvidencePort, ClaudeRewindToolEvidence } from '@profer/agent-provider-claude'
-import { createSessionStorePaths, createRewindStore, WorkspaceShadowRepository, deriveAttachedRootId, normalizeShadowRoots, createGitRunner, diffShadowCommits, buildShadowTurnAttribution, appendShadowTurnAttribution, type ShadowTurnEvidenceItem, type ShadowRoot } from '@profer/session-store'
+import { createSessionStorePaths, WorkspaceShadowRepository, createGitRunner, diffShadowCommits, buildShadowTurnAttribution, appendShadowTurnAttribution, type ShadowTurnEvidenceItem, type ShadowTurnDiagnostics } from '@profer/session-store'
 import type { CoreConfig } from './config'
 import type { CoreAgentRuntime } from './runtime'
 import { loadPiRewindTracker, persistPiRewindTracker } from './native-rewind-pi'
-import { coreWorkspaceShadowExcludes } from './workspace-shadow-policy'
+import { coreWorkspacePrimaryRoot, coreWorkspaceShadowExcludes, coreWorkspaceShadowRoots } from './workspace-shadow-policy'
+
+/**
+ * 能精确定位到单个文件的跳过原因。
+ *
+ * 只有这些可以「逐条标记」：树里看不到该路径不等于被删。
+ * 目录不可读/超总量截断无法枚举缺失路径，只能整轮 partial 兜底。
+ */
+const FILE_LEVEL_SKIP_REASONS = new Set(['file-too-large', 'not-regular-file', 'symlink'])
+
+/** 聚合采集 root 的 skipped/partial，供归属记录诊断与逐条标记用。 */
+export function captureDiagnostics(roots: ReadonlyArray<{
+  rootId: string
+  skipped?: ReadonlyArray<{ path: string; reason: string }>
+  partial?: boolean
+}>): {
+  /** 整轮不可信（根级不可读、超总量截断）。文件级超限不算。 */
+  capturePartial: boolean
+  /** 可逐条标记的文件级跳过。 */
+  fileSkips: Array<{ path: string; reason: string }>
+  skippedFiles: number
+  skippedReasons: Record<string, number>
+} {
+  let capturePartial = false
+  let skippedFiles = 0
+  const fileSkips: Array<{ path: string; reason: string }> = []
+  const skippedReasons: Record<string, number> = {}
+  for (const root of roots) {
+    const skipped = root.skipped ?? []
+    const explainedByFiles = skipped.length > 0 && skipped.every(entry => FILE_LEVEL_SKIP_REASONS.has(normalizeSkipReason(entry.reason)))
+    // 根 partial 但所有跳过都能落到具体文件 → 交给逐条标记；否则整轮不可信。
+    if (root.partial && !explainedByFiles) capturePartial = true
+    for (const entry of skipped) {
+      skippedFiles += 1
+      const reason = normalizeSkipReason(entry.reason)
+      skippedReasons[reason] = (skippedReasons[reason] ?? 0) + 1
+      if (FILE_LEVEL_SKIP_REASONS.has(reason) && entry.path.startsWith(`${root.rootId}/`)) {
+        fileSkips.push({ path: entry.path, reason: entry.reason })
+      } else {
+        // 定位不到具体文件（目录不可读等）：无法逐条标记，整轮保守处理。
+        capturePartial = true
+      }
+    }
+  }
+  return { capturePartial, fileSkips, skippedFiles, skippedReasons }
+}
+
+function normalizeSkipReason(reason: string): string {
+  // `unreadable: EACCES` 之类聚到同一类，否则每个错误码都成了新分类。
+  return reason.split(':')[0]?.trim() || reason
+}
+
+function describeFailure(error: unknown): { code?: string; message: string } {
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return { ...(typeof code === 'string' && code ? { code } : {}), message: error.message }
+  }
+  return { message: String(error) }
+}
 
 /** 每次 prepareRun 对应一个实际 run；finalize 必须在 provider 终态后调用。 */
 export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRuntime) {
@@ -22,14 +76,9 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
       const turnId = query.context?.trigger.id
       if (!turnId) throw new Error('运行缺少稳定用户消息身份')
       const startedAt = Date.now()
-      const primary = realpathSync(workspace.storageMode === 'project' ? workspace.rootPath! : join(config.workspaceRoot, workspace.slug))
-      const attached = [...(session.attachedDirectories ?? [])]
-      const settingsPath = join(workspace.storageMode === 'project' ? join(primary, '.profer') : join(config.configDir, 'workspaces', workspace.slug), 'config.json')
-      if (existsSync(settingsPath)) {
-        const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as { attachedDirectories?: unknown }
-        if (Array.isArray(settings.attachedDirectories)) attached.push(...settings.attachedDirectories.filter((path): path is string => typeof path === 'string'))
-      }
-      const roots: ShadowRoot[] = normalizeShadowRoots([{ rootId: workspace.id, rootPath: primary, kind: workspace.storageMode === 'project' ? 'project' : 'managed' }, ...attached.filter(path => existsSync(path)).map(path => { const canonical = realpathSync(path); return { rootId: deriveAttachedRootId(canonical), rootPath: canonical, kind: 'attached' as const } })])
+      const primary = coreWorkspacePrimaryRoot(config, workspace)
+      // 采集与回退校验共用同一个根集合（主根 + 工作区级/会话级附加目录）。
+      const roots = coreWorkspaceShadowRoots(config, workspace, session.attachedDirectories ?? [])
       const shadowDir = join(config.configDir, 'workspace-shadow', workspace.id)
       const repoDir = join(shadowDir, 'repo.git')
       const repository = await WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir, journalPath: join(shadowDir, 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary, storageMode: workspace.storageMode, shadowDir }) })
@@ -40,7 +89,6 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
       const failures: unknown[] = []
       const serial = (action: () => Promise<void>) => { const result = queue.then(action); queue = result.catch(error => { failures.push(error) }); return result }
       const trackerFile = join(paths.rewindDir, session.id, 'pi-tracker.json')
-      const store = createRewindStore(paths, session.id)
       const scope = (path: string) => {
         const absolute = resolve(cwd, path)
         for (const root of roots) { const rel = relative(root.rootPath, absolute); if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return { rootId: root.rootId, relativePath: rel, coverage: root.kind === 'project' ? 'project' as const : 'managed' as const } }
@@ -56,45 +104,20 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
           await persistPiRewindTracker(trackerFile, tracker)
         }),
         onFileMutation: fact => serial(async () => {
-          const location = scope(fact.path)
-          const beforeBackup = fact.beforeContent !== undefined ? await store.putVersion({ kind: 'file', content: fact.beforeContent }) : fact.before?.kind === 'absent' ? { kind: 'absent' as const } : undefined
-          const afterBackup = fact.afterContent !== undefined ? await store.putVersion({ kind: 'file', content: fact.afterContent }) : fact.after?.kind === 'absent' ? { kind: 'absent' as const } : undefined
-          evidence.push({ seq: evidence.length + 1, toolUseId: fact.toolCallId, path: resolve(cwd, fact.path), source: fact.source, beforeRef: beforeBackup?.kind === 'file' ? beforeBackup.contentRef : undefined, afterRef: afterBackup?.kind === 'file' ? afterBackup.contentRef : undefined })
-          const tracker = await loadPiRewindTracker(trackerFile, session.id)
-          tracker.recordMutation(turnId, { ...fact, ...location, beforeBackup, afterBackup })
-          await persistPiRewindTracker(trackerFile, tracker)
-        }),
-      }
-      const claudeEvidence: ClaudeRewindEvidencePort = {
-        async capture(input) {
-          if (input.sessionId !== session.id) throw new Error('证据会话不匹配')
-          scope(input.path)
-          try {
-            const stat = await lstat(input.path)
-            if (!stat.isFile() || stat.isSymbolicLink()) return null
-            const content = await readFile(input.path)
-            const stored = await store.putVersion({ kind: 'file', content, mode: stat.mode & 0o777 })
-            if (stored.kind !== 'file') return null
-            return { path: input.path, revision: createHash('sha256').update(`${stored.sha256}:${stored.mode ?? 0}`).digest('hex'), exists: true, contentRef: stored.contentRef, backupRef: stored.contentRef }
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { path: input.path, revision: createHash('sha256').update(`absent:${input.path}`).digest('hex'), exists: false }
-            throw error
-          }
-        },
-        record: fact => serial(async () => {
-          if (fact.sessionId !== session.id) throw new Error('证据会话不匹配')
-          const file = join(paths.rewindDir, session.id, 'claude-evidence.jsonl')
-          mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, JSON.stringify(fact) + '\n', { mode: 0o600 })
-          const record = { ...fact, turnId }
-          const recoveryId = `claude-evidence-${createHash('sha256').update(`${turnId}:${fact.toolUseId ?? ''}`).digest('hex').slice(0, 40)}`
-          await store.writeManifest({ recoveryId, sessionId: session.id, status: 'ready', createdAt: Date.now(), refs: [fact.before?.contentRef, fact.after?.contentRef].filter((ref): ref is string => !!ref), metadata: { kind: 'claude-tool-evidence', evidence: record } })
-          if (fact.status !== 'complete') return
+          // 只校路径是否在授权根内；前后内容不再备份——
+          // 内容统一以 git 树里的 blob 为准，避免同一份内容存两遍。
           scope(fact.path)
-          evidence.push({ seq: evidence.length + 1, toolUseId: fact.toolUseId, toolName: fact.toolName, path: fact.path, source: fact.toolName === 'Write' ? 'write' : 'edit', beforeRef: fact.before?.contentRef, afterRef: fact.after?.contentRef })
+          evidence.push({
+            seq: evidence.length + 1,
+            toolUseId: fact.toolCallId,
+            path: resolve(cwd, fact.path),
+            source: fact.source,
+            ...(fact.before ? { beforeExisted: fact.before.kind === 'file' } : {}),
+          })
         }),
       }
       let finalization: Promise<void> | undefined
-      return { pi, claude: { rewindEvidence: claudeEvidence, enableFileCheckpointing: true }, finalize: (options: { failed?: boolean } = {}) => finalization ??= (async () => {
+      return { pi, claude: { enableFileCheckpointing: true }, finalize: (options: { failed?: boolean } = {}) => finalization ??= (async () => {
         await queue
         const tracker = await loadPiRewindTracker(trackerFile, session.id)
         if (session.agentRuntime === 'pi' && options.failed) { tracker.failTurn(turnId); await persistPiRewindTracker(trackerFile, tracker) }
@@ -102,7 +125,32 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
         if (!after.ok) throw new Error(`回退证据结束快照失败: ${after.error}`)
         const diff = await diffShadowCommits(createGitRunner({ gitPath: 'git' }), repoDir, before.commitId, after.commitId)
         if (!diff.ok) throw new Error(diff.error)
-        appendShadowTurnAttribution(shadowDir, buildShadowTurnAttribution({ workspaceId: workspace.id, sessionId: session.id, turnId, runtime: session.agentRuntime ?? query.runtime, beforeCommitId: before.commitId, afterCommitId: after.commitId, roots, evidence, diff: diff.entries, startedAt, endedAt: Date.now(), beforeTreeSha: before.treeSha, afterTreeSha: after.treeSha, partial: !!options.failed || failures.length > 0, note: failures.length ? `写入证据持久化失败 ${failures.length} 次` : undefined }))
+        const capture = captureDiagnostics([...before.roots, ...after.roots])
+        const evidenceFailures = failures.map(describeFailure)
+        const diagnostics: ShadowTurnDiagnostics = {
+          ...(evidenceFailures.length > 0 ? {
+            evidenceFailures: evidenceFailures.slice(0, 5),
+            evidenceFailureCount: evidenceFailures.length,
+          } : {}),
+          ...(capture.capturePartial ? { capturePartial: true } : {}),
+          ...(capture.skippedFiles > 0 ? { skippedFiles: capture.skippedFiles, skippedReasons: capture.skippedReasons } : {}),
+        }
+        // 只有「无法定位到具体文件」的采集缺失才让整轮 partial；
+        // 文件级超限由 fileSkips 逐条标记，不能因此冻结整轮的文件撤销。
+        const partial = !!options.failed || evidenceFailures.length > 0 || capture.capturePartial
+        const notes: string[] = []
+        if (options.failed) notes.push('本轮运行未正常结束')
+        if (evidenceFailures.length > 0) {
+          const first = evidenceFailures[0]!
+          notes.push(`写入证据持久化失败 ${evidenceFailures.length} 次（首个：${first.code ? `${first.code} ` : ''}${first.message.slice(0, 120)}）`)
+        }
+        if (capture.capturePartial) {
+          const top = Object.entries(capture.skippedReasons).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([reason, count]) => `${reason}×${count}`).join('，')
+          notes.push(`快照不完整：跳过 ${capture.skippedFiles} 个文件${top ? `（${top}）` : ''}`)
+        } else if (capture.fileSkips.length > 0) {
+          notes.push(`${capture.fileSkips.length} 个文件超出采集限制，相关条目不参与回退`)
+        }
+        appendShadowTurnAttribution(shadowDir, buildShadowTurnAttribution({ workspaceId: workspace.id, sessionId: session.id, turnId, runtime: session.agentRuntime ?? query.runtime, beforeCommitId: before.commitId, afterCommitId: after.commitId, roots, evidence, diff: diff.entries, startedAt, endedAt: Date.now(), beforeTreeSha: before.treeSha, afterTreeSha: after.treeSha, partial, ...(capture.fileSkips.length > 0 ? { skipped: capture.fileSkips } : {}), ...(notes.length > 0 ? { note: notes.join('；') } : {}), ...(Object.keys(diagnostics).length > 0 ? { diagnostics } : {}) }))
       })() }
     },
   }

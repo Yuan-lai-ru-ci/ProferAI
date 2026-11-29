@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentSessionMeta, SDKMessage, DelegationBlockedEvent, PermissionRequest, AskUserRequest } from '@profer/shared'
 import { getEffectiveDisabledToolNames, resolveEffectivePermissionMode, selectNewDelegationPreset } from '@profer/shared'
-import { createAgentRunContext, DelegationBlockedRegistry, waitForDelegationProgress, decideDelegationBlockedWake, type AgentRunLedger, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
+import { createAgentRunContext, delegationReturnTurnId, delegationTurnId, DelegationBlockedRegistry, waitForDelegationProgress, decideDelegationBlockedWake, type AgentRunLedger, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
 import { resolveDelegationArrangement, resolveDelegationPermissionMode, buildDelegationDispatchFacts, buildDelegationPrompt, buildDelegationTaskWithSharedContext, MAX_RUNNING_DELEGATIONS_PER_PARENT } from '@profer/agent-runtime/delegation-tools'
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, type DelegationContext, type DelegateInput, type DelegateBatchInput, type DelegationWaitInput, type DelegationAnswerInput, type DelegationToolOperations } from '@profer/agent-runtime/delegation-tool-operations'
 import { corePresetStore, resolveCorePreset } from './preset-resources'
@@ -164,7 +164,7 @@ export class CoreDelegationService implements DelegationToolOperations {
       delegationRole: input.role ?? 'custom', delegationStatus: 'running', delegationDepth: (parent.delegationDepth ?? 0) + 1, delegationGoal: task.slice(0, 1000),
     })
     const record: CoreDelegationRecord = {
-      schemaVersion: 1, delegationId: id, triggerId: `delegation:${id}`, sourceRunId: ctx.sourceRunId, parentSessionId: parent.id,
+      schemaVersion: 1, delegationId: id, triggerId: delegationTurnId(id), sourceRunId: ctx.sourceRunId, parentSessionId: parent.id,
       ...arrangement, childSessionId: child.id, workspaceId: parent.workspaceId!, channelId: channel.id, modelId, title, role: input.role ?? 'custom',
       goal: task.slice(0, 1000), permissionMode, presetReference: selected.reference, status: 'running', startedAt: now, updatedAt: now,
       rootSessionId: parent.rootSessionId ?? parent.id, blockedEvents: [], parentPolicy: source.policy,
@@ -322,7 +322,7 @@ export class CoreDelegationService implements DelegationToolOperations {
     const mode = resolveEffectivePermissionMode(selected.preset.permissionMode, this.runtime!.permissions.getMode(parent.id))
     this.runtime!.sessions.updateMeta(child.id, { permissionMode: mode, permissionModeSource: 'preset', delegationStatus: 'running' })
     const record = this.mutate(previous.delegationId, r => {
-      r.status = 'running'; r.triggerId = `delegation:${r.delegationId}:${randomUUID()}`; r.permissionMode = mode; r.sourceRunId = ctx.sourceRunId
+      r.status = 'running'; r.triggerId = delegationTurnId(r.delegationId, randomUUID()); r.permissionMode = mode; r.sourceRunId = ctx.sourceRunId
       r.startedAt = Date.now(); r.parentPolicy = source.policy; r.completedAt = undefined; r.error = undefined; r.resultSummary = undefined; r.cancelRequested = undefined; r.resultConsumedAt = undefined; r.blockedEvents = []
     })
     this.run(record, input.message)
@@ -370,7 +370,7 @@ export class CoreDelegationService implements DelegationToolOperations {
     const decision = decideDelegationBlockedWake(pending, { parentActive: false, parentHasChannel: true })
     const results = records.filter(r => r.status !== 'running' && r.status !== 'cancelled' && !r.resultConsumedAt)
     if (decision.action !== 'wake' && (records.some(r => r.status === 'running') || !results.length)) return
-    const triggerId = `delegation-return:${parentId}:${decision.action === 'wake' ? decision.eventIds.sort().join(',') : results.map(r => r.triggerId).sort().join(',')}`
+    const triggerId = delegationReturnTurnId(parentId, decision.action === 'wake' ? decision.eventIds.sort().join(',') : results.map(r => r.triggerId).sort().join(','))
     const prompt = decision.action === 'wake' ? decision.prompt : `以下协作任务已结束，请核实结果后继续原任务。interrupted表示中断，并未完成，需要显式决定是否续跑。\n${results.map(r => `${r.title} [${r.status}] ${r.delegationId}\n${r.resultSummary ?? r.error ?? '无摘要'}`).join('\n\n')}`
     const index = this.store.read()
     if (index.operations.some(op => op.operationId === triggerId)) return

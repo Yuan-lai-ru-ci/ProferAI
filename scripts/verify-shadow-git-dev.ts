@@ -22,7 +22,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { rmSync } from 'node:fs'
 import {
   WorkspaceShadowRepository,
@@ -58,6 +58,11 @@ function parseArgs(argv: string[]): Args {
     : join(homedir(), dev || !allowProd ? '.profer-dev' : '.profer')
   if (!dev && !allowProd && !explicitConfig) {
     throw new Error('默认只对 ~/.profer-dev 运行：加 --dev，或对正式配置显式加 --allow-prod')
+  }
+  // 安全边界不能只看「有没有显式配置」：开发环境的 shell 里常常已设了
+  // PROFER_CONFIG_DIR=~/.profer，那样 --dev 会静默变成对正式库写入。
+  if (!allowProd && resolve(configDir) === resolve(join(homedir(), '.profer'))) {
+    throw new Error(`拒绝对正式配置目录运行：${configDir}。确需如此请显式加 --allow-prod（PROFER_CONFIG_DIR 不能绕过此保护）`)
   }
   const slugIndex = argv.indexOf('--slug')
   const slug = slugIndex >= 0 ? argv[slugIndex + 1] : undefined

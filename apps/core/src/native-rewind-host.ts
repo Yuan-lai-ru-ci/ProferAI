@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { turnIdCandidatesForMessage } from '@profer/agent-runtime'
 import type { RewindTarget, SDKMessage, AgentSessionMeta, AgentWorkspace, SubmitAfterRewindInput, SubmitAfterRewindResult } from '@profer/shared'
 import { normalizeAgentRuntime } from '@profer/shared'
 import { createRewindStore, readShadowTurnAttributions, type SessionStorePaths } from '@profer/session-store'
@@ -9,6 +10,7 @@ import { loadPiRewindTracker, persistPiRewindTracker, restorePiRewindTracker } f
 import type { ClaudeRewindToolEvidence } from '@profer/agent-provider-claude'
 import type { PiFileMutationEvidence } from '@profer/agent-provider-pi'
 import { createAgentRewindNotice } from './native-rewind-notice'
+import { shadowTurnBoundaryIndex } from './native-rewind-boundary'
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -69,22 +71,23 @@ async function prunePiTrackerAfterRewind(sessionId: string, kept: readonly SDKMe
   try {
     const snapshot = (await loadPiRewindTracker(trackerPath(sessionId), sessionId)).snapshot()
     const turns = snapshot.turns.filter((turn) => keptTurnIds.has(turn.turnId))
-    const keptTurnSet = new Set(turns.map((turn) => turn.turnId))
-    const mutations = snapshot.mutations.filter((mutation) => keptTurnSet.has(mutation.turnId))
-    if (turns.length === snapshot.turns.length && mutations.length === snapshot.mutations.length) return
+    if (turns.length === snapshot.turns.length) return
     await persistPiRewindTracker(trackerPath(sessionId), restorePiRewindTracker({
       schemaVersion: 1,
       sessionId,
       turns,
-      turnMutationSequences: [],
-      mutations,
-      unsupported: snapshot.unsupported,
     }))
   } catch (error) {
     console.error(`[Agent 回退] 裁掉 Pi rewind tracker 的已删轮次失败，已忽略: session=${sessionId}`, error)
   }
 }
 
+/**
+ * 会话层 turn 标识（`<sessionId>-T<n>`）。
+ *
+ * 这是 UI 选择回退目标时用的**会话内序号**，不写进归属记录，也不是 trigger id，
+ * 不要拿它去和 `turns.jsonl` 的 turnId 比较。
+ */
 function sessionTurnId(sessionId: string, index: number): string {
   return `${sessionId}-T${index + 1}`
 }
@@ -103,10 +106,14 @@ async function resolvePiBranchEntryId(sessionId: string, nativeResume: string): 
   // session-start 回退不需要截断 Pi 文件（entryId = null 的交由调用方处理）。
   if (!nativeResume) return null
   const messages = ports.messages(sessionId)
-  const hasTarget = messages.some((message) => (message as { uuid?: string }).uuid === nativeResume)
-  if (!hasTarget) throw new Error('回退目标消息不在当前 Pi 会话中，无法安全回退')
+  const targetIndex = messages.findIndex((message) => sdkEntry(message).uuid === nativeResume)
+  if (targetIndex < 0) throw new Error('回退目标消息不在当前 Pi 会话中，无法安全回退')
   const tracker = await loadPiRewindTracker(trackerPath(sessionId), sessionId)
-  const terminal = tracker.listTurns().find((turn) => turn.turnId === nativeResume)
+  // tracker 的 turnId 是「用户消息轮」的身份，而 nativeResume 通常是 assistant uuid。
+  // 先换算到所属用户轮，否则这个查询永远 miss（之前只能靠 bindings 兜底）。
+  const userUuid = findUserTurnUuid(messages, targetIndex)
+  const candidates = new Set(turnIdCandidatesForMessage(sessionId, userUuid ?? nativeResume))
+  const terminal = tracker.listTurns().find((turn) => candidates.has(turn.turnId))
   if (terminal?.terminal && terminal.terminalEntryId) return terminal.terminalEntryId
   const bindings = ports.getMeta(sessionId)?.piEntryBindings ?? {}
   const bound = bindings[nativeResume]
@@ -114,6 +121,15 @@ async function resolvePiBranchEntryId(sessionId: string, nativeResume: string): 
   throw new Error(
     '找不到保留历史的精确 Pi entry 锚点，已取消回退（会话历史未改动）。可先重新回退到更早一轮，或在恢复历史后重试',
   )
+}
+
+/** 从指定下标向前找到所属用户轮消息的 uuid（tool_result 也是 user 类型，必须排除）。 */
+function findUserTurnUuid(messages: readonly SDKMessage[], fromIndex: number): string | undefined {
+  for (let index = fromIndex; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message && isUserTurnMessage(message)) return sdkEntry(message).uuid
+  }
+  return undefined
 }
 
 function sdkEntry(message: SDKMessage): { uuid?: string; type?: string; message?: { content?: Array<{ type?: string; name?: string }> }; tool_name?: string } {
@@ -155,9 +171,12 @@ function shadowTurnBoundaryFrom(sessionId: string, turnUuid: string): number | u
   if (!workspaceId) return undefined
   try {
     const records = readShadowTurnAttributions(ports.shadowDir(workspaceId), { sessionId })
-    const index = records.findIndex(record => record.turnId === turnUuid)
-    return index < 0 ? undefined : index + 1
-  } catch {
+    // turnId 有裸 uuid 与 `message:<sessionId>:<uuid>` 两种历史形状，换算集中在 boundary 模块。
+    return shadowTurnBoundaryIndex(records, sessionId, turnUuid)
+  } catch (error) {
+    // 读不到归属记录时退化为「只回退对话」，但必须留下诊断线索：静默 catch 会让
+    // 「文件回退突然不可用」永远查不到原因。
+    console.warn('[Core rewind] 读取工作区归属记录失败，文件回退降级为仅对话:', error)
     return undefined
   }
 }
@@ -289,13 +308,20 @@ function createElectronRewindFilePort(sessionId: string) {
               // 这里自然落到 0：归属记录全部属于被撤范围。
               fromTurnIndex: shadowFromTurnIndex ?? boundaryIndex + 1,
             })
-          const filesAvailable = shadowResolution?.available === true
+          // 「有记录」不等于「有东西可撤」：全部 keep（未被受控写入证据覆盖）时
+          // 声称支持文件回退，会让用户确认后什么都没变，却看到「回退完成」。
+          // 只有至少一个 restore/delete 才算真的支持文件侧。
+          const actionableFiles = shadowResolution?.available === true
+            && shadowResolution.items.some(item => item.action === 'restore' || item.action === 'delete')
+          const filesAvailable = actionableFiles === true
           const shadowReason = shadowResolution?.reason
             ?? (boundaryIndex === undefined
               ? '回退目标不在已加载的会话轮次中'
               : boundaryUnlocatable
                 ? '无法按轮次定位文件变化记录'
-                : '当前会话没有可用的文件变化记录')
+                : shadowResolution?.available === true
+                  ? '这段对话里的文件改动没有受控写入证据，无法安全撤销'
+                  : '当前会话没有可用的文件变化记录')
           const shadowFiles = filesAvailable ? shadowResolution!.items : undefined
           const shadowTurns = filesAvailable ? shadowResolution!.turns : []
           if (input.mode !== 'conversation' && !filesAvailable) {
