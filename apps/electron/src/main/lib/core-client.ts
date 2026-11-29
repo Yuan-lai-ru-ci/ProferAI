@@ -28,6 +28,8 @@ export interface CoreChannel {
   models?: Array<{ id: string; name: string; enabled: boolean; context1m?: boolean }>
   enabled?: boolean
   agentRuntimes?: Array<'claude' | 'pi'>
+  /** Core 权威 Chat 资格判定；远程配对 Core 脱敏 baseUrl 后由该字段给出结果。 */
+  chatUnavailableReason?: import('@profer/shared').ChatUnavailableReason | null
 }
 
 export interface CoreSession {
@@ -425,14 +427,35 @@ export class CoreClient {
     return body.sessions ?? []
   }
 
+  /**
+   * 把调用方带来的渠道/模型收敛到本 Core 的真实目录。
+   *
+   * 桌面持久化的默认渠道属于桌面自有目录；远程 Core 与独立本机 Core 的渠道 ID
+   * 与桌面不同，Core 对显式无效选择会直接拒绝（“Core没有可用的所属渠道，或所选
+   * 渠道不支持当前runtime”）。不存在的选择降级为交给 Core 自己的默认值，
+   * 避免切换内核后新建会话必然失败；目录读取失败时不改动调用方的显式选择。
+   */
+  private async resolveCreateSelection(channelId?: string, modelId?: string): Promise<{ channelId?: string; modelId?: string }> {
+    if (!channelId) return { channelId: undefined, modelId: undefined }
+    const channels = await this.listChannels().catch(() => null)
+    // 目录读不到时保留调用方的显式选择，交给 Core 做权威判定。
+    if (!channels) return { channelId, modelId }
+    const channel = channels.find(item => item.id === channelId && item.enabled !== false)
+    if (!channel) return { channelId: undefined, modelId: undefined }
+    const model = modelId && channel.models?.some(item => item.id === modelId && item.enabled) ? modelId : undefined
+    return { channelId: channel.id, modelId: model }
+  }
+
   async ensureProjectDraftSession(input: { workspaceId: string; channelId?: string; modelId?: string; useCoreDefaults?: boolean }): Promise<CoreSession> {
     // 旧 Core 不提供原子草稿语义时明确失败，不改用普通 create 或桌面写入。
-    return await this.request(input.useCoreDefaults ? '/project-draft-sessions/configured' : '/project-draft-sessions', { method: 'POST', body: input }) as CoreSession
+    const selection = await this.resolveCreateSelection(input.channelId, input.modelId)
+    return await this.request(input.useCoreDefaults ? '/project-draft-sessions/configured' : '/project-draft-sessions', { method: 'POST', body: { ...input, channelId: selection.channelId, modelId: selection.modelId } }) as CoreSession
   }
 
   async ensureWorkspaceSession(input: { workspaceId: string; channelId?: string; modelId?: string }): Promise<CoreSession> {
+    const selection = await this.resolveCreateSelection(input.channelId, input.modelId)
     try {
-      return await this.request('/workspace-sessions', { method: 'POST', body: input }) as CoreSession
+      return await this.request('/workspace-sessions', { method: 'POST', body: { ...input, channelId: selection.channelId, modelId: selection.modelId } }) as CoreSession
     } catch (error) {
       if (!(error instanceof CoreClientError) || error.status !== 404 || (error.code ?? error.message) !== 'not_found') throw error
 
@@ -444,12 +467,14 @@ export class CoreClient {
   }
 
   async createSession(input?: { useCoreDefaults?: boolean; title?: string; runtime?: 'claude' | 'pi'; channelId?: string; modelId?: string; workspaceId?: string; presetId?: string; presetReference?: import('@profer/shared').PresetReference; permissionMode?: import('@profer/shared').ProferPermissionMode }): Promise<CoreSession> {
+    const selection = input ? await this.resolveCreateSelection(input.channelId, input.modelId) : { channelId: undefined, modelId: undefined }
+    const body = input ? { ...input, channelId: selection.channelId, modelId: selection.modelId } : {}
     try {
-      return await this.request(input?.useCoreDefaults ? '/sessions/configured' : '/sessions', { method: 'POST', body: input ?? {} }) as CoreSession
+      return await this.request(input?.useCoreDefaults ? '/sessions/configured' : '/sessions', { method: 'POST', body }) as CoreSession
     } catch (error) {
       if (!(error instanceof CoreClientError) || error.status !== 404 || (error.code ?? error.message) !== 'not_found') throw error
       if (input?.workspaceId || input?.useCoreDefaults) throw this.legacyWorkspaceUnsupportedError()
-      return await this.sendCommand({ type: 'create_session', ...input }) as CoreSession
+      return await this.sendCommand({ type: 'create_session', ...body }) as CoreSession
     }
   }
 
@@ -486,9 +511,20 @@ export class CoreClient {
   }
 
   /** 发送前连接事件流；connect/recovery异步等待后必须重新核对调用目标。 */
-  async domainOperation<T>(operation: string, args: unknown[], assertCurrent?: () => void): Promise<T> {
-    const body = await this.request('/domain/operations', { method: 'POST', body: { operation, args }, assertCurrent }) as { result: T }
-    return body.result
+  async domainOperation<T>(operation: string, args: unknown[], assertCurrent?: () => void, profilePassword?: string): Promise<T> {
+    const body = { operation, args, ...(profilePassword !== undefined ? { profilePassword } : {}) }
+    const response = await this.request('/domain/operations', { method: 'POST', body, assertCurrent }) as { result: T }
+    return response.result
+  }
+
+  /** 用户档案访问密码状态；`owner` 表示当前连接是否有权设置/清除密码。 */
+  async getProfileAccessState(): Promise<{ configured: boolean; updatedAt?: number; owner: boolean }> {
+    return await this.request('/profile/access') as { configured: boolean; updatedAt?: number; owner: boolean }
+  }
+
+  /** 设置或清除用户档案访问密码（传 null 清除）；仅 owner 连接可用。 */
+  async setProfileAccessPassword(password: string | null): Promise<{ configured: boolean; updatedAt?: number }> {
+    return await this.request('/profile/access', { method: 'POST', body: { password } }) as { configured: boolean; updatedAt?: number }
   }
 
   async chatOperation<T>(operation: string, args: unknown[] = [], assertCurrent?: () => void): Promise<T> {

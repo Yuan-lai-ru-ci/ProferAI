@@ -212,17 +212,18 @@ test('同slug所属Core隔离；对面workspace ID不能借当前Core授权', as
   assertDesktopUntouched()
 })
 
-test('断连/真实paired/旧manage能力/marker缺操作拒绝四入口，无桌面fallback', async () => {
+test('断连/旧manage能力/marker缺操作拒绝四入口；真实paired可管理资源且不落桌面', async () => {
   await preload.api.saveGlobalMcpServer(definition('isolation-a'), 'create')
-  const originalA = disk(a), originalB = disk(b)
+  const originalB = disk(b)
   const operations: Array<() => Promise<unknown>> = [
     () => preload.api.listGlobalMcpServers(), () => preload.api.listWorkspaceGlobalMcpServers(a.workspace.slug),
     () => preload.api.saveGlobalMcpServer(definition('must-not-save'), 'create'), () => preload.api.deleteGlobalMcpServer('isolation-a'),
   ]
-  expect(pairedCapabilities).not.toContain('resources.manage')
+  expect(pairedCapabilities).toContain('resources.manage')
+  expect(pairedCapabilities).toContain('resources.operations.v1')
   for (const options of [
     { client: null, capabilities: a.capabilities, message: '未连接' },
-    { client: pairedClient, capabilities: pairedCapabilities, message: 'resources.manage' },
+    { client: a.client, capabilities: ['sessions.read'], message: 'resources.manage' },
     { client: a.client, capabilities: ['resources.manage'], message: '不支持资源操作' },
     { client: a.client, capabilities: ['resources.manage', 'resources.operations.v1'], message: '不支持资源操作' },
   ]) {
@@ -231,11 +232,17 @@ test('断连/真实paired/旧manage能力/marker缺操作拒绝四入口，无�
     for (const operation of operations) await expect(operation()).rejects.toThrow(options.message)
     expect(a.httpRequests).toBe(count)
   }
-  // Optimistic/forged discovery cannot promote the real paired HTTP principal.
-  select(a, 'core-a', { client: pairedClient, capabilities: a.capabilities })
-  const denied = await preload.api.listGlobalMcpServers().then(() => null, error => error as { status: number })
-  expect(denied?.status).toBe(403)
-  expect(disk(a)).toEqual(originalA); expect(disk(b)).toEqual(originalB)
+  // 真实 paired 端点与执行同权：预设/Skills/MCP 四个入口均可用，写入落所属 Core。
+  select(a, 'core-a', { client: pairedClient, capabilities: pairedCapabilities })
+  const pairedRow = definition('paired-owned')
+  await preload.api.saveGlobalMcpServer(pairedRow, 'create')
+  expect(await preload.api.listGlobalMcpServers()).toContainEqual(pairedRow)
+  expect(await preload.api.listWorkspaceGlobalMcpServers(a.workspace.slug)).toContainEqual({ name: pairedRow.name, enabled: true, shadowed: false })
+  expect(disk(a)).toContainEqual(pairedRow)
+  await preload.api.deleteGlobalMcpServer(pairedRow.name)
+  expect(await preload.api.listGlobalMcpServers()).not.toContainEqual(pairedRow)
+  expect(disk(a)).not.toContainEqual(pairedRow)
+  expect(disk(b)).toEqual(originalB)
   assertDesktopUntouched()
 })
 

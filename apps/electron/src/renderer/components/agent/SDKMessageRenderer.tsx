@@ -23,6 +23,7 @@ import { Bot, Loader2, AlertTriangle, FileText, FileImage, Download, Split, GitF
 import { useAtomValue, useSetAtom } from 'jotai'
 import { cn } from '@/lib/utils'
 import { parseQuotedSelectionRefs, type ParsedQuotedSelectionRef } from '@/lib/quoted-selection'
+import { resolveUserMessagePopIn } from '@/lib/user-message-pop-in'
 import { ImageLightbox } from '@profer/ui/primitives/image-lightbox'
 import {
   ChatImageContextMenu,
@@ -1596,9 +1597,19 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
       ? userProfile.userName
       : getProvenanceAuthorLabel(message as unknown as SDKMessage)
   const meta = extractMeta(message as unknown as SDKMessage)
+  // 刚发出的用户消息首次上屏时 Q 弹一下（按 uuid 去重：乐观消息落盘后同一条不再重播）
+  const [popIn] = React.useState(() => resolveUserMessagePopIn({
+    id: typeof message.uuid === 'string' ? message.uuid : undefined,
+    role: 'user',
+    createdAt: meta.createdAt,
+  }))
 
   return (
-    <Message from="user">
+    <Message
+      from="user"
+      className={popIn === 'none' ? undefined : 'animate-user-message-pop-in'}
+      data-pop-in={popIn}
+    >
       <div className="flex items-start gap-2.5 mb-2.5 group-[.user-message-right]:flex-row-reverse">
         {provenanceAuthor?.type === 'user' ? (
           <UserAvatar avatar={userProfile.avatar} size={35} />

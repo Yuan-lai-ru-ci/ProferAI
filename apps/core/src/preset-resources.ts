@@ -58,6 +58,7 @@ export function corePresetStore(config: CoreConfig, workspace: AgentWorkspace | 
 export function resolveCorePreset(config: CoreConfig, session: AgentSessionMeta, workspace: AgentWorkspace | undefined) {
   if (session.workspaceId && !workspace) throw new Error('Core资源所属工作区不存在')
   const { readGlobal, readWorkspace, configDir } = corePresetStore(config, workspace)
+  const store = { readGlobal, readWorkspace }
   let reference = session.presetReference
   if (!reference && session.presetId) {
     reference = uniqueCorePresetReference(session.presetId, workspace?.slug, workspace ? readWorkspace(workspace.slug) : { presets: [], defaultPresetId: DEFAULT_PRESET_ID }, readGlobal())
@@ -65,13 +66,17 @@ export function resolveCorePreset(config: CoreConfig, session: AgentSessionMeta,
   if (!reference && workspace) {
     const workspaceConfig = readWorkspace(workspace.slug)
     reference = workspaceConfig.defaultPresetReference
-    if (!reference && workspaceConfig.defaultPresetExplicitlyCleared) throw new Error('Core工作区默认预设已显式清空；请先选择预设')
     if (!reference && workspaceConfig.defaultPresetId) {
       reference = uniqueCorePresetReference(workspaceConfig.defaultPresetId, workspace.slug, workspaceConfig, readGlobal())
       // 未显式选择默认时 standard 只是隐式回退：它在本工作区被禁用或解除生效范围时改选首个可用预设，
       // 否则新建会话直接失败。显式默认与已绑定会话仍必须报错，不能悄悄换岗。
-      if (workspaceConfig.defaultPresetId === DEFAULT_PRESET_ID) reference = availablePresetReference(reference, workspace.slug, workspaceConfig, readGlobal(), { readGlobal, readWorkspace }) ?? reference
+      if (workspaceConfig.defaultPresetId === DEFAULT_PRESET_ID) reference = availablePresetReference(reference, workspace.slug, workspaceConfig, readGlobal(), store) ?? reference
     }
+    // 完全没有默认（从未设置，或默认被清空/删除后只留下显式清空标记）不等于没有预设可用：
+    // 按「内置 → 全局 → 工作区」顺序取首个可用预设，避免工作区里明明有预设却无法新建会话。
+    // 只有整个工作区一个可用预设都没有时才要求用户先配置。
+    if (!reference) reference = firstAvailablePresetReference(workspace.slug, workspaceConfig, readGlobal(), store)
+    if (!reference) throw new Error('Core工作区没有可用预设；请先创建或启用预设')
   }
   reference ??= { presetId: DEFAULT_PRESET_ID, presetScope: 'builtin-meta' }
   const preset = resolveAgentPresetReference(reference, workspace?.slug, { readGlobal, readWorkspace })
@@ -83,22 +88,36 @@ export function resolveCorePreset(config: CoreConfig, session: AgentSessionMeta,
   return { preset, reference, policy, configDir }
 }
 
-/** 隐式默认不可用时按「内置 → 全局 → 工作区」顺序取首个可解析预设，与本地 manager 的默认回退一致。 */
-function availablePresetReference(
-  current: PresetReference, slug: string, config: AgentPresetConfig, global: GlobalAgentPresetConfig,
-  store: { readGlobal: () => GlobalAgentPresetConfig; readWorkspace: (slug: string) => AgentPresetConfig },
-): PresetReference | undefined {
-  const resolves = (candidate: PresetReference): boolean => {
-    try { resolveAgentPresetReference(candidate, slug, store); return true }
-    catch (error) { if (error instanceof AgentPresetError) return false; throw error }
-  }
-  if (resolves(current)) return undefined
-  const candidates: PresetReference[] = [
+type CorePresetStore = { readGlobal: () => GlobalAgentPresetConfig; readWorkspace: (slug: string) => AgentPresetConfig }
+
+function presetResolves(candidate: PresetReference, slug: string, store: CorePresetStore): boolean {
+  try { resolveAgentPresetReference(candidate, slug, store); return true }
+  catch (error) { if (error instanceof AgentPresetError) return false; throw error }
+}
+
+/** 候选顺序固定为「内置 → 全局 → 工作区」，与本地 manager 的默认回退顺序一致。 */
+function orderedPresetCandidates(slug: string, config: AgentPresetConfig, global: GlobalAgentPresetConfig): PresetReference[] {
+  return [
     ...BUILTIN_AGENT_PRESETS.map(item => ({ presetId: item.id, presetScope: 'builtin-meta' as const })),
     ...global.presets.map(item => ({ presetId: item.id, presetScope: 'user-global' as const })),
     ...config.presets.map(item => ({ presetId: item.id, presetScope: 'workspace' as const, workspaceSlug: slug })),
   ]
-  return candidates.find(candidate => !(candidate.presetId === current.presetId && candidate.presetScope === current.presetScope) && resolves(candidate))
+}
+
+/** 完全没有默认时按顺序取首个可解析预设；一个都没有才返回 undefined。 */
+function firstAvailablePresetReference(
+  slug: string, config: AgentPresetConfig, global: GlobalAgentPresetConfig, store: CorePresetStore,
+): PresetReference | undefined {
+  return orderedPresetCandidates(slug, config, global).find(candidate => presetResolves(candidate, slug, store))
+}
+
+/** 隐式默认不可用时按同一顺序改选首个可解析预设。 */
+function availablePresetReference(
+  current: PresetReference, slug: string, config: AgentPresetConfig, global: GlobalAgentPresetConfig, store: CorePresetStore,
+): PresetReference | undefined {
+  if (presetResolves(current, slug, store)) return undefined
+  return orderedPresetCandidates(slug, config, global)
+    .find(candidate => !(candidate.presetId === current.presetId && candidate.presetScope === current.presetScope) && presetResolves(candidate, slug, store))
 }
 
 /** Legacy IDs remain readable only when all owned scopes identify exactly one entity.

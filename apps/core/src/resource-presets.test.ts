@@ -379,9 +379,13 @@ test('legacy workspace default uses the same unique identity for management and 
   f.local([entity('focus', { version: '2' })], { defaultPresetId: 'focus', defaultPresetReference: { ...ref('focus'), presetVersion: '1' } })
   await expect(f.call('getDefaultPresetId', 'demo')).rejects.toThrow('版本')
   expect(resolve).toThrow('版本')
+  // 显式清空默认不等于没有预设：按「内置 → 全局 → 工作区」顺序取首个可用预设，不能把新建会话打死。
   f.local([entity('focus')], { defaultPresetId: '', defaultPresetExplicitlyCleared: true })
   expect(await f.call('getDefaultPresetId', 'demo')).toBe('')
-  expect(resolve).toThrow('默认预设已显式清空')
+  expect(resolve().reference).toEqual({ presetId: 'standard', presetScope: 'builtin-meta' })
+  // 连一个可用预设都没有时才要求用户先配置。
+  f.local([], { defaultPresetId: '', defaultPresetExplicitlyCleared: true, disabledGlobalPresetIds: ['standard', 'code', 'minimal'] })
+  expect(resolve).toThrow('没有可用预设')
 })
 
 

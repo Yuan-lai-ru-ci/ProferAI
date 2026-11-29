@@ -2,11 +2,12 @@
  * useOpenPreview — 统一的文件预览入口（Tab 化）
  *
  * 文件链接统一开成会话绑定的预览 Tab：每文件一个 Tab，内容统一由
- * DiffTabContent 渲染（长尾/静态图格式经其内置 OfvPreview 回退覆盖）。
+ * DiffTabContent 渲染（长尾格式经其内置 OfvPreview 渲染）。
  *
- * 历史路由（浏览器列内预览 / 主进程 OFV viewer 页）已退役：
+ * 历史路由已退役：
  * - BrowserInlinePreview 与 browserInlinePreviewMapAtom 随之删除；
- * - openFileInBrowser IPC 与 viewer.html 保留在主进程，仅供浏览器自身打开本地文件，
+ * - `openFileInBrowser` IPC 与 `viewer.html` 保留在主进程，仅服务浏览器列
+ *   （`browser-controller.previewOpen` 的 `BrowserPreviewOpen` 路径），
  *   renderer 文件预览不再走这条路。
  */
 

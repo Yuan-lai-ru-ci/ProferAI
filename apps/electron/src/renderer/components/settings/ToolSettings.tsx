@@ -784,6 +784,121 @@ function CustomToolsSection(): React.ReactElement | null {
   )
 }
 
+/** Core 持有的联网搜索凭据：只写入不回显，测试连接由 Core 发起。 */
+function CoreWebSearchCredentials(props: {
+  available: boolean
+  scope: { targetId: string; generation: number }
+  onSaved: () => Promise<void>
+}): React.ReactElement {
+  const [apiKey, setApiKey] = React.useState('')
+  const [showApiKey, setShowApiKey] = React.useState(false)
+  const [pending, setPending] = React.useState(false)
+  const [result, setResult] = React.useState<{ success: boolean; message: string } | null>(null)
+  const trimmed = apiKey.trim()
+
+  const run = React.useCallback(async (task: () => Promise<void>): Promise<void> => {
+    setPending(true)
+    try { await task() } finally { setPending(false) }
+  }, [])
+
+  const save = async (): Promise<void> => {
+    if (!trimmed) return
+    await run(async () => {
+      await window.electronAPI.updateChatToolCredentials('web-search', { apiKey: trimmed }, props.scope)
+      await props.onSaved()
+      setApiKey('')
+      setResult(null)
+      toast.success('联网搜索凭据已保存到当前 Core')
+    })
+  }
+
+  const clear = async (): Promise<void> => {
+    await run(async () => {
+      await window.electronAPI.updateChatToolCredentials('web-search', { apiKey: '' }, props.scope)
+      await props.onSaved()
+      setResult(null)
+      toast.success('已清除当前 Core 的联网搜索凭据')
+    })
+  }
+
+  const test = async (): Promise<void> => {
+    await run(async () => {
+      // 有输入先保存，避免测到旧凭据；保存失败直接中止。
+      if (trimmed) {
+        await window.electronAPI.updateChatToolCredentials('web-search', { apiKey: trimmed }, props.scope)
+        await props.onSaved()
+        setApiKey('')
+      }
+      setResult(await window.electronAPI.testChatTool('web-search', props.scope))
+    })
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg bg-muted/40 p-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <span className={`size-2 rounded-full ${props.available ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+        <span className="text-muted-foreground">
+          {props.available ? '当前 Core 已配置 Tavily 凭据' : '当前 Core 尚未配置 Tavily 凭据，联网搜索不可用'}
+        </span>
+        <a
+          href="https://tavily.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-0.5 text-xs text-primary hover:underline"
+        >
+          {props.available ? '管理 Tavily 账号' : '去 Tavily 获取 API Key'}
+          <ExternalLink size={10} />
+        </a>
+      </div>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="relative flex-1">
+          <Input
+            aria-label="Tavily API Key"
+            type={showApiKey ? 'text' : 'password'}
+            value={apiKey}
+            disabled={pending}
+            placeholder={props.available ? '已配置；输入新 Key 可替换' : '填写 Tavily API Key'}
+            onChange={event => setApiKey(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter') void save() }}
+            className="pr-9"
+          />
+          <button
+            type="button"
+            aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            onClick={() => setShowApiKey(value => !value)}
+          >
+            {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+          </button>
+        </div>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={pending || !trimmed} onClick={() => void save()}>
+            {pending ? <Loader2 size={14} className="animate-spin" /> : null}
+            保存
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void test()}>
+            测试连接
+          </Button>
+          {props.available && (
+            <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => void clear()}>
+              清除
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        凭据只保存在当前 Core 的配置目录，桌面不回显明文；写入时设置文件权限为 0600。
+      </p>
+      {result && (
+        <p role="status" className={`flex items-center gap-1 text-xs ${result.success ? 'text-emerald-600' : 'text-destructive'}`}>
+          {result.success ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+          {result.message}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function CoreToolSettings(): React.ReactElement {
   const target = useAtomValue(coreTargetsAtom)
   const setTools = useSetAtom(chatToolsAtom)
@@ -793,6 +908,14 @@ function CoreToolSettings(): React.ReactElement {
   const owner = target.targets.find(item => item.id === target.currentId)
   const supported = owner?.capabilities?.includes('chat.tools.v1') ?? false
   const writable = owner?.capabilities?.includes('chat.tools.configure.v1') ?? false
+  const credentialsWritable = owner?.capabilities?.includes('chat.tools.credentials.v1') ?? false
+  const scope = React.useMemo(() => ({ targetId: target.currentId, generation: target.generation }), [target.currentId, target.generation])
+  const load = React.useCallback(async (): Promise<void> => {
+    const next = await window.electronAPI.getChatTools()
+    setOwnTools(next)
+    setTools(next)
+    setError(undefined)
+  }, [setTools])
   React.useEffect(() => {
     if (!supported) return
     let live = true
@@ -801,23 +924,42 @@ function CoreToolSettings(): React.ReactElement {
     }).catch(err => { if (live) setError(String(err)) })
     return () => { live = false }
   }, [supported, setTools])
-  return <SettingsSection title="Chat 工具" description={`定义、配置和执行均由 ${owner?.name ?? '当前 Core'} 持有。`}>
+  return <div className="space-y-6">
+    {/* 页面标题已由设置面板提供，这里只用工具名做区块标题，避免出现两层“Chat 工具”。 */}
+    <p className="text-xs text-muted-foreground">定义、配置和执行均由 {owner?.name ?? '当前 Core'} 持有。</p>
     {!supported && <p className="text-sm text-muted-foreground">当前 Core 版本不支持 Chat 工具管理。</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {tools.map(tool => <div key={tool.meta.id} className="flex items-center justify-between gap-4 py-2">
-      <span>{tool.meta.name}{tool.available ? '' : '（Core 尚未配置凭据）'}</span>
-      <Switch aria-label={tool.meta.name} checked={tool.enabled} disabled={busy || !writable || tool.meta.id.startsWith('chat-')}
-        onCheckedChange={async enabled => {
-          setBusy(true); setError(undefined)
-          try {
-            await window.electronAPI.updateChatToolState(tool.meta.id, { enabled }, { targetId: target.currentId, generation: target.generation })
-            // IPC drops stale replies; never run a follow-up read in a new target.
-            const next = tools.map(item => item.meta.id === tool.meta.id ? { ...item, enabled } : item)
-            setOwnTools(next); setTools(next)
-          } catch (err) { setError(String(err)) } finally { setBusy(false) }
-        }} />
-    </div>)}
-  </SettingsSection>
+    {tools.map(tool => (
+      <SettingsSection
+        key={tool.meta.id}
+        title={tool.meta.name}
+        description={tool.meta.id === 'web-search' ? '启用后 AI 可以实时搜索互联网获取最新信息' : tool.meta.description}
+        action={<Switch aria-label={tool.meta.name} checked={tool.enabled} disabled={busy || !writable || tool.meta.id.startsWith('chat-')}
+          onCheckedChange={async enabled => {
+            setBusy(true); setError(undefined)
+            try {
+              await window.electronAPI.updateChatToolState(tool.meta.id, { enabled }, scope)
+              // IPC drops stale replies; never run a follow-up read in a new target.
+              const next = tools.map(item => item.meta.id === tool.meta.id ? { ...item, enabled } : item)
+              setOwnTools(next); setTools(next)
+            } catch (err) { setError(String(err)) } finally { setBusy(false) }
+          }} />}
+      >
+        {tool.meta.id === 'web-search' && credentialsWritable && (
+          <CoreWebSearchCredentials
+            available={tool.available}
+            scope={scope}
+            onSaved={async () => {
+              try { await load() } catch (err) { setError(String(err)) }
+            }}
+          />
+        )}
+        {tool.meta.id === 'web-search' && !credentialsWritable && !tool.available && (
+          <p className="text-xs text-muted-foreground">当前 Core 版本不支持在桌面配置凭据；请在 Core 配置目录的 web-search.json 中设置 Tavily API Key。</p>
+        )}
+      </SettingsSection>
+    ))}
+  </div>
 }
 
 export function ToolSettings(): React.ReactElement {

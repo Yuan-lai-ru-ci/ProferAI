@@ -13,6 +13,7 @@ import type {
   InspectPreviewScope,
 } from '@profer/shared'
 import { AGENT_PREVIEW_DEFAULT_MODE_BY_KIND as DEFAULT_MODE, AGENT_PREVIEW_LIMITS as LIMITS } from '@profer/shared'
+import { resolvePreviewCapability } from '@profer/shared'
 
 export interface PreviewInspectionContext {
   agentCwd: string
@@ -142,21 +143,14 @@ async function resolveAuthorizedFile(filePath: string, context: PreviewInspectio
   return { filePath: target, correction }
 }
 
+/**
+ * 扩展名 → 检视分类：**从能力表读**，不再本地维护一份清单。
+ *
+ * 历史教训：这里的本地清单曾经把 `.doc` 判成 `unknown`（“暂不支持”），
+ * 而渲染层却把 `.doc` 交给了 OFV —— 同一个文件两个答案。
+ */
 function kindFromPath(filePath: string): AgentPreviewFileKind {
-  const extension = extname(filePath).slice(1).toLowerCase()
-  if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
-  if (HTML_EXTENSIONS.has(extension)) return 'html'
-  if (IMAGE_EXTENSIONS.has(extension)) return 'image'
-  if (extension === 'pdf') return 'pdf'
-  // 视觉 renderer 与现有人类预览共用 Silurus，目前只支持这些 OOXML 格式。
-  // 不将 ODT/ODS/ODP 等压缩包伪装成可视觉预览文件。
-  if (extension === 'docx') return 'document'
-  if (extension === 'xlsx' || extension === 'csv' || extension === 'tsv') {
-    return extension === 'csv' || extension === 'tsv' ? 'text' : 'spreadsheet'
-  }
-  if (extension === 'pptx') return 'presentation'
-  if (TEXT_EXTENSIONS.has(extension) || !extension) return 'text'
-  return 'unknown'
+  return resolvePreviewCapability(filePath).kind
 }
 
 function defaultScope(_kind: AgentPreviewFileKind): InspectPreviewScope {
@@ -221,7 +215,12 @@ export async function inspectPreview(
   const correctionWarnings = resolved.correction
     ? [`模型给出的路径不存在（${resolved.correction.requested}）；已按当前会话目录内唯一同名文件纠正为 ${resolved.correction.resolved}。后续请直接逐字复制 <attached_files> 给出的路径。`]
     : []
-  const kind = kindFromPath(filePath)
+  const capability = resolvePreviewCapability(filePath)
+  // 能力表说“不能检视”时直接给表的理由（同一句话用户也看得到），不再落到含糊的 unknown。
+  if (capability.agentInspect === null) {
+    return error('unsupported_file_type', capability.reason ?? `暂不支持预览此文件类型: ${basename(filePath)}`)
+  }
+  const kind = capability.kind
   if (kind === 'unknown') return error('unsupported_file_type', `暂不支持预览此文件类型: ${basename(filePath)}`)
 
   let before: Awaited<ReturnType<typeof hashFile>>

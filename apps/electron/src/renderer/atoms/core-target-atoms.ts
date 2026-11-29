@@ -40,6 +40,8 @@ export interface CoreChannelSnapshot {
   models?: Array<{ id: string; name: string; enabled: boolean; context1m?: boolean }>
   enabled?: boolean
   agentRuntimes?: Array<'claude' | 'pi'>
+  /** Core 权威 Chat 资格判定；远程配对 Core 脱敏 baseUrl 后由该字段给出结果。 */
+  chatUnavailableReason?: import('@profer/shared').ChatUnavailableReason | null
 }
 
 export const coreChannelsAtom = atom<Channel[]>([])
@@ -83,7 +85,7 @@ export function coreResourceAccess(target: CoreTargetsSnapshot, operation: strin
 export function coreResourceAccessMessage(access: CoreResourceAccess): string | null {
   switch (access) {
     case 'disconnected': return '当前 Core 未连接；不会读取或修改桌面全局配置。'
-    case 'owner-only': return '当前连接没有资源管理权限，仅 Core owner 可管理全局 MCP；不会回退桌面。'
+    case 'owner-only': return '当前连接的 Core 未开放资源管理；不会回退桌面。'
     case 'unsupported': return '当前 Core 未提供此全局 MCP 操作；不会回退桌面。'
     default: return null
   }

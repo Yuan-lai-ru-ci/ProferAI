@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { STORAGE_IPC_CHANNELS } from '../types'
+import { STORAGE_IPC_CHANNELS, USER_PROFILE_IPC_CHANNELS } from '../types'
 import { CHAT_IPC_CHANNELS } from '@profer/shared'
 import { CORE_DOMAIN_CHANNELS } from '../lib/core-domain-channels'
 import { CORE_PAYLOAD_CHANNELS } from '../lib/core-payload-channels'
@@ -14,6 +14,9 @@ const maintenanceMethods: Record<string, string> = {
   migrationInspectImportFile: 'migration:inspectImportFile', migrationExport: 'migration:export', migrationExportV2: 'migration:exportV2',
   migrationCancelExport: 'migration:cancelExport', migrationParseImportFile: 'migration:parseImportFile', migrationConfirmImport: 'migration:confirmImport',
   previewCoreGc: 'core-domain:storage-gc-preview', prepareCoreGc: 'core-domain:storage-gc-prepare', purgeCoreGc: 'core-domain:storage-gc-purge',
+  getProfileAccessState: USER_PROFILE_IPC_CHANNELS.GET_ACCESS_STATE,
+  setProfileAccessPassword: USER_PROFILE_IPC_CHANNELS.SET_ACCESS_PASSWORD,
+  unlockUserProfile: USER_PROFILE_IPC_CHANNELS.UNLOCK,
 }
 interface Snapshot { currentId: string; generation: number }
 function fixture(list: () => Promise<Snapshot>, result: () => Promise<unknown> = async () => 'ok') {
@@ -36,7 +39,7 @@ function fixture(list: () => Promise<Snapshot>, result: () => Promise<unknown> =
         calls.push({ channel, args }); return result()
       },
     },
-    CORE_TARGET_IPC_CHANNELS: { LIST: 'target:list' }, STORAGE_IPC_CHANNELS,
+    CORE_TARGET_IPC_CHANNELS: { LIST: 'target:list' }, STORAGE_IPC_CHANNELS, USER_PROFILE_IPC_CHANNELS,
     CORE_RESOURCE_OPERATIONS: {}, CORE_CHAT_CHANNELS: new Set(),
     CORE_MAINTENANCE_CHANNELS, CORE_PAYLOAD_CHANNELS,
     CHAT_IPC_CHANNELS, CORE_DOMAIN_CHANNELS,
@@ -90,6 +93,6 @@ test('宿主 dialogs 和临时解压目录取消不携带业务 scope', async ()
   ])
 })
 
-test('业务 maintenance 白名单严格为 14 个通道，不纳入宿主对话框/temp cancelImport', () => {
+test('业务 maintenance 白名单与 preload 入口一致，不纳入宿主对话框/temp cancelImport', () => {
   expect([...CORE_MAINTENANCE_CHANNELS].sort()).toEqual(Object.values(maintenanceMethods).sort())
 })

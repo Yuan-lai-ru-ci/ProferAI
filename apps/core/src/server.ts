@@ -1,7 +1,7 @@
 import { writeCoreOAuthChannel } from './channel-oauth'
 import { coreDomainOperationAllowed, projectCoreDomainError } from './domain-operations'
 import { CORE_RESOURCE_OPERATIONS } from './resource-operations'
-import { CORE_RESOURCE_OPERATIONS_CAPABILITY, coreResourceOperationCapability, CORE_CHAT_REQUEST_OPERATIONS, CORE_CHAT_REQUESTS_CAPABILITY, type CoreChatPublicErrorV1 } from '@profer/shared'
+import { CORE_RESOURCE_OPERATIONS_CAPABILITY, coreResourceOperationCapability, CORE_CHAT_REQUEST_OPERATIONS, CORE_CHAT_REQUESTS_CAPABILITY, CORE_CHAT_TOOL_CREDENTIAL_OPERATIONS, type CoreChatPublicErrorV1 } from '@profer/shared'
 import { createAgentRunContext } from '@profer/agent-runtime'
 import { pairedChannelDisplay, pairedHttpAllowed, type CoreRequestPrincipal } from './paired-policy'
 import { readCoreOsId } from './os-identity'
@@ -19,6 +19,8 @@ import { parseCoreMessageOptions } from './message-input'
 import { discoverCoreModels, testCoreChannel } from './channel-probe'
 import { describeCoreDebugState, resetCoreSessionData, type CoreDebugOptions } from './debug'
 import { executeCorePlanningOperation } from './planning-operations'
+import { CORE_USER_PROFILE_OPERATIONS } from './user-profile-operations'
+import { validateProfileAccessPassword } from './profile-access'
 import { CORE_HOST_CAPABILITIES } from './host-capabilities'
 import { createCoreDirectory, describeCoreFileSystem, listCoreDirectories, planCoreProject, probeCoreDirectory } from './core-fs-service'
 import { buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES } from '@profer/shared'
@@ -135,6 +137,11 @@ function sendEvent(response: ServerResponse, event: unknown): void {
 
 export function createCoreServer(options: CoreServerOptions): Server {
   const subscribers = new Set<Subscriber>()
+  // 配对连接的档案密码失败计数按来源地址收敛；连续失败后短暂锁定，避免在线暴力尝试。
+  const profileAccessFailures = new Map<string, { failures: number; lockedUntil: number }>()
+  const PROFILE_ACCESS_MAX_FAILURES = 5
+  const PROFILE_ACCESS_LOCK_MS = 60_000
+  const PROFILE_ACCESS_OPERATIONS = new Set<string>(CORE_USER_PROFILE_OPERATIONS)
   const runtime = options.runtime
   const emit = (event: CoreEvent): void => {
     options.onEvent?.(event)
@@ -185,11 +192,15 @@ export function createCoreServer(options: CoreServerOptions): Server {
         capabilities: [
           // 以下能力都依赖运行时装配；没有运行时只剩 /health 与身份查询可用。
           ...(runtime ? ['sessions.read', 'sessions.write', 'workspaces.read',
-            // paired 只允许读取与新建工作区，不能改写或删除。
-            ...(principal === 'owner' ? ['workspaces.write'] : []),
+            // paired 只允许读取与新建工作区，不能改写或删除；桌面宿主 RPC 同样仅限 owner。
+            ...(principal === 'owner' ? ['workspaces.write', 'desktop.host'] : []),
             'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
             'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
-          ...(principal === 'owner' && runtime ? ['resources.manage', ...(options.apiKey ? ['channels.oauth'] : []), CORE_RESOURCE_OPERATIONS_CAPABILITY, ...CORE_RESOURCE_OPERATIONS.map(coreResourceOperationCapability)] : []),
+          // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
+          // 账号凭据、渠道写入与用户画像不在此列（画像由领域操作单独管控）。
+          ...(runtime ? ['resources.manage', CORE_RESOURCE_OPERATIONS_CAPABILITY, ...CORE_RESOURCE_OPERATIONS.map(coreResourceOperationCapability)] : []),
+          // 渠道 OAuth 凭据回写仅 owner server（本机 apiKey）可用。
+          ...(principal === 'owner' && runtime && options.apiKey ? ['channels.oauth'] : []),
           ...(runtime?.domainOperation ? runtime.domainOperation.capabilities(principal) : []),
           ...(runtime?.chat ? ['chat', 'chat.stop.run.v1', ...runtime.chat.chatToolCapabilities] : []),
           ...(runtime?.chat && 'requestProtocolVersion' in runtime.chat && runtime.chat.requestProtocolVersion === 1 ? [CORE_CHAT_REQUESTS_CAPABILITY] : []),
@@ -235,6 +246,11 @@ export function createCoreServer(options: CoreServerOptions): Server {
           return
         }
         if (typeof body.operation !== 'string' || !Array.isArray(body.args)) throw new Error('Core Chat操作或参数无效')
+        // 凭据读写只属于 owner：配对连接可以聊天，但不能改写当前 Core 的搜索凭据。
+        if (principal !== 'owner' && CORE_CHAT_TOOL_CREDENTIAL_OPERATIONS.has(body.operation)) {
+          sendJson(response, 403, { error: '该 Chat 工具操作仅限 Core 所有者' })
+          return
+        }
         const result = await runtime.chat.operation(body.operation, body.args)
         sendJson(response, 200, { result: result ?? null })
         return
@@ -242,14 +258,73 @@ export function createCoreServer(options: CoreServerOptions): Server {
       if (request.method === 'POST' && url.pathname === '/domain/operations' && runtime.domainOperation) {
         try {
           const body = await readBoundedJson(request, 2 * 1024 * 1024 + 4096, 'Core domain')
-          if (typeof body.operation !== 'string' || !Array.isArray(body.args) || Object.keys(body).some(key => !['operation', 'args'].includes(key))) throw new Error('INVALID_DOMAIN_REQUEST')
-          if (!coreDomainOperationAllowed(principal, body.operation)) { sendJson(response, 403, { code: 'FORBIDDEN_DOMAIN_OPERATION', error: '无权执行此 Core 领域操作' }); return }
-          const result = await runtime.domainOperation(body.operation, body.args)
+          const operation = body.operation
+          const args = body.args
+          if (typeof operation !== 'string' || !Array.isArray(args)
+            || Object.keys(body).some(key => !['operation', 'args', 'profilePassword'].includes(key))
+            || (body.profilePassword !== undefined && (!PROFILE_ACCESS_OPERATIONS.has(operation) || typeof body.profilePassword !== 'string' || body.profilePassword.length > 200))) {
+            throw new Error('INVALID_DOMAIN_REQUEST')
+          }
+          if (!coreDomainOperationAllowed(principal, operation)) {
+            // 用户档案对配对连接不直接开放：owner 设置访问密码后，凭密码放行
+            // getUserProfile / updateUserProfile；其余 owner 专属领域操作仍然拒绝。
+            if (!(principal === 'paired' && PROFILE_ACCESS_OPERATIONS.has(operation)) || !runtime.profileAccess) {
+              sendJson(response, 403, { code: 'FORBIDDEN_DOMAIN_OPERATION', error: '无权执行此 Core 领域操作' }); return
+            }
+            const access = runtime.profileAccess
+            if (!access.configured()) {
+              sendJson(response, 403, { code: 'PROFILE_ACCESS_NOT_CONFIGURED', error: '该 Core 尚未设置用户档案访问密码' }); return
+            }
+            const source = request.socket.remoteAddress ?? 'unknown'
+            const bucket = profileAccessFailures.get(source)
+            const now = Date.now()
+            if (bucket && bucket.lockedUntil > now) {
+              sendJson(response, 429, { code: 'PROFILE_ACCESS_LOCKED', error: '档案访问密码尝试过多，请稍后再试' }); return
+            }
+            const password = body.profilePassword
+            if (typeof password !== 'string' || !password) {
+              sendJson(response, 403, { code: 'PROFILE_ACCESS_REQUIRED', error: '该 Core 的用户档案已设置访问密码' }); return
+            }
+            if (!access.verify(password)) {
+              const failures = (bucket?.failures ?? 0) + 1
+              const locked = failures >= PROFILE_ACCESS_MAX_FAILURES
+              profileAccessFailures.set(source, { failures: locked ? 0 : failures, lockedUntil: locked ? now + PROFILE_ACCESS_LOCK_MS : 0 })
+              sendJson(response, 403, {
+                code: locked ? 'PROFILE_ACCESS_LOCKED' : 'PROFILE_ACCESS_DENIED',
+                error: locked ? '档案访问密码尝试过多，请稍后再试' : '档案访问密码错误',
+              })
+              return
+            }
+            profileAccessFailures.delete(source)
+          }
+          const result = await runtime.domainOperation(operation, args)
           sendJson(response, 200, { result: result ?? null })
         } catch (error) {
           if (error instanceof BoundedBodyError) throw error
           const { status, ...data } = projectCoreDomainError(error)
           sendJson(response, status, data)
+        }
+        return
+      }
+      if (url.pathname === '/profile/access' && (request.method === 'GET' || request.method === 'POST')) {
+        if (!runtime?.profileAccess) {
+          sendJson(response, 404, { code: 'NOT_FOUND', error: '该 Core 未装配用户档案访问密码' }); return
+        }
+        // 配对连接可以读取「是否已设置密码」，但设置/清除只允许 owner。
+        if (request.method === 'GET') {
+          sendJson(response, 200, { ...runtime.profileAccess.state(), owner: principal === 'owner' }); return
+        }
+        if (principal !== 'owner') {
+          sendJson(response, 403, { code: 'FORBIDDEN_PROFILE_ACCESS', error: '仅 Core owner 可管理用户档案访问密码' }); return
+        }
+        try {
+          const body = await readBoundedJson(request, 4096, 'Core profile access')
+          if (!('password' in body) || Object.keys(body).some(key => key !== 'password')) throw new Error('INVALID_PROFILE_ACCESS_REQUEST')
+          const password = body.password === null ? null : validateProfileAccessPassword(body.password)
+          sendJson(response, 200, runtime.profileAccess.setPassword(password))
+        } catch (error) {
+          if (error instanceof BoundedBodyError) throw error
+          sendJson(response, 400, { code: 'INVALID_PROFILE_ACCESS_REQUEST', error: error instanceof Error ? error.message : '档案访问密码无效' })
         }
         return
       }

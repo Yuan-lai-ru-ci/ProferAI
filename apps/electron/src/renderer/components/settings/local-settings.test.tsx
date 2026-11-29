@@ -79,6 +79,7 @@ const { composerCompactModeAtom, previewOpenModeAtom } = await import('../../ato
 const { showCurrentSessionSectionAtom } = await import('../../atoms/sidebar-atoms')
 const { customNotificationSoundsAtom, notificationSoundsAtom } = await import('../../atoms/notifications')
 const { chatToolsAtom } = await import('../../atoms/chat-tool-atoms')
+const { coreTargetsAtom } = await import('../../atoms/core-target-atoms')
 
 type Props = Record<string, unknown>
 interface Slot { value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }
@@ -548,4 +549,40 @@ test('四页源码不再保留裸 label，工具显隐按钮可命名且可 Tab 
   expect(tool).not.toContain('tabIndex={-1}')
   expect(tool).toContain('隐藏联网搜索 API Key')
   expect(tool).toContain('隐藏图片生成 API Key')
+})
+
+describe('Core 持有 Chat 时的工具设置', () => {
+  const tool = { meta: { id: 'web-search', name: '联网搜索', description: '通过当前 Core 的 Tavily 配置搜索', params: [], category: 'builtin', executorType: 'builtin' }, enabled: true, available: false }
+  const target = (capabilities: string[]) => ({ currentId: 'local', generation: 1, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'connected', capabilities }] })
+  const reset = () => {
+    store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'starting' }] } as never)
+    store.set(chatToolsAtom, [])
+  }
+
+  test('页面标题只出现一次，区块标题用工具名，并提供 Tavily 入口', async () => {
+    try {
+      store.set(coreTargetsAtom, target(['chat', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1']) as never)
+      store.set(chatToolsAtom, [tool] as never)
+      api({ getChatTools: async () => [tool] as never })
+      const host = mount(toolComponent('CoreToolSettings'))
+      await tick(); host.render()
+      // SettingsSection 内部渲染不进入元素树，按区块标题检查：只应有工具名，不应再出现页面级“Chat 工具”。
+      const sections = host.elements().filter((item) => typeof item.type === 'function' && (item.type as { name?: string }).name === 'SettingsSection')
+      expect(sections.map((item) => item.props.title)).toEqual(['联网搜索'])
+      // 凭据卡片是函数组件，链接从源码核验（同文件已有源码约束测试）。
+      expect(readFileSync(new URL('./ToolSettings.tsx', import.meta.url), 'utf8')).toContain('href="https://tavily.com"')
+    } finally { reset() }
+  })
+
+  test('缺少凭据能力位时不显示输入框，改为配置指引', async () => {
+    try {
+      store.set(coreTargetsAtom, target(['chat', 'chat.tools.v1', 'chat.tools.configure.v1']) as never)
+      store.set(chatToolsAtom, [tool] as never)
+      api({ getChatTools: async () => [tool] as never })
+      const host = mount(toolComponent('CoreToolSettings'))
+      await tick(); host.render()
+      expect(host.elements().some((item) => item.props.type === 'password')).toBe(false)
+      expect(text(host.elements().find((item) => item.type === 'p' && text(item.props.children).includes('web-search.json'))?.props.children)).toContain('web-search.json')
+    } finally { reset() }
+  })
 })

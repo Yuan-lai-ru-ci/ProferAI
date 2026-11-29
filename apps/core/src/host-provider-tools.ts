@@ -1,6 +1,6 @@
-import { extname } from 'node:path'
 import { createRequire } from 'node:module'
 import type { AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk'
+import { resolvePreviewCapability } from '@profer/shared'
 import { HOST_TOOL_NAMES, HOST_TOOL_DESCRIPTIONS, loadPiHostToolDefinitions, type HostToolName, type HostToolResult } from '@profer/agent-provider-pi/host-tools'
 import type { RuntimeCanUseTool } from '@profer/agent-runtime'
 import type { CoreHostTools, CoreHostToolContext } from './host-tools'
@@ -37,6 +37,27 @@ function disabled(context: CoreHostProviderContext, name: HostToolName): boolean
   return context.disabledTools?.includes(name) === true || context.disabledTools?.includes(`mcp__${CORE_HOST_MCP_SERVER_NAME}__${name}`) === true
 }
 
+/**
+ * 预览工具的纯函数门禁（导出以便单测锁定判决）。
+ *
+ * 判据全部来自 `@profer/shared` 的能力表：Core、Electron main、Renderer 同一份，
+ * 不再各自硬编码 `.pptx`。返回 `undefined` 表示放行。
+ */
+export function previewToolGateError(name: HostToolName, filePath: string): string | undefined {
+  const capability = resolvePreviewCapability(filePath)
+  if (name === 'open_file_preview') {
+    return capability.agentOpen ? undefined : (capability.reason ?? '该格式无法在 Profer 预览中打开')
+  }
+  if (name === 'inspect_file_preview') {
+    return capability.hostReadyReceipt ? undefined : 'inspect_file_preview 只用于 PPTX 正式预览；其他文件请使用 inspect_preview'
+  }
+  if (name === 'inspect_preview') {
+    if (capability.hostReadyReceipt) return 'PPTX 请先使用 open_file_preview，再使用 inspect_file_preview 检查正式预览'
+    return capability.agentInspect === null ? (capability.reason ?? '该格式不支持 inspect_preview') : undefined
+  }
+  return undefined
+}
+
 async function execute(tools: CoreHostTools, context: CoreHostProviderContext, name: HostToolName, input: Record<string, unknown>, signal?: AbortSignal): Promise<HostToolResult> {
   const operationSignal = signal ? AbortSignal.any([context.signal, signal]) : context.signal
   operationSignal.throwIfAborted()
@@ -47,9 +68,8 @@ async function execute(tools: CoreHostTools, context: CoreHostProviderContext, n
     return result(await tools.clipboardWrite(operationContext, input.text))
   }
   if (typeof input.filePath !== 'string' || !input.filePath.length || input.filePath.length > 4096) throw new Error('预览文件路径无效')
-  const pptx = extname(input.filePath).toLowerCase() === '.pptx'
-  if (name !== 'inspect_preview' && !pptx) throw new Error('PPTX 正式预览工具仅支持 .pptx 文件；其他文件请使用 inspect_preview')
-  if (name === 'inspect_preview' && pptx) throw new Error('PPTX 请先使用 open_file_preview，再使用 inspect_file_preview 检查正式预览')
+  const gateError = previewToolGateError(name, input.filePath)
+  if (gateError) throw new Error(gateError)
   if (input.page !== undefined && (typeof input.page !== 'number' || !Number.isInteger(input.page) || input.page < 1)) throw new Error('预览页码无效')
   if (input.scope !== undefined && !['overview', 'page', 'all'].includes(String(input.scope))) throw new Error('预览范围无效')
   if (input.mode !== undefined && !['content', 'visual', 'both'].includes(String(input.mode))) throw new Error('预览模式无效')

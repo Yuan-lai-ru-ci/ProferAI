@@ -29,8 +29,7 @@ import { MarkdownToc } from './MarkdownToc'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
 import { PIERRE_FILE_CSS } from '@/components/agent/tool-result-renderers/pierre-styles'
 import { OfficePreview } from '@/components/file-browser/office-preview/OfficePreview'
-import { EDITABLE_TEXT_EXTS, IMAGE_PREVIEW_EXTS, UNSUPPORTED_EXTS } from '@/lib/preview-extension-sets'
-import { isOfvBackedPath } from '@/lib/ofv-extensions'
+import { resolvePreviewCapability } from '@profer/shared'
 import { ChatImageContextMenu } from '@/components/chat/chat-image-context-menu'
 import {
   PREVIEW_CACHE_MAX,
@@ -51,24 +50,18 @@ const OfvPreview = React.lazy(() =>
   import('@/components/file-browser/ofv-preview/OfvPreview').then((module) => ({ default: module.OfvPreview })),
 )
 
-const MD_EXTS = new Set(['.md', '.markdown'])
-const HTML_EXTS = new Set(['.html', '.htm'])
-/** .docx 仍走 silurus WASM：原因见 OFFICE_PREVIEW_EXTS 上方的说明 */
-const DOCX_EXTS = new Set(['.docx'])
-const PDF_EXTS = new Set(['.pdf'])
 /**
- * 仍走 silurus WASM 的 Office 格式：**DOCX 与 PPTX**（xlsx 已交给 Open File Viewer）。
+ * 预览分支的全部依据来自 `@profer/shared` 的能力表（单一真源）。
  *
- * - **PPTX**：Agent 的「正式预览」回执挂在**可见的** silurus viewer 上 —— `official-preview-session.ts`
- *   需要 `slideCount` / `scrollToSlide` / 每页 canvas 抓图（`getRenderedPptxSlideCanvas`）+ 空白页检测；
- *   而 OFV 的公开 API 只有 `goToPage` / `command` / `preparePrint`，既没有页数也没有每页 canvas。
- *   换 PPTX 需先补等价的「页数 + 跳页 + 抓图」能力（或改走主进程 capturePage 截图）。
- * - **DOCX**：OFV 的 docx 主路径（docx-preview）**不过 DOMPurify**（其 issue #140，源码 `office.ts:641`），
- *   且它渲染进宿主同源 DOM；在渲染进程里跑就等于把一条注入面带回 app（preload/IPC 可达，需用户点击恶意链接触发）。
- *   等预览面搬到浏览器视图（sandbox + 无 preload）后这条风险归零，那时再换 docx。
+ * 历史上这里有一组本地 Set（MD/HTML/DOCX/PDF/OFFICE_PREVIEW/LEGACY），与
+ * ofv-extensions / preview-extension-sets / file-path-chip / preview-inspection 各自维护，
+ * 已经漂移。想让某个格式改走别的渲染器 → 改 catalog，不要在这里加扩展名。
+ *
+ * 两条不能由表推断的约束（改了会真出问题，见 catalog.ts 同位置注释）：
+ * - **PPTX 必须留在 silurus**：正式预览回执要 slideCount / 跳页 / 每页 canvas；
+ * - **DOCX 必须留在 silurus**：OFV 的 docx 主路径不过 DOMPurify（其 issue #140），
+ *   渲染进同源 DOM 等于把注入面带回有 preload 的渲染进程。
  */
-const OFFICE_PREVIEW_EXTS = new Set(['.pptx'])
-const LEGACY_OFFICE_EXTS = new Set(['.doc', '.xls', '.ppt'])
 
 const FILE_FIND_SHORTCUT_OPTIONS = { exclusive: true }
 
@@ -286,22 +279,21 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
   const [tocOpen, setTocOpen] = useAtom(markdownTocOpenAtom)
 
   const ext = getExtension(filePath)
-  const isMarkdown = previewOnly && MD_EXTS.has(ext)
-  const isHtml = previewOnly && HTML_EXTS.has(ext)
-  const isPlainTextEditable = previewOnly && EDITABLE_TEXT_EXTS.has(ext)
+  // 单一真源：渲染方式、Agent 能否检视、是否需要 ready 回执都由能力表决定。
+  const capability = React.useMemo(() => resolvePreviewCapability(filePath), [filePath])
+  const isMarkdown = previewOnly && capability.human === 'markdown'
+  const isHtml = previewOnly && capability.human === 'html'
+  const isPlainTextEditable = previewOnly && capability.editable === true
   const isEditableText = isMarkdown || isPlainTextEditable
-  const isPdf = previewOnly && PDF_EXTS.has(ext)
-  const isDocx = previewOnly && DOCX_EXTS.has(ext)
-  const isOfficePreview = previewOnly && OFFICE_PREVIEW_EXTS.has(ext)
-  const isLegacyOffice = previewOnly && LEGACY_OFFICE_EXTS.has(ext)
-  // 普通图片（Chromium <img> 能解的位图）不走 OFV：OFV 的 imagePlugin 要按住 Ctrl/Cmd
-  // 滚轮才缩放、且是档位式 zoom-in/out 命令，体验不如自渲染的 useSmoothZoom（普通滚轮
-  // 直接缩放 + rAF 平滑 + 指针锚定）。故把普通图片从 OFV 承担范围里排除，交回 isImage 分支。
-  // OFV 只接管 Chromium 画不了的图片格式（.tif/.heic/.jxl…，在 OFV_EXTRA_EXTS 里）。
-  const isImageExt = IMAGE_PREVIEW_EXTS.has(ext)
-  const isOfvBacked = previewOnly && isOfvBackedPath(filePath) && !isImageExt
-  const isImage = previewOnly && isImageExt
-  const isUnsupported = previewOnly && UNSUPPORTED_EXTS.has(ext)
+  const isPdf = previewOnly && capability.human === 'pdf'
+  const isDocx = previewOnly && capability.human === 'docx-silurus'
+  const isOfficePreview = previewOnly && capability.human === 'pptx-silurus'
+  // 普通图片不走 OFV：OFV 的 imagePlugin 要按住 Ctrl/Cmd 滚轮才缩放、且是档位式命令，
+  // 不如自渲染的 useSmoothZoom。`.tif/.heic/.jxl` 这类 Chromium 画不出的图在表里归 `ofv`。
+  const isImage = previewOnly && capability.human === 'image'
+  const isOfvBacked = previewOnly && capability.human === 'ofv'
+  // 只认表里显式登记为 none 的格式；未登记扩展名仍走文本兑底（与历史行为一致）。
+  const isUnsupported = previewOnly && capability.human === 'none'
 
   React.useEffect(() => {
     initShortcutRegistry()
@@ -384,12 +376,12 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     setImagePath('')
     setImageDataUrl('')
     resetImageZoom(1)
-    setLoading(!isLegacyOffice)
+    setLoading(!isOfvBacked)
     setMarkdownEditing(false)
     setMarkdownSourceMode(false)
     setMarkdownDraft('')
     setMarkdownSaving(false)
-  }, [filePath, sessionId, previewOnly, isLegacyOffice, resetImageZoom])
+  }, [filePath, sessionId, previewOnly, isOfvBacked, resetImageZoom])
 
   // 监听 PDF iframe 发回的缩放百分比
   React.useEffect(() => {
@@ -459,7 +451,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       setLoading(false)
       return // 缓存命中，直接返回，不执行 load()
     } else {
-      if (!isLegacyOffice && !isUnsupported) setLoading(true)
+      if (!isOfvBacked && !isUnsupported) setLoading(true)
       setOldContent('')
       setNewContent('')
       setNotFound(false)
@@ -560,10 +552,8 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
               cacheSet(cacheKey, { oldContent: '', newContent: '', officeHtml: html, officeText: text })
               return
             }
-            if (isLegacyOffice) {
-              return
-            }
             if (isOfvBacked) {
+              // OFV 自己 fetch profer-file URL，不经过主进程读文本。
               return
             }
             const result = await window.electronAPI.resolveAndReadFile(filePath, fileAccess)
@@ -592,7 +582,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
           if (cacheKey) cacheSet(cacheKey, { oldContent: old, newContent: content, htmlPreviewUrl: htmlUrl || undefined })
         }
 
-        if (previewOnly && !MD_EXTS.has(ext) && content) {
+        if (previewOnly && !isMarkdown && content) {
           if (!cancelled) setLoading(false)
         }
       } catch (error) {
@@ -610,7 +600,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     load()
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, dirPath, gitRoot, previewOnly, previewContentVersion, fileAccess, isPdf, isDocx, isOfficePreview, isLegacyOffice, isImage, isOfvBacked, sessionId, ext, getContentCacheKey])
+  }, [filePath, dirPath, gitRoot, previewOnly, previewContentVersion, fileAccess, isPdf, isDocx, isOfficePreview, isImage, isOfvBacked, sessionId, ext, getContentCacheKey])
 
   // refreshVersion 触发的静默刷新：仅 diff 模式、内容有变化时才更新 state
   const prevRefreshRef = React.useRef(-1)
@@ -666,8 +656,9 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     const key = `${filePath}:${ext}`
     if (toastedPreviewFailRef.current === key) return
     let message: string | null = null
-    if (isLegacyOffice) {
-      message = `暂不支持 ${ext.toUpperCase().slice(1)} 格式内联预览`
+    if (isUnsupported) {
+      // 文案来自能力表，模型侧看到的是同一句（以前是两个说法）。
+      message = capability.reason ?? `不支持预览此文件类型：${ext || '无扩展名'}`
     } else if (isPdf && pdfError) {
       message = pdfError
     } else if (isDocx && !docxHtml) {
@@ -681,7 +672,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       toastedPreviewFailRef.current = key
       toast.warning(message)
     }
-  }, [previewOnly, loading, filePath, ext, isLegacyOffice, isPdf, pdfSrc, pdfError, isDocx, docxHtml, isOfficePreview, officeHtml, isImage, imageDataUrl])
+  }, [previewOnly, loading, filePath, ext, isUnsupported, capability, isPdf, pdfSrc, pdfError, isDocx, docxHtml, isOfficePreview, officeHtml, isImage, imageDataUrl])
 
   // scrollPosition persistent: module-level Map keyed by sessionId:filePath
   // content changes (refreshVersion bump) → delete stored position;
@@ -964,7 +955,6 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     && !isPdf
     && !isDocx
     && !isOfficePreview
-    && !isLegacyOffice
     && !isOfvBacked
   const copyLabel = isMarkdown ? '复制 Markdown 源码' : '复制文件内容'
   const copyButton = (
@@ -1273,7 +1263,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
               >
                 <OfvPreview filePath={filePath} access={fileAccess} className="h-full" />
               </React.Suspense>
-            ) : isLegacyOffice ? null : isHtml && !htmlSourceMode ? (
+            ) : isHtml && !htmlSourceMode ? (
               htmlPreviewUrl ? (
                 <iframe
                   src={htmlPreviewUrl}

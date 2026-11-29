@@ -1018,7 +1018,10 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
         historyLoadingEarlier={historyLoadingEarlier}
       />
       <ConversationFollowTrigger sessionId={sessionId} loaded={messagesLoaded !== false && ready} />
-      <ConversationContent className="px-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
+      {/* mask-fade-bottom + pb-8：视口底边是直角裁切线，正好压在输入卡片的 24px 圆角缺口上，
+          不渐隐就会把内容一刀切在圆角处（看起来像圆角穿帮）。底部内边距必须 ≥ 渐隐高度，
+          否则滚到底时最后一行会落在渐隐区里发虚。 */}
+      <ConversationContent className="px-2 pb-8" scrollClassName="mask-fade-bottom" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {onLoadEarlierHistory && hasContent && (
           <div className="flex justify-center py-3">
             <ConversationHistoryButton

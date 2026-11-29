@@ -89,7 +89,7 @@ import { CoreClient, type CoreWebSocket } from './core-client'
 import { setLocalCoreClient, clearLocalCoreTargetClient, listCoreTargets, getActiveCoreClient } from './core-target-service'
 import { updateLocalCoreStatus } from './core-local-service'
 import { captureCoreNativeRoute } from './core-native-routing'
-const identity = { coreId: 'core-a', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] }
+const identity = { coreId: 'core-a', protocolVersion: 1, version: '0.1.17', capabilities: ['sessions.read'] }
 class Socket implements CoreWebSocket {
   readyState = 0
   onopen: (() => void) | null = null
@@ -249,7 +249,7 @@ test('failure publishing a local close snapshot cannot suppress other subscriber
   const catalog = join(directory, 'core-targets.json')
   const healthyCatalog = JSON.stringify({ preferredId: 'local', targets: [] })
   const sockets: PublishFailureSocket[] = [], laterStatuses: string[] = []
-  const identity = { coreId: 'fixture', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] }
+  const identity = { coreId: 'fixture', protocolVersion: 1, version: '0.1.17', capabilities: ['sessions.read'] }
   const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', recoverEvents: true, reconnectDelayMs: 1,
     fetchImpl: async url => {
       if (new URL(url).pathname !== '/identity') throw new Error('Unexpected fixture request')

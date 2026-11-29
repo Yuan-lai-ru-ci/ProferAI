@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { CHAT_IPC_CHANNELS as C, CORE_CHAT_REQUEST_OPERATIONS as R, CORE_CHAT_TOOL_OPERATIONS, CORE_CHAT_TOOLS_CAPABILITY, CORE_CHAT_TOOLS_CONFIGURE_CAPABILITY, isChannelEnabledForChat } from '@profer/shared'
+import { CHAT_IPC_CHANNELS as C, CORE_CHAT_REQUEST_OPERATIONS as R, CORE_CHAT_TOOL_OPERATIONS, CORE_CHAT_TOOLS_CAPABILITY, CORE_CHAT_TOOLS_CONFIGURE_CAPABILITY, CORE_CHAT_TOOLS_CREDENTIALS_CAPABILITY, isChannelEnabledForChat } from '@profer/shared'
 import type { Channel, ChatSendInput, AttachmentSaveInput, ChatMessage, ConversationMeta, CoreChatRequestStatusInput, CoreChatRequestStatusV1 } from '@profer/shared'
 import { projectChatAdmission, projectChatRequestStatus } from './chat-public'
 import { getAdapter } from '../../../packages/core/src/providers/index'
@@ -116,11 +116,17 @@ export function createCoreChat(options: CoreChatOptions) {
   }
   async function operation(operation: string, args: unknown[]): Promise<unknown> {
     if (closed) throw new Error('Core Chat正在关闭')
-    // Chat 工具目录与开关属于 Core 自持配置；不读对话索引，也不触发任何恢复。
-    if (operation === CORE_CHAT_TOOL_OPERATIONS.LIST || operation === CORE_CHAT_TOOL_OPERATIONS.UPDATE_STATE) {
+    // Chat 工具目录、开关与凭据属于 Core 自持配置；不读对话索引，也不触发任何恢复。
+    if (operation === CORE_CHAT_TOOL_OPERATIONS.LIST || operation === CORE_CHAT_TOOL_OPERATIONS.UPDATE_STATE || operation === CORE_CHAT_TOOL_OPERATIONS.UPDATE_CREDENTIALS) {
       if (!options.tools) throw new Error('当前 Core 未装配 Chat 工具')
       if (!Array.isArray(args)) throw new Error('Chat工具参数无效')
-      return options.tools.operation(operation === CORE_CHAT_TOOL_OPERATIONS.LIST ? 'list' : 'update_state', args)
+      const mapped = operation === CORE_CHAT_TOOL_OPERATIONS.LIST ? 'list' : operation === CORE_CHAT_TOOL_OPERATIONS.UPDATE_STATE ? 'update_state' : 'update_credentials'
+      return options.tools.operation(mapped, args)
+    }
+    if (operation === CORE_CHAT_TOOL_OPERATIONS.TEST) {
+      if (!options.tools) throw new Error('当前 Core 未装配 Chat 工具')
+      if (!Array.isArray(args)) throw new Error('Chat工具参数无效')
+      return await options.tools.test(args)
     }
     // Public query validates its exact input before owner/ledger reads. Never invoke recovery here.
     if (operation === R.STATUS) {
@@ -286,8 +292,8 @@ export function createCoreChat(options: CoreChatOptions) {
     }
   }
   return { operation, requestProtocolVersion: 1 as const,
-    /** 只有装配了工具目录才广告；configure 表示允许写入开关状态。 */
-    chatToolCapabilities: options.tools ? [CORE_CHAT_TOOLS_CAPABILITY, CORE_CHAT_TOOLS_CONFIGURE_CAPABILITY] : [] as string[],
+    /** 只有装配了工具目录才广告；configure 表示允许写入开关状态，credentials 表示允许写入凭据并测试连接。 */
+    chatToolCapabilities: options.tools ? [CORE_CHAT_TOOLS_CAPABILITY, CORE_CHAT_TOOLS_CONFIGURE_CAPABILITY, CORE_CHAT_TOOLS_CREDENTIALS_CAPABILITY] : [] as string[],
     requestStatus: (conversationId: string, runId: string) => requests.records.read(conversationId, runId),
     listRequestRecords: requests.records.list,
     /** 领域操作（Chat 归档、工作区绑定、迁移到 Agent）使用的对话索引入口，必须与 Chat 本体共用同一 store。 */

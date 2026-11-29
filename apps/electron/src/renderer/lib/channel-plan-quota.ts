@@ -4,10 +4,11 @@ const PLAN_QUOTA_PROVIDERS = new Set<ProviderType>([
   'deepseek', 'kimi-coding', 'minimax', 'zhipu-coding', 'openai-codex',
 ])
 
-export function supportsChannelPlanQuota(channel: Pick<Channel, 'provider' | 'baseUrl' | 'serverManaged'> | null | undefined): boolean {
+export function supportsChannelPlanQuota(channel: (Pick<Channel, 'provider' | 'serverManaged'> & { baseUrl?: string | null }) | null | undefined): boolean {
   // Profer 代管渠道的额度由 Profer 账户计费，不应使用其服务端凭据查询第三方账户数据。
   if (!channel || channel.serverManaged) return false
-  return PLAN_QUOTA_PROVIDERS.has(channel.provider) || channel.baseUrl.includes('api.kimi.com/coding')
+  // 远程配对 Core 的渠道 DTO 脱敏了 baseUrl，这里必须容忍缺失。
+  return PLAN_QUOTA_PROVIDERS.has(channel.provider) || (channel.baseUrl ?? '').includes('api.kimi.com/coding')
 }
 
 // PR2：引入每渠道定时后台刷新后，被动缓存可放长——成功 5 分钟、失败 60 秒（保留「失败可尽快重试」的意图）。

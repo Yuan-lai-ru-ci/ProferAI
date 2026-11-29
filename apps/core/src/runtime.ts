@@ -28,6 +28,8 @@ import { createCoreRewindRuntime } from './rewind-runtime'
 import type { AgentRuntimeAdapter } from '@profer/agent-runtime'
 import { CoreSessionTitleService } from './session-title-service'
 import { CoreDesktopHostBridge } from './host-bridge'
+import { resolveHostBinding } from './host-availability'
+import { createCoreProfileAccess } from './profile-access'
 import { CoreHostTools, buildHostPreviewContent, MAX_HOST_PREVIEW_BYTES } from './host-tools'
 import { loadCorePiHostTools, createCoreClaudeHostMcpServer } from './host-provider-tools'
 import { CoreBrowserHost } from './browser-host'
@@ -127,6 +129,8 @@ export interface CoreEvent {
 export interface CoreAgentRuntime {
   payloads: ReturnType<typeof createCorePayloadReader>
   domainOperation: ReturnType<typeof createCoreDomainOperations>
+  /** 用户档案访问密码（owner 可设置；配对连接的档案域操作必须校验）。 */
+  profileAccess: import('./profile-access').CoreProfileAccess
   chat: CoreChat
   resourceOperation(body: CoreResourceOperationBody): Promise<unknown>
   deletions: CoreSessionDeletionService
@@ -979,9 +983,19 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       }
       const delegationContext: CollaborationToolContext = { sessionId: session.id, sourceRunId: input.runId, channelId: input.channelId ?? session.channelId ?? '', modelId: input.modelId ?? session.modelId, workspaceId: session.workspaceId, agentRuntime: input.runtime, permissionMode: effectiveMode(session.id), signal }
       const toolContext = { sessionId: session.id, runId: input.runId!, signal, disabledTools }
-      const hostContext = { ...toolContext, get connectionId() {
-        return desktopBindings.get(session.id) ?? (session.parentSessionId ? desktopBindings.get(session.parentSessionId) : undefined) ?? ''
-      } }
+      // 界面能力门禁：本会话（或父会话）此刻没有在线桌面宿主时，host 工具**不注册**。
+      // 这是结构性的（工具不存在），不是提示词约束：否则 CLI / automation / 飞书 里
+      // 模型会看到一个必然失败的预览工具，并误以为自己不能做别的事。
+      const hostConnectionId = resolveHostBinding(
+        session,
+        id => desktopBindings.get(id),
+        id => desktopHosts.isConnected(id),
+      )
+      if (!hostConnectionId) {
+        // 可观测性：只记会话与 runtime，不带内容；用于区分「预设禁工具」与「没连桌面」。
+        console.info('[Core] 本轮无在线桌面宿主，不注册预览/剪贴板宿主工具', { sessionId: session.id, runtime: input.runtime })
+      }
+      const hostContext = { ...toolContext, get connectionId() { return hostConnectionId ?? '' } }
       const webContext = { disabledTools, signal,
         authorize: async (name: string, args: Record<string, unknown>, toolSignal?: AbortSignal) => {
           const active = toolSignal ?? signal
@@ -1039,7 +1053,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const planningTools = await loadPiPlanningToolDefinitions({ sessionId: session.id, workspaceId: session.workspaceId }, planningOperations)
         const automationTools = await loadPiAutomationToolDefinitions(automationContext, automationOperations)
         const collaborationTools = await loadPiCollaborationTools(delegationContext, delegations, disabledTools)
-        const hostTools = await loadCorePiHostTools(hostToolsFor(session), hostContext)
+        const hostTools = hostConnectionId ? await loadCorePiHostTools(hostToolsFor(session), hostContext) : []
         const browserTools = await loadCorePiBrowserTools(browserFor(session), { disabledTools, signal })
         const webTools = await loadPiCoreWebTools(webConfig, webContext)
         const memoryTools = await loadCorePiMemoryTools(memoryContext)
@@ -1143,7 +1157,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const gate = planningGate
       mcpServers['task-graph'] = createCoreClaudeTaskGraphMcpServer(inventorySdk, graphTools, { ...toolContext, canUseTool: gate }) as unknown as Record<string, unknown>
       Object.assign(mcpServers, await createCoreClaudeMemoryMcpServers(inventorySdk, { ...memoryContext, canUseTool: gate }))
-      mcpServers.host = await createCoreClaudeHostMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, get connectionId() { return hostContext.connectionId }, canUseTool: gate }) as unknown as Record<string, unknown>
+      if (hostConnectionId) {
+        mcpServers.host = await createCoreClaudeHostMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, canUseTool: gate }) as unknown as Record<string, unknown>
+      } else {
+        // 保持既有覆盖语义：无宿主时也要把同名外部 MCP server 压掉，不能让它"复活"。
+        delete mcpServers.host
+      }
       mcpServers.browser = await createCoreClaudeBrowserMcpServer(inventorySdk, browserFor(session), { disabledTools, signal, canUseTool: gate }) as unknown as Record<string, unknown>
       if (pptCapabilityActive) {
         mcpServers[CORE_PPT_MCP_SERVER_NAME] = await createCoreClaudePptMcpServer(inventorySdk, { files: authorizedHostFiles(session), signal, disabledTools }) as unknown as Record<string, unknown>
@@ -1595,13 +1614,16 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     })
     return handoffService.handoff(sessionId)
   }
+  const profileAccess = createCoreProfileAccess(config.configDir)
   const runtime: CoreAgentRuntime = {
     payloads,
+    profileAccess,
     domainOperation: createCoreDomainOperations({ context: { config, workspaces }, payloads, listSessions: () => sessions.list(),
       listConversations: () => chat.snapshot().conversations,
       retention, managedMove, transcriptTransfer, chatArchive, bindChatWorkspace, migrateChatToSession, createHandoffSession,
       compaction: createCoreSessionCompaction({ host: payloadHost, configDir: config.configDir, listSessions: () => sessions.list(),
         busy: sessionBusy }),
+      profileAccess,
     }),
     chat,
     deletions,

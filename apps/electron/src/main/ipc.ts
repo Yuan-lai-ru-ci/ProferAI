@@ -1,6 +1,6 @@
 import { captureCoreDomainRoute, registerCoreDomainHandler } from './lib/core-domain-routing'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
-import { routeCoreChatTools } from './lib/core-chat-tool-routing'
+import { routeCoreChatTools, routeCoreChatToolTest } from './lib/core-chat-tool-routing'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { routeAutomationToCore } from './lib/automation-core-routing'
 import { captureCorePayloadRoute, readCorePayloadPage } from './lib/core-payload-routing'
@@ -4304,6 +4304,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.GET_TOOL_CREDENTIALS,
     async (_, toolId: string, provider?: string): Promise<Record<string, string>> => {
+      // Core 持有的凭据不回显到渲染进程；设置页用工具目录里的 available 表达“已配置”。
       assertDesktopChatToolsAvailable()
       return getToolCredentials(toolId, provider)
     }
@@ -4322,7 +4323,10 @@ export function registerIpcHandlers(): void {
   // 更新工具凭据
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_CREDENTIALS,
-    async (_, toolId: string, credentials: Record<string, string>): Promise<void> => {
+    async (_, toolId: string, credentials: Record<string, string>, scope?: { targetId: string; generation: number }): Promise<void> => {
+      // Core 持有 Chat 时凭据写入 Core 自己的配置；桌面只负责把它送到当前目标。
+      const routed = await routeCoreChatTools('update_credentials', [toolId, credentials], scope)
+      if (routed) return
       assertDesktopChatToolsAvailable()
       updateToolCredentials(toolId, credentials)
     }
@@ -4349,7 +4353,12 @@ export function registerIpcHandlers(): void {
   // 测试工具连接
   ipcMain.handle(
     CHAT_TOOL_IPC_CHANNELS.TEST_TOOL,
-    async (_, toolId: string): Promise<{ success: boolean; message: string }> => {
+    async (_, toolId: string, scope?: { targetId: string; generation: number }): Promise<{ success: boolean; message: string }> => {
+      // 连接测试同样由 Core 执行；Core 未持有 Chat 时才回退桌面凭据。
+      if (scope) {
+        const routed = await routeCoreChatToolTest([toolId], scope)
+        if (routed) return routed
+      }
       assertDesktopChatToolsAvailable()
       // 记忆工具：本地文件记忆，无需测试连接
       if (toolId === 'memory') {

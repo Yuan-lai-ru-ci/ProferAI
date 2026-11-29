@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, realpathSync, statSync, lstatSync, copyFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, realpathSync, statSync, lstatSync, copyFileSync, rmSync } from 'node:fs'
 import { join, relative, isAbsolute } from 'node:path'
 import type { EffectiveAgentPresetPolicy, RuntimeSkillsProjection } from '@profer/shared'
 import { createSkillRoutingSnapshot, buildSkillCatalog, routeSkillsForTask } from '@profer/agent-provider-pi/skills/skill-routing'
@@ -20,7 +20,15 @@ function copySkill(source: string, destination: string, root = source): void {
   }
 }
 
-/** 每Run私有只读Skill投影；路由/依赖/正文预算全部使用既有共享实现。 */
+/**
+ * 每会话只读 Skill 投影。
+ *
+ * 投影目录必须按会话稳定复用：`buildSkillCatalog` 会把投影的绝对路径写进
+ * system prompt 的 `<skill_root>`。如果路径里带每轮 runId，system prompt 每轮都会变，
+ * 服务端 prompt cache 会从系统提示词开始整段失效（表现为每个用户回合首请求 0% 命中）。
+ * 同一会话的 Run 由 Core 串行执行，固定目录在当前 Run 开始前清空并重建；
+ * 预设/技能集合真正变化时才改变目录内容，属于合理的缓存失效。
+ */
 export async function prepareCoreWorkspaceSkills(input: {
   config: CoreConfig; workspaceConfigDir?: string; sessionId: string; runId: string; policy: EffectiveAgentPresetPolicy; toolNames: string[]; prompt: string
 }): Promise<{ system: string; task: string; loaded: string[] }> {
@@ -34,12 +42,17 @@ export async function prepareCoreWorkspaceSkills(input: {
   for (const skill of skills) assertSafeSkillSegment(skill.slug, 'Core Skill slug')
   if (selected && [...selected].some(slug => !skills.some(skill => skill.slug === slug))) throw new Error('Core预设所需Skill不存在或不可读')
   if (!skills.length) return empty()
-  const projectionPath = join(input.config.configDir, 'core-resources', input.sessionId, input.runId)
+  // 固定会话级路径（不含 runId）：保证 system prompt 的 skill_root 跨轮稳定。
+  const projectionPath = join(input.config.configDir, 'core-resources', input.sessionId, 'skill-projection')
+  const projectionSkillsPath = join(projectionPath, 'skills')
   const source: RuntimeSkillsProjection = { ...resolution, path: projectionPath, skills }
   const checked = await createSkillRoutingSnapshot({ projection: source, policy: input.policy, toolNames: input.toolNames, useSourcePaths: true })
   if (selected && checked.skills.some(skill => skill.blocked)) throw new Error(`Core所需Skill依赖不可用：${checked.skills.filter(skill => skill.blocked).map(skill => `${skill.slug}:${skill.blocked}`).join(', ')}`)
   const allowed = checked.allowedSlugs
-  for (const skill of skills.filter(skill => allowed.includes(skill.slug))) copySkill(skill.path, join(projectionPath, 'skills', skill.slug))
+  // 清掉上一轮投影，避免预设缩小后旧 skill 目录残留；本会话的 Run 串行执行。
+  rmSync(projectionSkillsPath, { recursive: true, force: true })
+  mkdirSync(projectionSkillsPath, { recursive: true })
+  for (const skill of skills.filter(skill => allowed.includes(skill.slug))) copySkill(skill.path, join(projectionSkillsPath, skill.slug))
   const snapshot = await createSkillRoutingSnapshot({ projection: { ...source, path: projectionPath, skills: skills.filter(skill => allowed.includes(skill.slug)) }, policy: input.policy, toolNames: input.toolNames })
   const routed = routeSkillsForTask(snapshot, { userMessage: input.prompt })
   return { system: buildSkillCatalog(snapshot), task: routed.prompt, loaded: [...snapshot.allowedSlugs] }

@@ -11,6 +11,18 @@ export interface CoreConnectionState {
   coreId: string; name: string; sharingEnabled: boolean; port: number; endpoints: string[]; pin: CoreConnectionPin; bindings: CoreConnectionBinding[]
 }
 export interface CorePairingResult { coreId: string; bindingId: string; credential: string; name: string; expiresAt?: number }
+
+/**
+ * 本次连接是否允许桌面登记为宿主（clipboard / preview / browser RPC）。
+ *
+ * 宿主 RPC 仍只对 owner 身份开放：Core 向 owner 额外签发 `desktop.host`，
+ * 配对连接（局域网/隧道 TLS）不会获得，网关也会拒绝 `register_desktop_host` /
+ * `bind_desktop_host`。桌面必须按同一口径决定是否装配宿主 RPC：对配对连接注册宿主
+ * 会以 `owner_only` 被拒，连带阻断该会话的首条消息。
+ */
+export function coreConnectionAllowsDesktopHost(capabilities: readonly string[] | undefined): boolean {
+  return capabilities?.includes('desktop.host') === true
+}
 export function parseCoreConnectionInvitation(input: string, now = Date.now()): CoreConnectionInvitation {
   const value = JSON.parse(input) as CoreConnectionInvitation
   if (value.version !== 1 || typeof value.coreId !== 'string' || !value.coreId || typeof value.name !== 'string'

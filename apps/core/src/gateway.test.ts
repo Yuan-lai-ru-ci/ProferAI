@@ -274,3 +274,45 @@ test('会话列表与快照剔除 Pi 旁路状态，聚合待处理请求单次�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+// 桌面端要等 command_result 才收起问答横幅；若先恢复 Agent 再回包，
+// SDK 恢复链会抢在回包前执行，表现为「点了确认十来秒没反应」。
+test('问答回包先于 Agent 恢复事件，桌面不必等恢复链', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-ask-user-order-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces') })
+  const server = createCoreServer({ version: 'test', runtime, apiKey: 'test-only' })
+  await listenCoreServer(server, '127.0.0.1', 0)
+  const port = (server.address() as AddressInfo).port
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['profer.v1'], { headers: { authorization: 'Bearer test-only' } })
+  const frames: Record<string, unknown>[] = []
+  socket.on('message', raw => { frames.push(JSON.parse(raw.toString()) as Record<string, unknown>) })
+  const waitFor = async (check: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 4000
+    while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  try {
+    await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject) })
+    const resolvedEvent = (frame: Record<string, unknown>): boolean => {
+      const payload = frame.payload as { kind?: string; event?: { type?: string } } | undefined
+      return frame.kind === 'agent_event' && payload?.kind === 'profer_event' && payload.event?.type === 'ask_user_resolved'
+    }
+    const gate = runtime.askUser.handleAskUserQuestion('agent-ask-user-order', { questions: [{ question: 'Q', options: [{ label: 'A' }] }] },
+      new AbortController().signal, () => {}, { runId: 'run-order' })
+    const request = runtime.askUser.getPendingRequests()[0]!
+    socket.send(JSON.stringify({ type: 'respond_ask_user', sessionId: 'agent-ask-user-order', requestId: request.requestId, runId: 'run-order', answers: { Q: 'A' }, _cmdId: 'ask-order-1' }))
+    await waitFor(() => frames.some(frame => frame.kind === 'command_result' && frame.commandId === 'ask-order-1') && frames.some(resolvedEvent))
+
+    const resultIndex = frames.findIndex(frame => frame.kind === 'command_result' && frame.commandId === 'ask-order-1')
+    const resolvedIndex = frames.findIndex(resolvedEvent)
+    expect(resultIndex).toBeGreaterThanOrEqual(0)
+    expect(resolvedIndex).toBeGreaterThanOrEqual(0)
+    expect(resultIndex).toBeLessThan(resolvedIndex)
+    expect(frames[resultIndex]).toMatchObject({ ok: true, data: true })
+    await expect(gate).resolves.toMatchObject({ behavior: 'allow' })
+  } finally {
+    socket.terminate()
+    await closeCoreServer(server)
+    runtime.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})

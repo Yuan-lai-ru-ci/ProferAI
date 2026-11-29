@@ -9,10 +9,20 @@ export const CORE_CHAT_REQUESTS_CAPABILITY = 'chat.requests.v1' as const
 /** Core Chat 工具：列出/选择需要 chat.tools.v1，写入开关需要 chat.tools.configure.v1。 */
 export const CORE_CHAT_TOOLS_CAPABILITY = 'chat.tools.v1' as const
 export const CORE_CHAT_TOOLS_CONFIGURE_CAPABILITY = 'chat.tools.configure.v1' as const
+/** 凭据写入与连接测试：只有持有该能力的 Core 才允许桌面写入 API Key。 */
+export const CORE_CHAT_TOOLS_CREDENTIALS_CAPABILITY = 'chat.tools.credentials.v1' as const
 export const CORE_CHAT_TOOL_OPERATIONS = {
   LIST: 'chat_tools_list',
   UPDATE_STATE: 'chat_tools_update_state',
+  UPDATE_CREDENTIALS: 'chat_tools_update_credentials',
+  TEST: 'chat_tools_test',
 } as const
+
+/** 凭据类操作只在 owner 连接上放行；配对连接不得改写 Core 的搜索凭据。 */
+export const CORE_CHAT_TOOL_CREDENTIAL_OPERATIONS: ReadonlySet<string> = new Set([
+  CORE_CHAT_TOOL_OPERATIONS.UPDATE_CREDENTIALS,
+  CORE_CHAT_TOOL_OPERATIONS.TEST,
+])
 
 /** Optional Core Chat features are advertised only when the implementation is installed. */
 export const CORE_CHAT_FEATURE_CAPABILITIES = {

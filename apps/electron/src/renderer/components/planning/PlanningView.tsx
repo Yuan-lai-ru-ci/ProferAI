@@ -16,6 +16,7 @@ import { agentChannelIdAtom, agentModelIdAtom, agentPendingPromptAtom, agentSess
 import { planningCalendarCreateRequestAtom, planningSelectedTodoIdAtom, planningTabAtom, planningTagsAtom, planningTodoCreateRequestAtom, todoPlanningGroupsAtom, todosAtom, type PlanningTab } from '@/atoms/planning-atoms'
 import { useOpenSession } from '@/hooks/useOpenSession'
 import { useShortcut } from '@/hooks/useShortcut'
+import { upsertAgentSession } from '@/lib/agent-session-list'
 import { buildTodoAgentPrompt } from '@/lib/todo-agent-prompt'
 import { Input } from '@profer/ui/primitives/input'
 import { Textarea } from '@profer/ui/primitives/textarea'
@@ -530,7 +531,7 @@ function TodoWorkspace({ standalone = false, embedded = false }: { standalone?: 
         modelId: agentModelId ?? undefined,
       })
       setTodos((items) => items.map((item) => item.id === updatedTodo.id ? updatedTodo : item))
-      setAgentSessions((items) => [session, ...items])
+      setAgentSessions((items) => upsertAgentSession(items, session))
       if (!standalone) {
         setCurrentWorkspaceId(workspaceId)
         void window.electronAPI.updateSettings({ agentWorkspaceId: workspaceId }).catch(console.error)

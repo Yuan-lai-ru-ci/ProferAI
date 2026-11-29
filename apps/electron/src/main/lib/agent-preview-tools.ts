@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { basename, extname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import type {
   AgentFilePreviewInspectRequest,
@@ -15,6 +15,7 @@ import {
   type PreviewInspectionContext,
   type PreviewInspectionResult,
 } from './preview-inspection-service'
+import { resolvePreviewCapability } from '@profer/shared'
 
 export const AGENT_INSPECT_PREVIEW_TOOL_NAME = 'inspect_preview'
 export const AGENT_INSPECT_PREVIEW_DESCRIPTION = 'Inspect current local Markdown/HTML/image/PDF/DOCX/XLSX/text content or visuals. Authorized workspace/attached paths only, no arbitrary file URLs. PPTX uses open_file_preview then inspect_file_preview, not this tool. mode: content/visual/both; scope: overview/page/all, 1-based page. Returns current revision; previousRevision detects changes.'
@@ -31,12 +32,29 @@ type RuntimeTextBlock = { type: 'text'; text: string }
  */
 const MAX_MODEL_PREVIEW_IMAGES = 12
 const MAX_MODEL_PREVIEW_IMAGE_BASE64_BYTES = 4 * 1024 * 1024
-export type AgentPreviewToolResult = { content: Array<RuntimeTextBlock | RuntimeImageBlock>; details: PreviewInspectionResult }
+/** 非 PPTX 的“打开即返回”详情：没有 revision 快照以外的观察结果，也不需要回执。 */
+export interface OpenedPreviewDetails {
+  opened: true
+  file: { name: string; kind: string; size: number; modifiedAt: string; revision: string }
+  renderer: string
+  fidelity: string
+}
+export type AgentPreviewToolResult = {
+  content: Array<RuntimeTextBlock | RuntimeImageBlock>
+  details: PreviewInspectionResult | OpenedPreviewDetails
+}
 
 export interface OpenFilePreviewContext extends PreviewInspectionContext {
   sessionId: string
   onRequest?: (event: Extract<ProferEvent, { type: 'preview_requested' }>) => Promise<AgentFilePreviewReport>
   onInspectRequest?: (request: AgentFilePreviewInspectRequest) => Promise<AgentFilePreviewInspectResult>
+  /**
+   * 只发事件、不等回执的可见预览（非 PPTX）。
+   *
+   * 为什么需要它：只有 silurus 的 PPTX 正式预览会回报 ready（`OfficePreview` 的
+   * `format !== 'pptx'` guard），其它格式等回执只能等到 20s 超时。
+   */
+  onPreviewEvent?: (event: Extract<ProferEvent, { type: 'preview_requested' }>) => void
 }
 
 function isInside(root: string, target: string): boolean {
@@ -44,10 +62,9 @@ function isInside(root: string, target: string): boolean {
   return relation === '' || (!relation.startsWith('..') && !isAbsolute(relation))
 }
 
-async function resolveAuthorizedPptx(filePath: string, context: OpenFilePreviewContext): Promise<{ filePath: string; basePaths: string[] }> {
+async function resolveAuthorizedPreviewFile(filePath: string, context: OpenFilePreviewContext): Promise<{ filePath: string; basePaths: string[] }> {
   const raw = filePath.trim()
   if (!raw) throw new Error('filePath 必须是非空字符串')
-  if (extname(raw).toLowerCase() !== '.pptx') throw new Error('open_file_preview 仅用于 PPTX；其他文件请使用 inspect_preview 或对应的 Profer 文件预览入口。')
   if (!context.agentCwd.trim()) throw new Error('当前会话没有可用的 Agent 工作目录')
   const target = await realpath(isAbsolute(raw) ? raw : resolve(context.agentCwd, raw))
   if (!(await stat(target)).isFile()) throw new Error('预览路径必须指向普通文件')
@@ -64,6 +81,12 @@ async function resolveAuthorizedPptx(filePath: string, context: OpenFilePreviewC
   const basePaths = [...new Set(roots)]
   if (!basePaths.some((root) => isInside(root, target))) throw new Error('文件不在当前 Agent 已授权的目录内')
   return { filePath: target, basePaths }
+}
+
+async function resolveAuthorizedPptx(filePath: string, context: OpenFilePreviewContext): Promise<{ filePath: string; basePaths: string[] }> {
+  const capability = resolvePreviewCapability(filePath.trim())
+  if (!capability.hostReadyReceipt) throw new Error('open_file_preview 的正式预览回执只支持 PPTX；其他文件请使用 inspect_preview。')
+  return await resolveAuthorizedPreviewFile(filePath, context)
 }
 
 /** 请求主窗口复用现有人类预览，不创建 Preview.html、不打开浏览器、不返回截图。 */
@@ -92,8 +115,47 @@ export async function executeOpenFilePreviewTool(input: { filePath: string; read
   }
 }
 
-function modelSafeSummary(result: PreviewInspectionResult, includedImageCount?: number): Record<string, unknown> {
-  if ('error' in result) return { error: result.error }
+/**
+ * 非 PPTX 的可见预览：把文件开给用户看，但**不等** viewer ready。
+ *
+ * 为什么要单独一条路径：只有 silurus 的 PPTX 会回报 ready（`OfficePreview` 里
+ * `format !== 'pptx'` 就不上报），其它格式走 `onRequest` 只能等到 20s 超时。
+ * 这里仍复用同一条 `preview_requested` 事件与同一个预览 Tab，不新建第二套渲染器。
+ */
+export async function executeOpenFilePreviewImmediately(
+  input: { filePath: string; readOnly?: boolean },
+  context: OpenFilePreviewContext,
+): Promise<AgentPreviewToolResult> {
+  if (!context.onPreviewEvent) throw new Error('当前会话未连接 Profer 文件预览入口，未执行预览请求。')
+  const capability = resolvePreviewCapability(input.filePath.trim())
+  if (!capability.agentOpen) throw new Error(capability.reason ?? '该格式无法在 Profer 预览中打开。')
+  const resolved = await resolveAuthorizedPreviewFile(input.filePath, context)
+  const data = await readFile(resolved.filePath)
+  const metadata = await stat(resolved.filePath)
+  const revision = `sha256:${createHash('sha256').update(data).digest('hex')}`
+  context.onPreviewEvent({
+    type: 'preview_requested',
+    requestId: randomUUID(),
+    sessionId: context.sessionId,
+    filePath: resolved.filePath,
+    revision,
+    basePaths: resolved.basePaths,
+    readOnly: input.readOnly !== false,
+  })
+  const fidelity = capability.fidelity === 'degraded' ? '（降级预览：排版可能不完整）' : ''
+  const message = `已在 Profer 预览中打开：${basename(resolved.filePath)}${fidelity}，revision ${revision}。`
+  return {
+    content: [{ type: 'text', text: message }],
+    details: {
+      file: { name: basename(resolved.filePath), kind: capability.kind, size: metadata.size, modifiedAt: metadata.mtime.toISOString(), revision },
+      renderer: capability.human,
+      fidelity: capability.fidelity,
+      opened: true,
+    },
+  }
+}
+
+function modelSafeSummary(result: PreviewInspectionResult, includedImageCount?: number): Record<string, unknown> {  if ('error' in result) return { error: result.error }
   const allImages = result.visual?.images ?? []
   const visibleImages = includedImageCount === undefined ? allImages : allImages.slice(0, includedImageCount)
   return {
@@ -179,7 +241,7 @@ export async function executeInspectFilePreviewTool(
 }
 
 export async function executeAgentPreviewTool(input: InspectPreviewInput, context: PreviewInspectionContext): Promise<AgentPreviewToolResult> {
-  if (extname(input.filePath.trim()).toLowerCase() === '.pptx') {
+  if (resolvePreviewCapability(input.filePath.trim()).hostReadyReceipt) {
     return formatAgentPreviewToolResult({
       error: {
         code: 'unsupported_file_type',

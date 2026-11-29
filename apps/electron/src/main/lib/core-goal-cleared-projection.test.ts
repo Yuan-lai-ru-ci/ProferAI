@@ -55,7 +55,7 @@ const root = mkdtempSync(join(tmpdir(), 'profer-goal-projection-'))
 const original = { path: app.getPath, windows: BrowserWindow.getAllWindows, storage: safeStorage.isEncryptionAvailable, fetch: globalThis.fetch }
 app.getPath = () => root
 safeStorage.isEncryptionAvailable = () => true
-const identity = (coreId: string) => ({ coreId, protocolVersion: 1, version: 'fixture', capabilities: ['agent.events.resume'] })
+const identity = (coreId: string) => ({ coreId, protocolVersion: 1, version: '0.1.17', capabilities: ['agent.events.resume'] })
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = String(input)
   if (url === 'http://core-a.invalid/identity') return Response.json(identity('core:a'))

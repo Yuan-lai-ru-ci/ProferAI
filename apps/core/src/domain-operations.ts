@@ -20,14 +20,17 @@ export const CORE_DOMAIN_READ_OPERATIONS = ['archivedCounts', 'sessionNavigation
 export const CORE_DOMAIN_OPERATIONS = [...CORE_DOMAIN_READ_OPERATIONS, ...CORE_WORKSPACE_MEMORY_OPERATIONS, ...CORE_GLOBAL_MEMORY_OPERATIONS, ...CORE_USER_PROFILE_OPERATIONS, ...CORE_VISUALIZATION_OPERATIONS, ...CORE_WORKSPACE_VCS_OPERATIONS, ...CORE_WORKSPACE_VCS_READ_OPERATIONS, 'storageOverview', 'storageCompactionPreview', 'storageCompactionApply'] as const
 export const coreDomainCapability = (operation: string): string => `domain.${operation}.v1`
 const pairedOps = new Set<string>(CORE_DOMAIN_READ_OPERATIONS)
+/** 配对连接在 Core 设置过档案访问密码后，可凭密码读写用户档案（每次请求校验）。 */
+const pairedProfileOps = new Set<string>(CORE_USER_PROFILE_OPERATIONS)
 export function coreDomainOperationAllowed(principal: 'owner' | 'paired', operation: unknown): boolean {
   return principal === 'owner' || (typeof operation === 'string' && pairedOps.has(operation))
 }
 export const CORE_RETENTION_OPERATIONS = ['storageGcPreview', 'storageGcQuarantine', 'storageGcPurge', 'storageGcPrepareDeletedChats'] as const
 export const CORE_LAYOUT_OPERATIONS = ['moveManagedSession', 'exportCoreTranscript', 'importCoreTranscript', 'bindChatWorkspace', 'exportCoreChatArchive', 'importCoreChatArchive', 'migrateChatToSession', 'createHandoffSession'] as const
 const retirementOps = new Set<string>(CORE_RETENTION_OPERATIONS)
-export function coreDomainCapabilities(principal: 'owner' | 'paired', installed?: { retention?: boolean; managedMove?: boolean; transcriptTransfer?: boolean; chatWorkspaceBinding?: boolean; chatArchive?: boolean; chatMigration?: boolean; handoff?: boolean }): string[] {
-  return [...CORE_DOMAIN_OPERATIONS, ...CORE_RETENTION_OPERATIONS, ...CORE_LAYOUT_OPERATIONS].filter(operation => coreDomainOperationAllowed(principal, operation)
+export function coreDomainCapabilities(principal: 'owner' | 'paired', installed?: { retention?: boolean; managedMove?: boolean; transcriptTransfer?: boolean; chatWorkspaceBinding?: boolean; chatArchive?: boolean; chatMigration?: boolean; handoff?: boolean; profileAccess?: boolean }): string[] {
+  return [...CORE_DOMAIN_OPERATIONS, ...CORE_RETENTION_OPERATIONS, ...CORE_LAYOUT_OPERATIONS].filter(operation => ((coreDomainOperationAllowed(principal, operation))
+    || (principal === 'paired' && installed?.profileAccess === true && pairedProfileOps.has(operation)))
     && (!retirementOps.has(operation) || installed?.retention)
     && (operation !== 'moveManagedSession' || installed?.managedMove)
     && (operation !== 'bindChatWorkspace' || installed?.chatWorkspaceBinding)
@@ -91,6 +94,8 @@ export function createCoreDomainOperations(ports: {
   bindChatWorkspace?(id: string, workspaceId: string, expectedWorkspaceId: string | null): ConversationMeta
   migrateChatToSession?(conversationId: string, sessionId: string): number | Promise<number>
   createHandoffSession?(sessionId: string): Promise<AgentSessionHandoffResult>
+  /** 档案访问密码状态；动态读取，owner 设置/清除后身份能力立即变化。 */
+  profileAccess?: { configured(): boolean }
 }) {
   const read = createCoreSessionDiscovery({ listSessions: ports.listSessions, listConversations: ports.listConversations, history: ports.payloads.history })
   const installed = {
@@ -150,5 +155,5 @@ export function createCoreDomainOperations(ports: {
       default: return executeCoreWorkspaceMemoryOperation(ports.context, operation, args)
     }
   }
-  return Object.assign(dispatch, { capabilities: (principal: 'owner' | 'paired') => coreDomainCapabilities(principal, installed) })
+  return Object.assign(dispatch, { capabilities: (principal: 'owner' | 'paired') => coreDomainCapabilities(principal, { ...installed, profileAccess: ports.profileAccess?.configured() === true }) })
 }

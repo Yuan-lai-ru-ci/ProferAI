@@ -10,6 +10,7 @@ import * as React from 'react'
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai'
 import { toast } from 'sonner'
 import { sessionDeletionFeedback } from '@/domains/session-deletion/feedback-instance'
+import { toIpcErrorText } from '@/lib/ipc-error-text'
 import { interfaceVariantAtom } from '@/atoms/theme'
 import { activeViewAtom } from '@/atoms/active-view'
 import { automationFormAtom, automationsAtom } from '@/atoms/automation-atoms'
@@ -665,6 +666,18 @@ export function useLeftSidebar() {
   /** 已归档对话数量（轻量计数，不随当前视图列表变化） */
   const [archivedConversationCount, setArchivedConversationCount] = React.useState(0)
 
+  /**
+   * 归档视图列表加载态。
+   *
+   * 归档会话按需加载（活跃视图不传输归档），首次切入时数据还在路上；
+   * 没有这个标记时侧栏会先渲染成“一条都没有”，看起来像数据丢了。
+   * 代次用于并发刷新（切视图 + 窗口 focus）时只由最新一次请求收尾。
+   */
+  const [archivedListLoading, setArchivedListLoading] = React.useState(false)
+  /** 当前视图的列表是否已经落定过一次；用于首帧就显示骨架，不先闪一帧空态。 */
+  const [archivedListSettled, setArchivedListSettled] = React.useState(false)
+  const sidebarListRequestRef = React.useRef(0)
+
   /** 已归档 Agent 会话数量（跨项目，轻量计数） */
   const [archivedAgentSessionCount, setArchivedAgentSessionCount] = React.useState(0)
 
@@ -690,10 +703,12 @@ export function useLeftSidebar() {
       return current.currentId === requestTarget.currentId && current.generation === requestTarget.generation
     }
     const includeArchived = viewMode === 'archived'
-    window.electronAPI.listConversations(includeArchived).then(items => {
+    const requestId = ++sidebarListRequestRef.current
+    if (includeArchived) setArchivedListLoading(true)
+    const conversationsRequest = window.electronAPI.listConversations(includeArchived).then(items => {
       if (isCurrentTarget()) setConversations(items)
     }).catch(console.error)
-    window.electronAPI.listAgentSessions(includeArchived).then((sessions) => {
+    const sessionsRequest = window.electronAPI.listAgentSessions(includeArchived).then((sessions) => {
       if (!isCurrentTarget()) return
       setAgentSessions(sessions)
       // 启动恢复：把持久化 completedButUnconfirmed 的会话 id 加回未读集合（Set 幂等），重启后绿标仍在
@@ -711,6 +726,14 @@ export function useLeftSidebar() {
         })
       }
     }).catch(console.error)
+    // 归档视图需要等两个列表都回来才收尾，避免只到一半就撤掉加载态。
+    if (includeArchived) void Promise.allSettled([conversationsRequest, sessionsRequest])
+      .then(() => {
+        if (requestId !== sidebarListRequestRef.current) return
+        setArchivedListLoading(false)
+        setArchivedListSettled(true)
+      })
+    else setArchivedListLoading(false)
     // 顺带刷新工作区列表：窗口聚焦/列表刷新时同步最新工作区（否则 pocket 新建工作区一直不出现）
     window.electronAPI.listAgentWorkspaces().then(workspaces => {
       if (isCurrentTarget()) setWorkspacesStable(workspaces)
@@ -719,16 +742,23 @@ export function useLeftSidebar() {
   }, [store, viewMode, setConversations, setAgentSessions, setUnviewedCompleted, setWorkspacesStable, refreshArchivedCounts])
 
   // 用户档案属于当前 Core：目标或代际变化时重读（本机 Core 可能晚于窗口就绪）。
+  // 配对连接设置在 Core 上的档案密码由「设置 → 账户」解锁；解锁前保持默认展示，不刷错误日志。
   React.useEffect(() => {
     window.electronAPI
       .getUserProfile()
       .then(setUserProfile)
-      .catch(console.error)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/PROFILE_ACCESS_(REQUIRED|NOT_CONFIGURED|UNSUPPORTED)/.test(message)) return
+        console.error(error)
+      })
   }, [coreTargetState.currentId, coreTargetState.generation, setUserProfile])
 
   // 会话导航由全局按Core恢复器统一处理；侧栏只失效旧请求并刷新目录。
   React.useEffect(() => {
     projectSelectionRequestRef.current += 1
+    // 视图/内核切换后归档列表需要重新拉取，否则会拿着一份旧的“已落定”结果不显示骨架。
+    setArchivedListSettled(false)
     refreshSidebarLists()
   }, [coreTargetState.currentId, coreTargetState.generation, refreshSidebarLists])
 
@@ -1117,23 +1147,25 @@ export function useLeftSidebar() {
         if (!isRemoteCore) window.electronAPI.updateSettings({ agentWorkspaceId: targetWorkspaceId }).catch(console.error)
       }
 
+      // 非本机内核的渠道目录归所属 Core，桌面 agentChannelId/agentModelId 在这些内核里通常不存在；
+      // 新建会话交给 Core 自己的默认配置解析，避免带着失效渠道被拒绝。
       const meta = await window.electronAPI.createAgentSession(
         undefined,
-        agentChannelId || undefined,
+        isRemoteCore ? undefined : agentChannelId || undefined,
         targetWorkspaceId,
-        agentModelId || undefined,
+        isRemoteCore ? undefined : agentModelId || undefined,
         presetId,
       )
-      setAgentSessions((prev) => [meta, ...prev])
-      // 从全局默认值初始化 per-session 渠道/模型配置
-      if (agentChannelId) {
+      setAgentSessions((prev) => upsertAgentSession(prev, meta))
+      // 从全局默认值初始化 per-session 渠道/模型配置（仅桌面自有目录的会话）
+      if (!isRemoteCore && agentChannelId) {
         setSessionChannelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentChannelId)
           return map
         })
       }
-      if (agentModelId) {
+      if (!isRemoteCore && agentModelId) {
         setSessionModelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentModelId)
@@ -1145,7 +1177,7 @@ export function useLeftSidebar() {
       setActiveView('conversations')
     } catch (error) {
       console.error('[侧边栏] 创建 Agent 会话失败:', error)
-      toast.error(error instanceof Error ? error.message : '创建会话失败')
+      toast.error(toIpcErrorText(error, '创建会话失败'))
     }
   }, [agentChannelId, agentModelId, currentWorkspaceId, isRemoteCore, openSession, setActiveView, setAgentSessions, setCurrentWorkspaceId, setSessionChannelMap, setSessionModelMap])
 
@@ -1167,13 +1199,13 @@ export function useLeftSidebar() {
     }
     if (isRemoteCore) {
       try {
-        const meta = await window.electronAPI.createAgentSession(undefined, agentChannelId || undefined, workspaceId, agentModelId || undefined, undefined, true)
+        const meta = await window.electronAPI.createAgentSession(undefined, undefined, workspaceId, undefined, undefined, true)
         if (requestId !== projectSelectionRequestRef.current) return
         setAgentSessions(previous => [meta, ...previous.filter(item => item.id !== meta.id)])
         await openProjectSession(meta)
       } catch (error) {
         console.error('[侧边栏] 创建远程工作区会话失败:', error)
-        toast.error(error instanceof Error ? error.message : '创建远程工作区会话失败')
+        toast.error(toIpcErrorText(error, '创建远程工作区会话失败'))
       }
       return
     }
@@ -1200,7 +1232,7 @@ export function useLeftSidebar() {
       await openProjectSession(session)
     } catch (error) {
       console.error('[侧边栏] 创建项目草稿会话失败:', error)
-      toast.error(error instanceof Error ? error.message : '创建项目草稿会话失败')
+      toast.error(toIpcErrorText(error, '创建项目草稿会话失败'))
     }
   }, [agentChannelId, agentModelId, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
 
@@ -2072,6 +2104,8 @@ export function useLeftSidebar() {
     conversationGroups,
     progressiveConversationGroups,
     archivedConversationCount,
+    archivedListLoading,
+    archivedListSettled,
     handleNewConversation,
     handleSelectConversation,
     handleRequestDelete,

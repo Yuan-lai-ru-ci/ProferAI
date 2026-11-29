@@ -25,7 +25,7 @@ test('Core工作区Skill按白名单与实际工具依赖投影，禁用项不�
     expect(result.loaded).toEqual(['fixture-skill'])
     expect(result.system).toContain('fixture-skill')
     expect(result.task).toContain('SKILL_BODY_SENTINEL')
-    expect(await readdir(join(f.root, 'core-resources', input.sessionId, input.runId, 'skills'))).toEqual(['fixture-skill'])
+    expect(await readdir(join(f.root, 'core-resources', input.sessionId, 'skill-projection', 'skills'))).toEqual(['fixture-skill'])
     const disabled = createEffectiveAgentPresetPolicy({ id: 'none', name: 'none', description: 'fixture', isBuiltin: false, createdAt: 0, updatedAt: 0, skillSlugs: [] }, { presetId: 'none', presetScope: 'builtin-meta' })
     const denied = await prepareCoreWorkspaceSkills({ ...input, runId: crypto.randomUUID(), policy: disabled })
     expect(denied.system).toBe('')
@@ -33,6 +33,23 @@ test('Core工作区Skill按白名单与实际工具依赖投影，禁用项不�
     expect(denied.task).toContain('not-found')
     await writeFile(join(f.workspaceConfigDir, 'skills', 'fixture-skill', 'profer-routing.json'), JSON.stringify({ requiredTools: ['missing_tool'] }))
     await expect(prepareCoreWorkspaceSkills({ ...input, runId: crypto.randomUUID() })).rejects.toThrow('依赖不可用')
+  } finally { await rm(f.root, { recursive: true, force: true }) }
+})
+
+test('同一会话跨Run的Skill投影与system prompt完全稳定，不破坏prompt缓存前缀', async () => {
+  const f = await fixture()
+  try {
+    const policy = createEffectiveAgentPresetPolicy({ id: 'fixture', name: 'fixture', description: 'fixture', isBuiltin: false, createdAt: 0, updatedAt: 0, skillSlugs: ['fixture-skill'] }, { presetId: 'fixture', presetScope: 'workspace', workspaceSlug: 'fixture' })
+    const sessionId = crypto.randomUUID()
+    const firstRun = crypto.randomUUID()
+    const secondRun = crypto.randomUUID()
+    const first = await prepareCoreWorkspaceSkills({ ...f, sessionId, runId: firstRun, policy, toolNames: ['Read'], prompt: '/skill:fixture-skill' })
+    const second = await prepareCoreWorkspaceSkills({ ...f, sessionId, runId: secondRun, policy, toolNames: ['Read'], prompt: '/skill:fixture-skill' })
+    // system prompt 中的 <skill_root> 绝对路径不能带每轮 runId，否则每轮都会从系统提示词起全量缓存失效。
+    expect(first.system).toBe(second.system)
+    expect(first.system).toContain(join(f.root, 'core-resources', sessionId, 'skill-projection', 'skills'))
+    expect(first.system).not.toContain(firstRun)
+    expect(first.system).not.toContain(secondRun)
   } finally { await rm(f.root, { recursive: true, force: true }) }
 })
 
@@ -66,7 +83,7 @@ test('Core Skill真实Pi请求中含摘要与显式正文，不需要模型联�
   const f = await fixture()
   const prototype = ModelRuntime.prototype as unknown as Record<string, unknown>
   const original = { stream: prototype.stream, streamSimple: prototype.streamSimple }
-  const transport = createScriptedTransport([{ textChunks: ['fixture done'] }])
+  const transport = createScriptedTransport([{ textChunks: ['fixture done'] }, { textChunks: ['fixture done two'] }])
   prototype.stream = transport.streamSimple; prototype.streamSimple = transport.streamSimple
   const runtime = createCoreAgentRuntime({ ...f.config, channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com' }] })
   try {
@@ -82,6 +99,13 @@ test('Core Skill真实Pi请求中含摘要与显式正文，不需要模型联�
     expect(transport.calls[0]?.systemPrompt).toContain('fixture-skill')
     expect(transport.calls[0]?.userTexts.join('\n')).toContain('CORE_PI_SKILL_BODY_SENTINEL')
     expect(transport.calls[0]?.userTexts.join('\n')).toContain('/skill:fixture-skill read the fixture only')
+    // 同一会话的下一轮必须复用同一份 system prompt（skill_root 固定），否则每轮 prompt 缓存全量失效。
+    const firstSystemPrompt = transport.calls[0]!.systemPrompt
+    const resumed = runtime.sessions.getMeta(session.id) ?? session
+    const secondHandle = runtime.coordinator.run(runtime.createQuery(resumed, '/skill:fixture-skill second turn'))
+    expect(await secondHandle.promise).toEqual({ status: 'completed' })
+    expect(transport.calls).toHaveLength(2)
+    expect(transport.calls[1]?.systemPrompt).toBe(firstSystemPrompt)
   } finally {
     await runtime.shutdown(); prototype.stream = original.stream; prototype.streamSimple = original.streamSimple; transport.releasePending()
     await rm(f.root, { recursive: true, force: true })

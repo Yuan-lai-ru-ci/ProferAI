@@ -45,7 +45,7 @@ test('old-generation native mutation is not sent on a recovered socket when the 
   const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', recoverEvents: true, reconnectDelayMs: 5000,
     fetchImpl: async url => {
       if (new URL(url).pathname !== '/identity') throw new Error('Unexpected fixture request')
-      return Response.json({ coreId: 'fixture', protocolVersion: 1, version: 'fixture', capabilities: [] })
+      return Response.json({ coreId: 'fixture', protocolVersion: 1, version: '0.1.17', capabilities: [] })
     },
     webSocketFactory: () => { const socket = new Socket(); sockets.push(socket); return socket },
   })

@@ -40,7 +40,8 @@ for (const principal of ['owner', 'paired'] as const) {
       runtime.sessions.appendMessages(session.id, [{ type: 'user', uuid: 'later', message: { role: 'user', content: 'changed revision' } }])
       expect((await call(`/sessions/${session.id}/messages/payload`, body)).status).toBe(409)
       if (principal === 'owner') expect((await call(`/sessions/${session.id}/messages/page?tail=1`, undefined, false)).status).toBe(401)
-      else expect((await call('/resources/operations', { operation: 'listGlobalMcpServers', args: [] })).status).toBe(403)
+      // 资源管理与执行同属配对授权：预设/Skills/MCP 目录对 paired 开放。
+      else expect((await call('/resources/operations', { operation: 'listGlobalMcpServers', args: [] })).status).toBe(200)
     } finally { await closeCoreServer(server); await runtime.shutdown(); rmSync(configDir, { recursive: true, force: true }) }
   }, 20_000)
 }

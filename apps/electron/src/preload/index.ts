@@ -640,6 +640,15 @@ export interface ElectronAPI {
   /** 更新用户档案 */
   updateUserProfile: (updates: Partial<UserProfile>) => Promise<UserProfile>
 
+  /** 档案访问密码状态（owner 可管理；配对连接只报告是否支持） */
+  getProfileAccessState: () => Promise<import('../types').ProfileAccessSupport>
+
+  /** 设置/清除档案访问密码（仅 owner 连接） */
+  setProfileAccessPassword: (password: string | null) => Promise<import('../types').ProfileAccessState>
+
+  /** 用访问密码解锁配对连接的用户档案 */
+  unlockUserProfile: (password: string) => Promise<UserProfile>
+
   // ===== 应用设置相关 =====
 
   // ===== 皮肤管理 =====
@@ -1273,8 +1282,8 @@ export interface ElectronAPI {
   /** 更新工具开关状态 */
   updateChatToolState: (toolId: string, state: ChatToolState, scope?: CoreResourceScope) => Promise<void>
 
-  /** 更新工具凭据 */
-  updateChatToolCredentials: (toolId: string, credentials: Record<string, string>) => Promise<void>
+  /** 更新工具凭据；Core 持有 Chat 时必须带目标和世代，防止写到切换后的 Core */
+  updateChatToolCredentials: (toolId: string, credentials: Record<string, string>, scope?: CoreResourceScope) => Promise<void>
 
   /** 创建自定义工具 */
   createCustomChatTool: (meta: ChatToolMeta) => Promise<void>
@@ -1285,8 +1294,8 @@ export interface ElectronAPI {
   /** 监听自定义工具配置变更 */
   onCustomToolChanged: (callback: () => void) => () => void
 
-  /** 测试工具连接 */
-  testChatTool: (toolId: string) => Promise<{ success: boolean; message: string }>
+  /** 测试工具连接；Core 持有 Chat 时由 Core 发起，凭据不出 Core */
+  testChatTool: (toolId: string, scope?: CoreResourceScope) => Promise<{ success: boolean; message: string }>
 
   // ===== AskUserQuestion 交互式问答 =====
 
@@ -2420,6 +2429,18 @@ const electronAPI: ElectronAPI = {
     return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.UPDATE, updates)
   },
 
+  getProfileAccessState: () => {
+    return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.GET_ACCESS_STATE)
+  },
+
+  setProfileAccessPassword: (password: string | null) => {
+    return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.SET_ACCESS_PASSWORD, password)
+  },
+
+  unlockUserProfile: (password: string) => {
+    return invokeScopedCoreResource(USER_PROFILE_IPC_CHANNELS.UNLOCK, password)
+  },
+
   // 皮肤管理
   getSkins: () => ipcRenderer.invoke(SKIN_IPC_CHANNELS.GET_SKINS),
   getSkinCss: (id: string) => ipcRenderer.invoke(SKIN_IPC_CHANNELS.GET_SKIN_CSS, id),
@@ -3318,8 +3339,8 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_STATE, toolId, state, scope)
   },
 
-  updateChatToolCredentials: (toolId: string, credentials: Record<string, string>) => {
-    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_CREDENTIALS, toolId, credentials)
+  updateChatToolCredentials: (toolId: string, credentials: Record<string, string>, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.UPDATE_TOOL_CREDENTIALS, toolId, credentials, scope)
   },
 
   createCustomChatTool: (meta: ChatToolMeta) => {
@@ -3336,8 +3357,8 @@ const electronAPI: ElectronAPI = {
     return () => { ipcRenderer.removeListener(CHAT_TOOL_IPC_CHANNELS.CUSTOM_TOOL_CHANGED, listener) }
   },
 
-  testChatTool: (toolId: string) => {
-    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.TEST_TOOL, toolId)
+  testChatTool: (toolId: string, scope?: CoreResourceScope) => {
+    return ipcRenderer.invoke(CHAT_TOOL_IPC_CHANNELS.TEST_TOOL, toolId, scope)
   },
 
   // AskUserQuestion 交互式问答

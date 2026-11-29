@@ -15,6 +15,7 @@ import { userProfileAtom } from '@/atoms/user-profile'
 import { authStatusAtom } from '@/atoms/identity-atoms'
 import { LoginDialog } from '@/components/auth/LoginDialog'
 import { DevicesSettings } from './DevicesSettings'
+import { ProfileAccessSettings } from './ProfileAccessSettings'
 import { cn } from '@/lib/utils'
 
 /**
@@ -166,7 +167,7 @@ export function AccountSettings(): React.ReactElement {
 
   return (
     <div className="space-y-6">
-      <SettingsSection title="个人资料" description="设置头像和显示名称，这些信息只保存在本机">
+      <SettingsSection title="个人资料" description="设置头像和显示名称；接入 Core 时保存在所属 Core，否则保存在本机">
         <SettingsCard>
           <div className="flex items-center gap-5 px-4 py-4">
             <Popover open={showEmojiPicker} onOpenChange={setShowEmojiPicker}>
@@ -260,6 +261,8 @@ export function AccountSettings(): React.ReactElement {
           </div>
         </SettingsCard>
       </SettingsSection>
+
+      <ProfileAccessSettings />
 
       <SettingsSection title="团队账户" description="登录后可使用服务端渠道、额度和团队协作功能">
         <SettingsCard>

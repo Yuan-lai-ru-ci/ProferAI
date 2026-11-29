@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { CoreHostHandler, type CoreHostHandlerPorts } from './core-host-handler'
 import type { CoreHostContentStore } from './core-host-content'
 import type { CoreBrowserHostPort } from './core-browser-host'
@@ -54,4 +58,56 @@ test('未装配浏览器端口时明确失败，不伪造成功', async () => {
   const { server } = handler(undefined as unknown as CoreBrowserHostPort)
   const response = await server.handle({ ...identity, requestId: 'request-c', operation: 'browser.invoke', payload: { tool: 'BrowserObserve', input: {} } })
   expect(response).toMatchObject({ ok: false, error: '桌面内置浏览器宿主未连接' })
+})
+
+test('非 PPTX 的 preview.open 打开即返回，不建立 ready 等待', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-host-open-'))
+  const filePath = join(dir, 'report.docx')
+  writeFileSync(filePath, 'fake docx bytes')
+  try {
+    const emitted: Array<{ filePath: string; requestId: string }> = []
+    let awaitReadyCalled = false
+    const { server } = handler(undefined as unknown as CoreBrowserHostPort, {
+      contentStore: {
+        async stage() { return { filePath, sha256: 'c'.repeat(64) } },
+      } as unknown as CoreHostContentStore,
+      previewContext: () => ({
+        // 走 onRequest 就会等到渲染层 ready；非 PPTX 绝不能走这里。
+        onRequest: async () => { awaitReadyCalled = true; throw new Error('不应该等待回执') },
+        onPreviewEvent: event => { emitted.push({ filePath: event.filePath, requestId: event.requestId }) },
+      }),
+    })
+    const bytes = Buffer.from('fake docx bytes')
+    const response = await server.handle({
+      ...identity, requestId: 'request-open', operation: 'preview.open',
+      payload: { content: { name: 'report.docx', base64: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.byteLength } },
+    })
+    expect(awaitReadyCalled).toBe(false)
+    expect(emitted).toHaveLength(1)
+    expect(response.ok).toBe(true)
+    expect(response).toMatchObject({ value: { details: { opened: true, renderer: 'docx-silurus', fidelity: 'full' } } })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('无渲染器的格式在 preview.open 被拒绝，理由来自能力表', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-host-open-'))
+  const filePath = join(dir, 'bundle.zip')
+  writeFileSync(filePath, 'zip')
+  try {
+    const { server } = handler(undefined as unknown as CoreBrowserHostPort, {
+      contentStore: { async stage() { return { filePath, sha256: 'd'.repeat(64) } } } as unknown as CoreHostContentStore,
+      previewContext: () => ({ onPreviewEvent: () => {} }),
+    })
+    const bytes = Buffer.from('zip')
+    const response = await server.handle({
+      ...identity, requestId: 'request-zip', operation: 'preview.open',
+      payload: { content: { name: 'bundle.zip', base64: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.byteLength } },
+    })
+    expect(response.ok).toBe(false)
+    if (!response.ok) expect(response.error).toContain('渲染器')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

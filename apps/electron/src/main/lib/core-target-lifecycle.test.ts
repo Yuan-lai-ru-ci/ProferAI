@@ -45,7 +45,7 @@ class FixtureCoreClient {
       clockOffset += 5_000
       throw new Error('不可达')
     }
-    return { coreId, version: 'fixture', protocolVersion: 1, capabilities: ['agent.events.resume'], platform: 'linux', osId: 'ubuntu' }
+    return { coreId, version: '0.1.17', protocolVersion: 1, capabilities: ['agent.events.resume', 'desktop.host'], platform: 'linux', osId: 'ubuntu' }
   }
   private latestChatSnapshot?: NonNullable<CoreRecoverySnapshot['chat']>
   private readonly chatSnapshotListeners = new Set<(chat: NonNullable<CoreRecoverySnapshot['chat']>) => void>()

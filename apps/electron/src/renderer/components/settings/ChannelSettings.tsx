@@ -103,7 +103,7 @@ export function ChannelSettings(): React.ReactElement {
       if (previousChannels !== currentChannels.current) return currentChannels.current
       const listed = remoteCore || account.isLoggedIn ? list : list.filter((c) => !isOfficialChannel(c))
       const visible = remoteCore
-        ? listed.map(channel => ({ ...channel, apiKey: '', models: channel.models ?? [], enabled: channel.enabled !== false, createdAt: 0, updatedAt: 0 })) as Channel[]
+        ? listed.map(channel => ({ ...channel, apiKey: '', baseUrl: channel.baseUrl ?? '', models: channel.models ?? [], enabled: channel.enabled !== false, createdAt: 0, updatedAt: 0 })) as Channel[]
         : listed
       if (remoteCore) {
         setCoreChannels(visible)

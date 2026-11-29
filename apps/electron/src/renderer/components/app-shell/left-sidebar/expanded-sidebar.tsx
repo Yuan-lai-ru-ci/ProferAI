@@ -14,7 +14,7 @@ import { Popover, PopoverTrigger, PopoverContent } from '@profer/ui/primitives/p
 import { ModeSwitcher } from '../ModeSwitcher'
 import { SIDEBAR_ROW_GAP, renderWorkspaceSortIcon } from './navigation-items'
 import { ConversationItem, AgentSessionItem, RelatedChildSessionItem, AgentProjectGroupItem, PINNED_SESSION_MAX_HEIGHT, getSessionLeftAccent } from './session-items'
-import { getOpenSessionEntries, WORKSPACE_SORT_LABEL, SIDEBAR_SECTION_TITLE_CLASS, sidebarRowClass } from './sidebar-utils'
+import { getOpenSessionEntries, WORKSPACE_SORT_LABEL, SIDEBAR_SECTION_TITLE_CLASS, sidebarRowClass, resolveArchivedListState } from './sidebar-utils'
 import { currentSessionVisibleCountAtom, showCurrentSessionSectionAtom } from '@/atoms/sidebar-atoms'
 import { buildCurrentSessionMaxHeight } from '@/lib/current-session-capacity'
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
@@ -22,8 +22,29 @@ import { useCloseTab } from '@/hooks/useCloseTab'
 import { useCurrentSessionReorder } from '@/hooks/use-current-session-reorder'
 import type { SidebarModel } from './use-left-sidebar'
 
-function CurrentSessionSection({ s }: { s: SidebarModel }): React.ReactElement {
-  const {
+/**
+ * 归档列表首屏骨架。
+ *
+ * 归档会话是按需加载的（活跃视图不传输归档），首次切入时列表会先空一拍；
+ * 没有加载态时用户看到的是“一条都没有”，很容易当成数据丢了。
+ */
+function ArchivedListSkeleton({ rows }: { rows: number }): React.ReactElement {
+  return (
+    <div className="flex flex-col gap-px px-1 pt-1" aria-busy="true" aria-label="正在加载已归档列表">
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="flex h-[30px] items-center gap-2 rounded-md px-1.5">
+          <div className="size-[15px] flex-none animate-pulse rounded-[4px] bg-foreground/[0.07]" />
+          <div
+            className="h-[9px] animate-pulse rounded-full bg-foreground/[0.07]"
+            style={{ width: `${52 + ((index * 17) % 34)}%` }}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function CurrentSessionSection({ s }: { s: SidebarModel }): React.ReactElement {  const {
     mode,
     conversations,
     agentSessions,
@@ -256,11 +277,21 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
     progressiveAgentSessionGroups,
     archivedConversationCount,
     archivedAgentSessionCount,
+    archivedListLoading,
+    archivedListSettled,
     viewMode,
     setViewMode,
   } = s
   /** 顶部「当前会话」区显隐（设置 → 外观设置 → 侧边栏） */
   const showCurrentSessionSection = useAtomValue(showCurrentSessionSectionAtom)
+  // 归档列表的展示态：已有条目时绝不用骨架替掉列表，只在真正空列表时区分加载/空态。
+  const archivedListState = viewMode === 'archived'
+    ? resolveArchivedListState({
+      // 首帧就按加载态渲染：请求在 effect 里发起，等它自己置 loading 会先闪一帧空态。
+      loading: archivedListLoading || !archivedListSettled,
+      itemCount: mode === 'chat' ? progressiveConversationGroups.length : progressiveAgentSessionGroups.length,
+    })
+    : 'list'
   return (
     <div className="relative flex h-full flex-col overflow-hidden px-2.5 pb-2.5">
       {/* Agent / Chat 切换 + 搜索：Profer 的标志性分段控件固定在列表顶部，
@@ -510,6 +541,11 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
 
           {/* 归档视图：单列表布局 */}
           <ScrollRegion className="sidebar-session-scroll min-h-[160px] flex-1 overflow-y-auto pb-2 pt-1 scrollbar-thin titlebar-no-drag">
+            {/* 归档视图：数据在途时给骨架，加载完仍为空时给明确空态，不再是一片空白 */}
+            {archivedListState === 'loading' && <ArchivedListSkeleton rows={5} />}
+            {archivedListState === 'empty' && (
+              <div className="px-2 py-3 text-xs text-muted-foreground">{mode === 'chat' ? '暂无已归档对话' : '暂无已归档会话'}</div>
+            )}
             {mode === 'chat' ? (
               /* Chat 归档：对话按日期分组 */
               progressiveConversationGroups.map((group) => (

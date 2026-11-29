@@ -148,13 +148,22 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
     ws.on('message', raw => {
       void (async () => {
         let commandId: unknown = null
+        // 部分命令（问答）必须先把结果回给桌面，再触发 Agent 恢复；跳过末尾统一回包。
+        let repliedEarly = false
         try {
           const command = JSON.parse(raw.toString()) as Record<string, unknown>
           commandId = command._cmdId ?? command.requestId ?? null
           const type = command.type
-          if (principal === 'paired' && !pairedCommandAllowed(type)) throw new Error('owner_only')
+          // 兼容旧桌面（v0.17.x）：它把「注册/绑定桌面宿主」当作发送消息的前置命令。
+          // 配对身份仍不获得宿主能力——不 attach、不 bind、不路由宿主请求，只是返回成功
+          // 空操作，让旧桌面能继续发送消息；新桌面不会对配对连接发送这些命令。
+          const pairedHostCompat = principal === 'paired'
+            && (type === 'register_desktop_host' || type === 'bind_desktop_host' || type === 'desktop_host_response')
+          if (principal === 'paired' && !pairedHostCompat && !pairedCommandAllowed(type)) throw new Error('owner_only')
           let data: unknown
-          if (type === 'register_desktop_host') {
+          if (pairedHostCompat) {
+            data = type === 'desktop_host_response' ? { accepted: false } : type === 'register_desktop_host' ? { registered: true } : { bound: true }
+          } else if (type === 'register_desktop_host') {
             if (!detachHost) detachHost = options.runtime.desktopHosts.attach(connectionId, request => {
               if (ws.readyState !== WebSocket.OPEN) throw new Error('桌面宿主已断连')
               ws.send(JSON.stringify({ kind: 'host_request', request }))
@@ -357,8 +366,18 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             const requestId = typeof command.requestId === 'string' ? command.requestId : ''
             const answers = command.answers
             if (!sessionId || !requestId || !answers || typeof answers !== 'object' || Array.isArray(answers) || Object.values(answers).some(value => typeof value !== 'string')) throw new Error('invalid AskUser response')
-            data = !!await options.runtime.askUser.respondToAskUser(requestId, answers as Record<string, string>, { sessionId, runId: typeof command.runId === 'string' ? command.runId : undefined })
-            if (data) options.runtime.publish({ type: 'runtime', sessionId, payload: { kind: 'profer_event', event: { type: 'ask_user_resolved', requestId } } })
+            const claimed = options.runtime.askUser.claimAskUser(requestId, answers as Record<string, string>, { sessionId, runId: typeof command.runId === 'string' ? command.runId : undefined })
+            if (!claimed) {
+              data = false
+            } else {
+              // 先回包、再恢复 Agent：resume() 会让 SDK 恢复链进入微任务队列，
+              // 若等它跑完再回包，桌面要等整条恢复链（实测约 10s）才解除等待。
+              repliedEarly = true
+              if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: true, data: true }))
+              claimed.resume()
+              options.runtime.publish({ type: 'runtime', sessionId, payload: { kind: 'profer_event', event: { type: 'ask_user_resolved', requestId } } })
+              data = true
+            }
           } else if (type === 'respond_permission') {
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
             const requestId = typeof command.requestId === 'string' ? command.requestId : ''
@@ -370,7 +389,7 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             if (command.runId !== undefined && (typeof command.runId !== 'string' || !command.runId || command.runId.length > 200)) throw new Error('invalid runId')
             data = await stopCoreAgent(options.runtime, sessionId, command.runId)
           } else throw new Error(`unsupported command: ${String(type)}`)
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: true, data }))
+          if (!repliedEarly && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: true, data }))
         } catch (error) {
           const errorCode = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[A-Z_]+$/.test(error.code)
             ? error.code : undefined

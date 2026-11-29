@@ -156,6 +156,7 @@ import { fileToBase64, formatFileNames, getFileBaseName, getFileParentPath, isMi
 import { createClipboardPendingFile, createClipboardTextDraft, makeUniqueAttachmentName } from '@/lib/clipboard-text-attachment'
 import { AgentSendButton } from './AgentSendButton'
 import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
+import { markUserMessageEntering } from '@/lib/user-message-pop-in'
 import { clearSessionReferenceDragState, getSessionReferenceDragData, canReferenceDraggedSession } from '@/lib/session-reference-drag'
 import { getFileReferenceDragData, isFileReferenceDrag, toFileReferenceMentions } from '@/lib/file-reference-drag'
 import { isSupportedInputDrop } from '@/lib/input-drop-payload'
@@ -183,6 +184,7 @@ import {
 import type { QuotedSelection } from '@/atoms/preview-atoms'
 import { chatContentWidthAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
 import { ComposerWidthGrip } from '../chat/ComposerWidthGrip'
+import { upsertAgentSession } from '@/lib/agent-session-list'
 import { resolveForkActionAvailability } from '@/lib/exploration-session'
 import { getUserTextFromSDKMessage, resolveRegenerateTarget, resolveRewriteSubmitBlock, resolveRewriteTarget, type RewriteSubmitBlock } from '@/lib/agent-regenerate-anchor'
 import type { EditResendRequest } from './SDKMessageRenderer'
@@ -218,6 +220,17 @@ function createUserSDKMessage(text: string, uuid?: string, createdAt = Date.now(
     _optimisticUserMessage: true,
     _createdAt: createdAt,
   } as unknown as SDKMessage
+}
+
+/**
+ * 构造「用户刚发出」的乐观用户消息：同时登记一次入场动画意图。
+ *
+ * 登记放在所有发送入口共用的构造处（首轮、运行中插入、编辑重发、重新生成），
+ * 而不是逐个路径加，避免漏一条导致某条消息不弹。
+ */
+function createSentUserSDKMessage(text: string, uuid: string, createdAt: number): SDKMessage {
+  markUserMessageEntering(uuid)
+  return createUserSDKMessage(text, uuid, createdAt)
 }
 
 /** 构造中断说明注入文本：告知 Agent 上次任务被中断，并引导从对话历史找回任务继续完成 */
@@ -1093,7 +1106,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       // 不带 uuid 的后果是两个一模一样的气泡并存（乐观那份没有 provenance，显示为「未知作者」），
       // 直到下一次整表重载才被丢掉。
       const messageUuid = crypto.randomUUID()
-      const tempUserSDKMsg = createUserSDKMessage(snapshot.message, messageUuid, streamStartedAt)
+      const tempUserSDKMsg = createSentUserSDKMessage(snapshot.message, messageUuid, streamStartedAt)
       requestFollow(sessionId)
       appendOptimisticPersistedMessage(tempUserSDKMsg)
 
@@ -1690,7 +1703,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     mentions: ReturnType<typeof parseMessageMentions>,
     interruptCurrentTurn: boolean,
   ): Promise<void> => {
-    appendLiveUserMessage(createUserSDKMessage(rawText, messageId, Date.now()))
+    appendLiveUserMessage(createSentUserSDKMessage(rawText, messageId, Date.now()))
     try {
       await window.electronAPI.queueAgentMessage({
         sessionId,
@@ -1755,7 +1768,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
 
-      appendOptimisticPersistedMessage(createUserSDKMessage(payload.rawText, messageId, streamStartedAt))
+      appendOptimisticPersistedMessage(createSentUserSDKMessage(payload.rawText, messageId, streamStartedAt))
       try {
         await window.electronAPI.sendAgentMessage({
           sessionId,
@@ -2228,7 +2241,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     // 乐观更新：SDKMessage 格式的用户消息（Phase 4）
     const messageUuid = crypto.randomUUID()
-    const tempUserSDKMsg = createUserSDKMessage(finalMessage, messageUuid, streamStartedAt)
+    const tempUserSDKMsg = createSentUserSDKMessage(finalMessage, messageUuid, streamStartedAt)
     appendOptimisticPersistedMessage(tempUserSDKMsg)
 
     const input: AgentSendInput = {
@@ -2539,7 +2552,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 重新生成场景下这一步尤其重要：回退刚把这条消息从历史里截断，没有乐观气泡就会出现
     // 「消息消失 → 本轮结束才回来」的空窗。
     const messageUuid = crypto.randomUUID()
-    appendOptimisticPersistedMessage(createUserSDKMessage(userMessage, messageUuid, streamStartedAt))
+    appendOptimisticPersistedMessage(createSentUserSDKMessage(userMessage, messageUuid, streamStartedAt))
 
     window.electronAPI.sendAgentMessage({
       sessionId,
@@ -2642,7 +2655,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       const meta = await window.electronAPI.createAgentSession(
         undefined, agentChannelId, currentWorkspaceId || undefined,
       )
-      setAgentSessions((prev) => [meta, ...prev])
+      setAgentSessions((prev) => upsertAgentSession(prev, meta))
 
       // 切换到新会话 tab
       openSession('agent', meta.id, meta.title)
@@ -3446,7 +3459,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               isEmptySession
                 /* 新会话：欢迎语 + 输入框整体略低于中线；矮窗口自动收回顶部留白 */
                 ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]'
-                : 'shrink-0 pb-2.5 md:pb-[18px]',
+                /* 普通会话：上方留 8/12px 呼吸位，不把卡片圆角直接顶在滚动视口底边上 */
+                : 'shrink-0 pt-2 pb-2.5 md:pt-3 md:pb-[18px]',
             )}
             data-input-mode="agent"
           >

@@ -230,19 +230,23 @@ test('paired HTTP仅获执行能力，敏感资源拒绝且渠道DTO无凭据；
       ['/fs/dirs', { path: join(dir, 'must-not-create') }], ['/workspaces/projects', { rootPath: dir }],
       ['/channels', { name: 'forged', provider: 'openai', apiKey: 'fixture-forged' }], ['/channels/test', {}],
       ['/account/operations', { operation: 'teamAuth', args: [] }],
-      ['/resources/operations', { operation: 'getWorkspaceMcpConfig', args: [workspace.slug], role: 'owner', host: 'desktop' }],
-      ['/resources/operations', { operation: 'getWorkspaceCapabilities', args: [workspace.slug] }],
-      ['/resources/operations', { operation: 'saveWorkspaceMcpConfig', args: [workspace.slug, { servers: {} }] }],
     ] as const) {
       const response = await tlsCall(port, path, credential, payload)
       expect(response, path).toMatchObject({ status: 403 })
       expect(JSON.stringify(response.value)).not.toContain('fixture-mcp-secret')
     }
+    // 资源管理（预设/Skills/MCP）随执行授权对配对开放；伪造 role/host 不提升身份。
+    const pairedMcp = await tlsCall(port, '/resources/operations', credential, { operation: 'getWorkspaceMcpConfig', args: [workspace.slug], role: 'owner', host: 'desktop' })
+    expect(pairedMcp).toMatchObject({ status: 200 })
+    expect(JSON.stringify(pairedMcp.value)).toContain('fixture-mcp-secret')
+    expect((await tlsCall(port, '/resources/operations', credential, { operation: 'getWorkspaceCapabilities', args: [workspace.slug] })).status).toBe(200)
     expect((await ownerCall('/debug/state')).status).toBe(200)
     expect((await ownerCall('/fs/roots')).status).toBe(200)
     const ownerMcp = await ownerCall('/resources/operations', { operation: 'getWorkspaceMcpConfig', args: [workspace.slug] })
     expect(ownerMcp.status).toBe(200)
     expect(JSON.stringify(await ownerMcp.json())).toContain('fixture-mcp-secret')
+    // 配对连接可写资源（预设/Skills/MCP）；此写入在 owner 读取之后执行。
+    expect((await tlsCall(port, '/resources/operations', credential, { operation: 'saveWorkspaceMcpConfig', args: [workspace.slug, { servers: {} }] })).status).toBe(200)
     expect((await ownerCall('/channels', { name: 'Owner fixture', provider: 'openai', apiKey: 'fixture-owner-provider' })).status).toBe(201)
     const session = await tlsCall(port, '/sessions', credential, { workspaceId: workspace.id, title: 'Remote', runtime: 'pi' })
     expect(session.status).toBe(201)
@@ -250,7 +254,7 @@ test('paired HTTP仅获执行能力，敏感资源拒绝且渠道DTO无凭据；
   } finally { await host.close(); await closeCoreServer(owner); await runtime.shutdown(); rmSync(dir, { recursive: true, force: true }) }
 }, 15_000)
 
-test('paired WSS拒绝伪造owner/desktop host与渠道注入，owner WS和paired执行保持可用', async () => {
+test('paired WSS不授予伪造owner/desktop host能力，渠道注入仍拒绝，owner WS和paired执行保持可用', async () => {
   const { createCoreAgentRuntime } = await import('./runtime')
   const { createRequire } = await import('node:module')
   const WebSocket: typeof import('ws').default = createRequire(import.meta.url)(join(import.meta.dir, '../node_modules/ws/lib/websocket.js'))
@@ -282,9 +286,12 @@ test('paired WSS拒绝伪造owner/desktop host与渠道注入，owner WS和paire
     const remote = await open(`wss://127.0.0.1:${host.service.state().port}/ws?role=owner&host=desktop`, credential)
     const local = await open(`ws://127.0.0.1:${address.port}/ws`, 'owner')
     const session = runtime.sessions.create({ title: 'Paired WS', workspaceId: runtime.workspaces.createManaged('Fixture').id, runtime: 'pi', permissionMode: 'auto', channelId: 'fixture', modelId: 'fixture-model' })
+    // 旧桌面（v0.17.x）把宿主命令当作发送前置：配对连接按成功空操作回答，
+// 但不 attach 宿主、不绑定会话，desktop_host_response 也不会被接受。
+    expect(await command(remote, { type: 'register_desktop_host', sessionIds: [session.id] })).toMatchObject({ ok: true, data: { registered: true } })
+    expect(await command(remote, { type: 'bind_desktop_host', sessionId: session.id })).toMatchObject({ ok: true, data: { bound: true } })
+    expect(await command(remote, { type: 'desktop_host_response', response: { requestId: 'forged', result: 'fixture-secret' } })).toMatchObject({ ok: true, data: { accepted: false } })
     for (const body of [
-      { type: 'register_desktop_host', sessionIds: [session.id] }, { type: 'bind_desktop_host', sessionId: session.id },
-      { type: 'desktop_host_response', response: { requestId: 'forged', result: 'fixture-secret' } },
       { type: 'desktop_channels_snapshot', channels: [{ id: 'injected', provider: 'openai', apiKey: 'fixture-injected' }] },
       { type: 'import_legacy_deletion', sessionId: session.id, sourceRequestId: 'fixture', sessionIds: [session.id] },
     ]) expect(await command(remote, body)).toMatchObject({ ok: false, error: 'owner_only' })

@@ -371,7 +371,7 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   )
 
   return (
-    <div className={cn(flush ? 'w-full' : 'px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]')} data-input-mode="chat">
+    <div className={cn(flush ? 'w-full' : 'px-2.5 pt-2 pb-2.5 md:px-[18px] md:pt-3 md:pb-[18px]')} data-input-mode="chat">
         {/* 卡片式输入容器 — 大尺寸输入泡取 24px 圆角，外壳保持更硬的 14px，形成内外层级 */}
         <div
           ref={composerCardRef}

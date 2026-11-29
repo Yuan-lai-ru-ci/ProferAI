@@ -1,8 +1,9 @@
-import { dirname, extname } from 'node:path'
+import { dirname } from 'node:path'
 import { writeClipboardText } from './clipboard-agent-tools'
-import { executeAgentPreviewTool, executeOpenFilePreviewTool, executeInspectFilePreviewTool, type OpenFilePreviewContext } from './agent-preview-tools'
+import { executeAgentPreviewTool, executeInspectFilePreviewTool, executeOpenFilePreviewImmediately, executeOpenFilePreviewTool, type OpenFilePreviewContext } from './agent-preview-tools'
 import { CoreHostContentStore, type CoreHostContent } from './core-host-content'
 import type { CoreBrowserHostPort } from './core-browser-host'
+import { resolvePreviewCapability } from '@profer/shared'
 
 interface HostIdentity { coreId: string; sessionId: string; runId: string; requestId: string }
 export interface CoreHostIncomingRequest extends HostIdentity { operation: string; payload: unknown }
@@ -13,7 +14,7 @@ export interface CoreHostHandlerPorts {
   /** 校验请求来自当前已连接 Core，且会话/运行投影仍绑定此连接。 */
   isBoundRun(sessionId: string, runId: string): boolean
   /** 使用已有正式预览 request/inspect 事件回执，不创建第二套渲染器。 */
-  previewContext(sessionId: string): Pick<OpenFilePreviewContext, 'onRequest' | 'onInspectRequest'>
+  previewContext(sessionId: string): Pick<OpenFilePreviewContext, 'onRequest' | 'onInspectRequest' | 'onPreviewEvent'>
   /** Core 浏览器工具在桌面内置浏览器中的执行端。 */
   browser?: CoreBrowserHostPort
 }
@@ -80,10 +81,14 @@ export class CoreHostHandler {
       } satisfies { page?: number; scope?: 'page' | 'all' | 'overview'; mode?: 'content' | 'visual' | 'both'; previousRevision?: string }
       const context: OpenFilePreviewContext = { ...this.ports.previewContext(request.sessionId), sessionId: request.sessionId,
         agentCwd: dirname(staged.filePath), allowedRoots: [dirname(staged.filePath)] }
-      const pptx = extname(staged.filePath).toLowerCase() === '.pptx'
+      // 分流依据来自能力表：只有需要 viewer ready 回执的格式（当前只有 PPTX）才走回执路径；
+      // 其它格式“打开即返回”，否则会稳定等到 20s 超时（渲染层只对 pptx 上报 ready）。
+      const capability = resolvePreviewCapability(staged.filePath)
       const value = request.operation === 'preview.open'
-        ? await executeOpenFilePreviewTool({ filePath: staged.filePath, readOnly: true }, context)
-        : pptx
+        ? (capability.hostReadyReceipt
+            ? await executeOpenFilePreviewTool({ filePath: staged.filePath, readOnly: true }, context)
+            : await executeOpenFilePreviewImmediately({ filePath: staged.filePath, readOnly: true }, context))
+        : capability.hostReadyReceipt
           ? await executeInspectFilePreviewTool({ filePath: staged.filePath, page: options.page, scope: options.scope }, context)
           : await executeAgentPreviewTool({ filePath: staged.filePath, ...options }, context)
       assertBound()

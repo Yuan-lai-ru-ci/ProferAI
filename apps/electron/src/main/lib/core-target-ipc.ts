@@ -37,7 +37,19 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
     const latest = listCoreTargets()
     if (latest.currentId !== state.currentId || latest.generation !== state.generation
       || (state.currentId === 'local' && isIndependentLocalCore() && getLocalCoreClient() !== client)) throw new Error('Core已切换，忽略旧模型目录')
-    return channels
+    // 配对 Core 的渠道 DTO 不携带 baseUrl（脱敏）且可能省略 models；渲染层按 Channel 使用，
+    // 这里补成字符串/数组，避免任何消费者把缺失字段变成渲染期异常。
+    // 旧核心的配对 DTO 还没有 chatUnavailableReason：按可用处理，发送时由 Core 最终校验，
+    // 否则升级桌面后远程 Chat 模型列表会被整体判成“无端点”而隐藏。
+    return channels.map(channel => {
+      const redacted = channel.baseUrl === undefined
+      return {
+        ...channel,
+        baseUrl: channel.baseUrl ?? '',
+        models: channel.models ?? [],
+        ...(redacted && channel.chatUnavailableReason === undefined ? { chatUnavailableReason: null } : {}),
+      }
+    })
   })
   /**
    * 渠道写入只允许归属该 Core 的客户端：远程 Core 或独立本机 Core。

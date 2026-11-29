@@ -101,7 +101,7 @@ test('所属Core全局MCP真实组件读取/编辑并用原McpServerForm保存�
 })
 
 test.each([
-  [target('local', ['sessions.read']), 'owner'],
+  [target('local', ['sessions.read']), '未开放'],
   [target('local', ['sessions.read'], 'disconnected'), '未连接'],
   [target('remote', ['resources.manage', 'resources.operations.v1']), '未提供'],
 ])('Core资源不可用时不读取桌面，不显示旧私密表单 %s', async (snapshot, message) => {

@@ -7,6 +7,7 @@ import {
   upsertAgentSession,
   upsertAgentSessionProjection,
   mergeFetchedAgentSessions,
+  dedupeAgentSessionsById,
 } from './agent-session-list'
 import { isDelegatedChildSessionLike } from '@/domains/agent-runtime/delegation-runtime-display'
 
@@ -319,5 +320,56 @@ describe('委派血缘字段投影', () => {
       sourceSessionId: session.sourceSessionId,
       sourceDelegationId: session.sourceDelegationId,
     })).toBe(true)
+  })
+})
+
+describe('dedupeAgentSessionsById', () => {
+  test('同 id 两条 When 去重 Then 保留 revision 更高的那条', () => {
+    const result = dedupeAgentSessionsById([
+      makeSession('dup', 10, { revision: 1, title: '旧标题' }),
+      makeSession('other', 9),
+      makeSession('dup', 8, { revision: 4, title: '新标题' }),
+    ])
+    expect(result.map((s) => s.id)).toEqual(['dup', 'other'])
+    expect(result[0]?.title).toBe('新标题')
+  })
+
+  test('revision 相同 When 去重 Then 保留后出现的那条', () => {
+    const result = dedupeAgentSessionsById([
+      makeSession('dup', 10, { title: '先到' }),
+      makeSession('dup', 10, { title: '后到' }),
+    ])
+    expect(result).toHaveLength(1)
+    expect(result[0]?.title).toBe('后到')
+  })
+
+  test('没有重复 When 去重 Then 顺序与内容不变', () => {
+    const input = [makeSession('a', 3), makeSession('b', 2), makeSession('c', 1)]
+    expect(dedupeAgentSessionsById(input)).toEqual(input)
+  })
+})
+
+describe('mergeFetchedAgentSessions 的重复兜底（侧栏 duplicate key 回归）', () => {
+  test('快照自带同 id 两条 When 合并 Then 侧栏只会收到一条', () => {
+    const fetched = [makeSession('dup', 10, { revision: 1 }), makeSession('dup', 10, { revision: 2 }), makeSession('b', 5)]
+    const result = mergeFetchedAgentSessions([], fetched)
+    expect(result.map((s) => s.id)).toEqual(['dup', 'b'])
+    expect(result.find((s) => s.id === 'dup')?.revision).toBe(2)
+  })
+
+  test('本地已被并发 prepend 出重复 When 快照没带这两条 Then 合并后仍只有一条', () => {
+    // 复现：新建会话被 [meta, ...prev] 这种写法塞了两次，随后快照还没带上它
+    const duplicated = [makeSession('new', 100, { revision: 1 }), makeSession('new', 100, { revision: 1 })]
+    const result = mergeFetchedAgentSessions(duplicated, [makeSession('old', 50)])
+    expect(result.filter((s) => s.id === 'new')).toHaveLength(1)
+    expect(result.map((s) => s.id).sort()).toEqual(['new', 'old'])
+  })
+
+  test('快照与本地都各有一条同 id When 合并 Then 内容取较新，且不重复', () => {
+    const prev = [makeSession('a', 10, { revision: 3, title: '本地' })]
+    const fetched = [makeSession('a', 10, { revision: 1, title: '快照' })]
+    const result = mergeFetchedAgentSessions(prev, fetched)
+    expect(result).toHaveLength(1)
+    expect(result[0]?.title).toBe('本地')
   })
 })

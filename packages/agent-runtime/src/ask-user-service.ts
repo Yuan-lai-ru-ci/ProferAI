@@ -68,8 +68,13 @@ export class AgentAskUserService {
     }
 
     return new Promise<PermissionResult>((resolve) => {
+      // 幂等收敛：claimAskUser 会先把请求从 Map 摘除再延后恢复，
+      // 这里不能再用「Map 里还在」当作唯一判据。
+      let settled = false
       const finish = (result: PermissionResult) => {
-        if (!this.pendingRequests.delete(requestId)) return
+        if (settled) return
+        settled = true
+        this.pendingRequests.delete(requestId)
         signal.removeEventListener('abort', abort)
         try { scope?.lifecycle?.resume(requestId) }
         catch (error) { result = { behavior: 'deny', message: `问答恢复记账失败：${String(error)}` } }
@@ -95,13 +100,32 @@ export class AgentAskUserService {
    * @returns 对应的 sessionId，用于向渲染进程发送 resolved 事件；未找到返回 null
    */
   async respondToAskUser(requestId: string, answers: Record<string, string>, scope?: { sessionId: string; runId?: string }): Promise<string | null> {
+    const claimed = this.claimAskUser(requestId, answers, scope)
+    if (!claimed) return null
+    claimed.resume()
+    return claimed.sessionId
+  }
+
+  /**
+   * 先认领待处理问答，把「恢复 Agent」推迟给调用方。
+   *
+   * Core 网关必须「先认领 → 回包 → 再恢复」：`resume()` 会 resolve SDK 的
+   * canUseTool Promise，恢复链（记账、落盘、事件投影、下一次模型请求）随即进入
+   * 微任务队列。若在同一个 async 函数里先 await 恢复再回包，回包会被整条恢复链
+   * 压后，桌面端要等恢复跑完才收到 command_result，表现为「点了确认十秒没反应」。
+   *
+   * @returns 认领成功时返回对应会话与恢复动作；请求不存在/归属不匹配返回 null
+   */
+  claimAskUser(requestId: string, answers: Record<string, string>, scope?: { sessionId: string; runId?: string }): {
+    sessionId: string
+    runId?: string
+    resume: () => void
+  } | null {
     const pending = this.pendingRequests.get(requestId)
     if (!pending) return null
     if (scope && (pending.request.sessionId !== scope.sessionId || pending.request.runId !== scope.runId)) return null
     if (pending.request.runId && !scope) return null
     if (!answers || typeof answers !== 'object' || Array.isArray(answers) || Object.values(answers).some(value => typeof value !== 'string')) return null
-
-    const sessionId = pending.request.sessionId
 
     // 构建 updatedInput：保留原始输入 + 注入 answers；内部 metadata 不展示给 renderer。
     const updatedInput: Record<string, unknown> = {
@@ -109,11 +133,13 @@ export class AgentAskUserService {
       answers,
     }
 
-    pending.resolve({
-      behavior: 'allow' as const,
-      updatedInput,
-    })
-    return sessionId
+    // 先摘除，让并发的重复提交立即失败；finish 自身也幂等收敛。
+    this.pendingRequests.delete(requestId)
+    return {
+      sessionId: pending.request.sessionId,
+      runId: pending.request.runId,
+      resume: () => pending.resolve({ behavior: 'allow' as const, updatedInput }),
+    }
   }
 
   /**

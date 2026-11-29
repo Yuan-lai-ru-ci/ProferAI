@@ -5,8 +5,10 @@
  */
 
 import { toast } from 'sonner'
-import { ownsCoreChat, coreTargetsAtom, coreChannelsAtom } from '@/atoms/core-target-atoms'
+import { upsertAgentSession } from '@/lib/agent-session-list'
+import { ownsCoreChat, ownsCoreResources, coreTargetsAtom, coreChannelsAtom } from '@/atoms/core-target-atoms'
 import { useAtomValue, useSetAtom, useStore } from 'jotai'
+
 import {
   conversationsAtom,
   selectedModelAtom,
@@ -85,15 +87,18 @@ export function useCreateSession(): CreateSessionActions {
 
   const createAgent = async (options?: CreateSessionOptions): Promise<string | undefined> => {
     const target = store.get(coreTargetsAtom)
+    // Core 持有渠道目录时，桌面默认渠道/模型 ID 不能当作有效选择传给 Core
+    // （远程/独立内核的目录与桌面不同），缺省交给 Core 自己的默认配置。
+    const coreOwnsCatalog = ownsCoreResources(target)
     try {
       const meta = await window.electronAPI.createAgentSession(
         undefined,
-        options?.channelId ?? agentChannelId ?? undefined,
+        options?.channelId ?? (coreOwnsCatalog ? undefined : agentChannelId ?? undefined),
         currentWorkspaceId || undefined,
-        options?.modelId ?? agentModelId ?? undefined,
+        options?.modelId ?? (coreOwnsCatalog ? undefined : agentModelId ?? undefined),
       )
       if (store.get(coreTargetsAtom).currentId !== target.currentId || store.get(coreTargetsAtom).generation !== target.generation) return undefined
-      setAgentSessions((prev) => [meta, ...prev])
+      setAgentSessions((prev) => upsertAgentSession(prev, meta))
       if (await openSession('agent', meta.id, meta.title) !== 'local') return undefined
       setActiveView('conversations')
       if (options?.draft) {

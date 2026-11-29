@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { readCoreChannelStore } from './channel-store'
 
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { request } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -156,7 +156,7 @@ describe('core server', () => {
         protocolVersion: 1, coreId: 'ubuntu-staging', version: 'identity-test', platform: process.platform,
         ...(osId ? { osId } : {}),
         hostCapabilities: (await import('./host-capabilities')).CORE_HOST_CAPABILITIES,
-        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'channels.oauth', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.requests.v1'],
+        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'desktop.host', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), 'channels.oauth', ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1', 'chat.requests.v1'],
       } })
     } finally {
       await closeCoreServer(server)
@@ -181,22 +181,30 @@ describe('core server', () => {
       expect(actual).toContain('chat.requests.v1')
       expect(actual).toContain('chat.tools.v1')
       expect(actual).toContain('chat.tools.configure.v1')
+      expect(actual).toContain('chat.tools.credentials.v1')
       expect(actual).not.toContain('chat.plugins')
       expect(actual).toContain('resources.operations.v1')
+      expect(actual).toContain('desktop.host')
       expect(actual).not.toContain('resource:saveMasterSkill')
-      for (const server of [paired, empty]) {
-        const limited = (await capabilities(server)).capabilities
-        expect(limited).not.toContain('resources.manage')
-        expect(limited).not.toContain('resources.operations.v1')
-        expect(limited.some(value => value.startsWith('resource:'))).toBe(false)
-      }
+      // 配对连接同样获得资源管理（预设/Skills/MCP），但工作区改写与桌面宿主仍仅限 owner。
+      const pairedCapabilities = (await capabilities(paired)).capabilities
+      expect(pairedCapabilities).toContain('resources.manage')
+      expect(pairedCapabilities).toContain('resources.operations.v1')
+      expect(pairedCapabilities.filter(value => value.startsWith('resource:'))).toEqual(operations.map(value => `resource:${value}`))
+      expect(pairedCapabilities).not.toContain('desktop.host')
+      expect(pairedCapabilities).not.toContain('channels.oauth')
+      // 无运行时的服务端不宣告任何会话/Agent 或资源能力。
+      const emptyCapabilities = (await capabilities(empty)).capabilities
+      expect(emptyCapabilities).not.toContain('resources.manage')
+      expect(emptyCapabilities).not.toContain('resources.operations.v1')
+      expect(emptyCapabilities.some(value => value.startsWith('resource:'))).toBe(false)
       // paired 只读工作区；没有运行时的服务端不宣告任何会话/Agent 能力。
-      expect((await capabilities(paired)).capabilities).toContain('workspaces.read')
-      expect((await capabilities(paired)).capabilities).not.toContain('workspaces.write')
-      expect((await capabilities(empty)).capabilities).not.toContain('sessions.write')
-      expect((await capabilities(empty)).capabilities).not.toContain('agent.pi')
-      expect((await capabilities(empty)).capabilities).not.toContain('agent.claude')
-      expect((await requestJson((paired.address() as AddressInfo).port, '/resources/operations', { method: 'POST', body: { operation: 'listGlobalMcpServers', args: [] } })).statusCode).toBe(403)
+      expect(pairedCapabilities).toContain('workspaces.read')
+      expect(pairedCapabilities).not.toContain('workspaces.write')
+      expect(emptyCapabilities).not.toContain('sessions.write')
+      expect(emptyCapabilities).not.toContain('agent.pi')
+      expect(emptyCapabilities).not.toContain('agent.claude')
+      expect((await requestJson((paired.address() as AddressInfo).port, '/resources/operations', { method: 'POST', body: { operation: 'listGlobalMcpServers', args: [] } })).statusCode).toBe(200)
     } finally {
       for (const server of [owner, paired, empty]) await closeCoreServer(server)
       await runtime.shutdown()
@@ -611,6 +619,42 @@ test('会话列表默认只下发活动会话，归档视图按需单独取', as
     expect(ids((await requestJson(port, '/sessions?archived=only', { apiKey: 'fixture-owner' })).body)).toEqual([archived.id])
   } finally {
     await closeCoreServer(server)
+    runtime.dispose()
+    await rm(configDir, { recursive: true, force: true })
+  }
+})
+
+test('联网搜索凭据只允许 owner 写入，paired 被拒且不回显明文', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'profer-core-chat-tool-credentials-'))
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: join(configDir, 'workspaces'), mockAgent: true })
+  const owner = createCoreServer({ version: 'fixture', runtime, apiKey: 'fixture-owner' })
+  const paired = createCoreServer({ version: 'fixture', runtime, authorizeRequest: () => true })
+  try {
+    await listenCoreServer(owner, '127.0.0.1', 0)
+    await listenCoreServer(paired, '127.0.0.1', 0)
+    const ownerPort = (owner.address() as AddressInfo).port
+    const pairedPort = (paired.address() as AddressInfo).port
+    const body = { operation: 'chat_tools_update_credentials', args: ['web-search', { apiKey: 'tvly-owner-key' }] }
+
+    const denied = await requestJson(pairedPort, '/chat/operations', { method: 'POST', body })
+    expect(denied.statusCode).toBe(403)
+    expect(existsSync(join(configDir, 'web-search.json'))).toBe(false)
+
+    const saved = await requestJson(ownerPort, '/chat/operations', { method: 'POST', body, apiKey: 'fixture-owner' })
+    expect(saved.statusCode).toBe(200)
+    expect(JSON.stringify(saved.body)).not.toContain('tvly-owner-key')
+    const stored = JSON.parse(await readFile(join(configDir, 'web-search.json'), 'utf8')) as { apiKey?: string }
+    expect(stored.apiKey).toBe('tvly-owner-key')
+
+    const listed = await requestJson(ownerPort, '/chat/operations', { method: 'POST', body: { operation: 'chat_tools_list', args: [] }, apiKey: 'fixture-owner' })
+    expect(listed.statusCode).toBe(200)
+    expect(JSON.stringify(listed.body)).not.toContain('tvly-owner-key')
+    expect((listed.body as { result: Array<{ meta: { id: string }; available: boolean }> }).result).toEqual([
+      expect.objectContaining({ meta: expect.objectContaining({ id: 'web-search' }), available: true }),
+    ])
+  } finally {
+    await closeCoreServer(owner)
+    await closeCoreServer(paired)
     runtime.dispose()
     await rm(configDir, { recursive: true, force: true })
   }

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { ChatToolInfo, ChatToolMeta } from '@profer/shared'
 import type { ChatRuntimePorts } from '../../../packages/core/src/chat-runtime-ports'
 import { CHAT_HOST_TOOL_IDS, chatHostDefinitions, executeChatHostTool, type ChatHostRun, type ChatHostToolPorts } from './chat-host-tools'
-import { formatSearchResults, isWebServiceAvailable, loadCoreWebServiceConfig, searchWeb } from './web-service'
+import { formatSearchResults, isWebServiceAvailable, loadCoreWebServiceConfig, searchWeb, type WebServiceConfig } from './web-service'
 
 const META: ChatToolMeta = {
   id: 'web-search', name: '联网搜索', description: '通过当前 Core 的 Tavily 配置搜索', icon: 'Globe',
@@ -13,6 +13,44 @@ const META: ChatToolMeta = {
 
 export function createCoreChatTools(configDir: string, host?: ChatHostToolPorts & { current(conversationId: string, runId: string): ChatHostRun | undefined }) {
   const file = join(configDir, 'chat-tool-state.json')
+  const webFile = join(configDir, 'web-search.json')
+  const MAX_API_KEY_LENGTH = 500
+
+  /** 凭据只落 Core 配置目录；写入前重读，避免覆盖别的字段。 */
+  function writeWebConfig(next: WebServiceConfig): void {
+    mkdirSync(configDir, { recursive: true, mode: 0o700 })
+    const tmp = `${webFile}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' })
+      renameSync(tmp, webFile)
+    } finally { try { unlinkSync(tmp) } catch {} }
+  }
+
+  /** 空字符串表示清除凭据；其余只接受 trim 后的非空串。 */
+  function nextWebConfig(args: unknown[]): WebServiceConfig {
+    if (args.length !== 2 || args[0] !== META.id || !args[1] || typeof args[1] !== 'object' || Array.isArray(args[1])) throw new Error('Core Chat 工具凭据参数无效')
+    const input = args[1] as Record<string, unknown>
+    if (Object.keys(input).length !== 1 || typeof input.apiKey !== 'string') throw new Error('Core Chat 工具凭据参数无效')
+    const apiKey = input.apiKey.trim()
+    if (apiKey.length > MAX_API_KEY_LENGTH) throw new Error('Core Chat 工具凭据过长')
+    // 保留 Core 侧原有的服务启用状态，只替换凭据，避免清空其它配置。
+    const current = loadCoreWebServiceConfig(configDir)
+    return { ...(apiKey ? { apiKey } : {}), ...(current.enabled !== undefined ? { enabled: current.enabled } : {}) }
+  }
+
+  async function testConnection(): Promise<{ success: boolean; message: string }> {
+    const config = loadCoreWebServiceConfig(configDir)
+    if (config.enabled === false) return { success: false, message: '当前 Core 已禁用联网搜索' }
+    if (!isWebServiceAvailable(config)) return { success: false, message: '尚未配置 Tavily API Key' }
+    try {
+      const result = await searchWeb(config, { query: 'Profer connectivity test', maxResults: 1 })
+      return { success: true, message: `连接成功，Tavily 搜索 API 可用（返回 ${result.results.length} 条结果）` }
+    } catch (error) {
+      // 错误正文可能含上游细节，长度截断后回传；凭据本身不在正文里。
+      const message = error instanceof Error ? error.message : String(error)
+      return { success: false, message: message.slice(0, 200) || '联网搜索测试失败' }
+    }
+  }
   function enabled(): boolean {
     let stored: unknown
     try { stored = JSON.parse(readFileSync(file, 'utf8')) } catch (error) {
@@ -30,6 +68,11 @@ export function createCoreChatTools(configDir: string, host?: ChatHostToolPorts 
   }
   function operation(operation: unknown, args: unknown[]) {
     if (operation === 'list' && args.length === 0) return info()
+    if (operation === 'update_credentials') {
+      if (!Array.isArray(args)) throw new Error('Core Chat 工具操作无效')
+      writeWebConfig(nextWebConfig(args))
+      return info()
+    }
     if (operation !== 'update_state' || args.length !== 2 || args[0] !== META.id || !args[1] || typeof args[1] !== 'object' || !('enabled' in args[1]) || typeof args[1].enabled !== 'boolean') throw new Error('Core Chat 工具操作无效')
     mkdirSync(configDir, { recursive: true, mode: 0o700 })
     const tmp = `${file}.${randomUUID()}.tmp`
@@ -38,6 +81,11 @@ export function createCoreChatTools(configDir: string, host?: ChatHostToolPorts 
       renameSync(tmp, file)
     } finally { try { unlinkSync(tmp) } catch {} }
     return info()
+  }
+  /** 测试连接由 Core 执行：凭据不出 Core，也不经桌面中转。 */
+  async function test(args: unknown[]) {
+    if (args.length !== 1 || args[0] !== META.id) throw new Error('Core Chat 工具测试参数无效')
+    return await testConnection()
   }
   const getEnabledTools: ChatRuntimePorts['getEnabledTools'] = (ids = []) => {
     if (ids.some(id => id !== META.id && !(host && (CHAT_HOST_TOOL_IDS as readonly string[]).includes(id)))) throw new Error('当前 Core 不支持所选 Chat 工具')
@@ -66,5 +114,5 @@ export function createCoreChatTools(configDir: string, host?: ChatHostToolPorts 
     }
     return results
   }
-  return { operation, getEnabledTools, executeToolCalls }
+  return { operation, test, getEnabledTools, executeToolCalls }
 }

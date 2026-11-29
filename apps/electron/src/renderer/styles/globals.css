@@ -1990,6 +1990,33 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow: 0 0 0 1px hsl(var(--primary) / 0.12);
 }
 
+/* 滚动区域仅底部渐隐：用于「滚动视口底边压在圆角卡片上」的场景。
+ *
+ * 视口底边是直角裁切线，而下方输入卡片是 rounded-[24px]——卡片圆角让出的那块三角缺口
+ * 正好把这条直角裁切线露出来，看起来就像圆角被上方内容"啃"掉一块。
+ * 用 mask 而不是叠一层 from-background 渐变：皮肤可以给 :root 挂壁纸/渐变，叠色会露出色带，
+ * mask 直接淡出到透明，后面是什么就透出什么。
+ * 定长 28px（不用百分比）：矮窗口下百分比会把整屏内容一起吃成半透明。
+ *
+ * 第二层 mask 盖住右侧滚动条条带（union）：否则滚动到底时滚条尾巴会被一起渐隐，
+ * 等于给滚条另造了一套视觉。条带宽度跟随 --scrollbar-size，与全局滚条规格一致。
+ * 配套要求：滚动内容底部内边距 ≥ 28px，否则滚到底时最后一行会落在渐隐区里。 */
+.mask-fade-bottom {
+  --mask-fade-bottom-size: 28px;
+  mask-image:
+    linear-gradient(to bottom, black calc(100% - var(--mask-fade-bottom-size)), transparent 100%),
+    linear-gradient(to bottom, black, black);
+  mask-size: 100% 100%, var(--scrollbar-size, 12px) 100%;
+  mask-position: 0 0, 100% 0;
+  mask-repeat: no-repeat;
+  -webkit-mask-image:
+    linear-gradient(to bottom, black calc(100% - var(--mask-fade-bottom-size)), transparent 100%),
+    linear-gradient(to bottom, black, black);
+  -webkit-mask-size: 100% 100%, var(--scrollbar-size, 12px) 100%;
+  -webkit-mask-position: 0 0, 100% 0;
+  -webkit-mask-repeat: no-repeat;
+}
+
 /* 滚动区域上下渐隐遮罩 */
 .mask-fade-y {
   mask-image: linear-gradient(
@@ -2407,6 +2434,39 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 }
 .message-content .prose :is(ul, ol) > li::marker {
   font-weight: 400;
+}
+
+/* ===== 用户消息「Q 弹」入场 =====
+ * 刚发出的 user 消息上屏时从输入框方向轻弹一下：下沉 10px + 缩到 88%，
+ * 55% 处过冲到 101.2% 再回落，总 420ms。
+ * 只用 transform/opacity，不参与布局——StickToBottom 量到的仍是最终高度，
+ * 气泡不会先把列表往下顶再弹回去。
+ * 是否播放由 lib/user-message-pop-in.ts 判定（发送意图 + 重挂载重播 + 时间戳兜底），
+ * 判定结果同时写在行的 data-pop-in 上，便于排查。
+ */
+@keyframes user-message-pop-in {
+  0%   { opacity: 0; transform: translateY(10px)   scale(0.88); }
+  55%  { opacity: 1; transform: translateY(-1.5px) scale(1.012); }
+  78%  { transform: translateY(0.5px)  scale(0.996); }
+  100% { opacity: 1; transform: translateY(0)      scale(1); }
+}
+
+.message-item.animate-user-message-pop-in {
+  /* backwards：起播前套用 0% 帧，播完不留残留 transform（避免给气泡留持久合成层） */
+  animation: user-message-pop-in 420ms cubic-bezier(0.34, 1.24, 0.64, 1) backwards;
+  /* 默认左置（并排模式 / 用户消息左置）：从左下角长出来 */
+  transform-origin: 0% 100%;
+}
+
+/* 右置气泡：从右下角（输入框一侧）长出来 */
+.message-item.user-message-right.animate-user-message-pop-in {
+  transform-origin: 100% 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-item.animate-user-message-pop-in {
+    animation: none;
+  }
 }
 
 /* ===== KaTeX 块级公式：窄消息区横向滚动，避免长公式撑破气泡 =====

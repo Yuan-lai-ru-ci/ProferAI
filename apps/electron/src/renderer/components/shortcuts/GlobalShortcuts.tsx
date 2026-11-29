@@ -11,6 +11,7 @@
 
 import { useEffect, useCallback } from 'react'
 import { useAtomValue, useSetAtom, useAtom, useStore } from 'jotai'
+import { upsertAgentSession } from '@/lib/agent-session-list'
 import { focusedRightWorkTabAtom } from '@/lib/right-workspace'
 import { appModeAtom } from '@/atoms/app-mode'
 import { settingsOpenAtom, channelFormDirtyAtom, settingsCloseRequestedAtom } from '@/atoms/settings-tab'
@@ -221,7 +222,7 @@ export function GlobalShortcuts(): null {
             workspaceId,
           )
           // 更新 atom 状态
-          store.set(agentSessionsAtom, (prev) => [meta, ...prev])
+          store.set(agentSessionsAtom, (prev) => upsertAgentSession(prev, meta))
           store.set(currentAgentSessionIdAtom, meta.id)
 
           // 处理附件：保存到 session 目录，构建 file references

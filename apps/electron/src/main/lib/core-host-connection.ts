@@ -51,7 +51,12 @@ export function configureCoreHostConnection(client: CoreClient, options: HostCon
       const localSessionId = options.sessionId(sessionId)
       const preview = createElectronPreviewPort({ emit: (_id, payload) => options.emitPreview(localSessionId, payload) }, agentFilePreviewSessionManager)
       const previewSessionId = options.sessionId(sessionId)
-      return { onRequest: event => preview.open({ ...event, sessionId: previewSessionId }), onInspectRequest: request => preview.inspect({ ...request, sessionId: previewSessionId }) }
+      return {
+        onRequest: event => preview.open({ ...event, sessionId: previewSessionId }),
+        onInspectRequest: request => preview.inspect({ ...request, sessionId: previewSessionId }),
+        // 非 PPTX 的“打开即返回”：只发事件，不建 pending，不让主进程等一个不会来的 ready。
+        onPreviewEvent: event => options.emitPreview(localSessionId, { kind: 'profer_event', event: { ...event, sessionId: previewSessionId } }),
+      }
     },
   })
 

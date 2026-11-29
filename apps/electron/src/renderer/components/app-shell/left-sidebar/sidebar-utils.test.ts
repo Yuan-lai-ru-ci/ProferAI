@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'bun:test'
 import type { AgentSessionMeta, ConversationMeta } from '@profer/shared'
 import type { TabItem } from '@/atoms/tab-atoms'
-import { getOpenSessionEntries, limitSessionLeadingMarkers, resolveDeleteShortcutAction, resolveSessionLeadingMarkers, sidebarRowClass } from './sidebar-utils'
+import { getOpenSessionEntries, limitSessionLeadingMarkers, resolveArchivedListState, resolveDeleteShortcutAction, resolveSessionLeadingMarkers, sidebarRowClass } from './sidebar-utils'
 
 const NOW = 1_752_000_000_000
 const session = (id: string, overrides: Partial<AgentSessionMeta> = {}): AgentSessionMeta => ({
@@ -334,5 +334,19 @@ describe('resolveDeleteShortcutAction', () => {
 
   test('Given 无可删除的活跃会话（未选中 / 草稿） When 按 Delete Then 不响应', () => {
     expect(resolveDeleteShortcutAction(null, null)).toBe('none')
+  })
+})
+
+describe('归档视图展示态', () => {
+  test('Given 列表已有条目 When 仍在刷新 Then 继续渲染列表而不是骨架', () => {
+    expect(resolveArchivedListState({ loading: true, itemCount: 12 })).toBe('list')
+  })
+
+  test('Given 首次切入归档视图 When 请求未返回 Then 显示加载态', () => {
+    expect(resolveArchivedListState({ loading: true, itemCount: 0 })).toBe('loading')
+  })
+
+  test('Given 请求已完成 When 归档列表为空 Then 显示空态', () => {
+    expect(resolveArchivedListState({ loading: false, itemCount: 0 })).toBe('empty')
   })
 })

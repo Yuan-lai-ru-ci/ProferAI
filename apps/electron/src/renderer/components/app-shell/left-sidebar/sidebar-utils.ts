@@ -302,3 +302,15 @@ export function sliceGroupsByCount<T extends { items: readonly unknown[] }>(grou
   }
   return out
 }
+
+/**
+ * 归档视图的展示态。
+ *
+ * 归档会话按需加载：数据在途时必须是 loading，不能先渲染成 empty ——
+ * 侧栏会先闪一屏「一条都没有」或整片空白，用户会当成数据丢了。
+ * 已有条目时一律按 list 渲染，避免窗口聚焦的刷新把列表替换成骨架。
+ */
+export function resolveArchivedListState(input: { loading: boolean; itemCount: number }): 'loading' | 'empty' | 'list' {
+  if (input.itemCount > 0) return 'list'
+  return input.loading ? 'loading' : 'empty'
+}

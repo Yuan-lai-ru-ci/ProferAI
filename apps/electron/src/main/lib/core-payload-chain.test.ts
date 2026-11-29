@@ -105,7 +105,9 @@ for (const principal of ['owner', 'paired'] as const) {
     const projected = targets.namespaceCoreSessionId(session.id, coreId)
     try {
       const identity = await client.identity()
-      if (principal === 'paired') expect(identity.capabilities).not.toContain('resources.manage')
+      // 资源管理随执行授权对配对开放；桌面宿主 RPC 仍仅 owner。
+      expect(identity.capabilities).toContain('resources.manage')
+      if (principal === 'paired') expect(identity.capabilities).not.toContain('desktop.host')
       requests.length = 0
       const page = await f.api.getAgentSessionSDKMessages(projected, { tail: 320 })
       expect(page).toMatchObject({ total: 421, startIndex: 101, endIndex: 421, hasMore: true, issues: [], messageIndexes: Array.from({ length: 320 }, (_, index) => index + 101) })

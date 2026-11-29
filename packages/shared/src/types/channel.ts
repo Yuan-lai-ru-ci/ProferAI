@@ -194,8 +194,22 @@ export function inferAgentRuntimeModes(
 }
 
 /** Chat 资格判定只需要这几个字段；代管字段可选，方便未持久化的临时对象复用。 */
-export type ChatEligibilityChannel = Pick<Channel, 'provider' | 'enabled' | 'credentialMode' | 'baseUrl'>
+export type ChatEligibilityChannel = Pick<Channel, 'provider' | 'enabled' | 'credentialMode'>
   & Partial<Pick<Channel, 'serverManaged' | 'directDataPlane' | 'id'>>
+  & {
+    /**
+     * 渠道 DTO 可能不带 `baseUrl`：远程配对 Core 的 `/channels`（pairedChannelDisplay）会脱敏该字段。
+     * 判定不能假定它一定存在。
+     */
+    baseUrl?: string | null
+    /**
+     * Core 给出的权威判定结果。
+     *
+     * 远程配对 Core 不下发 `baseUrl`，桌面无法本地推导，因此由持有完整配置的 Core 随 DTO 下发结果；
+     * `undefined` 表示未提供（本机 Core / 桌面自有配置），此时走本地计算。
+     */
+    chatUnavailableReason?: ChatUnavailableReason | null
+  }
 
 /** Chat 不可用的原因；`null` 表示可以发送。 */
 export type ChatUnavailableReason =
@@ -217,12 +231,15 @@ export type ChatUnavailableReason =
  * 但 `directDataPlane` 渠道绕开 Relay 直连数据面，仍然需要自己的 `baseUrl`。
  */
 export function hasChatEndpoint(
-  channel: Pick<Channel, 'baseUrl'> & Partial<Pick<Channel, 'serverManaged' | 'directDataPlane' | 'id'>>,
+  channel: { baseUrl?: string | null } & Partial<Pick<Channel, 'serverManaged' | 'directDataPlane' | 'id'>>,
 ): boolean {
   // 与官方渠道判定（serverManaged 或历史 newapi-* 前缀）保持一致，但直连数据面不享受豁免。
   const managedByRelay = (channel.serverManaged === true || channel.id?.startsWith('newapi-') === true)
     && channel.directDataPlane !== true
-  return managedByRelay || channel.baseUrl.trim() !== ''
+  // `baseUrl` 缺失只可能来自被脱敏的 Core DTO；正常路径（含远程 Core）由 chatUnavailableReason 短路，
+  // 不会走到这里。仍保留防御，避免任何调用方把缺失字段变成渲染期异常。
+  const baseUrl = typeof channel.baseUrl === 'string' ? channel.baseUrl : ''
+  return managedByRelay || baseUrl.trim() !== ''
 }
 
 /**
@@ -232,6 +249,8 @@ export function hasChatEndpoint(
  * 也避免把「没配 Chat 端点」误报成「仅支持 Pi Agent」。
  */
 export function getChatUnavailableReason(channel: ChatEligibilityChannel): ChatUnavailableReason | null {
+  // Core 权威判定优先：远程配对 Core 脱敏了 baseUrl，桌面无法也不应自行推导。
+  if (channel.chatUnavailableReason !== undefined) return channel.chatUnavailableReason
   if (!channel.enabled) return 'disabled'
   // 历史 xAI OAuth 标识由主进程读取时补齐。
   if (channel.provider === 'openai-codex'
@@ -486,6 +505,13 @@ export interface Channel {
   serverManaged?: boolean
   /** 官方渠道是否直接请求 New API 数据面；false 时通过 Team Server Relay。 */
   directDataPlane?: boolean
+  /**
+   * Chat 可用性判定结果，仅由 Core 在渠道 DTO 中下发。
+   *
+   * 远程配对 Core 的 `/channels` 会脱敏 `baseUrl`，桌面无法也不应本地推导 Chat 资格；
+   * 桌面自有配置不写该字段，缺失时走本地判定。
+   */
+  chatUnavailableReason?: ChatUnavailableReason | null
   /** 服务端管理渠道的语义类型；model-family 表示按模型族汇流的官方模型池。 */
   managedType?: 'model-family' | 'legacy'
   /** 模型族模型池的稳定标识，仅由服务端目录提供。 */

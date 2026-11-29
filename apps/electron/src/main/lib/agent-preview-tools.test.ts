@@ -6,6 +6,7 @@ import {
   AGENT_INSPECT_PREVIEW_TOOL_NAME,
   executeAgentPreviewTool,
   executeInspectFilePreviewTool,
+  executeOpenFilePreviewImmediately,
   executeOpenFilePreviewTool,
   formatAgentPreviewToolResult,
   injectAgentPreviewMcpServer,
@@ -130,8 +131,34 @@ describe('Agent preview Claude adapter', () => {
     await expect(executeOpenFilePreviewTool(
       { filePath: '/safe/session/readme.md' },
       { sessionId: 'session-1', agentCwd: '/safe/session', allowedRoots: [], onRequest: async (event) => { events.push(event); return { ...event, status: 'ready' } } },
-    )).rejects.toThrow('仅用于 PPTX')
+    )).rejects.toThrow('正式预览回执只支持 PPTX')
     expect(events).toHaveLength(0)
+  })
+
+  test('opens non-PPTX files without waiting for a viewer ready receipt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'preview-open-'))
+    const file = join(dir, 'notes.md')
+    writeFileSync(file, '# hi')
+    try {
+      const events: Array<{ filePath: string; requestId: string }> = []
+      let awaitCalled = false
+      const result = await executeOpenFilePreviewImmediately(
+        { filePath: file },
+        {
+          sessionId: 'session-1', agentCwd: dir, allowedRoots: [dir],
+          onRequest: async (event) => { awaitCalled = true; return { ...event, status: 'ready' } },
+          onPreviewEvent: (event) => { events.push({ filePath: event.filePath, requestId: event.requestId }) },
+        },
+      )
+      // 关键契约：只发事件，不进入等待 ready 的路径（等回执会稳定 20s 超时）。
+      expect(awaitCalled).toBe(false)
+      expect(events).toHaveLength(1)
+      expect(events[0]!.filePath).toBe(realpathSync(file))
+      expect(result.details).toMatchObject({ opened: true, renderer: 'markdown', fidelity: 'full' })
+      expect((result.content[0] as { text: string }).text).toContain('已在 Profer 预览中打开')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('returns text metadata plus runtime image blocks without putting image bytes in text', () => {

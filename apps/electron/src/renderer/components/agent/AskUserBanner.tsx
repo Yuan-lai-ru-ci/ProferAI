@@ -10,6 +10,7 @@ import { useAtom, useSetAtom } from 'jotai'
 import { Send, X } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { allPendingAskUserRequestsAtom, askUserAnswersAtom, type AskUserQuestionAnswer } from '@/atoms/agent-atoms'
 import { requestConversationFollowAtom } from '@/atoms/conversation-scroll-intents'
@@ -248,6 +249,28 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
       })
     } catch (error) {
       console.error('[AskUserBanner] 响应失败:', error)
+      const message = error instanceof Error ? error.message : String(error)
+      // 终态失效（另一端已答、会话已结束、已切到另一个 Core）必须清掉本地残留：
+      // 否则横幅永远停在最旧的那条请求上，之后的提问都被它挡住，点确认也没有任何反馈。
+      if (/失效|不存在|不属于当前|not\s*found|invalid/i.test(message)) {
+        setAllRequests((prev) => {
+          const current = prev.get(sessionId) ?? []
+          const remaining = current.filter((r) => r.requestId !== request.requestId)
+          const map = new Map(prev)
+          if (remaining.length === 0) map.delete(sessionId)
+          else map.set(sessionId, remaining)
+          return map
+        })
+        setAnswersByRequest((prev) => {
+          if (!prev.has(request.requestId)) return prev
+          const map = new Map(prev)
+          map.delete(request.requestId)
+          return map
+        })
+        toast.error('这条提问已失效（可能已在其它端回答，或已切换 Core），请让 Agent 重新提问')
+        return
+      }
+      toast.error(`提交回答失败：${message}`)
     } finally {
       setSubmitting(false)
     }

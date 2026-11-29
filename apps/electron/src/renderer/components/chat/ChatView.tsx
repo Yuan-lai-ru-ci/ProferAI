@@ -57,6 +57,7 @@ import { registerPendingTitle } from '@/hooks/useGlobalChatListeners'
 import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { ComposerWidthGrip } from './ComposerWidthGrip'
 import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
+import { markUserMessageEntering } from '@/lib/user-message-pop-in'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { cn } from '@/lib/utils'
@@ -514,6 +515,9 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     // 优化更新：立即在 UI 中显示用户消息。
     // 重发场景下 forkBranchAt 已经把新 user 节点写入并 refresh 到本地，这里不能再乐观插入一条重复的 temp 消息。
     const optimisticMessageId = options?.pendingUserMessageId || options?.fork ? null : `temp-${runId}`
+    // 入场动画：本端发出的这条 user 消息首次上屏时弹一下。
+    // 重发/编辑重发已有节点 id，也一并登记，屏幕上的那条同样该弹。
+    markUserMessageEntering(optimisticMessageId ?? options?.pendingUserMessageId)
     if (optimisticMessageId) {
       setMessages((prev) => [
         ...prev,

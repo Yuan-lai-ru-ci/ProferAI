@@ -340,33 +340,62 @@ describe('CoreClient', () => {
     const calls: Array<{ url: string; init?: RequestInit }> = []
     let supported = true
     const draft = { id: 'draft', title: 'Draft', workspaceId: 'owner', draft: true }
+    const channels = [{ id: 'channel', name: 'Channel', provider: 'openai', enabled: true, models: [{ id: 'model', name: 'Model', enabled: true }] }]
     const client = new CoreClient({ baseUrl: 'https://core.example.test', token: 'draft-token', reconnect: false,
-      fetchImpl: async (url, init) => { calls.push({ url: String(url), init }); return supported ? Response.json(draft) : Response.json({ error: 'not_found' }, { status: 404 }) },
+      fetchImpl: async (url, init) => { calls.push({ url: String(url), init })
+        if (String(url).endsWith('/channels')) return Response.json({ channels })
+        return supported ? Response.json(draft) : Response.json({ error: 'not_found' }, { status: 404 }) },
     })
     expect(await client.ensureProjectDraftSession({ workspaceId: 'owner', channelId: 'channel', modelId: 'model' })).toEqual(draft)
-    expect(calls[0]?.url).toBe('https://core.example.test/project-draft-sessions')
-    expect(calls[0]?.init?.headers).toEqual({ authorization: 'Bearer draft-token', 'content-type': 'application/json' })
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ workspaceId: 'owner', channelId: 'channel', modelId: 'model' })
+    // 先读 Core 渠道目录核对显式选择，再提交草稿创建。
+    expect(calls[0]?.url).toBe('https://core.example.test/channels')
+    const created = calls[1]!
+    expect(created.url).toBe('https://core.example.test/project-draft-sessions')
+    expect(created.init?.headers).toEqual({ authorization: 'Bearer draft-token', 'content-type': 'application/json' })
+    expect(JSON.parse(String(created.init?.body))).toEqual({ workspaceId: 'owner', channelId: 'channel', modelId: 'model' })
     supported = false
     await expect(client.ensureProjectDraftSession({ workspaceId: 'owner' })).rejects.toMatchObject({ status: 404 })
-    expect(calls).toHaveLength(2)
-    expect(calls.every(call => call.url.endsWith('/project-draft-sessions') && call.init?.method === 'POST')).toBe(true)
+    expect(calls).toHaveLength(3)
+    expect(calls.slice(1).every(call => call.url.endsWith('/project-draft-sessions') && call.init?.method === 'POST')).toBe(true)
   })
 
   test('ensures a workspace session atomically and returns the remote session metadata', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = []
     const session = { id: 'session-1', title: 'New session', agentRuntime: 'pi', workspaceId: 'workspace-1', channelId: 'channel-1', modelId: 'model-1' }
+    const channels = [{ id: 'channel-1', name: 'Channel', provider: 'openai', enabled: true, models: [{ id: 'model-1', name: 'Model', enabled: true }] }]
     const client = new CoreClient({
       baseUrl: 'https://core.example.test', token: 'workspace-token',
-      fetchImpl: async (url, init) => { calls.push({ url: String(url), init }); return Response.json(session) },
+      fetchImpl: async (url, init) => { calls.push({ url: String(url), init })
+        return String(url).endsWith('/channels') ? Response.json({ channels }) : Response.json(session) },
     })
 
     await expect(client.ensureWorkspaceSession({ workspaceId: 'workspace-1', channelId: 'channel-1', modelId: 'model-1' })).resolves.toEqual(session)
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.url).toBe('https://core.example.test/workspace-sessions')
-    expect(calls[0]?.init?.method).toBe('POST')
-    expect(calls[0]?.init?.headers).toEqual({ authorization: 'Bearer workspace-token', 'content-type': 'application/json' })
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ workspaceId: 'workspace-1', channelId: 'channel-1', modelId: 'model-1' })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.url).toBe('https://core.example.test/channels')
+    const created = calls[1]!
+    expect(created.url).toBe('https://core.example.test/workspace-sessions')
+    expect(created.init?.method).toBe('POST')
+    expect(created.init?.headers).toEqual({ authorization: 'Bearer workspace-token', 'content-type': 'application/json' })
+    expect(JSON.parse(String(created.init?.body))).toEqual({ workspaceId: 'workspace-1', channelId: 'channel-1', modelId: 'model-1' })
+  })
+
+  test('桌面渠道在所属 Core 中不存在时降级为 Core 默认配置', async () => {
+    const bodies: unknown[] = []
+    const channels = [{ id: 'core-channel', name: 'Core channel', provider: 'anthropic', enabled: true, models: [{ id: 'core-model', name: 'Core model', enabled: true }] }]
+    const client = new CoreClient({
+      baseUrl: 'https://core.example.test', token: 'selection-token', reconnect: false,
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith('/channels')) return Response.json({ channels })
+        bodies.push(JSON.parse(String(init?.body)))
+        return Response.json({ id: 's', title: 'S', workspaceId: 'w', agentRuntime: 'claude', channelId: 'core-channel', modelId: 'core-model' })
+      },
+    })
+    await client.createSession({ useCoreDefaults: true, title: 'T', workspaceId: 'w', channelId: 'desktop-channel', modelId: 'desktop-model' })
+    // 渠道与模型都不属于该 Core：整体交给 Core 默认值。
+    expect(bodies[0]).toEqual({ useCoreDefaults: true, title: 'T', workspaceId: 'w' })
+    // 渠道有效但模型不属于该渠道：保留渠道，模型交给 Core 该渠道的首个启用模型。
+    await client.createSession({ useCoreDefaults: true, workspaceId: 'w', channelId: 'core-channel', modelId: 'desktop-model' })
+    expect(bodies[1]).toEqual({ useCoreDefaults: true, workspaceId: 'w', channelId: 'core-channel' })
   })
 
   test('requires a newer Core instead of creating a session outside the selected workspace', async () => {

@@ -370,7 +370,9 @@ export function ChatMessages({
         onLoadMore={handleLoadMore}
       />
       <ConversationFollowTrigger sessionId={conversationId} loaded={messagesLoaded && ready} />
-      <ConversationContent className="px-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
+      {/* 与 Agent 对话一致：滚动视口底边压在输入卡片 24px 圆角上，底部必需渐隐，
+          否则内容会被直角裁切在圆角缺口处。pb-8 保证最后一行不落在渐隐区。 */}
+      <ConversationContent className="px-2 pb-8" scrollClassName="mask-fade-bottom" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {loadError && (
           <div role="alert" className="flex items-center justify-center gap-2 py-2 text-xs text-destructive">
             <span>{loadError}</span>

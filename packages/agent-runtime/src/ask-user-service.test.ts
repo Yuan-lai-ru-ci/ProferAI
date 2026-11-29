@@ -53,3 +53,32 @@ test('按原Run清理问答不会清掉其他Run，快照修改不影响原请�
   service.clearSessionPending('s', 'second')
   await expect(second).resolves.toMatchObject({ behavior: 'deny' })
 })
+
+test('认领只摘除请求，恢复动作由调用方在回包之后触发', async () => {
+  const service = new AgentAskUserService()
+  const lifecycle: string[] = []
+  const pending = service.handleAskUserQuestion('s', { questions: [{ question: 'Q', options: [{ label: 'A' }] }] }, new AbortController().signal, () => {}, {
+    runId: 'run-1', lifecycle: { wait: id => lifecycle.push(`wait:${id}`), resume: id => lifecycle.push(`resume:${id}`) },
+  })
+  const request = service.getPendingRequests()[0]!
+  const claimed = service.claimAskUser(request.requestId, { Q: 'A' }, { sessionId: 's', runId: 'run-1' })
+  expect(claimed).not.toBeNull()
+  expect(claimed!.sessionId).toBe('s')
+  // 认领后立刻从快照消失，重复认领/回答都必须失败，避免回包前被第二条命令抢答。
+  expect(service.getPendingRequests()).toEqual([])
+  expect(service.claimAskUser(request.requestId, { Q: 'A' }, { sessionId: 's', runId: 'run-1' })).toBeNull()
+  expect(await service.respondToAskUser(request.requestId, { Q: 'A' }, { sessionId: 's', runId: 'run-1' })).toBeNull()
+
+  let settledBeforeResume = false
+  void pending.then(() => { settledBeforeResume = true })
+  await Promise.resolve()
+  expect(settledBeforeResume).toBe(false)
+
+  claimed!.resume()
+  await expect(pending).resolves.toMatchObject({ behavior: 'allow', updatedInput: { answers: { Q: 'A' } } })
+  expect(lifecycle).toEqual([`wait:${request.requestId}`, `resume:${request.requestId}`])
+
+  // 二次恢复不得重复记账。
+  claimed!.resume()
+  expect(lifecycle).toEqual([`wait:${request.requestId}`, `resume:${request.requestId}`])
+})

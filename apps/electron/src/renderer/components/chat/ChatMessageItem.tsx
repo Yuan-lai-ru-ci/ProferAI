@@ -43,6 +43,7 @@ import type { InlineEditSubmitPayload } from './InlineEditForm'
 import { ChatToolActivityIndicator } from './ChatToolActivityIndicator'
 import { cn } from '@/lib/utils'
 import { parseQuotedSelectionRefs, type ParsedQuotedSelectionRef } from '@/lib/quoted-selection'
+import { resolveUserMessagePopIn } from '@/lib/user-message-pop-in'
 
 // 重导出供外部使用
 export type { InlineEditSubmitPayload } from './InlineEditForm'
@@ -128,6 +129,13 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const [isDeleting, setIsDeleting] = React.useState(false)
   const userProfile = useAtomValue(userProfileAtom)
   const channels = useAtomValue(channelsAtom)
+  // 刚发出的用户消息首次上屏时 Q 弹一下。惰性初始化：每条消息只判定一次，
+  // 之后的重渲染（流式刷新、悬停、编辑）都不会重播。判定原因写到 data-pop-in 方便排查。
+  const [popIn] = React.useState(() => resolveUserMessagePopIn({
+    id: message.id,
+    role: message.role,
+    createdAt: message.createdAt,
+  }))
   const parsedUserContent = React.useMemo(
     () => message.role === 'user' ? parseQuotedSelectionRefs(message.content) : null,
     [message.content, message.role],
@@ -156,7 +164,11 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
 
   return (
     <>
-      <Message from={messageFrom}>
+      <Message
+        from={messageFrom}
+        className={popIn === 'none' ? undefined : 'animate-user-message-pop-in'}
+        data-pop-in={popIn}
+      >
         {/* assistant 头像 + 模型名 + 时间 */}
         {message.role === 'assistant' && (
           <MessageHeader

@@ -131,6 +131,25 @@ export function upsertAgentSession(
 }
 
 /**
+ * 按 id 去重，同 id 取 revision 更高的副本（revision 相同取后出现的）。
+ *
+ * 列表链路上「同一条会话出现两次」的后果不是排错方便与否，而是**渲染层直接崩约定**：
+ * 侧栏用 session.id 当 React key，重复即 duplicate key，且删除/归档只处理命中的第一条，
+ * 另一条要等下次整表替换才消失。这里作为边界兜底，任何来源（Core 目录、缓存、并发 prepend）
+ * 送进来的重复都在入口被收敛成一条。
+ */
+export function dedupeAgentSessionsById(
+  sessions: readonly AgentSessionMeta[],
+): AgentSessionMeta[] {
+  const byId = new Map<string, AgentSessionMeta>()
+  for (const session of sessions) {
+    const existing = byId.get(session.id)
+    if (!existing || (session.revision ?? 0) >= (existing.revision ?? 0)) byId.set(session.id, session)
+  }
+  return [...byId.values()]
+}
+
+/**
  * 把后端权威全量快照合并进本地列表。
  *
  * `fetched` 来自 listAgentSessions()，是后端权威全量列表，天然携带「删除」语义。
@@ -147,17 +166,21 @@ export function mergeFetchedAgentSessions(
   prev: readonly AgentSessionMeta[],
   fetched: readonly AgentSessionMeta[],
 ): AgentSessionMeta[] {
-  const fetchedIds = new Set(fetched.map((session) => session.id))
-  const localById = new Map(prev.map((session) => [session.id, session]))
-  const acceptedFetched = fetched.map((session) => {
+  // 两侧都先按 id 收敛：快照自带重复、或本地因并发 prepend 已经重复时，
+  // 合并结果不能把重复继续传下去（下游以 id 作为 React key / 唯一索引）。
+  const dedupedFetched = dedupeAgentSessionsById(fetched)
+  const dedupedPrev = dedupeAgentSessionsById(prev)
+  const fetchedIds = new Set(dedupedFetched.map((session) => session.id))
+  const localById = new Map(dedupedPrev.map((session) => [session.id, session]))
+  const acceptedFetched = dedupedFetched.map((session) => {
     const local = localById.get(session.id)
     return local && (session.revision ?? 0) < (local.revision ?? 0) ? local : session
   })
-  const snapshotWatermark = fetched.reduce(
+  const snapshotWatermark = dedupedFetched.reduce(
     (max, session) => Math.max(max, session.updatedAt),
     0,
   )
-  const survivingLocalOnly = prev.filter(
+  const survivingLocalOnly = dedupedPrev.filter(
     (session) =>
       !fetchedIds.has(session.id) && session.updatedAt >= snapshotWatermark,
   )

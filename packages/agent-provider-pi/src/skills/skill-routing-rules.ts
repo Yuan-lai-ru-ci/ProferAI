@@ -47,7 +47,12 @@ export const BUILTIN_SKILL_DEPENDENCIES: Readonly<Record<string, SkillRoutingRul
   automation: { requiredToolGroups: ['automation'], requiredTools: ['list_automations'] },
   'agent-collaboration': { requiredToolGroups: ['collaboration'], requiredTools: ['delegate_agent'] },
   'in-app-browser': { requiredToolGroups: ['browser'], requiredTools: ['BrowserNavigate', 'BrowserObserve'] },
-  pptx: { requiredToolGroups: ['ppt-materials', 'preview'], requiredTools: ['open_file_preview', 'inspect_file_preview'] },
+  // pptx 只声明 ppt-materials：`open_file_preview` / `inspect_file_preview` 是**界面能力**，
+  // 没有桌面宿主时根本不会注册。而 SKILL.md 的 Visual QA 段已写明
+  // “Only when the current runtime does not provide these two tools may you use the offline
+  // conversion method”——把两者写进 requiredTools 会把整个 Skill 判 block，
+  // 正文里的兜底反而永远读不到（无头/CLI 的 PPT 任务因此失去指导）。
+  pptx: { requiredToolGroups: ['ppt-materials'] },
   'guizang-ppt-skill': { requiredToolGroups: ['ppt-materials'] },
 }
 

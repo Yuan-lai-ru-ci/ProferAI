@@ -48,6 +48,7 @@ import { workspacePresetsAtom } from "@/atoms/agent-preset-atoms";
 import { coreTargetsAtom, usesIndependentLocalCore } from "@/atoms/core-target-atoms";
 import { workspaceCapabilitiesVersionAtom } from "@/atoms/agent-atoms";
 import { cn } from "@/lib/utils";
+import { firstAvailablePreset } from "@/lib/preset-default-fallback";
 import {
   Popover,
   PopoverContent,
@@ -362,6 +363,7 @@ export function AgentPresetSettings({
                 channels.map((channel) => ({
                   ...channel,
                   apiKey: "",
+                  baseUrl: channel.baseUrl ?? "",
                   createdAt: 0,
                   updatedAt: 0,
                   models: channel.models ?? [],
@@ -1012,6 +1014,12 @@ export function AgentPresetSettings({
     [availableMcpServers],
   );
 
+  // 未设默认预设时，新建会话实际会回退到首个可用预设；这里提前告知并可一键固定，避免星标全空却不知道会发生什么。
+  const fallbackPreset = React.useMemo(
+    () => (defaultPresetId || globalMode ? undefined : firstAvailablePreset(presets)),
+    [defaultPresetId, globalMode, presets],
+  );
+
   return (
     <SettingsSection
       title={globalMode ? "全局预设" : "Agent 预设"}
@@ -1058,6 +1066,30 @@ export function AgentPresetSettings({
         <p className="text-right text-xs text-muted-foreground break-all">
           {fileNotice}
         </p>
+      )}
+      {!globalMode && !loading && !defaultPresetId && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-500/10 px-3 py-3 text-xs text-amber-800 dark:text-amber-300">
+          {fallbackPreset ? (
+            <>
+              <span>
+                当前工作区未设默认预设：新建会话会按「内置 → 全局 → 工作区」顺序使用首个可用预设（当前为
+                「{fallbackPreset.name}」），会话内可随时切换。
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="shrink-0"
+                onClick={() => void handleSetDefault(fallbackPreset)}
+              >
+                把「{fallbackPreset.name}」设为默认
+              </Button>
+            </>
+          ) : (
+            <span>
+              当前工作区没有可用预设：新建会话会被拒绝，请先新建预设或启用已有预设。
+            </span>
+          )}
+        </div>
       )}
       <SettingsCard divided>
         {presets.length === 0 && loading && (

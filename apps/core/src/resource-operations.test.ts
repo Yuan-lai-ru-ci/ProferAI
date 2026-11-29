@@ -318,10 +318,11 @@ test('SDK frontmatter支持合法多行描述',async()=>{
  await f.call('globalSkill.save',p.skillId,'---\nname: Yaml\ndescription: |\n  line one\n  line two\n---\nbody',null,'global')
  expect(await f.call('globalSkill.list')).toMatchObject([{description:'line one\nline two\n'}])
 })
-test('final review:清空默认不fallback，global未来版本与坏实体管理执行一致拒绝',async()=>{
+test('final review:清空默认按顺序取首个可用预设，global未来版本与坏实体管理执行一致拒绝',async()=>{
  const f=fixture(),{resolveCorePreset}=await import('./preset-resources')
  await f.call('setDefaultPresetId','same','')
- expect(()=>resolveCorePreset(f.config,{workspaceId:'ws'} as import('@profer/shared').AgentSessionMeta,f.context.workspaces.list()[0])).toThrow('清空')
+ // 清空默认只表示“没有指定”，不再把新建会话打死：按内置→全局→工作区取首个可用预设。
+ expect(resolveCorePreset(f.config,{workspaceId:'ws'} as import('@profer/shared').AgentSessionMeta,f.context.workspaces.list()[0]).reference).toEqual({presetId:'standard',presetScope:'builtin-meta'})
  mkdirSync(f.config.configDir,{recursive:true})
  const path=join(f.config.configDir,'agent-presets.json')
  for(const raw of [{version:999,presets:[]},{version:1,presets:[{id:'bad',name:123}]}]) {

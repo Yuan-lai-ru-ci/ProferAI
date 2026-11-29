@@ -4,7 +4,7 @@ import type { WebContents } from 'electron'
 import { invalidatesAgentActivity, invalidateAgentActivity, isAgentCatalogPayload, sessionWebContents } from './agent-window-delivery'
 import { getAppWindowSummaries, getPrimaryMainWindow, isSecondaryWindowSessionOwner } from './main-app-windows'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './core-local-mode'
-import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, CORE_MIN_COMPATIBLE_VERSION, isCoreVersionCompatible } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, CORE_MIN_COMPATIBLE_VERSION, isCoreVersionCompatible, coreConnectionAllowsDesktopHost } from '@profer/shared'
 import { BrowserWindow, app, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -629,6 +629,26 @@ async function connectTarget(store: CoreTargetStore, target: StoredCoreTarget, o
   throw failure ?? new Error('Core 不可达')
 }
 
+/**
+ * 仅 owner 连接装配桌面宿主 RPC。
+ *
+ * 配对连接（局域网/隧道）的身份不携带 `desktop.host`，Core 网关也会拒绝
+ * `register_desktop_host` / `bind_desktop_host`。若仍然装配宿主，发送消息会先走
+ * `bind_desktop_host` 并收到 `owner_only`，导致远程内核完全无法对话。
+ */
+function configureCoreHostConnectionIfAllowed(client: CoreClient, target: StoredCoreTarget, capabilities: readonly string[] | undefined): void {
+  if (!coreConnectionAllowsDesktopHost(capabilities)) return
+  configureCoreHostConnection(client, {
+    coreId: target.coreId,
+    contentRoot: join(app.getPath('temp'), 'profer-core-host'),
+    sessionId: raw => namespaceCoreSessionId(raw, target.coreId),
+    isCurrent: () => activeClient === client && activeId() === target.id,
+    emitPreview: (sessionId, payload) => {
+      for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.STREAM_EVENT, { sessionId, payload })
+    },
+  })
+}
+
 async function changeRemoteConnection(store: CoreTargetStore, target: StoredCoreTarget, endpoint: StoredCoreEndpoint,
   options: ConnectOptions = {}): Promise<CoreTargetsSnapshot> {
   const until = Date.now() + (options.timeoutMs ?? CONNECTION_TIMEOUT_MS)
@@ -665,15 +685,7 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
     clearLatency()
     targetStatus = 'connected'
     startup = undefined
-    configureCoreHostConnection(client, {
-      coreId: target.coreId,
-      contentRoot: join(app.getPath('temp'), 'profer-core-host'),
-      sessionId: raw => namespaceCoreSessionId(raw, target.coreId),
-      isCurrent: () => activeClient === client && activeId() === target.id,
-      emitPreview: (sessionId, payload) => {
-        for (const window of recipientWindows()) if (!window.isDestroyed()) sendCoreWindowEvent(window.webContents, AGENT_IPC_CHANNELS.STREAM_EVENT, { sessionId, payload })
-      },
-    })
+    configureCoreHostConnectionIfAllowed(client, target, identity.capabilities)
     // 先让 preload 接到新的路由世代，再投递已恢复的事件和审批。
     publishSnapshot()
     client.startEventRecovery()
