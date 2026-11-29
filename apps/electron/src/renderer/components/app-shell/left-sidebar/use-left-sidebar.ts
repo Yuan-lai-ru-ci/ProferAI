@@ -9,6 +9,7 @@
 import * as React from 'react'
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai'
 import { toast } from 'sonner'
+import { sessionDeletionFeedback } from '@/domains/session-deletion/feedback-instance'
 import { interfaceVariantAtom } from '@/atoms/theme'
 import { activeViewAtom } from '@/atoms/active-view'
 import { automationFormAtom, automationsAtom } from '@/atoms/automation-atoms'
@@ -1058,8 +1059,12 @@ export function useLeftSidebar() {
         // 会话列表由 Core 投影决定；标签、草稿与消息缓存是纯客户端状态，受理后即可清理。
         removeDeletedClientState()
         if (receipt) {
-          // 不把受理冒充磁盘清理完成；Core 墓碑与投影负责列表与最终状态。
-          toast.info('删除请求已受理，等待 Core 清理')
+          // 回执只代表墓碑落盘，最终结果由状态帧决定；本机删除不提示不存在的等待。
+          sessionDeletionFeedback.accepted({
+            requestId: receipt.requestId,
+            sessionId: pendingDeleteId,
+            origin: target.currentId === 'local' ? 'local' : 'remote',
+          })
         }
         refreshArchivedCounts()
       } catch (error) {

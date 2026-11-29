@@ -18,6 +18,7 @@ import { authStatusAtom } from '@/atoms/identity-atoms'
 import { subscribeChannelCatalog } from '@/lib/channel-catalog-listener'
 import { agentGoalsAtom, hydrateAgentGoalsAtom, mergeAgentGoalAtom } from '@/atoms/goal-atoms'
 import { getGoalTerminalNotification } from '@/domains/goal/goal-display-policy'
+import { sessionDeletionFeedback } from '@/domains/session-deletion/feedback-instance'
 import { visualizationsAtom, updateVisualizationSessionCache } from '@/atoms/visualization-atoms'
 import { unstable_batchedUpdates } from 'react-dom'
 import { useStore } from 'jotai'
@@ -878,7 +879,6 @@ export function installGlobalAgentListeners(
     const unsubscribeTabsTitleReconcile = store.sub(tabsAtom, reconcileTabTitles)
 
     // ===== 1. 流式事件 =====
-    const deletionRevisions = new Map<string, number>()
     const cleanupEvent = window.electronAPI.onAgentStreamEvent(
       (streamEvent: AgentStreamEvent) => {
         unstable_batchedUpdates(() => {
@@ -896,26 +896,18 @@ export function installGlobalAgentListeners(
 
         if (payload.kind === 'session_deletion') {
           const targetGeneration = store.get(coreTargetsAtom).generation
-          const previous = deletionRevisions.get(payload.requestId) ?? -1
-          if (payload.revision <= previous) return
-          deletionRevisions.set(payload.requestId, payload.revision)
-          const toastId = `session-deletion:${payload.requestId}`
-          if (payload.status === 'failed') {
-            toast.error(`“${payload.title}”未能删除`, {
-              id: toastId,
-              description: payload.error || 'Core保留了未清理的数据，请处理原因后重试。',
-              duration: Infinity,
-              action: { label: '重试删除', onClick: () => {
-                if (store.get(coreTargetsAtom).generation !== targetGeneration) {
-                  toast.error('已切换Core，请回到原Core后再重试删除')
-                  return
-                }
-                void window.electronAPI.deleteAgentSession(payload.sessionId, { targetId: store.get(coreTargetsAtom).currentId, generation: targetGeneration }).catch(error => {
-                  toast.error(error instanceof Error ? error.message : '删除重试请求未送达Core')
-                })
-              } },
-            })
-          } else toast.dismiss(toastId)
+          // 受理/完成两段状态统一走反馈出口：去重、乱序合并与提示生命周期都在那里。
+          sessionDeletionFeedback.status(payload, {
+            onRetry: () => {
+              if (store.get(coreTargetsAtom).generation !== targetGeneration) {
+                toast.error('已切换Core，请回到原Core后再重试删除')
+                return
+              }
+              void window.electronAPI.deleteAgentSession(payload.sessionId, { targetId: store.get(coreTargetsAtom).currentId, generation: targetGeneration }).catch(error => {
+                toast.error(error instanceof Error ? error.message : '删除重试请求未送达Core')
+              })
+            },
+          })
           return
         }
 
