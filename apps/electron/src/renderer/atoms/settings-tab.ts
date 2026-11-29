@@ -11,6 +11,7 @@
  * - tools: Chat 工具
  * - composer-toolbar: 输入工具栏
  * - bots: 远程连接
+ * - environments: 环境（执行目标：本机/已配对内核/SSH 主机）
  * - frp-guide: 自建 FRP 服务器教程（打开主区文档 Tab）
  * - shortcuts: 快捷键管理
  * - appearance: 外观设置
@@ -28,7 +29,7 @@
 
 import { atom } from 'jotai'
 
-export type SettingsTab = 'general' | 'usage' | 'account' | 'channels' | 'appearance' | 'about' | 'agent' | 'prompts' | 'tools' | 'composer-toolbar' | 'bots' | 'tutorial' | 'frp-guide' | 'shortcuts' | 'team' | 'credits' | 'subscription' | 'openapi' | 'data-management' | 'developer' | 'plugins' | 'proxy' | 'devices'
+export type SettingsTab = 'general' | 'usage' | 'account' | 'channels' | 'appearance' | 'about' | 'agent' | 'prompts' | 'tools' | 'composer-toolbar' | 'bots' | 'environments' | 'tutorial' | 'frp-guide' | 'shortcuts' | 'team' | 'credits' | 'subscription' | 'openapi' | 'data-management' | 'developer' | 'plugins' | 'proxy' | 'devices'
 
 /** 当前设置标签页（不持久化，每次打开设置默认显示通用偏好） */
 export const settingsTabAtom = atom<SettingsTab>('general')

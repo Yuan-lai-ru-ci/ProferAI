@@ -16,6 +16,7 @@ import type { ProferPluginPagePlacement, ProferPluginPagePlacementPreference, Pr
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, TERMINAL_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
 import { CORE_CONNECTION_IPC_CHANNELS } from '../types'
+import { EXECUTION_ENVIRONMENT_IPC_CHANNELS } from '@profer/shared'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, CORE_TARGET_IPC_CHANNELS, SKIN_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, NOTIFICATION_SOUND_IPC_CHANNELS, DESKTOP_NOTIFICATION_IPC_CHANNELS } from '../types'
 import { PROFER_PLUGIN_IPC_CHANNELS, type ProferInstalledPlugin, type ProferPluginOperationResult, type ProferPluginViewInstance, type ProferPluginViewLayout } from '@profer/plugin-api'
 import { VISUALIZATION_IPC, type VisualizationContent, type VisualizationRecord, type VisualizationViewState } from '@profer/shared'
@@ -717,6 +718,12 @@ export interface ElectronAPI {
   removeCoreEndpoint: (id: string, endpointId: string) => Promise<import('../types').CoreTargetsSnapshot>
   /** 切换当前 Core 目标。 */
   selectCoreTarget: (id: string) => Promise<import('../types').CoreTargetsSnapshot>
+  /** 环境：用户可见的执行目标（本地/配对/SSH），不含传输细节。 */
+  listEnvironments: () => Promise<{ environments: import('@profer/shared').ProferEnvironment[]; currentId?: string }>
+  createEnvironment: (input: import('@profer/shared').EnvironmentCreateInput) => Promise<import('@profer/shared').ProferEnvironment>
+  updateEnvironment: (input: import('@profer/shared').EnvironmentUpdateInput) => Promise<import('@profer/shared').ProferEnvironment>
+  deleteEnvironment: (id: string) => Promise<{ environments: import('@profer/shared').ProferEnvironment[]; currentId?: string }>
+  openEnvironment: (id: string) => Promise<{ environment: import('@profer/shared').ProferEnvironment; targetId: string }>
   /** 移除远程 Core 目标。 */
   removeCoreTarget: (id: string) => Promise<import('../types').CoreTargetsSnapshot>
   /** 订阅当前 Core 目标/连接状态变化。 */
@@ -2506,6 +2513,11 @@ const electronAPI: ElectronAPI = {
   testCoreEndpoint: (id, endpointId) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.TEST_ENDPOINT, id, endpointId),
   removeCoreEndpoint: (id, endpointId) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.REMOVE_ENDPOINT, id, endpointId),
   selectCoreTarget: (id) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.SELECT, id),
+  listEnvironments: () => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.LIST),
+  createEnvironment: (input) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.CREATE, input),
+  updateEnvironment: (input) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.UPDATE, input),
+  deleteEnvironment: (id) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.DELETE, id),
+  openEnvironment: (id) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.OPEN, id),
   removeCoreTarget: (id) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.REMOVE, id),
   onCoreChatSnapshot: callback => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: import('../types').CoreChatSnapshot): void => {

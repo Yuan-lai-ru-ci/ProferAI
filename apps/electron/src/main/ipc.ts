@@ -287,6 +287,7 @@ function catalogCacheTarget(): { id: string; coreId?: string } {
 }
 import { routeGoalToCore } from './lib/goal-core-routing'
 import { registerCoreTargetIpc } from './lib/core-target-ipc'
+import { registerExecutionEnvironmentIpc } from './lib/execution-environment-ipc'
 import { getActiveCoreClient, getCurrentCoreTargetId, getCoreTargetGeneration, currentCoreId, namespaceCoreSessionId, parseCoreSessionId, listCoreTargets, ownsCoreAgentStream } from './lib/core-target-service'
 import { projectRemoteRunEvent } from './lib/core-run-projection'
 import { createAgentRunContext } from '@profer/agent-runtime'
@@ -2005,6 +2006,7 @@ export function registerIpcHandlers(): void {
 
   // ===== 应用设置相关 =====
   registerCoreTargetIpc(assertSensitiveAgentIpcSender)
+  registerExecutionEnvironmentIpc(assertSensitiveAgentIpcSender)
   registerSettingsIpc()
 
   // ===== 远程连接（配对 / FRP）相关 =====

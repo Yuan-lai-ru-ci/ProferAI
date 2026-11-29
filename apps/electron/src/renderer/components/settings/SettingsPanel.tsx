@@ -27,6 +27,7 @@ import {
   Blocks,
   FlaskConical,
   SlidersHorizontal,
+  Laptop,
 } from "lucide-react";
 import { ScrollRegion } from "@/components/ai-elements/scroll-region";
 import { Button } from '@profer/ui/primitives/button';
@@ -68,6 +69,7 @@ import { PluginSettings } from "./PluginSettings";
 import { DeveloperSettings } from "./DeveloperSettings";
 import { DevicesSettings } from "./DevicesSettings";
 import { ComposerToolbarSettings } from "./ComposerToolbarSettings";
+import { ExecutionEnvironmentsSettings } from "./ExecutionEnvironmentsSettings";
 import { SettingsNavigation, type SettingsTabItem, type SettingsTabGroup } from "./SettingsNavigation";
 import { filterSettingsGroups } from "./settings-visibility";
 import { isCommercialBuild } from "@/lib/build-target";
@@ -98,8 +100,9 @@ const PREFERENCE_GROUP_ITEMS: SettingsTabItem[] = [
   { id: "composer-toolbar", label: "输入工具栏", icon: <SlidersHorizontal size={16} />, searchTerms: ["工具栏", "排序", "显示", "隐藏", "输入区", "Chat", "Agent"] },
 ];
 
-/** 连接：远程连接 / 代理（公网 FRP 暂不开放） */
+/** 连接：环境 / 远程连接 / 代理（公网 FRP 暂不开放） */
 const CONNECTION_GROUP_ITEMS: SettingsTabItem[] = [
+  { id: "environments", label: "环境", icon: <Laptop size={16} />, searchTerms: ["环境", "执行目标", "本机", "远程内核", "SSH", "主机", "文件夹", "worktree", "环境变量"] },
   { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "工作区", "默认工作区", "绑定", "远程内核", "内核连接", "Core", "HTTPS", "Token", "线路", "设备", "移动端", "移动版", "Pocket", "配对"] },
   { id: "proxy", label: "代理设置", icon: <Network size={16} />, searchTerms: ["网络代理", "HTTP proxy", "HTTPS proxy", "代理地址", "端口"] },
 ];
@@ -165,6 +168,8 @@ function renderTabContent(tab: SettingsTab, revealAdvanced: boolean): React.Reac
       return <AboutSettings />;
     case "bots":
       return <BotHubSettings />;
+    case "environments":
+      return <ExecutionEnvironmentsSettings />;
     case "shortcuts":
       return <ShortcutSettings />;
     case "data-management":
