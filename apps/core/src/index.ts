@@ -6,11 +6,13 @@ import { createCoreAgentRuntime } from './runtime'
 import { seedCoreBuiltinGlobalSkills } from './default-skills'
 import { startDesktopPipeServer } from './desktop-pipe'
 import { corePerfMetrics } from './perf-metrics'
+import { runPiExecutor } from './pi-executor-child'
+import { CORE_EXECUTOR_ENV_FLAG } from '@profer/shared'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.19'
+const VERSION = '0.1.20'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -150,8 +152,16 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
 }
 
 if (import.meta.main) {
-  startCore().catch((error: unknown) => {
-    console.error('[Core] failed to start', error)
-    process.exitCode = 1
-  })
+  if (process.env[CORE_EXECUTOR_ENV_FLAG] === '1') {
+    // P2：宿主为每会话拉起的 Pi 执行器入口；stdout 只承载执行器帧。
+    runPiExecutor().then(() => { process.exit(0) }).catch((error: unknown) => {
+      console.error('[Core][PiExecutor] failed', error)
+      process.exit(1)
+    })
+  } else {
+    startCore().catch((error: unknown) => {
+      console.error('[Core] failed to start', error)
+      process.exitCode = 1
+    })
+  }
 }

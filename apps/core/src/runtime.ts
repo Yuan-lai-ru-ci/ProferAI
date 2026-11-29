@@ -1,5 +1,6 @@
 import { createCoreDomainOperations } from './domain-operations'
 import { corePerfMetrics } from './perf-metrics'
+import { PiExecutorAdapter } from './pi-executor-host'
 import { createCoreSessionCompaction } from './session-storage-compaction'
 import { createCoreProductionRetention } from './core-production-retention'
 import { createCoreManagedSessionMove, stageManagedSessionMove, type ManagedSessionMoveEntry } from './managed-session-move'
@@ -1271,7 +1272,15 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   const backgroundTasks = new CoreBackgroundTaskHost(join(config.configDir, 'core-runtime'), processes)
   const claudeProcessLifecycle = backgroundTasks.createClaudeLifecycle()
   const claude = new ClaudeAgentAdapter({ ...dependencies.claude, processLifecycle: claudeProcessLifecycle })
-  const pi = new PiAgentAdapter({ processRegistration: processes, backgroundTasks, toolResultPersist: createCoreToolResultPersist(join(config.configDir, 'core-runtime'), payloadHost.fileWriter('toolResult')) })
+  const piInProcess = new PiAgentAdapter({ processRegistration: processes, backgroundTasks, toolResultPersist: createCoreToolResultPersist(join(config.configDir, 'core-runtime'), payloadHost.fileWriter('toolResult')) })
+  // P2：Local 执行器进程化（env 开关，默认关闭）。无法桥接的查询回退进程内 adapter。
+  const piExecutorLaunch = process.env.PROFER_CORE_PI_EXECUTOR === '1' && process.argv[1]
+    ? { command: process.execPath, args: [process.argv[1]] }
+    : undefined
+  if (process.env.PROFER_CORE_PI_EXECUTOR === '1' && !piExecutorLaunch) console.warn('[Core] PROFER_CORE_PI_EXECUTOR=1 但无法确定执行器入口，保持进程内执行')
+  const pi: PiAgentAdapter | PiExecutorAdapter = piExecutorLaunch
+    ? new PiExecutorAdapter({ fallback: piInProcess, launch: piExecutorLaunch })
+    : piInProcess
   const ports: AgentRuntimePorts = {
     sessions, credentials, host, queryPreparation,
     providerQueryPreparation: {

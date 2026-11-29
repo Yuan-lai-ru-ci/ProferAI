@@ -9,6 +9,8 @@
  * 避免协议实现分叉。
  */
 
+import { JsonFrameDecoder, encodeJsonFrame } from './json-frame'
+
 export const CORE_PIPE_PROTOCOL_VERSION = 1
 export const CORE_PIPE_ENV_FLAG = 'PROFER_CORE_DESKTOP_PIPE'
 /** 单帧上限；需容纳附件/文件读取的 base64 JSON。 */
@@ -56,30 +58,11 @@ export class CorePipeFrameError extends Error {
   }
 }
 
-const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
-
 export function encodeCorePipeFrame(message: CorePipeMessage): Uint8Array {
-  const body = encoder.encode(JSON.stringify(message))
-  const frame = new Uint8Array(body.length + 1)
-  frame.set(body, 0)
-  frame[body.length] = 0
-  return frame
+  return encodeJsonFrame(message)
 }
 
-function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
-  if (chunks.length === 1) return chunks[0]!
-  const merged = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length }
-  return merged
-}
-
-function parseFrame(bytes: Uint8Array): CorePipeMessage {
-  if (bytes.length === 0) throw new CorePipeFrameError('INVALID_FRAME', '空帧')
-  let value: unknown
-  try { value = JSON.parse(decoder.decode(bytes)) }
-  catch (error) { throw new CorePipeFrameError('INVALID_FRAME', `帧不是有效 UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`) }
+function validateFrame(value: unknown): CorePipeMessage {
   if (!value || typeof value !== 'object' || Array.isArray(value) || (value as { jsonrpc?: unknown }).jsonrpc !== '2.0') {
     throw new CorePipeFrameError('INVALID_FRAME', '帧必须是 jsonrpc 2.0 对象')
   }
@@ -97,38 +80,17 @@ function parseFrame(bytes: Uint8Array): CorePipeMessage {
 
 /** 增量解帧：处理跨 chunk 的多字节字符与一包多帧。 */
 export class CorePipeFrameDecoder {
-  private chunks: Uint8Array[] = []
-  private buffered = 0
-  private readonly maxFrameBytes: number
+  private readonly decoder: JsonFrameDecoder<CorePipeMessage>
 
   constructor(maxFrameBytes: number = CORE_PIPE_MAX_FRAME_BYTES) {
-    if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1) throw new Error('管道帧上限无效')
-    this.maxFrameBytes = maxFrameBytes
+    this.decoder = new JsonFrameDecoder({
+      maxFrameBytes,
+      accept: validateFrame,
+      createError: (code, message) => new CorePipeFrameError(code, message),
+    })
   }
 
   push(chunk: Uint8Array): CorePipeMessage[] {
-    const messages: CorePipeMessage[] = []
-    let offset = 0
-    while (offset < chunk.length) {
-      const end = chunk.indexOf(0, offset)
-      if (end === -1) {
-        this.append(chunk.subarray(offset), messages)
-        break
-      }
-      this.append(chunk.subarray(offset, end), messages, true)
-      offset = end + 1
-    }
-    return messages
-  }
-
-  private append(part: Uint8Array, messages: CorePipeMessage[], complete = false): void {
-    if (part.length > 0) { this.chunks.push(part); this.buffered += part.length }
-    if (this.buffered > this.maxFrameBytes) throw new CorePipeFrameError('FRAME_TOO_LARGE', `管道帧超过上限: ${this.buffered} > ${this.maxFrameBytes}`)
-    if (!complete) return
-    // 先取出并清空状态，再解析：解析失败不能把坏帧残留在解码器里污染下一帧。
-    const frame = concat(this.chunks, this.buffered)
-    this.chunks = []
-    this.buffered = 0
-    messages.push(parseFrame(frame))
+    return this.decoder.push(chunk)
   }
 }
