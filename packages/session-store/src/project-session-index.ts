@@ -4,6 +4,7 @@ import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 import { isAgentRuntime } from '@profer/shared'
 import type { AgentSessionsIndex } from './contracts'
 import { assertProjectPathSafe, isProjectSessionsDirSafe, isValidProjectSessionId, projectSessionsDir, resolveProjectSessionDir } from './project-session-paths'
+import { notifySessionStoreWrite, type SessionStoreWriteObserver } from './write-observer'
 
 interface ProjectSessionIndex { version: 1; sessions: unknown[] }
 const isMeta = (value: unknown): value is AgentSessionMeta => {
@@ -35,7 +36,8 @@ function readIndex(root: string): ProjectSessionIndex | undefined {
     || ('version' in value && value.version !== 1)) throw new Error('项目会话索引格式或版本不支持')
   return { version: 1, sessions: value.sessions }
 }
-function writeJson(root: string, path: string, value: object): void {
+function writeJson(root: string, path: string, value: object, onWrite?: SessionStoreWriteObserver, kind: 'project-index' | 'project-sidecar' = 'project-sidecar'): void {
+  const started = globalThis.performance.now()
   for (const target of [path, `${path}.tmp`]) assertProjectPathSafe(root, target)
   const directory = dirname(path)
   const pending: string[] = []
@@ -46,8 +48,10 @@ function writeJson(root: string, path: string, value: object): void {
     try { mkdirSync(current) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
   }
-  writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2), 'utf8')
+  const json = JSON.stringify(value, null, 2)
+  writeFileSync(`${path}.tmp`, json, 'utf8')
   renameSync(`${path}.tmp`, path)
+  notifySessionStoreWrite(onWrite, { kind, bytes: Buffer.byteLength(json, 'utf8'), files: 1, ms: globalThis.performance.now() - started })
 }
 function usable(workspace: AgentWorkspace): workspace is AgentWorkspace & { rootPath: string } {
   return workspace.storageMode === 'project' && !!workspace.rootPath && existsSync(workspace.rootPath)
@@ -119,7 +123,7 @@ export function restoreProjectSessionIndexes(index: AgentSessionsIndex, workspac
 }
 
 /** 保存副本失败必须由调用方报告；不能把项目损坏静默当作空索引覆盖。 */
-export function mirrorProjectSessionIndexes(index: AgentSessionsIndex, workspaces: readonly AgentWorkspace[], excludedForWorkspace: (workspaceId: string) => ReadonlySet<string> = () => new Set()): void {
+export function mirrorProjectSessionIndexes(index: AgentSessionsIndex, workspaces: readonly AgentWorkspace[], excludedForWorkspace: (workspaceId: string) => ReadonlySet<string> = () => new Set(), onWrite?: SessionStoreWriteObserver): void {
   for (const workspace of workspaces) {
     const excluded = excludedForWorkspace(workspace.id)
     if (!usable(workspace)) continue
@@ -142,9 +146,9 @@ export function mirrorProjectSessionIndexes(index: AgentSessionsIndex, workspace
         piEntryBindings: previous.piEntryBindings,
         piFileCheckpoints: previous.piFileCheckpoints,
       } : meta
-      if (JSON.stringify(previous) !== JSON.stringify(portable)) writeJson(root, path, portable)
+      if (JSON.stringify(previous) !== JSON.stringify(portable)) writeJson(root, path, portable, onWrite, 'project-sidecar')
     }
     const next = { version: 1, sessions: [...owned, ...preserved] }
-    if (JSON.stringify(prior) !== JSON.stringify(next)) writeJson(root, join(projectSessionsDir(root), 'index.json'), next)
+    if (JSON.stringify(prior) !== JSON.stringify(next)) writeJson(root, join(projectSessionsDir(root), 'index.json'), next, onWrite, 'project-index')
   }
 }

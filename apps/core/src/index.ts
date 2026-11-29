@@ -5,11 +5,12 @@ import { parseCoreConfig } from './config'
 import { createCoreAgentRuntime } from './runtime'
 import { seedCoreBuiltinGlobalSkills } from './default-skills'
 import { startDesktopPipeServer } from './desktop-pipe'
+import { corePerfMetrics } from './perf-metrics'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.18'
+const VERSION = '0.1.19'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -57,6 +58,8 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   if (config.host !== '127.0.0.1' && config.host !== 'localhost' && config.host !== '::1' && !config.apiKey) {
     throw new Error('PROFER_CORE_API_KEY is required when listening on a non-loopback address')
   }
+  const metrics = corePerfMetrics()
+  metrics.startSampling()
   const ownerToken = config.apiKey ?? (config.desktopPipe ? randomUUID() : undefined)
   const runtime = createCoreAgentRuntime({ ...config, coreId }, { independent })
   // 无头 Core 没有桌面参与播种；随包内置 Skill 必须先于任何 Agent/Skill 读取就位。
@@ -79,6 +82,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     process.stdout.write(`[Core] 收到 ${signal}，正在关闭\n`)
     if (!independent && process.env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1') process.stdin.pause()
     shutdownPromise = (async () => {
+      metrics.stopSampling()
       try { await owner?.remove() } catch (error) { console.error('[Core] 无法撤下本机连接文件', error) }
       await connection.close()
       await pipeServer?.close()
@@ -126,6 +130,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
       if (independent && !shutdownPromise) await owner!.publish({ version: 1, pid: process.pid, port: boundPort, coreId, token: config.apiKey! })
     }
   } catch (error) {
+    metrics.stopSampling()
     process.removeListener('SIGINT', finishShutdown)
     process.removeListener('SIGTERM', finishShutdown)
     await pipeServer?.close()
@@ -139,7 +144,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   ;(config.desktopPipe ? process.stderr : process.stdout).write(`[Core] config directory: ${config.configDir}\n`)
   if (config.debug) {
     const log = config.desktopPipe ? process.stderr : process.stdout
-    log.write('[Core] debug routes enabled: GET /debug/state, POST /debug/reset\n')
+    log.write('[Core] debug routes enabled: GET /debug/state, GET /debug/metrics, POST /debug/reset\n')
     if (config.mockAgent) log.write('[Core] mock agent enabled: replies are synthetic, no provider call\n')
   }
 }

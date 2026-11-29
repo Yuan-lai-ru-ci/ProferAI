@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CoreAgentRuntime } from './runtime'
+import { corePerfMetrics } from './perf-metrics'
 
 /** 仅 PROFER_CORE_DEBUG=1 时挂载，用于本地调试，不属于产品协议。 */
 export interface CoreDebugOptions {
@@ -15,6 +16,7 @@ export function describeCoreDebugState(runtime: CoreAgentRuntime, options: CoreD
     service: 'profer-core',
     mockAgent: options.mockAgent,
     uptimeMs: Date.now() - options.startedAt,
+    perf: corePerfMetrics().snapshot(),
     paths: {
       configDir: options.configDir,
       workspaceRoot: options.workspaceRoot,

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, copyFileS
 import { dirname, join, resolve, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { resolveEffectivePermissionMode, readSessionBlobRefs, parseSessionBlobPath } from '@profer/shared'
-import { createSessionStorePaths, createSyncSessionIndexStore, registerOwnedSessionLayout, resolveOwnedSessionLayout, sessionMessagesPathForLayout, sessionGraphPath, sessionHarnessPath, mirrorProjectSessionIndexes } from '@profer/session-store'
+import { createSessionStorePaths, registerOwnedSessionLayout, resolveOwnedSessionLayout, sessionMessagesPathForLayout, sessionGraphPath, sessionHarnessPath } from '@profer/session-store'
 import { locateClaudeNativeSession, relocateClaudeNativeSession } from '@profer/agent-provider-claude'
 import { replacePiNativeTranscript } from '@profer/agent-provider-pi'
 import type { AgentSessionMeta, SDKMessage } from '@profer/shared'
@@ -37,7 +37,6 @@ interface CommitJournal {
 export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOptions): NativeSessionPorts & { recover(): void } {
   const { config, sessions, workspaces } = options
   const paths = createSessionStorePaths(config.configDir)
-  const index = createSyncSessionIndexStore(() => paths.sessionsIndex)
   const journalDir = join(config.configDir, 'native-session-transactions')
   const sdkConfigDir = join(config.configDir, 'sdk-config')
   const workspace = (meta: AgentSessionMeta) => workspaces.list().find(item => item.id === meta.workspaceId)
@@ -130,11 +129,8 @@ export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOpti
     const file = sessionMessagesPathForLayout(paths, state.meta.id, resolveOwnedSessionLayout(state.meta, workspace(state.meta)))
     mkdirSync(dirname(file), { recursive: true })
     replacePiNativeTranscript(file, state.messages.length ? state.messages.map(message => JSON.stringify(message)).join('\n') + '\n' : '')
-    const current = index.read()
-    index.write({ ...current, sessions: [...current.sessions.filter(item => item.id !== state.meta.id), state.meta] })
-    // 镜像不是事务权威；失败后可由已有项目索引协调器重建。
-    try { mirrorProjectSessionIndexes(index.read(), workspaces.list()) }
-    catch (error) { console.error('[Core] 原生会话项目镜像保存失败：', error) }
+    // 索引写入走宿主唯一 writer：同进程缓存立即可见，落盘由合并窗口/关闭 flush 负责。
+    sessions.upsertNativeSession(state.meta)
   }
   const artifactPath = (id: string, kind: 'graph' | 'harness' | 'native', identity?: { nativeSessionId?: string; runtime?: 'pi' | 'claude' }) => {
     if (kind === 'graph') return sessionGraphPath(paths, id)
@@ -306,7 +302,7 @@ export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOpti
         persist(storedProjection({ meta, messages }, current, operation?.context))
       } catch (error) {
         // 仅清理本次新建记录与文件；原生 SDK artifact 保留，避免误删已有上下文。
-        index.write({ ...index.read(), sessions: index.read().sessions.filter(item => item.id !== meta.id) })
+        sessions.remove(meta.id)
         generated.push(sessionMessagesPathForLayout(paths, meta.id, resolveOwnedSessionLayout(meta, workspace(meta))))
         for (const file of generated) if (existsSync(file)) unlinkSync(file)
         throw error

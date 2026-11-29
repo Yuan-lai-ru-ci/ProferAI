@@ -18,6 +18,7 @@ import { reference as validatePresetReference } from './resource-preset-validati
 import { parseCoreMessageOptions } from './message-input'
 import { discoverCoreModels, testCoreChannel } from './channel-probe'
 import { describeCoreDebugState, resetCoreSessionData, type CoreDebugOptions } from './debug'
+import { corePerfMetrics } from './perf-metrics'
 import { executeCorePlanningOperation } from './planning-operations'
 import { CORE_USER_PROFILE_OPERATIONS } from './user-profile-operations'
 import { validateProfileAccessPassword } from './profile-access'
@@ -351,6 +352,10 @@ export function createCoreServer(options: CoreServerOptions): Server {
       }
       if (options.debug && request.method === 'GET' && url.pathname === '/debug/state') {
         sendJson(response, 200, describeCoreDebugState(runtime, options.debug))
+        return
+      }
+      if (options.debug && request.method === 'GET' && url.pathname === '/debug/metrics') {
+        sendJson(response, 200, corePerfMetrics().snapshot())
         return
       }
       if (options.debug && request.method === 'POST' && url.pathname === '/debug/reset') {

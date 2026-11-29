@@ -1,4 +1,5 @@
 import { createCoreDomainOperations } from './domain-operations'
+import { corePerfMetrics } from './perf-metrics'
 import { createCoreSessionCompaction } from './session-storage-compaction'
 import { createCoreProductionRetention } from './core-production-retention'
 import { createCoreManagedSessionMove, stageManagedSessionMove, type ManagedSessionMoveEntry } from './managed-session-move'
@@ -12,7 +13,7 @@ declare const __PROFER_BUILD_TARGET__: 'oss' | 'commercial'
 const COMMERCIAL_BUILD = typeof __PROFER_BUILD_TARGET__ === 'undefined' || __PROFER_BUILD_TARGET__ === 'commercial'
 const CoreAccountServiceRuntime = (typeof __PROFER_BUILD_TARGET__ === 'undefined' || __PROFER_BUILD_TARGET__ === 'commercial') ? require('./account-service').CoreAccountService as typeof CoreAccountService : undefined
 import { resolveNativePiSessionFile, listNativePiRewindSessionIds } from './native-session-pi'
-import { createPlanningAgentOperations, createPlanningStore, type PlanningStore, createSyncSessionIndexStore, createSyncSessionMessageStore, createSessionStorePaths, createFileRunLedgerPort } from '@profer/session-store'
+import { createPlanningAgentOperations, createPlanningStore, type PlanningStore, createSyncSessionIndexStore, createSyncSessionMessageStore, createSessionStorePaths, createFileRunLedgerPort, type SessionStoreWriteObserver, type AgentSessionsIndex } from '@profer/session-store'
 import { registerOwnedSessionLayout, mirrorProjectSessionIndexes, restoreProjectSessionIndexes } from '@profer/session-store'
 import { configuredSessionInput, type CoreConfiguredSessionInput } from './configured-session'
 import { searchCoreFiles, readCoreFile, describeCoreFileRoots, listCoreFolderEntries, createSessionFilePolicy } from './core-file-service'
@@ -229,6 +230,8 @@ export interface CoreSessionStore extends SessionPort {
   /** 只读权威索引，不触发项目恢复/镜像；生命周期导入必须显式执行。 */
   getMetaReadOnly(sessionId: string): AgentSessionMeta | undefined
   reconcileProjects(): void
+  /** 立即落盘合并窗口内的索引更新（结构性写入已自 flush，关闭前仍需调用）。 */
+  flushSync(): void
   create(input: { title: string; runtime?: AgentRuntime; modelId?: string; channelId?: string; cwd?: string; workspaceId?: string; presetId?: string; presetReference?: AgentSessionMeta['presetReference']; permissionMode?: AgentSessionMeta['permissionMode']; draft?: boolean }): AgentSessionMeta
   ensureWorkspaceSession(input: { workspaceId: string; channelId?: string; modelId?: string }): AgentSessionMeta
   readMessages(sessionId: string): readonly SDKMessage[]
@@ -236,12 +239,29 @@ export interface CoreSessionStore extends SessionPort {
   commitMovedSessions(entries: readonly ManagedSessionMoveEntry[], to: string): void
   /** 迁移导入：仅当 id 不存在时插入一条新会话并发布投影。 */
   insertImportedSession(meta: AgentSessionMeta): void
+  /** 原生会话持久化：按 id 覆盖写入宿主唯一索引（不发布投影，调用方负责）。 */
+  upsertNativeSession(meta: AgentSessionMeta): void
 }
 
 function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime, workspaces: CoreWorkspaceStore, deletions: CoreSessionDeletionService, isWorkspaceDeleting: (workspaceId: string) => boolean, onChanged: (meta: AgentSessionMeta) => void, payloadHost: CoreAgentPayloadHost): CoreSessionStore {
   const configDir = config.configDir
   const paths = createSessionStorePaths(configDir)
-  const index = createSyncSessionIndexStore(() => paths.sessionsIndex)
+  const metrics = corePerfMetrics()
+  // 写入观测只统计写放大，不参与业务判定；关闭指标时为空操作。
+  const writeObserver: SessionStoreWriteObserver = sample => metrics.addWrite(sample)
+  // 项目镜像属于派生物化：随合并落盘在 onFlushed 内执行，不在事件热路径同步跑。
+  const materializeProjectMirrors = (snapshot: AgentSessionsIndex): void => {
+    metrics.measureSync('sessions.flushMirror', () => {
+      try { mirrorProjectSessionIndexes(snapshot, workspaces.list(), workspaceId => deletions.excludedIds(workspaceId), writeObserver) }
+      catch (error) { console.error('[Core] 项目会话镜像未保存：', error) }
+    })
+  }
+  const index = createSyncSessionIndexStore(() => paths.sessionsIndex, {
+    onWrite: writeObserver,
+    writeMode: 'coalesced',
+    flushDelayMs: 400,
+    onFlushed: snapshot => materializeProjectMirrors(snapshot),
+  })
   const messages = createSyncSessionMessageStore(() => paths, {
     messagePath: sessionId => payloadHost.messagePath(sessionId),
     payloadCodec: payloadHost.codec,
@@ -252,10 +272,12 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     const candidates = workspaces.list().filter(workspace => workspace.storageMode === 'project' && workspace.rootPath && existsSync(workspace.rootPath)
       && !restored.has(`${workspace.id}:${workspace.rootPath}`))
     if (!candidates.length) return
-    const next = structuredClone(index.read())
-    if (restoreProjectSessionIndexes(next, candidates, deletions.excludedIds())) index.write(next)
-    mirrorProjectSessionIndexes(next, candidates, workspaceId => deletions.excludedIds(workspaceId))
-    for (const workspace of candidates) restored.add(`${workspace.id}:${workspace.rootPath}`)
+    metrics.measureSync('sessions.reconcileProjects', () => {
+      const next = structuredClone(index.read())
+      if (restoreProjectSessionIndexes(next, candidates, deletions.excludedIds())) index.write(next)
+      mirrorProjectSessionIndexes(next, candidates, workspaceId => deletions.excludedIds(workspaceId), writeObserver)
+      for (const workspace of candidates) restored.add(`${workspace.id}:${workspace.rootPath}`)
+    })
   }
   const readMeta = (sessionId: string): AgentSessionMeta | undefined => {
     if (deletions.isCompleted(sessionId)) return undefined
@@ -266,12 +288,13 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     if (!meta) throw new Error(`session not found: ${sessionId}`)
     registerOwnedSessionLayout(meta, meta.workspaceId ? workspaceFor(meta.workspaceId) : undefined)
   }
-  const writeIndex = (next: AgentSessionMeta[]): void => {
-    next = next.filter(meta => !deletions.isCompleted(meta.id))
-    index.write({ version: 1, sessions: next })
-    // 权威写入成功不能因副本不可写伪报回滚；明确记录镜像错误供修复后重建。
-    try { mirrorProjectSessionIndexes({ version: 1, sessions: next }, workspaces.list(), workspaceId => deletions.excludedIds(workspaceId)) }
-    catch (error) { console.error('[Core] 项目会话镜像未保存：', error) }
+  const writeIndex = (next: AgentSessionMeta[], flush = false): void => {
+    metrics.measureSync('sessions.writeIndex', () => {
+      next = next.filter(meta => !deletions.isCompleted(meta.id))
+      index.write({ version: 1, sessions: next })
+      // 结构性变更（创建/删除/迁移/锁定）立即落盘；高频元数据更新由合并窗口落盘。
+      if (flush) index.flushSync()
+    })
   }
   const update = (sessionId: string, patch: Partial<AgentSessionMeta>, options?: { touchUpdatedAt?: boolean }): undefined => {
     if (deletions.isWriteBlocked(sessionId)) throw new Error('会话已进入删除清理，拒绝晚到元数据写入')
@@ -317,7 +340,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     if (!reference?.presetVersion) delete meta.presetReference.presetVersion
     meta.permissionMode = resources.policy.permissionMode
     meta.permissionModeSource = 'preset'
-    writeIndex([...index.list(true), meta])
+    writeIndex([...index.list(true), meta], true)
     onChanged(meta)
     return meta
   }
@@ -333,7 +356,8 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     getMetaReadOnly: sessionId => deletions.isCompleted(sessionId) ? undefined : index.get(sessionId),
     list: (includeDeleting = false) => { reconcileProjects(); return index.list(true).filter(meta => !deletions.isCompleted(meta.id) && (includeDeleting || !deletions.isDeleting(meta.id))) },
     reconcileProjects,
-    remove: sessionId => { writeIndex(index.list(true).filter(meta => meta.id !== sessionId)) },
+    flushSync: () => metrics.measureSync('sessions.flush', () => { index.flushSync() }),
+    remove: sessionId => { writeIndex(index.list(true).filter(meta => meta.id !== sessionId), true) },
     create: createSession,
     ensureWorkspaceSession,
     updateMeta: update,
@@ -344,7 +368,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
       if (!current) throw new Error(`session not found: ${sessionId}`)
       if (normalizeAgentRuntime(current.agentRuntime) !== runtime) throw new Error(`session runtime is locked to ${normalizeAgentRuntime(current.agentRuntime)}`)
       const updated = { ...current, agentRuntime: runtime, agentRuntimeLocked: true, updatedAt: Date.now(), revision: (current.revision ?? 0) + 1 }
-      writeIndex(index.list(true).map(item => item.id === sessionId ? updated : item))
+      writeIndex(index.list(true).map(item => item.id === sessionId ? updated : item), true)
       onChanged(updated)
       return updated
     },
@@ -353,14 +377,14 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
       const operation = payloadHost.begin(sessionId)
       try {
         // Admission must precede preparation because preparation can restore or mirror indexes.
-        prepareMessages(sessionId); messages.append(sessionId, entries, operation.context); operation.complete(sessionId)
+        prepareMessages(sessionId); metrics.measureSync('sessions.appendMessages', () => { messages.append(sessionId, entries, operation.context) }); operation.complete(sessionId)
       } finally { operation.release() }
     },
     getMessages: sessionId => { prepareMessages(sessionId); return messages.read(sessionId) },
     readMessages: sessionId => { prepareMessages(sessionId); return messages.read(sessionId) },
     commitMovedSessions: (entries, to) => {
       const next = stageManagedSessionMove(index.list(true), entries, to)
-      writeIndex(next)
+      writeIndex(next, true)
       for (const entry of entries) {
         const moved = next.find(meta => meta.id === entry.id)
         if (moved) onChanged(moved)
@@ -370,8 +394,13 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
       if (deletions.isWriteBlocked(meta.id) || !meta.workspaceId || !workspaceFor(meta.workspaceId) || isWorkspaceDeleting(meta.workspaceId)) throw new Error('LAYOUT_IMPORT_CONFLICT')
       reconcileProjects()
       if (index.get(meta.id)) throw new Error('LAYOUT_IMPORT_CONFLICT')
-      writeIndex([...index.list(true), meta])
+      writeIndex([...index.list(true), meta], true)
       onChanged(meta)
+    },
+    upsertNativeSession: meta => {
+      if (deletions.isWriteBlocked(meta.id)) throw new Error('会话已进入删除清理，拒绝晚到元数据写入')
+      // 原生提交依赖索引写失败可见（WAL redo 语义），因此同步落盘；普通元数据更新仍走合并窗口。
+      writeIndex([...index.list(true).filter(item => item.id !== meta.id), meta], true)
     },
   }
 }
@@ -1955,10 +1984,10 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     assertAcceptingRuns,
     shutdown: () => {
       closing = true
-      shutdownPromise ??= (async () => { account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); await Promise.all([...browserSessions.values()].map(tools => tools.host.dispose())); await mcpManager.dispose(); runtime.dispose() })()
+      shutdownPromise ??= (async () => { account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; await Promise.all([...browserSessions.values()].map(tools => tools.host.dispose())); await mcpManager.dispose(); runtime.dispose() })()
       return shutdownPromise
     },
-    dispose: () => { account?.dispose(); closing = true; desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); claude.dispose(); pi.dispose() },
+    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); claude.dispose(); pi.dispose() },
   }
   // 恢复必须在所有busy依赖初始化后、任何调度器绑定前进行。
   nativePorts.recover()

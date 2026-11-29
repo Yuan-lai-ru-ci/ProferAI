@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSyncSessionIndexStore } from './sync-index-store'
 import type { AgentSessionsIndex } from './contracts'
+import type { SessionStoreWriteSample } from './write-observer'
 
 let root = ''
 
@@ -248,5 +249,76 @@ describe('sync session index store: Pi 状态拆分', () => {
     const session = reopened.get('s1')
     expect(session?.title).toBe('s1')
     expect(session?.piFileCheckpoints).toBeUndefined()
+  })
+
+  test('写索引与 Pi 状态回报字节数，第二次写计入 .bak 备份', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, { onWrite: sample => samples.push(sample) })
+    store.write({ version: 1, sessions: [meta('s1', piFields)] })
+    expect(samples.map(sample => sample.kind).sort()).toEqual(['pi-state', 'session-index'])
+    expect(samples.every(sample => sample.bytes > 0 && sample.files === 1)).toBe(true)
+
+    const firstCount = samples.length
+    store.write({ version: 1, sessions: [meta('s1', { piEntryBindings: { 'msg-2': 'entry-2' } })] })
+    const later = samples.slice(firstCount)
+    expect(later.map(sample => sample.kind).sort()).toEqual(['pi-state', 'session-index'])
+    // 已有文件时各写一次 .bak：一次写盘涉及 2 个文件。
+    expect(later.every(sample => sample.files === 2)).toBe(true)
+  })
+
+  test('coalesced 模式合并多次写，flushSync 前读内存可见、落盘只发生一次', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      writeMode: 'coalesced', flushDelayMs: 10_000, onWrite: sample => samples.push(sample),
+    })
+    store.write({ version: 1, sessions: [meta('a')] })
+    store.write({ version: 1, sessions: [meta('a', { title: 'a2' })] })
+    store.write({ version: 1, sessions: [meta('a', { title: 'a3' })] })
+    expect(store.get('a')?.title).toBe('a3')
+    expect(await stat(indexPath).then(() => true, () => false)).toBe(false)
+    expect(samples).toHaveLength(0)
+
+    store.flushSync()
+    expect((await readJson(indexPath) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe('a3')
+    expect(samples.filter(sample => sample.kind === 'session-index')).toHaveLength(1)
+  })
+
+  test('coalesced 合并窗口到点自动落盘', async () => {
+    const { indexPath } = await setup()
+    const store = createSyncSessionIndexStore(() => indexPath, { writeMode: 'coalesced', flushDelayMs: 10 })
+    store.write({ version: 1, sessions: [meta('timer')] })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect((await readJson(indexPath) as { sessions: Array<{ id: string }> }).sessions[0]?.id).toBe('timer')
+  })
+
+  test('coalesced 只改非 Pi 字段时 flush 不重写 pi-state', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      writeMode: 'coalesced', flushDelayMs: 10_000, onWrite: sample => samples.push(sample),
+    })
+    store.write({ version: 1, sessions: [meta('p', piFields)] })
+    store.flushSync()
+    expect(samples.filter(sample => sample.kind === 'pi-state')).toHaveLength(1)
+
+    // Pi 字段引用未变（同一对象），仅标题变化：只重写轻量索引。
+    store.write({ version: 1, sessions: [meta('p', { ...piFields, title: 'renamed' })] })
+    store.flushSync()
+    expect(samples.filter(sample => sample.kind === 'pi-state')).toHaveLength(1)
+    expect((await readJson(indexPath) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe('renamed')
+  })
+
+  test('coalesced 有待落盘更新时 read 以内存为准，不受外部磁盘变化影响', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, JSON.stringify({ version: 1, sessions: [meta('old')] }))
+    const store = createSyncSessionIndexStore(() => indexPath, { writeMode: 'coalesced', flushDelayMs: 10_000 })
+    expect(store.get('old')?.title).toBe('old')
+    store.write({ version: 1, sessions: [meta('old', { title: 'dirty' })] })
+    await writeFile(indexPath, JSON.stringify({ version: 1, sessions: [meta('old', { title: 'external' })] }))
+    expect(store.get('old')?.title).toBe('dirty')
+    store.flushSync()
+    expect((await readJson(indexPath) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe('dirty')
   })
 })

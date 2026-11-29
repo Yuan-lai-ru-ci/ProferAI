@@ -32,6 +32,8 @@ export interface SessionMessagePage {
 export interface SyncSessionIndexStore {
   read(): AgentSessionsIndex
   write(index: AgentSessionsIndex): void
+  /** 立即写完合并窗口内的待落盘更新；immediate 模式为空操作。 */
+  flushSync(): void
   list(includeArchived?: boolean): AgentSessionMeta[]
   countArchived(): number
   get(sessionId: string): AgentSessionMeta | undefined

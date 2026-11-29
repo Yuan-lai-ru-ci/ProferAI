@@ -1,7 +1,7 @@
 # Profer 文档索引
 
 > 本目录收录 Profer 桌面端的设计、计划、调研与操作指南。
-> 最近核对：2026-11-30（新增 Core 职责边界与连接方案；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
+> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1 实施记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
 >
 > **约定**
 > - 目录分类：`guides/`（随代码维护的操作/契约文档）、`design/`（设计）、`plans/`（实施计划）、`research/`（调研）、`archive/`（生命周期已终结）。
@@ -54,6 +54,7 @@
 | [`plans/2026-11-09-runtime-default-chain-plan.md`](./plans/2026-11-09-runtime-default-chain-plan.md) · [`handoff`](./plans/2026-11-09-runtime-default-chain-handoff.md) | 新 Runtime 默认链方案与交接快照；以当前实现及后续提交为准 |
 | [`plans/2026-11-15-task-graph-work-facts-design.md`](./plans/2026-11-15-task-graph-work-facts-design.md) | 任务图重审：执行事实追踪与宿主无关方向已确认；详细模型、迁移与验收建议待评审，未实施 |
 | [`plans/2026-11-30-core-responsibility-and-connection.md`](./plans/2026-11-30-core-responsibility-and-connection.md) | Core 职责边界与连接方案（dsh / Claude 对照）；设计待评审，未实施 |
+| [`plans/2026-11-30-core-p1-delivery.md`](./plans/2026-11-30-core-p1-delivery.md) | P1 实施记录：合并窗口写、镜像物化、单写者收敛；已回归验证并提交 |
 
 ## 调研（`research/`）
 
@@ -63,6 +64,8 @@ Codex Visualize / Skills 机制核验系列（2026-10-04 ~ 10-05），按时间�
 2. [`research/2026-10-04-codex-open-source-harness.md`](./research/2026-10-04-codex-open-source-harness.md)（harness 核验）
 3. [`research/2026-10-04-codex-source-verified-visualize-and-skills.md`](./research/2026-10-04-codex-source-verified-visualize-and-skills.md)（源码逐文件核验，结论以此为准）
 4. [`research/2026-10-05-visualization-charset-fix.md`](./research/2026-10-05-visualization-charset-fix.md)（中文乱码修复）
+
+- [`research/2026-11-30-core-auto-execution-inventory.md`](./research/2026-11-30-core-auto-execution-inventory.md)：P0 启动自动执行入口盘点、写放大基线与指标使用说明。
 
 ## 归档（`archive/`）
 

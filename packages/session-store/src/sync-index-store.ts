@@ -11,6 +11,9 @@ import {
   splitSessionIndex,
   type PiStateFile,
 } from './pi-state-split'
+import { notifySessionStoreWrite, type SessionStoreWriteObserver } from './write-observer'
+
+const nowMs = (): number => globalThis.performance.now()
 
 interface FileSignature {
   mtimeMs: number
@@ -34,7 +37,25 @@ function isSessionIndex(value: unknown): value is AgentSessionsIndex {
   return true
 }
 
-export function createSyncSessionIndexStore(getPath: () => string, options: { readOnly?: () => boolean } = {}): SyncSessionIndexStore {
+export interface SyncSessionIndexStoreOptions {
+  readOnly?: () => boolean
+  onWrite?: SessionStoreWriteObserver
+  /**
+   * immediate=每次 write 立即落盘（默认；桌面只读与既有测试语义不变）。
+   * coalesced=窗口内只落盘一次，热路径只更新内存；结构性变更由调用方先 flushSync。
+   */
+  writeMode?: 'immediate' | 'coalesced'
+  /** coalesced 合并窗口，默认 400ms；定时器 unref，不阻止进程退出。 */
+  flushDelayMs?: number
+  /** 索引成功落盘后的物化回调（项目镜像等派生物）；失败只记录，不回滚已落盘索引。 */
+  onFlushed?: (index: AgentSessionsIndex) => void
+}
+
+export function createSyncSessionIndexStore(getPath: () => string, options: SyncSessionIndexStoreOptions = {}): SyncSessionIndexStore {
+  const writeMode = options.writeMode ?? 'immediate'
+  const flushDelayMs = Math.max(1, options.flushDelayMs ?? 400)
+  let dirty = false
+  let flushTimer: ReturnType<typeof setTimeout> | undefined
   let cache: {
     data: AgentSessionsIndex
     indexSignature: FileSignature | null
@@ -66,28 +87,36 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
     }
   }
 
-  const writeAtomic = (filePath: string, data: unknown, skipBackup = false): void => {
+  const writeAtomic = (filePath: string, data: unknown, skipBackup = false, kind: 'session-index' | 'session-index-recover' = 'session-index'): void => {
+    const started = nowMs()
     const directory = dirname(filePath)
     if (!existsSync(directory)) mkdirSync(directory, { recursive: true })
+    let backupBytes = 0
     if (!skipBackup && existsSync(filePath)) {
-      try { copyFileSync(filePath, `${filePath}.bak`) } catch { /* backup is best effort */ }
+      try { backupBytes = statSync(filePath).size; copyFileSync(filePath, `${filePath}.bak`) } catch { backupBytes = 0 }
     }
+    const json = JSON.stringify(data, null, 2)
     const tempPath = skipBackup ? `${filePath}.recover-${randomUUID()}` : `${filePath}.tmp`
-    writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8')
+    writeFileSync(tempPath, json, 'utf8')
     renameSync(tempPath, filePath)
+    notifySessionStoreWrite(options.onWrite, { kind, bytes: Buffer.byteLength(json, 'utf8') + backupBytes, files: backupBytes > 0 ? 2 : 1, ms: nowMs() - started })
   }
 
   /** Pi 状态文件体积大且更新频率低：用紧凑 JSON，并在替换前留一份 .bak 兜底。 */
   const writePiState = (pi: PiStateFile): void => {
+    const started = nowMs()
     const filePath = getPiStatePath()
     const directory = dirname(filePath)
     if (!existsSync(directory)) mkdirSync(directory, { recursive: true })
+    let backupBytes = 0
     if (existsSync(filePath)) {
-      try { copyFileSync(filePath, `${filePath}.bak`) } catch { /* 备份失败不阻断写入 */ }
+      try { backupBytes = statSync(filePath).size; copyFileSync(filePath, `${filePath}.bak`) } catch { backupBytes = 0 }
     }
     const tempPath = `${filePath}.tmp`
-    writeFileSync(tempPath, JSON.stringify(pi), 'utf8')
+    const json = JSON.stringify(pi)
+    writeFileSync(tempPath, json, 'utf8')
     renameSync(tempPath, filePath)
+    notifySessionStoreWrite(options.onWrite, { kind: 'pi-state', bytes: Buffer.byteLength(json, 'utf8') + backupBytes, files: backupBytes > 0 ? 2 : 1, ms: nowMs() - started })
   }
 
   const readSafe = (): AgentSessionsIndex | null => {
@@ -105,7 +134,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
         continue
       }
       if (!isSessionIndex(parsed)) continue
-      if (candidate !== filePath && !options.readOnly?.()) writeAtomic(filePath, parsed, true)
+      if (candidate !== filePath && !options.readOnly?.()) writeAtomic(filePath, parsed, true, 'session-index-recover')
       return parsed
     }
     if (foundIndex) throw new Error(`Agent 会话索引损坏且无可用备份，已阻止覆盖，请先恢复: ${filePath}`)
@@ -174,6 +203,8 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
 
   const read = (): AgentSessionsIndex => {
     const filePath = getPath()
+    // 合并窗口内以内存为准：磁盘签名变化（或尚未首次落盘）不能丢弃未落盘的更新。
+    if (dirty && cache) return cache.data
     if (cache) {
       const indexSignature = statSignature(filePath)
       const piSignature = statSignature(getPiStatePath())
@@ -209,25 +240,64 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
     return merged
   }
 
+  const persist = (index: AgentSessionsIndex): void => {
+    const { light, pi } = splitSessionIndex(index)
+    const piChanged = piStateChanged(index)
+    // 先写旁路状态、再写索引：任一步失败都不会出现「索引已更新、状态没写」的单向丢失。
+    // 反过来（先索引后状态）在多 store 实例交错时会让旧状态覆盖新状态。
+    if (piChanged) writePiState(pi)
+    writeAtomic(getPath(), light)
+    if (piChanged) piReferences = snapshotPiReferences(index)
+    cacheIndex(index)
+  }
+
+  const flushSync = (): void => {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
+    if (!dirty) return
+    const data = cache?.data
+    if (!data) { dirty = false; return }
+    dirty = false
+    try { persist(data) }
+    catch (error) {
+      dirty = true
+      throw new Error('写入 Agent 会话索引失败', { cause: error })
+    }
+    // 物化失败不回滚权威索引：派生物下一次 flush 会按最新索引重建。
+    try { options.onFlushed?.(data) } catch (error) { console.error('[session-store] 物化回调失败：', error) }
+  }
+
+  const scheduleFlush = (): void => {
+    dirty = true
+    if (writeMode !== 'coalesced' || flushTimer) return
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined
+      try { flushSync() }
+      catch (error) {
+        // 保留 dirty，下个窗口继续重试；错误本身必须可见。
+        console.error('[session-store] 合并写盘失败，稍后重试：', error)
+        scheduleFlush()
+      }
+    }, flushDelayMs)
+    ;(flushTimer as { unref?: () => void }).unref?.()
+  }
+
   const write = (index: AgentSessionsIndex): void => {
     if (options.readOnly?.()) throw new Error('会话索引由Core管理，桌面不能写入')
     if (!isSessionIndex(index)) throw new Error('Agent 会话索引格式无效，已阻止写入')
-    // 直接 write 和读后外部损坏都必须经过磁盘校验；正常热路径不重复解析索引。
-    if (!cache || !cache.indexSignature
+    // 直接 write 和读后外部损坏都必须经过磁盘校验；合并窗口内以内存为准，不重复解析索引。
+    if (!dirty && (!cache || !cache.indexSignature
       || !signatureEquals(statSignature(getPath()), cache.indexSignature)
-      || !signatureEquals(statSignature(getPiStatePath()), cache.piSignature)) {
+      || !signatureEquals(statSignature(getPiStatePath()), cache.piSignature))) {
       readSafe()
     }
-    try {
-      const { light, pi } = splitSessionIndex(index)
-      const piChanged = piStateChanged(index)
-      // 先写旁路状态、再写索引：任一步失败都不会出现「索引已更新、状态没写」的单向丢失。
-      // 反过来（先索引后状态）在多 store 实例交错时会让旧状态覆盖新状态。
-      if (piChanged) writePiState(pi)
-      writeAtomic(getPath(), light)
-      if (piChanged) piReferences = snapshotPiReferences(index)
-      cacheIndex(index)
-    } catch (error) {
+    if (writeMode === 'coalesced') {
+      // 热路径只更新内存与磁盘签名快照；JSON 序列化与写盘推迟到合并窗口。
+      cache = { data: index, indexSignature: statSignature(getPath()), piSignature: statSignature(getPiStatePath()) }
+      scheduleFlush()
+      return
+    }
+    try { persist(index) }
+    catch (error) {
       cache = null
       throw new Error('写入 Agent 会话索引失败', { cause: error })
     }
@@ -236,6 +306,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: { re
   return {
     read,
     write,
+    flushSync,
     list: (includeArchived = false) => read().sessions
       .filter((session) => includeArchived || !session.archived)
       .sort((a, b) => b.updatedAt - a.updatedAt),
