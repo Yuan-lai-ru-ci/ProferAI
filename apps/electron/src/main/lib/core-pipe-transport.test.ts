@@ -31,6 +31,23 @@ test('管道 fetch 复用请求/响应帧并按 JSON 返回', async () => {
   expect(await response.json()).toEqual({ status: 'ok' })
 })
 
+test('204/304 与 HEAD 丢弃响应体，不触发 Response 构造器 TypeError', async () => {
+  for (const [status, method] of [[204, 'DELETE'], [304, 'GET'], [200, 'HEAD']] as const) {
+    const f = fixture()
+    const pending = f.client.fetchImpl('http://core.pipe.local/workspaces/w1', { method })
+    await tick()
+    const request = f.received[0]
+    expect(request && 'method' in request && request.method === 'core.request').toBe(true)
+    if (request && 'method' in request && request.method === 'core.request') {
+      // Core 侧 sendJson(204, {}) 会带回空对象；客户端必须丢弃，不能当成 body。
+      f.reply({ jsonrpc: '2.0', id: request.id, result: { kind: 'response', status, body: {} } })
+    }
+    const response = await pending
+    expect(response.status).toBe(status)
+    expect(await response.text()).toBe('')
+  }
+})
+
 test('命令与事件按 WS 帧形状互通，关闭后拒绝在途请求', async () => {
   const f = fixture()
   const socket = f.client.webSocketFactory('ws://core.pipe.local/ws', { headers: {}, protocols: [] })

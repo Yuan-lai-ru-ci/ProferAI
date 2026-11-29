@@ -176,7 +176,10 @@ export function createCorePipeClient(options: { input: Writable; output: Readabl
       }
       // 健康检查在启动轮询里高频重试，必须有短硬顶；其余请求沿用 30s 上限。
       const result = await request(method, `${url.pathname}${url.search}`, body, url.pathname === '/health' ? 2_000 : 30_000, init?.signal ?? undefined)
-      return new Response(result.body === undefined ? '' : JSON.stringify(result.body), {
+      // 204/205/304 与 HEAD 不允许带 body：Core 的 sendJson(204, {}) 会带回空对象，
+      // 直接透传会让 undici 的 Response 构造器抛 TypeError。这里必须丢弃响应体。
+      const noBody = [204, 205, 304].includes(result.status) || method === 'HEAD' || result.body === undefined
+      return new Response(noBody ? null : JSON.stringify(result.body), {
         status: result.status,
         headers: { 'content-type': 'application/json' },
       })
