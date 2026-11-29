@@ -51,15 +51,23 @@ export class CoreConnectionService {
       pin: { algorithm: 'spki-sha256', value: `sha256/${pin}` }, bindings: this.data.bindings.map(({ hash: _, ...binding }) => binding) }
   }
   setSharing(enabled: boolean, port = this.data.port): void { this.data.sharingEnabled = enabled; this.data.port = port; if (!enabled) this.invitations.clear(); this.save() }
-  invite(addresses?: string[], name?: string, ttlSeconds = 300, bindingTtlSeconds = 86400): CoreConnectionInvitation {
+  invite(addresses?: string[], name?: string, ttlSeconds = 300, bindingTtlSeconds = 86400, extraEndpoints: string[] = []): CoreConnectionInvitation {
     if (!isCoreConnectionTtl(ttlSeconds)) throw new Error('邀请时长无效')
     if (!isCoreConnectionTtl(bindingTtlSeconds)) throw new Error('连接期限无效')
+    // 附加地址（如盲中继公网入口）必须是无凭据/路径/参数的 HTTPS origin。
+    if (extraEndpoints.length > 16 || extraEndpoints.some(value => {
+      try {
+        const url = new URL(value.trim())
+        return url.protocol !== 'https:' || Boolean(url.username || url.password) || url.pathname !== '/' || url.search || url.hash
+      } catch { return true }
+    })) throw new Error('邀请附加地址无效')
     const state = this.state(addresses)
+    const endpoints = [...new Set([...state.endpoints, ...extraEndpoints.map(value => value.trim())])]
     const invitationToken = secret(); const expiresAt = Date.now() + ttlSeconds * 1000
     for (const [key, expiry] of this.invitations) if (expiry.expiresAt <= Date.now()) this.invitations.delete(key)
     if (this.invitations.size >= 32) throw new Error('有效邀请过多')
     this.invitations.set(hash(invitationToken), { expiresAt, bindingTtlSeconds })
-    return { version: 1, coreId: state.coreId, name: name?.trim().slice(0, 128) || state.name, endpoints: state.endpoints, pin: state.pin, invitationToken, expiresAt, bindingTtlSeconds }
+    return { version: 1, coreId: state.coreId, name: name?.trim().slice(0, 128) || state.name, endpoints, pin: state.pin, invitationToken, expiresAt, bindingTtlSeconds }
   }
   pair(token: string, clientName: string): CorePairingResult {
     const digest = hash(token); const expiry = this.invitations.get(digest)

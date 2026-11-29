@@ -58,7 +58,8 @@ export class CoreConnectionHost {
         if (input.addresses !== undefined && (!Array.isArray(input.addresses) || input.addresses.length > 32 || !input.addresses.every(value => typeof value === 'string'))) throw new Error('addresses 无效')
         if (input.ttlSeconds !== undefined && !isCoreConnectionTtl(input.ttlSeconds)) throw new Error('邀请时长无效')
         if (input.bindingTtlSeconds !== undefined && !isCoreConnectionTtl(input.bindingTtlSeconds)) throw new Error('连接期限无效')
-        json(response, 200, this.service.invite(input.addresses as string[] | undefined, typeof input.name === 'string' ? input.name : undefined, input.ttlSeconds as number | undefined, input.bindingTtlSeconds as number | undefined))
+        const relayPublicUrl = process.env.PROFER_CORE_RELAY_PUBLIC_URL?.trim()
+        json(response, 200, this.service.invite(input.addresses as string[] | undefined, typeof input.name === 'string' ? input.name : undefined, input.ttlSeconds as number | undefined, input.bindingTtlSeconds as number | undefined, relayPublicUrl ? [relayPublicUrl] : []))
       } else if (path.startsWith('/connection/bindings/') && request.method === 'DELETE') json(response, 200, { revoked: this.service.revoke(path.slice('/connection/bindings/'.length)) })
       else json(response, 404, { error: 'not_found' })
     } catch (error) { json(response, 400, { error: error instanceof Error ? error.message : String(error) }) }

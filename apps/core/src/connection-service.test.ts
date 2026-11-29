@@ -136,3 +136,18 @@ test('30天计时切片，重启重排计时，close清理；旧邀请可解析'
     globalThis.setTimeout = originalTimeout; Date.now = now; rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('邀请附加中继线路：HTTPS origin 合并去重，非法地址拒绝', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-connection-relay-'))
+  try {
+    const service = await CoreConnectionService.open(dir, 'core-relay')
+    const invite = service.invite(['127.0.0.1'], 'relay', 300, 86_400, ['https://relay.example.com:8443'])
+    expect(invite.endpoints).toContain('https://relay.example.com:8443')
+    const duplicated = service.invite(['127.0.0.1'], undefined, 300, 86_400, ['https://relay.example.com:8443', 'https://relay.example.com:8443'])
+    expect(duplicated.endpoints.filter(endpoint => endpoint === 'https://relay.example.com:8443')).toHaveLength(1)
+    for (const invalid of ['http://relay.example.com:8443', 'https://user:pass@relay.example.com:8443', 'https://relay.example.com:8443/path', 'not-a-url']) {
+      expect(() => service.invite(['127.0.0.1'], undefined, 300, 86_400, [invalid])).toThrow('附加地址无效')
+    }
+    service.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

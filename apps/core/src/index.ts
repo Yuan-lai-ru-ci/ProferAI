@@ -7,12 +7,13 @@ import { seedCoreBuiltinGlobalSkills } from './default-skills'
 import { startDesktopPipeServer } from './desktop-pipe'
 import { corePerfMetrics } from './perf-metrics'
 import { runPiExecutor } from './pi-executor-child'
+import { relayConfigFromEnv, startCoreRelayAgent, type CoreRelayAgentHandle } from './relay-agent'
 import { CORE_EXECUTOR_ENV_FLAG } from '@profer/shared'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.21'
+const VERSION = '0.1.22'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -71,6 +72,21 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   let connection: CoreConnectionHost
   try { connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: ownerToken, coreId }, independent ? () => finishShutdown('owner request') : undefined) }
   catch (error) { await runtime.shutdown(); throw error }
+  // P6：可选盲中继代理——出站连接池把公网入口字节转发到本机共享 TLS 端口。
+  const relayConfig = relayConfigFromEnv()
+  let relayAgent: CoreRelayAgentHandle | undefined
+  if (relayConfig) {
+    const sharing = connection.service.state()
+    if (sharing.sharingEnabled && sharing.port > 0) {
+      relayAgent = startCoreRelayAgent({
+        relayHost: relayConfig.relayHost, relayPort: relayConfig.relayPort, token: relayConfig.token,
+        localPort: sharing.port, onLog: message => console.info(message),
+      })
+      console.info(`[Core][Relay] 中继代理已启动（${relayConfig.relayHost}:${relayConfig.relayPort} → 本机共享端口 ${sharing.port}）`)
+    } else {
+      console.warn('[Core][Relay] 已配置中继但共享未开启，中继代理未启动（开启共享后需重启 Core）')
+    }
+  }
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
     version: VERSION, runtime, apiKey: ownerToken, coreId,
@@ -85,6 +101,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     if (!independent && process.env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1') process.stdin.pause()
     shutdownPromise = (async () => {
       metrics.stopSampling()
+      relayAgent?.stop()
       try { await owner?.remove() } catch (error) { console.error('[Core] 无法撤下本机连接文件', error) }
       await connection.close()
       await pipeServer?.close()
@@ -133,6 +150,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     }
   } catch (error) {
     metrics.stopSampling()
+    relayAgent?.stop()
     process.removeListener('SIGINT', finishShutdown)
     process.removeListener('SIGTERM', finishShutdown)
     await pipeServer?.close()

@@ -10,6 +10,8 @@ import { createConnection } from 'net'
 import { existsSync } from 'fs'
 import { appendDevDiagnostic } from './lib/dev-diagnostics-log'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
+import { handleCorePairLink, readCorePairLinkFromArgv } from './lib/core-deep-link'
+import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_CORE_READY, STARTUP_STAGE_CORE_FAILED, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
 import { flushSDKMessagePersistence } from './lib/agent-session-manager'
 import { flushAgentContextUsageWrites } from './lib/agent-context-usage-store'
@@ -94,6 +96,15 @@ function registerProtocolsAndHandlers(): void {
     handleMigrationFileOpen(filePath)
   })
 
+  // 配对深链：profer://core-pair#…（macOS open-url / Windows-Linux second-instance / 首次 argv）
+  if (app.isPackaged) {
+    try { app.setAsDefaultProtocolClient('profer') } catch (error) { console.warn('[Core] 注册配对协议失败：', error) }
+  }
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    dispatchCorePairLink(url)
+  })
+
   // Windows 文件关联：当用户双击文件时，新实例的参数会通过 second-instance 传给已有实例
   app.on('second-instance', (_event, argv) => {
     // 安装器的退出请求：不要先弹窗口，直接走正常退出清理（会话落盘、远控/持久化收尾）。
@@ -104,6 +115,8 @@ function registerProtocolsAndHandlers(): void {
       return
     }
     showAndFocusMainWindow()
+    const pairLink = readCorePairLinkFromArgv(argv)
+    if (pairLink) dispatchCorePairLink(pairLink)
     const fileArg = argv.find((arg) => arg.endsWith('.profer-backup') || arg.endsWith('.profer-share'))
     if (fileArg) {
       handleMigrationFileOpen(fileArg)
@@ -974,7 +987,20 @@ function sendToMainWindow(channel: string, data?: unknown): void {
   }
 }
 
-app.whenReady().then(bootstrap).catch(handleBootstrapFailure)
+app.whenReady().then(bootstrap).then(() => {
+  const initialPairLink = readCorePairLinkFromArgv(process.argv)
+  if (initialPairLink) dispatchCorePairLink(initialPairLink)
+}).catch(handleBootstrapFailure)
+
+/** 配对深链：解析失败只记录；配对仍走既有 pin/一次性 token/期限校验。 */
+function dispatchCorePairLink(url: string): void {
+  void handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
+    .then(result => {
+      if (result.status === 'invalid') console.warn('[Core] 配对深链无效：', result.reason)
+      else if (result.status === 'paired') console.info('[Core] 已通过配对深链接入内核：', result.invitation.coreId)
+    })
+    .catch(error => console.error('[Core] 配对深链失败：', error))
+}
 
 /**
  * 启动主流程。所有非关键步骤用 safeRun / safeAwait 隔离，
