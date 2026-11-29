@@ -36,8 +36,7 @@ import {
   unviewedCompletedSessionIdsAtom,
 } from '@/atoms/agent-atoms'
 import { manualReadConfirmEnabledAtom } from '@/atoms/agent-unread-settings'
-import { forgetRightWorkTabs } from '@/lib/right-workspace'
-import { killRemovedTerminalPtys } from '@/lib/terminal-tab'
+import { releaseRemovedTabResources } from '@/lib/closed-tab-resources'
 import { confirmBrowserTabClose } from '@/lib/browser-tab-close'
 import { shouldAutoClearUnreadOnView } from '@/lib/agent-unread-gate'
 import { useSyncActiveTabSideEffects } from '@/hooks/useSyncActiveTabSideEffects'
@@ -151,20 +150,9 @@ export function useCloseTab(): UseCloseTabReturn {
     nextActiveTabId: string | null,
     nextMru: string[],
   ) => {
-    // 原生插件 View 位于 renderer DOM 之上，先收起/销毁再切换 Tab，避免关闭瞬间
-    // 仍有不可见的 native View 覆盖新激活内容。
-    const removedPluginTabs = previousTabs.filter((tab) => tab.type === 'plugin' && !nextTabs.some((remaining) => remaining.id === tab.id))
-    for (const removed of removedPluginTabs) {
-      if (!removed.pluginId || !removed.pluginPageId) continue
-      void window.electronAPI.closePluginView(removed.pluginId, removed.pluginPageId, removed.pluginScope === 'session' ? { kind: 'tab', sessionId: removed.sessionId } : { kind: 'tab' }).catch(() => undefined)
-    }
+    // 原生插件 View / 终端 PTY / 右栏 MRU 的释放口径与归档路径共用一份。
+    releaseRemovedTabResources(store, previousTabs, nextTabs)
     const activeTabId = store.get(activeTabIdAtom)
-    // 关闭的是工作页（预览/浏览器/终端）就从右栏 MRU 移除，无论它当前在右栏还是已移到主区：
-    // 同路径预览 id 稳定，残留记录会让后台文件重现时抢占右栏选中项。
-    forgetRightWorkTabs(store, previousTabs.filter(tab => (tab.type === 'preview' || tab.type === 'browser' || tab.type === 'terminal') && !nextTabs.some(item => item.id === tab.id)).map(tab => tab.id))
-    // 终端是运行期资源：标签消失（含关闭会话连带关闭的工作 Tab）就必须回收 PTY，
-    // 否则 shell 进程只能等窗口关闭或应用退出才释放。
-    killRemovedTerminalPtys(previousTabs, nextTabs)
     store.set(tabsAtom, nextTabs)
     store.set(activeTabIdAtom, nextActiveTabId)
     store.set(tabMruAtom, nextMru)

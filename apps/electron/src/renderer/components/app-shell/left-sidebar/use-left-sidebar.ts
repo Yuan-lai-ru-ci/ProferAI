@@ -82,6 +82,7 @@ import {
   activeSessionIdAtom,
   sidebarCollapsedAtom,
   closeTab,
+  closeArchivedSessionTabs,
   updateTabTitle,
   tabMruAtom,
 } from '@/atoms/tab-atoms'
@@ -119,6 +120,7 @@ import { getVisibleAgentWorkspaces } from '@/lib/product-feature-flags'
 import { applySessionUnreadToMemoryIds, getSessionCompletionStateEntry } from '@/lib/session-unread-menu'
 import { resolveTabsAfterWorkspaceDelete } from './workspace-delete-tabs'
 import { killRemovedTerminalPtys } from '@/lib/terminal-tab'
+import { releaseRemovedTabResources } from '@/lib/closed-tab-resources'
 import { noteExplicitUnreadRead } from '@/lib/agent-unread-transition'
 
 import {
@@ -959,8 +961,15 @@ export function useLeftSidebar() {
         const currentTabs = store.get(tabsAtom)
         const currentActiveTabId = store.get(activeTabIdAtom)
         const wasActive = currentActiveTabId === id
-        const tabResult = closeTab(currentTabs, currentActiveTabId, id, store.get(tabMruAtom))
-        killRemovedTerminalPtys(currentTabs, tabResult.tabs)
+        // 与 Agent 归档共用同一套 close 引擎：同模式回退 + MRU 回写，
+        // 关掉最后一个对话时保持 chat 空态，不会跳进 Agent。
+        const tabResult = closeArchivedSessionTabs(
+          currentTabs,
+          currentActiveTabId,
+          store.get(tabMruAtom),
+          [id],
+        )
+        releaseRemovedTabResources(store, currentTabs, tabResult.tabs)
         setTabs(tabResult.tabs)
         setActiveTabId(tabResult.activeTabId)
         store.set(tabMruAtom, tabResult.mru)
@@ -970,6 +979,7 @@ export function useLeftSidebar() {
             ? tabResult.tabs.find((t) => t.id === tabResult.activeTabId) ?? null
             : null
           syncActiveTabSideEffects(newActiveTab)
+          if (!tabResult.activeTabId) setMode('chat')
         }
       }
       toast.success(updated.archived ? '已归档' : '已取消归档')
@@ -977,7 +987,7 @@ export function useLeftSidebar() {
     } catch (error) {
       console.error('[侧边栏] 切换归档失败:', error)
     }
-  }, [store, setConversations, setTabs, setActiveTabId, cleanupMapAtoms, syncActiveTabSideEffects, refreshArchivedCounts])
+  }, [store, setConversations, setTabs, setActiveTabId, cleanupMapAtoms, syncActiveTabSideEffects, refreshArchivedCounts, setMode])
 
   /**
    * 待删除会话的归属（agent / chat）：按 id 实际所在的列表判定，而非确认时刻的
@@ -1800,21 +1810,31 @@ export function useLeftSidebar() {
   }, [setAgentSessions, setTabs])
 
   const closeArchivedAgentTabs = React.useCallback((sessionIds: string[]): void => {
-    const ids = new Set(sessionIds)
     const currentTabs = store.get(tabsAtom)
     const currentActiveTabId = store.get(activeTabIdAtom)
-    const nextTabs = currentTabs.filter((tab) => (
-      (tab.type !== 'agent' && tab.type !== 'preview') || !ids.has(tab.sessionId)
-    ))
-    const nextActiveTabId = currentActiveTabId && nextTabs.some((tab) => tab.id === currentActiveTabId)
-      ? currentActiveTabId
-      : nextTabs[0]?.id ?? null
+    // 归档关闭走统一 close 引擎：串行 closeTab + 同类回退 + MRU 回写。
+    // 历史上这里是手写的 filter + nextTabs[0]，落点由标签顺序决定，
+    // 归档当前 Agent 会话后会被丢到草稿本或 chat 对话上（跟着跳模式）。
+    const result = closeArchivedSessionTabs(
+      currentTabs,
+      currentActiveTabId,
+      store.get(tabMruAtom),
+      sessionIds,
+    )
 
-    setTabs(nextTabs)
-    setActiveTabId(nextActiveTabId)
-    for (const sessionId of ids) cleanupMapAtoms(sessionId)
-    syncActiveTabSideEffects(nextActiveTabId ? nextTabs.find((tab) => tab.id === nextActiveTabId) ?? null : null)
-  }, [cleanupMapAtoms, setActiveTabId, setTabs, store, syncActiveTabSideEffects])
+    // 插件原生 View / 终端 PTY / 右栏 MRU 的释放口径与关闭路径共用一份。
+    releaseRemovedTabResources(store, currentTabs, result.tabs)
+    setTabs(result.tabs)
+    setActiveTabId(result.activeTabId)
+    store.set(tabMruAtom, result.mru)
+    for (const sessionId of new Set(sessionIds)) cleanupMapAtoms(sessionId)
+    syncActiveTabSideEffects(
+      result.activeTabId ? result.tabs.find((tab) => tab.id === result.activeTabId) ?? null : null,
+    )
+    // 同类会话全归档后 activeTabId 悬空，appModeAtom 会回落到模式意图；
+    // 这里显式把意图钉在 agent，避免沿用上次的 chat。
+    if (!result.activeTabId) setMode('agent')
+  }, [cleanupMapAtoms, setActiveTabId, setMode, setTabs, store, syncActiveTabSideEffects])
 
   /** 切换 Agent 会话置顶状态。子会话不可置顶，因此不做子会话同步。 */
   const handleTogglePinAgent = React.useCallback(async (id: string): Promise<void> => {

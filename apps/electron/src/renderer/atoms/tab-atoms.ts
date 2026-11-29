@@ -680,6 +680,101 @@ export function closeTabs(
   return { tabs: workingTabs, activeTabId: workingActiveTabId, mru: workingMru, closedTabs }
 }
 
+/**
+ * Tab 是否属于 Agent 模式表面（与 `appModeForTab` 的 Agent 分支同集合）。
+ *
+ * 这里不能直接 import `appModeForTab`：`app-mode.ts` 依赖本模块，反向依赖会成环。
+ */
+function isAgentSurfaceTab(tab: TabItem): boolean {
+  return tab.type === 'agent' || tab.type === 'preview' || tab.type === 'browser' || tab.type === 'terminal'
+}
+
+/**
+ * 关闭会话后选择回退 Tab：优先同模式会话（按 MRU）→ 其它同模式 Tab → 保持空态。
+ *
+ * 与 `selectSameModeCloseFallback` 的差别只在「同类关完之后」：那边回 Scratch Pad，
+ * 这边返回 `null` 让 activeTabId 悬空。`appModeAtom` 是从活动 Tab 派生的，空态时
+ * 回落到模式意图 —— 于是「归档最后一个 Agent 会话」仍停在 Agent 模式，不会掉进
+ * 草稿本（模式变 scratch，侧栏会只剩归档列表）或对话列表。与 `detachTab` 的
+ * 「最后会话移走时保留原模式空态」同一条策略。
+ *
+ * 返回 `undefined` 表示不覆盖引擎选出的结果。
+ */
+function selectKeepModeCloseFallback(
+  remainingTabs: TabItem[],
+  closingTab: TabItem,
+  activationChanges: boolean,
+  mru: readonly string[],
+  fallbackTabId: string | null,
+): string | null | undefined {
+  if (!activationChanges) return undefined
+  const closingIsAgent = isAgentSurfaceTab(closingTab)
+  if (!closingIsAgent && closingTab.type !== 'chat') return undefined
+  const sameMode = (tab: TabItem): boolean => (closingIsAgent ? isAgentSurfaceTab(tab) : tab.type === 'chat')
+
+  const fallbackTab = fallbackTabId ? remainingTabs.find((tab) => tab.id === fallbackTabId) : undefined
+  if (fallbackTab && sameMode(fallbackTab)) return undefined
+
+  const byMru = mru
+    .map((sessionId) => remainingTabs.find((tab) => sameMode(tab) && tab.sessionId === sessionId))
+    .find((tab): tab is TabItem => !!tab)
+  const sameKindTab = byMru ?? remainingTabs.find(sameMode)
+  return sameKindTab?.id ?? null
+}
+
+/**
+ * 关闭一组会话（归档路径）持有的全部 Tab，并决定关闭后的活动 Tab。
+ *
+ * 归档不是「用户关标签」：语义是把这个会话从工作现场收起来，所以
+ *
+ * - 会话入口连同它的工作 Tab（预览/浏览器/终端/会话级插件页）一起收掉，
+ *   否则归档后终端 PTY 与右栏工作页会悬空；
+ * - 每一步都走 `closeTab` 引擎，串行推进并回写 MRU，避免拿到过期快照
+ *   或把已归档会话留在 MRU 首位；
+ * - 回退按 `selectKeepModeCloseFallback`，绝不跨模式跳转。
+ */
+export function closeArchivedSessionTabs(
+  tabs: TabItem[],
+  activeTabId: string | null,
+  mru: readonly string[],
+  sessionIds: Iterable<string>,
+): { tabs: TabItem[]; activeTabId: string | null; mru: string[]; closedTabs: TabItem[] } {
+  const ids = new Set(sessionIds)
+  if (ids.size === 0) return { tabs, activeTabId, mru: [...mru], closedTabs: [] }
+
+  // 先解析出目标 Tab：会话入口 + 该会话的工作 Tab（工作 Tab 在入口已关闭的情况下
+  // 也可能单独存在，例如只保留了预览页）。
+  const targetTabIds = tabs
+    .filter((tab) => ids.has(tab.sessionId) && (tab.type === 'agent' || tab.type === 'chat' || isSessionWorkTab(tab)))
+    .map((tab) => tab.id)
+
+  let workingTabs = tabs
+  let workingActiveTabId = activeTabId
+  let workingMru = [...mru]
+  const closedTabs: TabItem[] = []
+
+  for (const tabId of targetTabIds) {
+    // 已被前一步连带关闭（会话入口会带着工作 Tab 一起走）的 id 直接跳过。
+    const closingTab = workingTabs.find((tab) => tab.id === tabId)
+    if (!closingTab) continue
+    const result = closeTab(workingTabs, workingActiveTabId, tabId, workingMru)
+    if (result.tabs === workingTabs) continue
+    const fallbackTabId = selectKeepModeCloseFallback(
+      result.tabs,
+      closingTab,
+      result.activeTabId !== workingActiveTabId,
+      workingMru,
+      result.activeTabId,
+    )
+    workingTabs = result.tabs
+    workingActiveTabId = fallbackTabId === undefined ? result.activeTabId : fallbackTabId
+    workingMru = result.mru
+    closedTabs.push(closingTab)
+  }
+
+  return { tabs: workingTabs, activeTabId: workingActiveTabId, mru: workingMru, closedTabs }
+}
+
 /** 重排标签顺序（Scratch Pad 固定在第 0 位） */
 export function reorderTabs(
   tabs: TabItem[],

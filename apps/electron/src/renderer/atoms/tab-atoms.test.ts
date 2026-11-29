@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createStore } from 'jotai'
-import { closeTab, closeTabs, tabMinimapCacheAtom, tabMinimapItemsAtomFamily, createPluginTabId, deleteTabMinimapCacheEntry, detachTab, ensureScratchPadTab, getPersistableTabState, isMovableSessionTab, openPluginTab, openTab, reconcileAgentTabTitles, selectSameModeCloseFallback, tabContextSessionId, TAB_MINIMAP_CACHE_LIMIT, writeTabMinimapCache, FRP_GUIDE_TAB_ID, FRP_GUIDE_TAB_TITLE, TUTORIAL_TAB_ID, SCRATCH_PAD_ID, type TabItem, type TabMinimapItem } from './tab-atoms'
+import { closeArchivedSessionTabs, closeTab, closeTabs, tabMinimapCacheAtom, tabMinimapItemsAtomFamily, createPluginTabId, deleteTabMinimapCacheEntry, detachTab, ensureScratchPadTab, getPersistableTabState, isMovableSessionTab, openPluginTab, openTab, reconcileAgentTabTitles, selectSameModeCloseFallback, tabContextSessionId, TAB_MINIMAP_CACHE_LIMIT, writeTabMinimapCache, FRP_GUIDE_TAB_ID, FRP_GUIDE_TAB_TITLE, TUTORIAL_TAB_ID, SCRATCH_PAD_ID, type TabItem, type TabMinimapItem } from './tab-atoms'
 
 const tab = (id: string): TabItem => ({ id, type: 'agent', sessionId: id, title: id })
 
@@ -199,6 +199,83 @@ test('关闭回退：引擎结果已是同类/关闭工作 Tab/非激活关闭�
   expect(selectSameModeCloseFallback(remaining, preview, true, ['agent-b'], 'agent-b')).toBeNull()
   // 非激活关闭（active 没变）
   expect(selectSameModeCloseFallback(remaining, tab('agent-x'), false, ['chat-c'], 'chat-c')).toBeNull()
+})
+
+// ===== 归档关闭（侧边栏归档按钮 / 批量归档子会话）=====
+
+const chat = (id: string): TabItem => ({ ...tab(id), type: 'chat' })
+
+/** 典型现场：草稿在首、chat 对话在中间、agent 会话在最后 */
+const archiveFixture = (): TabItem[] => [
+  { id: SCRATCH_PAD_ID, type: 'scratch', sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+  chat('chat-1'),
+  tab('agent-1'),
+  tab('agent-2'),
+]
+
+test('归档当前 Agent 会话：回退到同类 Agent 会话，不跳 chat/草稿', () => {
+  const tabs = archiveFixture()
+  const result = closeArchivedSessionTabs(tabs, 'agent-1', ['chat-1', 'agent-2', 'agent-1'], ['agent-1'])
+  expect(result.tabs.map((item) => item.id)).toEqual([SCRATCH_PAD_ID, 'chat-1', 'agent-2'])
+  // 关键：不回退到草稿（模式会变成 scratch）也不落到 chat-1
+  expect(result.activeTabId).toBe('agent-2')
+  expect(result.tabs.find((item) => item.id === result.activeTabId)?.type).toBe('agent')
+})
+
+test('归档最后一个 Agent 会话：保持空态（activeTabId 为 null），模式不被拽去 chat/scratch', () => {
+  const tabs = [
+    { id: SCRATCH_PAD_ID, type: 'scratch' as const, sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+    chat('chat-1'),
+    tab('agent-1'),
+  ]
+  const result = closeArchivedSessionTabs(tabs, 'agent-1', ['agent-1', 'chat-1'], ['agent-1'])
+  expect(result.tabs.map((item) => item.id)).toEqual([SCRATCH_PAD_ID, 'chat-1'])
+  expect(result.activeTabId).toBeNull()
+})
+
+test('归档当前 Chat 对话：对称保持模式，关掉最后一个对话也回到空态而不是 Agent', () => {
+  const tabs = [
+    { id: SCRATCH_PAD_ID, type: 'scratch' as const, sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+    tab('agent-1'),
+    chat('chat-1'),
+  ]
+  const single = closeArchivedSessionTabs(tabs, 'chat-1', ['chat-1', 'agent-1'], ['chat-1'])
+  expect(single.activeTabId).toBeNull()
+
+  const withSibling = [...tabs, chat('chat-2')]
+  const kept = closeArchivedSessionTabs(withSibling, 'chat-1', ['chat-2', 'chat-1'], ['chat-1'])
+  expect(kept.activeTabId).toBe('chat-2')
+})
+
+test('归档连带关闭该会话的工作 Tab（预览/终端）并从 MRU 移除', () => {
+  const withPreview = openTab(archiveFixture(), { type: 'preview', sessionId: 'agent-1', title: '预览：a.ts', filePath: '/w/a.ts' })
+  const tabs = withPreview.tabs
+  const result = closeArchivedSessionTabs(tabs, 'agent-1', ['agent-1', 'agent-2'], ['agent-1'])
+  expect(result.tabs.some((item) => item.sessionId === 'agent-1')).toBe(false)
+  expect(result.mru).not.toContain('agent-1')
+  expect(result.activeTabId).toBe('agent-2')
+  expect(result.closedTabs.map((item) => item.id)).toContain('agent-1')
+})
+
+test('归档非当前会话：活动标签不变', () => {
+  const tabs = archiveFixture()
+  const result = closeArchivedSessionTabs(tabs, 'agent-2', ['agent-1'], ['agent-1'])
+  expect(result.activeTabId).toBe('agent-2')
+  expect(result.tabs.some((item) => item.id === 'agent-1')).toBe(false)
+})
+
+test('批量归档父子会话：一次提交，落到仍然存在的同类会话', () => {
+  const tabs = [...archiveFixture(), { ...tab('child-1'), parentSessionId: 'agent-1' }]
+  const result = closeArchivedSessionTabs(tabs, 'child-1', ['child-1', 'agent-1', 'agent-2'], ['agent-1', 'child-1'])
+  expect(result.tabs.some((item) => item.id === 'agent-1' || item.id === 'child-1')).toBe(false)
+  expect(result.activeTabId).toBe('agent-2')
+})
+
+test('归档不存在的会话：原样返回，不误伤活动标签', () => {
+  const tabs = archiveFixture()
+  const result = closeArchivedSessionTabs(tabs, 'agent-1', ['agent-1'], ['ghost'])
+  expect(result.tabs).toBe(tabs)
+  expect(result.activeTabId).toBe('agent-1')
 })
 
 // ===== 批量关闭（侧边栏「当前会话」右键菜单的关闭其他 / 关闭所有）=====
