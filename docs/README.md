@@ -1,7 +1,7 @@
 # Profer 文档索引
 
 > 本目录收录 Profer 桌面端的设计、计划、调研与操作指南。
-> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1 实施记录、P2-a 执行器进程记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
+> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1 实施记录、P2/P3 实施记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
 >
 > **约定**
 > - 目录分类：`guides/`（随代码维护的操作/契约文档）、`design/`（设计）、`plans/`（实施计划）、`research/`（调研）、`archive/`（生命周期已终结）。
@@ -56,6 +56,7 @@
 | [`plans/2026-11-30-core-responsibility-and-connection.md`](./plans/2026-11-30-core-responsibility-and-connection.md) | Core 职责边界与连接方案（dsh / Claude 对照）；设计待评审，未实施 |
 | [`plans/2026-11-30-core-p1-delivery.md`](./plans/2026-11-30-core-p1-delivery.md) | P1 实施记录：合并窗口写、镜像物化、单写者收敛；已回归验证并提交 |
 | [`plans/2026-11-30-core-p2a-executor-process.md`](./plans/2026-11-30-core-p2a-executor-process.md) | P2 实施记录：Pi 每会话执行器进程、帧协议、桥接与回环端到端；env 开关默认关闭 |
+| [`plans/2026-11-30-core-p3-profile-assembly.md`](./plans/2026-11-30-core-p3-profile-assembly.md) | P3 实施记录：profile 化组装（embedded 启动零执行 / independent 维持调度） |
 
 ## 调研（`research/`）
 

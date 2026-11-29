@@ -60,8 +60,13 @@ export class CoreAutomationService {
     }
     if (this.runtime.workspaces.list().some(workspace => workspace.storageMode === 'project') || this.store.read().projectMirrors?.length) this.commit(this.store.read())
     this.retryProjectMirrors()
-    this.timer = setInterval(() => { try { this.tick() } catch (error) { this.failure ??= error; console.error('[Core Automation] 调度失败，已封锁后续派发：', error) } }, 1000)
-    this.timer.unref?.()
+    if (this.config.profile !== 'embedded') {
+      this.timer = setInterval(() => { try { this.tick() } catch (error) { this.failure ??= error; console.error('[Core Automation] 调度失败，已封锁后续派发：', error) } }, 1000)
+      this.timer.unref?.()
+    } else {
+      // 内嵌桌面 profile：启动零执行——不挂自动时钟，只允许显式手动运行。
+      console.info('[Core Automation] 内嵌桌面 profile：自动调度关闭，仅支持手动运行')
+    }
   }
   /** 同一command与业务修改同盘提交；响应丢失后的重试不能再创建或手动派发。 */
   command(operationId: string, operation: string, input: Record<string, unknown>): unknown {
@@ -184,12 +189,16 @@ export class CoreAutomationService {
     this.assertAvailable()
     this.retryProjectMirrors()
     const now = this.now()
-    for (const automation of this.manager.listAutomations()) {
-      if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
-      const pending = this.manager.listAutomationTriggers().some(trigger => trigger.automationId === automation.id && ['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status))
-      if (automation.active && automation.nextRunAt <= now && !pending) this.enqueue(automation, automation.nextRunAt, createAutomationTriggerId(automation.id, automation.nextRunAt), 'scheduled')
+    // embedded profile 不派发到期任务；手动触发在当前 tick 内仍会执行。
+    if (this.config.profile !== 'embedded') {
+      for (const automation of this.manager.listAutomations()) {
+        if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
+        const pending = this.manager.listAutomationTriggers().some(trigger => trigger.automationId === automation.id && ['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status))
+        if (automation.active && automation.nextRunAt <= now && !pending) this.enqueue(automation, automation.nextRunAt, createAutomationTriggerId(automation.id, automation.nextRunAt), 'scheduled')
+      }
     }
     for (const trigger of this.manager.listAutomationTriggers('queued')) {
+      if (this.config.profile === 'embedded' && trigger.kind !== 'manual') continue
       if (this.active.has(trigger.triggerId)) continue
       const automation = this.manager.getAutomation(trigger.automationId)
       if (!automation || (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) || (!automation.active && trigger.kind !== 'manual')) continue

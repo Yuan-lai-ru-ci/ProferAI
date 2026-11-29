@@ -150,6 +150,7 @@ export class LocalCoreLifecycle {
     const spec = resolveCoreLaunchSpec(this.options)
     const env = {
       ...pickLocalCoreEnvironment(this.options.env ?? process.env, process.platform, true),
+      PROFER_CORE_PROFILE: 'embedded',
       PROFER_CORE_DESKTOP_PARENT_PIPE: '1',
       PROFER_CORE_LISTEN: `127.0.0.1:${port}`,
       PROFER_CORE_API_KEY: token,
@@ -210,6 +211,7 @@ export class LocalCoreLifecycle {
     const spec = resolveCoreLaunchSpec(this.options)
     const env = {
       ...pickLocalCoreEnvironment(this.options.env ?? process.env, process.platform, true),
+      PROFER_CORE_PROFILE: 'embedded',
       PROFER_CORE_DESKTOP_PARENT_PIPE: '1',
       PROFER_CORE_DESKTOP_PIPE: '1',
       PROFER_CONFIG_DIR: resolve(this.options.configDir),
@@ -277,6 +279,7 @@ export class LocalCoreLifecycle {
       // 否则 Core 会退到 <configDir>/workspaces 自建一套工作区，桌面里的工作区看起来像丢了。
       env: {
         ...(this.options.env ?? process.env),
+        PROFER_CORE_PROFILE: 'independent',
         PROFER_CORE_WORKSPACE_ROOT: resolve(this.options.workspaceRoot),
         PROFER_CORE_DESKTOP_WORKSPACE_INDEX: join(configDir, 'agent-workspaces.json'),
         PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE: '1',

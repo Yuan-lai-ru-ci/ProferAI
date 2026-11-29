@@ -10,6 +10,7 @@ describe('parseCoreConfig', () => {
       port: 7788,
       configDir: resolve('/home/tester/.profer'),
       workspaceRoot: resolve('/home/tester/.profer/workspaces'),
+      profile: 'independent',
     })
   })
 
@@ -18,7 +19,17 @@ describe('parseCoreConfig', () => {
       argv: ['--listen', '0.0.0.0:9000', '--config-dir=/srv/profer'],
       env: { PROFER_CORE_LISTEN: '127.0.0.1:7000', PROFER_CONFIG_DIR: '/tmp/profer' },
       homeDir: '/home/tester',
-    })).toEqual({ host: '0.0.0.0', port: 9000, configDir: resolve('/srv/profer'), workspaceRoot: resolve('/srv/profer/workspaces') })
+    })).toEqual({ host: '0.0.0.0', port: 9000, configDir: resolve('/srv/profer'), workspaceRoot: resolve('/srv/profer/workspaces'), profile: 'independent' })
+  })
+
+  test('profile：默认 independent，桌面伴随标志推断 embedded，显式覆盖且独立模式优先', () => {
+    expect(parseCoreConfig({ env: {}, homeDir: '/home/tester' }).profile).toBe('independent')
+    expect(parseCoreConfig({ env: { PROFER_CORE_DESKTOP_PARENT_PIPE: '1' }, homeDir: '/home/tester' }).profile).toBe('embedded')
+    expect(parseCoreConfig({ env: { PROFER_CORE_DESKTOP_PIPE: '1' }, homeDir: '/home/tester' }).profile).toBe('embedded')
+    expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded' }, homeDir: '/home/tester' }).profile).toBe('embedded')
+    expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded' }, argv: ['--desktop-independent'], homeDir: '/home/tester' }).profile).toBe('independent')
+    expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'independent' }, homeDir: '/home/tester' }).profile).toBe('independent')
+    expect(() => parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'other' }, homeDir: '/home/tester' })).toThrow('PROFER_CORE_PROFILE')
   })
 
   test('显式解析桌面只读索引路径，默认不启用', () => {

@@ -25,7 +25,14 @@ export interface CoreChannelConfig {
   agentRuntimes?: Array<'claude' | 'pi'>
 }
 
+export type CoreProfile = 'embedded' | 'independent'
+
 export interface CoreConfig {
+  /**
+   * 组装职责：embedded=桌面拉起的本机 Core（不挂自动调度，启动零执行）；
+   * independent=常驻/CLI Core（自动调度维持原行为）。缺省按 independent 处理。
+   */
+  profile?: CoreProfile
   /** 仅可编程注入的隔离测试服务器；不从环境或CLI读取。 */
   accountServerUrl?: string
   host: string
@@ -156,9 +163,20 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
   const workspaceRoot = env.PROFER_CORE_WORKSPACE_ROOT ?? join(configDir, 'workspaces')
   const parsedListen = parseListen(listen, independent)
   const channels = parseChannels(env)
+  const requestedProfile = env.PROFER_CORE_PROFILE?.trim()
+  if (requestedProfile && requestedProfile !== 'embedded' && requestedProfile !== 'independent') {
+    throw new Error(`invalid PROFER_CORE_PROFILE: ${requestedProfile}`)
+  }
+  // --desktop-independent 是自己持锁的常驻形态；其余按桌面伴随标志推断，缺省保持 independent。
+  const profile: CoreProfile = independent || requestedProfile === 'independent'
+    ? 'independent'
+    : requestedProfile === 'embedded' || env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1' || env.PROFER_CORE_DESKTOP_PIPE === '1'
+      ? 'embedded'
+      : 'independent'
 
   return {
     ...parsedListen,
+    profile,
     configDir: resolve(configDir),
     workspaceRoot: resolve(workspaceRoot),
     ...(env.PROFER_CORE_DESKTOP_WORKSPACE_INDEX?.trim() ? { desktopWorkspaceIndexPath: resolve(env.PROFER_CORE_DESKTOP_WORKSPACE_INDEX.trim()) } : {}),

@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CoreAgentRuntime } from './runtime'
+import type { CoreProfile } from './config'
 import { corePerfMetrics } from './perf-metrics'
 
 /** 仅 PROFER_CORE_DEBUG=1 时挂载，用于本地调试，不属于产品协议。 */
@@ -9,11 +10,14 @@ export interface CoreDebugOptions {
   workspaceRoot: string
   mockAgent: boolean
   startedAt: number
+  /** 组装职责（embedded/independent）；旧调用点缺省按 independent。 */
+  profile?: CoreProfile
 }
 
 export function describeCoreDebugState(runtime: CoreAgentRuntime, options: CoreDebugOptions): Record<string, unknown> {
   return {
     service: 'profer-core',
+    profile: options.profile ?? 'independent',
     mockAgent: options.mockAgent,
     uptimeMs: Date.now() - options.startedAt,
     perf: corePerfMetrics().snapshot(),

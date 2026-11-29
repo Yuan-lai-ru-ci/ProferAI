@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.20'
+const VERSION = '0.1.21'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -74,7 +74,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
     version: VERSION, runtime, apiKey: ownerToken, coreId,
-    ...(config.debug ? { debug: { configDir: config.configDir, workspaceRoot: config.workspaceRoot, mockAgent: config.mockAgent === true, startedAt } } : {}),
+    ...(config.debug ? { debug: { configDir: config.configDir, workspaceRoot: config.workspaceRoot, mockAgent: config.mockAgent === true, startedAt, profile: config.profile } } : {}),
   })
 
   let shutdownPromise: Promise<void> | undefined
