@@ -10,7 +10,9 @@ import { app } from 'electron'
 import type {
   EnvironmentCreateInput, EnvironmentUpdateInput, ProferEnvironment,
 } from '@profer/shared'
-import { listCoreTargets, selectCoreTarget } from './core-target-service'
+import { addCoreTarget, listCoreTargets, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget } from './core-target-service'
+import { openSshEnvironment, type OpenedSshEnvironment } from './ssh-environment'
+import { attachSshTarget, type SshTargetPorts } from './ssh-target-binding'
 import {
   migrateEnvironmentStore, readEnvironmentStore, writeEnvironmentStore,
   type EnvironmentStoreFile, type KnownTarget,
@@ -79,6 +81,7 @@ export function updateEnvironment(input: EnvironmentUpdateInput): ProferEnvironm
 }
 
 export function deleteEnvironment(id: string): EnvironmentListSnapshot {
+  stopSshEnvironment(id)
   const file = loadMigratedFile()
   if (!file.environments.some(environment => environment.id === id)) throw new Error('环境不存在')
   const environments = file.environments.filter(environment => environment.id !== id)
@@ -88,14 +91,54 @@ export function deleteEnvironment(id: string): EnvironmentListSnapshot {
   return { environments, ...(currentId ? { currentId } : {}) }
 }
 
-/** 打开环境：local/paired 切换其关联内核并记为当前环境；ssh 待传输接入。 */
+/** 已打开的 SSH 环境转发；关闭/删除环境或应用退出时释放（远端 Core 保持 detached）。 */
+const sshHandles = new Map<string, OpenedSshEnvironment>()
+
+const targetPorts: SshTargetPorts = {
+  list: () => listCoreTargets(),
+  addTarget: async input => {
+    const target = await addCoreTarget(input)
+    return { id: target.id }
+  },
+  saveEndpoint: (targetId, input) => saveCoreEndpoint(targetId, input),
+  selectTarget: targetId => selectCoreTarget(targetId),
+  selectEndpoint: (targetId, endpointId) => selectCoreEndpoint(targetId, endpointId),
+}
+
+export function stopSshEnvironment(environmentId: string): void {
+  const handle = sshHandles.get(environmentId)
+  if (!handle) return
+  sshHandles.delete(environmentId)
+  handle.stop()
+}
+
+export function stopAllSshEnvironments(): void {
+  for (const handle of sshHandles.values()) handle.stop()
+  sshHandles.clear()
+}
+
+/** 打开环境：local/paired 切换其关联内核；ssh 部署/连接远端 Core 并绑定为内核线路。 */
 export async function openEnvironment(id: string): Promise<{ environment: ProferEnvironment; targetId: string }> {
   const file = loadMigratedFile()
   const environment = file.environments.find(item => item.id === id)
   if (!environment) throw new Error('环境不存在')
-  if (environment.kind === 'ssh') throw new Error('SSH 环境连接尚未启用')
-  if (!environment.targetId) throw new Error('环境缺少关联内核')
-  await selectCoreTarget(environment.targetId)
+  let targetId: string
+  if (environment.kind === 'ssh') {
+    if (!environment.sshHost) throw new Error('SSH 环境缺少主机')
+    stopSshEnvironment(environment.id)
+    const opened = await openSshEnvironment({ host: environment.sshHost })
+    try {
+      targetId = await attachSshTarget(environment, opened.endpoint, targetPorts)
+    } catch (error) {
+      opened.stop()
+      throw error
+    }
+    sshHandles.set(environment.id, opened)
+  } else {
+    if (!environment.targetId) throw new Error('环境缺少关联内核')
+    await selectCoreTarget(environment.targetId)
+    targetId = environment.targetId
+  }
   writeEnvironmentStore(filePath(), { ...file, currentId: environment.id })
-  return { environment, targetId: environment.targetId }
+  return { environment, targetId }
 }

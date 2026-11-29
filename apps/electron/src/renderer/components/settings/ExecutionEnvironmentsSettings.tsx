@@ -111,7 +111,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  <Button size="sm" variant="outline" disabled={busy || environment.kind === 'ssh'} onClick={() => void handleOpen(environment)}>打开</Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleOpen(environment)}>打开</Button>
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(environment)}>编辑</Button>
                   <Button size="sm" variant="ghost" disabled={busy} aria-label={`删除环境 ${environment.name}`} onClick={() => void handleDelete(environment)}>
                     <Trash2 className="size-3.5" aria-hidden="true" />

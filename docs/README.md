@@ -1,7 +1,7 @@
 # Profer 文档索引
 
 > 本目录收录 Profer 桌面端的设计、计划、调研与操作指南。
-> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1–P4 实施记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
+> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1–P5 实施记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
 >
 > **约定**
 > - 目录分类：`guides/`（随代码维护的操作/契约文档）、`design/`（设计）、`plans/`（实施计划）、`research/`（调研）、`archive/`（生命周期已终结）。
@@ -58,6 +58,7 @@
 | [`plans/2026-11-30-core-p2a-executor-process.md`](./plans/2026-11-30-core-p2a-executor-process.md) | P2 实施记录：Pi 每会话执行器进程、帧协议、桥接与回环端到端；env 开关默认关闭 |
 | [`plans/2026-11-30-core-p3-profile-assembly.md`](./plans/2026-11-30-core-p3-profile-assembly.md) | P3 实施记录：profile 化组装（embedded 启动零执行 / independent 维持调度） |
 | [`plans/2026-11-30-core-p4-environment.md`](./plans/2026-11-30-core-p4-environment.md) | P4 实施记录：Environment 抽象层（执行目标、迁移、设置页；SSH 打开待 P5） |
+| [`plans/2026-11-30-core-p5-ssh-environment.md`](./plans/2026-11-30-core-p5-ssh-environment.md) | P5 实施记录：SSH 环境（远端部署/启动/转发、target 绑定；真实 sshd 待验收） |
 
 ## 调研（`research/`）
 
