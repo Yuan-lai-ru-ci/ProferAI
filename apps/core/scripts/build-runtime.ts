@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** 原生宿主构建；整个输出目录必须一起复制，不能只取可执行文件。 */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { buildWindowsOwnerHelper, OWNER_HELPER } from './windows-owner-build'
 import { syncRuntimeDeps } from '../../electron/scripts/sync-runtime-deps'
@@ -35,6 +35,10 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   const result = await Bun.build({ entrypoints: [join(import.meta.dir, 'compiled-launcher.ts')], target: 'bun', compile: { outfile: plan.executable } })
   if (!result.success) throw new AggregateError(result.logs, 'Core 编译失败')
   const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: [...plan.external.filter(name => !name.includes('*')), plan.nativeClaudePackage] })
+  // Linux 的 glibc 与 musl 平台包会同时被安装；发行目标是 Ubuntu glibc，删除 musl 变体避免 Core 运行目录里多带一份约 300MB 的二进制。
+  if (plan.platform === 'linux') {
+    rmSync(join(plan.outDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${plan.arch}-musl`), { recursive: true, force: true })
+  }
   const native = join(plan.outDir, 'node_modules', plan.nativeClaudePackage, process.platform === 'win32' ? 'claude.exe' : 'claude')
   if (!existsSync(native)) throw new Error(`缺少 Claude native: ${native}`)
   if (process.platform === 'darwin') {
@@ -44,6 +48,9 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
     }
   }
   const coreVersion = JSON.parse(readFileSync(join(coreDir, 'package.json'), 'utf8')).version as string
+  const versionSource = readFileSync(join(coreDir, 'src/index.ts'), 'utf8')
+  const versionMatch = versionSource.match(/const VERSION = '([^']+)'/)
+  if (!versionMatch || versionMatch[1] !== coreVersion) throw new Error(`Core /identity 版本与 package.json 不一致: ${versionMatch?.[1] ?? '(缺失)'} vs ${coreVersion}`)
   cpSync(join(coreDir, 'resources', 'HEADLESS-README.md'), join(plan.outDir, 'README.md'))
   cpSync(join(coreDir, 'resources', 'profer-core.service.example'), join(plan.outDir, 'profer-core.service.example'))
   cpSync(join(repoRoot, 'LICENSE'), join(plan.outDir, 'LICENSE'))

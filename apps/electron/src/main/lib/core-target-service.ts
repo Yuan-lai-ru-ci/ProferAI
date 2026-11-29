@@ -4,7 +4,7 @@ import type { WebContents } from 'electron'
 import { invalidatesAgentActivity, invalidateAgentActivity, isAgentCatalogPayload, sessionWebContents } from './agent-window-delivery'
 import { getAppWindowSummaries, getPrimaryMainWindow, isSecondaryWindowSessionOwner } from './main-app-windows'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './core-local-mode'
-import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, CORE_MIN_COMPATIBLE_VERSION, isCoreVersionCompatible } from '@profer/shared'
 import { BrowserWindow, app, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -387,6 +387,7 @@ function normalizeUrl(input: string): string {
 
 function assertIdentity(identity: CoreIdentity, coreId?: string): void {
   if (identity.protocolVersion !== PROTOCOL_VERSION) throw new Error(`Core 协议版本不兼容: ${identity.protocolVersion}`)
+  if (!isCoreVersionCompatible(identity.version)) throw new Error(`远程 Core 版本 ${identity.version ?? '(未知)'} 低于最低要求 ${CORE_MIN_COMPATIBLE_VERSION}，请先升级 Core`)
   if (!identity.coreId?.trim()) throw new Error('远程 Core 未返回有效身份')
   if (coreId && identity.coreId !== coreId) throw new Error('这是另一台内核，请添加为新连接')
 }

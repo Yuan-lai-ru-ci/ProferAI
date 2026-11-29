@@ -43,14 +43,17 @@ const appArchive = path.join(resources, 'app.asar')
 const unpackedNodeModules = path.join(resources, 'app.asar.unpacked', 'node_modules')
 const cliPath = path.join(resources, 'bin', 'profer')
 const persistenceWorkerPath = path.join(resources, 'app.asar.unpacked', 'dist', 'session-persistence-worker.cjs')
-const claudePath = path.join(unpackedNodeModules, '@anthropic-ai', 'claude-agent-sdk-darwin-arm64', 'claude')
+// Claude 平台二进制只保留在 Core 运行目录；Electron 侧复用同一份，不再单独打包。
+const claudePath = path.join(resources, 'bin', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-darwin-arm64', 'claude')
+const duplicatedClaudePath = path.join(unpackedNodeModules, '@anthropic-ai', 'claude-agent-sdk-darwin-arm64', 'claude')
 
 assertExists(path.join(macOsDir, 'Profer'), '应用可执行文件')
 assertExists(appArchive, 'app.asar')
 assertExists(unpackedNodeModules, 'app.asar.unpacked/node_modules')
 assertExists(cliPath, 'Profer CLI')
 assertExists(persistenceWorkerPath, '会话持久化 Worker（app.asar.unpacked/dist）')
-assertExists(claudePath, 'Claude Agent SDK darwin-arm64 CLI')
+assertExists(claudePath, 'Core 内的 Claude Agent SDK darwin-arm64 CLI')
+if (fs.existsSync(duplicatedClaudePath)) throw new Error(`Electron 侧仍包含重复的 Claude 平台二进制: ${duplicatedClaudePath}`)
 
 for (const [binary, description] of [[cliPath, 'Profer CLI'], [claudePath, 'Claude CLI']]) {
   try {

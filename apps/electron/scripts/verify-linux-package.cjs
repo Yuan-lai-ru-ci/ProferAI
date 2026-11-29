@@ -54,9 +54,10 @@ function verifyLinuxPackageStructure(packageDir) {
   const resources = path.join(root, 'resources')
   const modules = path.join(resources, 'app.asar.unpacked', 'node_modules')
   const bin = path.join(resources, 'bin')
-  const claude = path.join(modules, '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')
-  for (const file of [path.join(root, 'profer'), path.join(bin, 'profer'), path.join(bin, 'profer-core'), claude,
-    path.join(bin, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')]) assertExecutable(file)
+  const claude = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')
+  const duplicatedClaude = path.join(modules, '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')
+  for (const file of [path.join(root, 'profer'), path.join(bin, 'profer'), path.join(bin, 'profer-core'), claude]) assertExecutable(file)
+  if (fs.existsSync(duplicatedClaude)) throw new Error(`Electron 侧仍包含重复的 Claude 平台二进制: ${duplicatedClaude}`)
   for (const file of [path.join(resources, 'app.asar'), path.join(resources, 'app.asar.unpacked', 'dist', 'session-persistence-worker.cjs')]) assertFile(file)
   for (const tree of [modules, path.join(bin, 'node_modules')]) verifyDependencyTree(tree)
   const nativeFiles = findUnpackedNativeFiles(modules).filter((file) => isLinuxX64Native(path.relative(modules, file)))

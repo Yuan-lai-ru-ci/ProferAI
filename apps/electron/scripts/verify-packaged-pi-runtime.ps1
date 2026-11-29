@@ -6,6 +6,15 @@ $outputDir = if ($env:PROFER_ELECTRON_OUTPUT_DIR) { Join-Path $root $env:PROFER_
 $appPath = Join-Path $outputDir 'win-unpacked/Profer.exe'
 $probePath = Join-Path $root 'scripts/packaged-pi-probe.cjs'
 $resourcesPath = Join-Path $outputDir 'win-unpacked/resources'
+$coreClaudePath = Join-Path $resourcesPath 'bin/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe'
+$duplicatedClaudePath = Join-Path $resourcesPath 'app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe'
+
+if (-not (Test-Path -LiteralPath $coreClaudePath)) {
+  throw "缺少 Core 内的 Claude Agent SDK win32-x64 CLI: $coreClaudePath"
+}
+if (Test-Path -LiteralPath $duplicatedClaudePath) {
+  throw "Electron 侧仍包含重复的 Claude 平台二进制: $duplicatedClaudePath"
+}
 
 foreach ($path in @($appPath, $probePath, $resourcesPath)) {
   if (-not (Test-Path -LiteralPath $path)) {

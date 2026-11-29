@@ -8,6 +8,7 @@ import { awaitQuitCleanup } from './quit-cleanup'
 import { CoreClient } from './core-client'
 import { createCorePipeClient, type CorePipeClient } from './core-pipe-transport'
 import type { ProviderType } from '@profer/shared'
+import { CORE_MIN_COMPATIBLE_VERSION, isCoreVersionCompatible } from '@profer/shared'
 
 const LOCAL_CORE_PROTOCOL_VERSION = 1
 
@@ -299,6 +300,7 @@ export class LocalCoreLifecycle {
       const identity = await client.identity(5_000)
       if (identity.coreId !== endpoint.coreId) throw new Error('本机 Core 身份与连接文件不一致')
       if (identity.protocolVersion !== LOCAL_CORE_PROTOCOL_VERSION) throw new Error(`本机 Core 协议版本不兼容: ${String(identity.protocolVersion)}`)
+      if (!isCoreVersionCompatible(identity.version)) throw new Error(`本机独立 Core 版本 ${identity.version ?? '(未知)'} 低于最低要求 ${CORE_MIN_COMPATIBLE_VERSION}，请先升级或停止旧 Core`)
       if (this.stopping) throw new Error('本机 Core 接入已取消')
       await client.connect()
       if (this.stopping) throw new Error('本机 Core 接入已取消')

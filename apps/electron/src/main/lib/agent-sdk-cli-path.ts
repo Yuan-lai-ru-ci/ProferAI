@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { app } from 'electron'
+import { resolveCoreBundledClaudeCliPath } from './claude-sdk-binary-path'
 
 /**
  * 解析 SDK native CLI binary 路径
@@ -14,9 +15,21 @@ import { app } from 'electron'
  * 0.2.113+ 起 SDK 改为按平台分发 native binary，通过 optionalDependencies 安装到
  * `@anthropic-ai/claude-agent-sdk-{platform}-{arch}` 子包，与主包同级。
  *
- * 多种策略降级：createRequire → 全局 require → cwd/node_modules 手动查找
+ * 策略顺序：
+ * 1. 打包环境优先复用 Core `Resources/bin` 下的同一份平台二进制（避免 Electron 包内重复打包）；
+ * 2. createRequire → 全局 require → cwd/node_modules 手动查找（开发环境与旧包回退）。
  */
 export function resolveSDKCliPath(): string {
+  // 打包后 Electron 与 Core 共用一份 Claude native binary；重复打包会让安装包多约 190MB。
+  if (app.isPackaged) {
+    const coreBundled = resolveCoreBundledClaudeCliPath({ resourcesPath: process.resourcesPath })
+    if (existsSync(coreBundled)) {
+      console.log(`[Agent 编排] SDK binary 路径 (Core 共享): ${coreBundled}`)
+      return coreBundled
+    }
+    console.warn(`[Agent 编排] Core 共享 SDK binary 不存在，回退应用内解析: ${coreBundled}`)
+  }
+
   const subpkg = `claude-agent-sdk-${process.platform}-${process.arch}`
   const scopedSubpkg = `@anthropic-ai/${subpkg}`
   const binaryName = process.platform === 'win32' ? 'claude.exe' : 'claude'
