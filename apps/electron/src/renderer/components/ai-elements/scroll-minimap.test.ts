@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { getScrollTargetTop, observeMinimapViewport } from './scroll-minimap'
+import { computeRailInset, getScrollTargetTop, observeMinimapViewport } from './scroll-minimap'
 
 // 真实观察函数 + 可计数几何端口，验证工作量及状态语义，不代表浏览器帧率测量。
 function harness() {
@@ -154,4 +154,33 @@ describe('迷你地图视口更新', () => {
     expect(h.listeners.size).toBe(0)
     expect(h.disconnected()).toBe(true)
   }))
+})
+
+describe('迷你地图轨道让位', () => {
+  const COLUMN = 736
+  test('窗口够宽、左侧空白本来就够轨道待时不让位', () => {
+    // 单侧空白 = (宿主 − 列宽) / 2，到达 18px 临界点（宿主 = 列宽 + 36）之前都不让位
+    expect(computeRailInset(1200, COLUMN)).toBe(0)
+    expect(computeRailInset(COLUMN + 36, COLUMN)).toBe(0)
+  })
+
+  test('左侧空白不够时按差额让位，刚好补到 18px', () => {
+    // 宿主每窄 1px，单侧空白少 0.5px，所以要补 2 倍缺口
+    expect(computeRailInset(COLUMN + 28, COLUMN)).toBe(8)
+    expect(computeRailInset(COLUMN + 18, COLUMN)).toBe(18)
+  })
+
+  test('正文已经贴到宿主左边缘时，让位就是整个间隙（胶囊不会盖到字）', () => {
+    expect(computeRailInset(700, COLUMN)).toBe(18)
+  })
+
+  test('宿主过窄时让位有上限，不把正文挤没', () => {
+    expect(computeRailInset(300, COLUMN)).toBe(18)
+    expect(computeRailInset(280, COLUMN)).toBe(0)
+  })
+
+  test('几何尚未测量出有效值时不让位', () => {
+    expect(computeRailInset(Number.NaN, COLUMN)).toBe(0)
+    expect(computeRailInset(700, Number.NaN)).toBe(0)
+  })
 })

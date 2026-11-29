@@ -155,6 +155,7 @@ import { canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, MAX
 import { fileToBase64, formatFileNames, getFileBaseName, getFileParentPath, isMissingAttachmentData } from '@/lib/file-utils'
 import { createClipboardPendingFile, createClipboardTextDraft, makeUniqueAttachmentName } from '@/lib/clipboard-text-attachment'
 import { AgentSendButton } from './AgentSendButton'
+import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
 import { clearSessionReferenceDragState, getSessionReferenceDragData, canReferenceDraggedSession } from '@/lib/session-reference-drag'
 import { getFileReferenceDragData, isFileReferenceDrag, toFileReferenceMentions } from '@/lib/file-reference-drag'
 import { isSupportedInputDrop } from '@/lib/input-drop-payload'
@@ -3334,7 +3335,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     />
     <AgentSessionProvider sessionId={sessionId}>
     <AgentHistoryContext.Provider value={payloadHistory}>
-      <div ref={minimapHostRef} className="relative flex h-full min-h-0 min-w-0 w-full flex-1">
+      <div
+        ref={minimapHostRef}
+        className="relative flex h-full min-h-0 min-w-0 w-full flex-1"
+        style={RAIL_INSET_STYLE}
+      >
       <div data-profer-navigation-region="conversation" data-agent-session-id={sessionId} tabIndex={-1} className="agent-conversation relative flex h-full min-h-0 min-w-0 w-full flex-1 flex-col">
         <div className="shrink-0">
           {!standalone && <AgentHeader sessionId={sessionId} />}

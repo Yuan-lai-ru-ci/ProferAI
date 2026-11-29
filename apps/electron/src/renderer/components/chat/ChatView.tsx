@@ -56,6 +56,7 @@ import {
 import { registerPendingTitle } from '@/hooks/useGlobalChatListeners'
 import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { ComposerWidthGrip } from './ComposerWidthGrip'
+import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { cn } from '@/lib/utils'
@@ -884,7 +885,13 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
   return (
     <div className="flex h-full overflow-hidden">
       {/* 主内容区域 */}
-      <div ref={minimapHostRef} data-profer-navigation-region="conversation" tabIndex={-1} className="relative flex flex-col h-full flex-1 min-w-0">
+      <div
+        ref={minimapHostRef}
+        data-profer-navigation-region="conversation"
+        tabIndex={-1}
+        className="relative flex flex-col h-full flex-1 min-w-0"
+        style={RAIL_INSET_STYLE}
+      >
         {/* 主窗口动作进入顶栏，独立窗口保留自己的标题与操作。 */}
         <ChatHeader conversation={conversation} standalone={standalone} onOpenHistory={() => setHistoryDrawerOpen(true)} />
         {/* 消息滚动区占满主区，滚动条贴页面边缘；内层内容按列宽居中——

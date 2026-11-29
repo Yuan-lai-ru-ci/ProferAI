@@ -18,6 +18,7 @@ import { Input } from '@profer/ui/primitives/input'
 import { UserAvatar } from '@/components/chat/UserAvatar'
 import { getModelLogo, resolveModelProvider } from '@/lib/model-logo'
 import { channelsAtom } from '@/atoms/chat-atoms'
+import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { useShortcut } from '@/hooks/useShortcut'
 import { cn } from '@/lib/utils'
 import { groupNavigationTurns, type NavigationTurn } from '@/lib/navigation-turns'
@@ -80,10 +81,35 @@ const PILL_RADIUS = 6
 const PILL_PAD = 6
 /** 胶囊沿纵向的高度（px）：13px 数字 + 两侧各 6px */
 const PILL_HEIGHT = 13 + PILL_PAD * 2
-/** 轨道胶囊左右内边距（px）：比组件的 8px 收窄，胶囊贴边更紧 */
-const RAIL_PAD_X = 3
-/** 轨道胶囊宽度（px）= 展开胶囊 24 + 左右各 3px */
-const RAIL_WIDTH = PILL_WIDTH + RAIL_PAD_X * 2
+/**
+ * 轨道宽度（px）= 展开胶囊宽度，胶囊贴着宿主左边缘展开。
+ *
+ * 原来两侧各留 3px 呼吸位（30 宽）：静止时看得见的只有 12px 横杠，那 6px 既把横杠
+ * 推得离窗口边缘更远，又白占正文的位置，直接在宽度里收掉。
+ */
+const RAIL_WIDTH = PILL_WIDTH
+/**
+ * 正文内容框至少要离宿主左边缘这么远（px）。
+ *
+ * 胶囊贴左边缘占 0–PILL_WIDTH；正文内容框自带 8px 内边距（`ConversationContent` 的
+ * `px-2`），所以让到「胶囊右边界 − 内边距 + 2px 留白」就够了——胶囊悬停时最多压进
+ * 内边距，离首字还有 2px；宿主左边缘若有滚动条槽（macOS `stable both-edges` 6px）
+ * 还会再多 6px 余量。
+ *
+ * 早先按「胶囊整宽 + 4px」让 28，叠上这 8px 内边距（再加上滚动条槽）后，窄窗口下
+ * 正文被推得太远：轨道只需要到胶囊右边界，剩下的空白归正文自己的内边距用。
+ */
+const CONTENT_INNER_PADDING = 8
+const RAIL_CLEARANCE = PILL_WIDTH - CONTENT_INNER_PADDING + 2
+/** 让位后正文至少还要留下的宽度（px）；宿主比这更窄就不让了，宁可轨道压边也不把正文挤没 */
+const RAIL_MIN_CONTENT_WIDTH = 280
+/**
+ * 宿主声明的「轨道让位」CSS 变量：轨道算出还差多少，宿主用它给自己加左内边距。
+ * 变量挂在宿主上，绝对定位的轨道（left-0）不受内边距影响，仍然贴着左边缘。
+ */
+const RAIL_INSET_VAR = '--minimap-rail-inset'
+/** 会话宿主用的样式：把轨道发布的让位宽度等价成左内边距（未发布时不让位）。 */
+export const RAIL_INSET_STYLE: React.CSSProperties = { paddingLeft: `var(${RAIL_INSET_VAR}, 0px)` }
 
 // ── 辅助函数 ──
 
@@ -104,6 +130,37 @@ function findMessageNode(el: HTMLElement, id: string | null, matchKey?: string):
     ) ?? null
   }
   return null
+}
+
+/**
+ * 正文要给轨道让出的左内边距（px）。
+ *
+ * 正文列居中、宽度 = min(列宽, 可用宽度)：
+ * - 宿主比列宽得多时，左侧的空白（gutter）本来就够轨道待，不让位；
+ * - 宿主变窄，单侧 gutter 缩到 RAIL_CLEARANCE 以下，就开始让位；
+ * - 再窄到装不下列宽，列贴着左边，让位就是整个间隙。
+ *
+ * 宿主每窄 1px，gutter 少 0.5px，所以临界点的斜率是 2：要让正文左边界回到
+ * RAIL_CLEARANCE，需补的是 2 × 间隙 − 两者宽差。这里只依赖宿主宽度和配置的列宽，
+ * 不读正文当前位置，也就不会出现「改内边距 → 正文变窄 → 再改内边距」的反馈环。
+ */
+export function computeRailInset(hostWidth: number, contentWidth: number): number {
+  if (!Number.isFinite(hostWidth) || !Number.isFinite(contentWidth)) return 0
+  const needed = 2 * RAIL_CLEARANCE - (hostWidth - contentWidth)
+  // 宿主本身就窄到放不下一块可读的正文时不再让位：宁可轨道压边，也不把正文挤没
+  const cap = Math.min(RAIL_CLEARANCE, Math.max(0, hostWidth - RAIL_MIN_CONTENT_WIDTH))
+  return Math.round(Math.max(0, Math.min(needed, cap)))
+}
+
+/** 写宿主让位宽度；为 0 时清掉变量，不给宿主留空声明。 */
+function writeRailInset(host: HTMLElement, inset: number): void {
+  const next = `${Math.max(0, Math.round(inset))}px`
+  const current = host.style.getPropertyValue(RAIL_INSET_VAR)
+  if (inset > 0) {
+    if (current !== next) host.style.setProperty(RAIL_INSET_VAR, next)
+  } else if (current) {
+    host.style.removeProperty(RAIL_INSET_VAR)
+  }
 }
 
 /** 节点是否与主区视口相交（与 visibleIds 的几何判定同一口径）。 */
@@ -216,6 +273,8 @@ export function observeMinimapViewport(
 
 export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMinimapProps): React.ReactElement | null {
   const { scrollRef, contentRef, pause, navigate, beginLayout } = useConversationScroll()
+  /** 正文列宽：轨道据此判断宿主还剩多少左侧空白，不够就请宿主给正文让位 */
+  const chatContentWidth = useAtomValue(chatContentWidthAtom)
   /** 面板是否打开 —— 只由「右键轨道」或 ⌘F 打开，不再由悬停触发 */
   const [panelOpen, setPanelOpen] = React.useState(false)
   /** 当前悬停的横杠下标（该横杠代表的一轮预览）；null = 不在轨道上 */
@@ -245,7 +304,8 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
   const [railTop, setRailTop] = React.useState(0)
 
   // 轨道单独挂到会话全宽容器，避开居中 max-width 容器的裁剪。
-  React.useEffect(() => {
+  // 用 layout effect：轨道位置和正文让位都要在首帧就位，否则打开会话会看到先闪一下再跳过去。
+  React.useLayoutEffect(() => {
     const host = railHostRef?.current
     const viewport = scrollRef.current
     if (!canScroll || !host || !viewport) {
@@ -256,6 +316,9 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
       const hostRect = host.getBoundingClientRect()
       const viewportRect = viewport.getBoundingClientRect()
       setRailTop(viewportRect.top - hostRect.top + viewportRect.height / 2 + 56)
+      // 正文让位：窗口一窄（或列宽拖大），正文就顶到宿主左边缘、被轨道刻度压住。
+      // 这里只声明「还差多少」，具体加多少内边距由宿主按变量自己决定。
+      writeRailInset(host, computeRailInset(host.clientWidth, chatContentWidth))
     }
     update()
     setRailHost(host)
@@ -266,8 +329,10 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', update)
+      // 轨道没了就把让位收回去，否则正文会留一条莫名的左边距
+      writeRailInset(host, 0)
     }
-  }, [canScroll, railHostRef, scrollRef])
+  }, [canScroll, railHostRef, scrollRef, chatContentWidth])
 
   /** 滚动进度条按需显隐：只有用户滚动时才露出，停手约 1.25s 后隐藏。 */
   React.useEffect(() => {
