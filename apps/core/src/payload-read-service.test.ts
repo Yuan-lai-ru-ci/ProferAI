@@ -57,7 +57,7 @@ test('新增分页合同：before排他，start包含/end排他，普通页保pr
     expect(broken).toMatchObject({ total: 4, startIndex: 2, endIndex: 4 })
     expect(broken.messages.map(item => (item as { uuid: string }).uuid)).toEqual(['three'])
     expect(broken.issues).toContainEqual({ index: 3, path: '', code: 'INVALID_JSON' })
-    for (const input of [{ tail: 0 }, { tail: 201 }, { before: -1 }, { before: 0.5 }, { path: '/etc/passwd' }]) expect(() => f.reader.page(f.session.id, input)).toThrow()
+    for (const input of [{ tail: 0 }, { tail: 1001 }, { before: -1 }, { before: 0.5 }, { path: '/etc/passwd' }]) expect(() => f.reader.page(f.session.id, input)).toThrow()
   } finally { await f.dispose() }
 })
 
