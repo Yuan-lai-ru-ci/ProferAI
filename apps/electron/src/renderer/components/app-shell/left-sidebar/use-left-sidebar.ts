@@ -690,6 +690,8 @@ export function useLeftSidebar() {
 
   /** 刷新归档计数（轻量，不拉列表） */
   const refreshArchivedCounts = React.useCallback(() => {
+    // Core 启动期所有侧栏入口都先跳过；就绪后由目标订阅统一刷新。
+    if (!coreTargetReady(store.get(coreTargetsAtom))) return
     const target = store.get(coreTargetsAtom)
     window.electronAPI.getArchivedCounts().then(({ conversations, agentSessions }) => {
       const current = store.get(coreTargetsAtom)
@@ -704,6 +706,7 @@ export function useLeftSidebar() {
    * 活跃视图只拉活跃会话；归档视图才拉归档会话；计数走轻量 getArchivedCounts。
    */
   const refreshSidebarLists = React.useCallback(() => {
+    if (!coreTargetReady(store.get(coreTargetsAtom))) return
     const requestTarget = store.get(coreTargetsAtom)
     const isCurrentTarget = (): boolean => {
       const current = store.get(coreTargetsAtom)

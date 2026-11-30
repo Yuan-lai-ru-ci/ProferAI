@@ -17,12 +17,14 @@ import { currentAgentWorkspaceIdAtom, agentSettingsReadyAtom } from '@/atoms/age
 import { tabsAtom, activeTabIdAtom, openTab } from '@/atoms/tab-atoms'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { navigateWindowSession } from '@/lib/app-windows'
+import { useCoreTargetReady } from '@/lib/core-readiness'
 import { useCreateSession } from '@/hooks/useCreateSession'
 
 export function WelcomeView(): React.ReactElement {
   const mode = useAtomValue(appModeAtom)
   const currentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
   const agentSettingsReady = useAtomValue(agentSettingsReadyAtom)
+  const coreReady = useCoreTargetReady()
   const draftSessionIds = useAtomValue(draftSessionIdsAtom)
   const store = useStore()
   const { createChat, createAgent } = useCreateSession()
@@ -46,6 +48,8 @@ export function WelcomeView(): React.ReactElement {
   React.useEffect(() => {
     // 如果已经为当前模式初始化过，则跳过
     if (initRef.current === mode) return
+    // Core 未就绪时不拉取/不创建会话；就绪后本 effect 重新执行。
+    if (!coreReady) return
     // Agent 模式需等待 settings 就绪（workspaceId 等异步加载完成）
     if (mode === 'agent' && !agentSettingsReady) return
 
@@ -103,7 +107,7 @@ export function WelcomeView(): React.ReactElement {
       }).catch(console.error)
     }
     return () => { cancelled = true; initRef.current = null }
-  }, [mode, agentSettingsReady, store])
+  }, [mode, agentSettingsReady, coreReady, store])
 
   // 短暂的过渡状态（通常几十毫秒内就会被 TabContent 替换）
   return (

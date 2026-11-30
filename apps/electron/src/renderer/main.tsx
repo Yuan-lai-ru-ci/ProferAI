@@ -1018,12 +1018,14 @@ function TabStatePersistenceInitializer(): null {
     let releaseWait: (() => void) | undefined
     const listReadyCoreTargets = async () => {
       const initial = await window.electronAPI.listCoreTargets()
-      if (disposed || initial.startup !== 'restoring') return initial
+      if (disposed) return initial
+      // 启动连接未决或本机 Core 尚未握手完成时都只等结果；原会话导航规则不变。
+      if (initial.startup !== 'restoring' && coreTargetReady(initial)) return initial
       return new Promise<typeof initial>(resolve => {
         releaseWait = () => resolve(initial)
         const readSettled = () => {
           const current = store.get(coreTargetsAtom)
-          if (current.startup === 'restoring' || (current.revision ?? 0) <= (initial.revision ?? 0)) return
+          if (current.startup === 'restoring' || !coreTargetReady(current) || (current.revision ?? 0) <= (initial.revision ?? 0)) return
           stopWaiting?.()
           releaseWait = undefined
           resolve(current)
