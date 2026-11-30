@@ -7,6 +7,7 @@ import { activePlanningRemindersAtom, planningSelectedTodoIdAtom, planningTabAto
 import { activeViewAtom } from '@/atoms/active-view'
 import { notificationsEnabledAtom, notificationSoundEnabledAtom, notificationSoundsAtom, playNotificationSoundForType } from '@/atoms/notifications'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { coreTargetReady } from '@/lib/core-readiness'
 import { Button } from '@profer/ui/primitives/button'
 
 function formatTriggerTime(timestamp: number): string {
@@ -24,6 +25,7 @@ function mergeReminders(current: ActivePlanningReminder[], incoming: ActivePlann
 /** 全局常驻提醒条。未确认提醒从 SQLite 恢复，不依赖一次性 toast 生命周期。 */
 export function PlanningReminderRail({ playSound = true }: { playSound?: boolean } = {}): React.ReactElement | null {
   const core = useAtomValue(coreTargetsAtom)
+  const coreReady = coreTargetReady(core)
   const [reminders, setReminders] = useAtom(activePlanningRemindersAtom)
   const setActiveView = useSetAtom(activeViewAtom)
   const setPlanningTab = useSetAtom(planningTabAtom)
@@ -33,6 +35,8 @@ export function PlanningReminderRail({ playSound = true }: { playSound?: boolean
   const sounds = useAtomValue(notificationSoundsAtom)
 
   React.useEffect(() => {
+    // Core 启动期不拉取；就绪后本 effect 重新执行。
+    if (!coreReady) return
     let disposed = false
     const load = async (): Promise<void> => {
       try {
@@ -53,7 +57,7 @@ export function PlanningReminderRail({ playSound = true }: { playSound?: boolean
       if (change.resources.includes('reminders')) void load()
     })
     return () => { disposed = true; unsubscribeDue(); unsubscribeChanged() }
-  }, [core.currentId, core.generation, notificationsEnabled, playSound, setReminders, soundEnabled, sounds])
+  }, [core.currentId, core.generation, coreReady, notificationsEnabled, playSound, setReminders, soundEnabled, sounds])
 
   const acknowledge = async (id: string) => {
     try {

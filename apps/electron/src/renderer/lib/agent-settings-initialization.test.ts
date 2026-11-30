@@ -22,10 +22,13 @@ const fixture: Channel = { id: 'fixture', name: 'Fixture', provider: 'openai', a
   models: [{ id: 'model', name: 'Model', enabled: true }], createdAt: 1, updatedAt: 1 }
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()))
+/** 就绪的本机目标快照；真实应用在 Core 握手完成后收到同样的形状。 */
+const readyLocal = { currentId: 'local', generation: 1, targets: [{ id: 'local', name: '本机内核', kind: 'local' as const, status: 'connected' as const, executionOwner: 'core' as const }] }
 function setup() {
   const store = createStore()
   cleanups.push(store.sub(authStatusAtom, () => {}))
   store.set(authStatusAtom, { isLoggedIn: true, teamAccountId: 'a' })
+  store.set(coreTargetsAtom, readyLocal)
   const requests: ReturnType<typeof deferred<AppSettings>>[] = []
   const failures: unknown[] = []
   const persisted: { agentRuntime?: string }[] = []
@@ -161,5 +164,44 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     await scope.flush()
     expect(scope.requests).toHaveLength(2)
     scope.resolve(1); await scope.flush()
+  })
+
+  test('Given Core 启动中 When 初始化 Then 不发目录请求，就绪后只加载一次', async () => {
+    const store = createStore()
+    cleanups.push(store.sub(authStatusAtom, () => {}))
+    store.set(authStatusAtom, { isLoggedIn: true, teamAccountId: 'a' })
+    store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'starting' }] })
+    const requests: ReturnType<typeof deferred<AppSettings>>[] = []
+    const cleanup = initializeAgentSettings(store, {
+      getSettings: () => { const request = deferred<AppSettings>(); requests.push(request); return request.promise },
+      listWorkspaces: async (): Promise<AgentWorkspace[]> => [], onFailure: () => {},
+    })
+    cleanups.push(cleanup)
+    const flush = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve() }
+    await flush()
+    expect(requests).toHaveLength(0)
+    expect(store.get(agentSettingsReadyAtom)).toBe(false)
+    store.set(coreTargetsAtom, { ...readyLocal, generation: 1 })
+    store.set(channelsAtom, [fixture]); store.set(channelsLoadedAtom, true)
+    await flush()
+    expect(requests).toHaveLength(1)
+    requests[0]!.resolve({ themeMode: 'system', agentRuntime: 'pi', agentChannelId: 'fixture', agentModelId: 'model' })
+    await flush()
+    expect(store.get(agentSettingsReadyAtom)).toBe(true)
+  })
+
+  test('Given legacy 本机目标 When 初始化 Then 不等待 Core 直接加载', async () => {
+    const store = createStore()
+    cleanups.push(store.sub(authStatusAtom, () => {}))
+    store.set(authStatusAtom, { isLoggedIn: true, teamAccountId: 'a' })
+    store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'starting', executionOwner: 'legacy' }] })
+    const requests: ReturnType<typeof deferred<AppSettings>>[] = []
+    const cleanup = initializeAgentSettings(store, {
+      getSettings: () => { const request = deferred<AppSettings>(); requests.push(request); return request.promise },
+      listWorkspaces: async (): Promise<AgentWorkspace[]> => [], onFailure: () => {},
+    })
+    cleanups.push(cleanup)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    expect(requests).toHaveLength(1)
   })
 })

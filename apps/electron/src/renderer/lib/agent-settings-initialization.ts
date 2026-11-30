@@ -8,6 +8,7 @@ import {
   agentSettingsReadyAtom, agentWorkspacesAtom, currentAgentWorkspaceIdAtom,
 } from '../atoms/agent-atoms'
 import { coreTargetsAtom, coreCatalogCacheWorkspacesAtom } from '../atoms/core-target-atoms'
+import { coreTargetReady } from './core-readiness'
 import { channelsAtom, channelsLoadedAtom } from '../atoms/chat-atoms'
 import { authStatusAtom } from '../atoms/identity-atoms'
 import { resolveAgentRuntimeSelection } from './agent-channel-selection'
@@ -32,7 +33,7 @@ export function initializeAgentSettings(
   let defaultsRevision = 0
   let loadFailures = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let coreTargetKey = `${store.get(coreTargetsAtom).currentId}:${store.get(coreTargetsAtom).generation}`
+  let coreTargetKey = `${store.get(coreTargetsAtom).currentId}:${store.get(coreTargetsAtom).generation}:${coreTargetReady(store.get(coreTargetsAtom)) ? 'ready' : 'wait'}`
   const reconcile = (): void => {
     if (!active || !settingsLoaded || !store.get(channelsLoadedAtom) || reconciling) return
     reconciling = true
@@ -61,6 +62,9 @@ export function initializeAgentSettings(
     const request = ++generation
     settingsLoaded = false
     store.set(agentSettingsReadyAtom, false)
+    // Core 启动期（starting/connecting）不发起目录请求：等就绪快照到达后由
+    // coreTargetsAtom 订阅重新触发，避免启动瞬间成片的「未就绪」失败与重试风暴。
+    if (!coreTargetReady(store.get(coreTargetsAtom))) return
     const revision = defaultsRevision
     const thinking = store.get(agentThinkingAtom)
     const effort = store.get(agentEffortAtom)
@@ -114,10 +118,10 @@ export function initializeAgentSettings(
     })
   }
   subscriptions.push(store.sub(authStatusAtom, load))
-  // 本机 Core 断线重连/切换目标后重新读取目录；仅 generation 或 target 变化才刷新。
+  // 本机 Core 断线重连/切换目标后重新读取目录；目标或就绪状态变化才刷新。
   subscriptions.push(store.sub(coreTargetsAtom, () => {
     const target = store.get(coreTargetsAtom)
-    const nextKey = `${target.currentId}:${target.generation}`
+    const nextKey = `${target.currentId}:${target.generation}:${coreTargetReady(target) ? 'ready' : 'wait'}`
     if (nextKey === coreTargetKey) return
     coreTargetKey = nextKey
     loadFailures = 0

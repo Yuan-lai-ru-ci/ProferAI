@@ -24,6 +24,7 @@ import { unstable_batchedUpdates } from 'react-dom'
 import { useStore } from 'jotai'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { coreTargetsAtom, coreCatalogRevisionAtom } from '@/atoms/core-target-atoms'
+import { coreTargetReady, runWhenCoreReady } from '@/lib/core-readiness'
 import { sidebarViewModeAtom } from '@/atoms/sidebar-atoms'
 import {
   agentPersistenceMapAtom,
@@ -455,24 +456,28 @@ export function installGlobalAgentListeners(
       every: (callback, ms) => { const timer = setInterval(callback, ms); return () => clearInterval(timer) },
       now: Date.now,
     })
-    // 启动时水合 Goal 状态（含重启后待恢复的 paused Goal）
-    void window.electronAPI.listGoals().then((goals) => {
+    // 启动时水合 Goal 状态（含重启后待恢复的 paused Goal）。
+    // Core 启动期先等就绪，避免对未就绪目标发起必然失败的请求。
+    const stopGoalHydration = runWhenCoreReady(store, () => {
       if (!effectActive) return
-      store.set(hydrateAgentGoalsAtom, goals)
-    }).catch(() => {})
-    // 提议只在主进程内存里：窗口重载后必须重新拉一次，否则待确认卡片永远看不到，
-    // 但主进程的 hasPending 仍会拒绝模型后续提议。
-    void window.electronAPI.listGoalProposals().then((proposals) => {
-      if (!effectActive || proposals.length === 0) return
-      store.set(allPendingGoalProposalsAtom, (prev) => {
-        const map = new Map(prev)
-        for (const proposal of proposals) {
-          const current = map.get(proposal.sessionId) ?? []
+      void window.electronAPI.listGoals().then((goals) => {
+        if (!effectActive) return
+        store.set(hydrateAgentGoalsAtom, goals)
+      }).catch(() => {})
+      // 提议只在主进程内存里：窗口重载后必须重新拉一次，否则待确认卡片永远看不到，
+      // 但主进程的 hasPending 仍会拒绝模型后续提议。
+      void window.electronAPI.listGoalProposals().then((proposals) => {
+        if (!effectActive || proposals.length === 0) return
+        store.set(allPendingGoalProposalsAtom, (prev) => {
+          const map = new Map(prev)
+          for (const proposal of proposals) {
+            const current = map.get(proposal.sessionId) ?? []
           if (!current.some((item) => item.id === proposal.id)) map.set(proposal.sessionId, [...current, proposal])
         }
         return map
       })
     }).catch(() => {})
+    })
     const cleanupGoal = window.electronAPI.onGoalEvent((event) => {
       if (!effectActive) return
       const previous = store.get(agentGoalsAtom).get(event.sessionId)
@@ -1577,9 +1582,10 @@ export function installGlobalAgentListeners(
     }
 
     // 次级完整窗口启动时只恢复交接会话，不争抢 primary 的其他活跃流。
+    // Core 启动期先不恢复：就绪后由下面的目标订阅统一补一次，避免必然失败的请求。
     let restoringDisposed = false
     void getWindowBootstrap().then(bootstrap => {
-      if (restoringDisposed) return
+      if (restoringDisposed || !coreTargetReady(store.get(coreTargetsAtom))) return
       const initial = bootstrap.initialTab
       const ids = standaloneSessionId ? [standaloneSessionId]
         : bootstrap.isPrimary ? undefined : initial?.type === 'agent' ? [initial.sessionId] : []
@@ -1590,8 +1596,10 @@ export function installGlobalAgentListeners(
       const before = lastRestoreTarget
       const current = lastRestoreTarget = store.get(coreTargetsAtom)
       const selected = current.targets.find(item => item.id === current.currentId)
-      if (restoringDisposed || selected?.status !== 'connected' || (before.currentId === current.currentId && before.generation === current.generation)) return
-      if (current.currentId === 'local' && selected.executionOwner !== 'core') return
+      if (restoringDisposed || !coreTargetReady(current)) return
+      if (current.currentId === 'local' && selected?.executionOwner !== 'core') return
+      // 就绪首次到达（同一目标、同一代际）也需要补一次恢复。
+      if (before.currentId === current.currentId && before.generation === current.generation && coreTargetReady(before)) return
       void restoreActiveStreams(standaloneSessionId ? [standaloneSessionId] : undefined).catch(error => console.error('[Agent] 重连后恢复活跃流失败:', error))
     })
 
@@ -2021,6 +2029,7 @@ export function installGlobalAgentListeners(
       liveMessageBatcher.flushAll()
       streamStateBatcher.flushAll()
       cleanupGoal()
+      stopGoalHydration()
       cleanupEvent()
       cleanupSessionReleased()
       cleanupComplete()

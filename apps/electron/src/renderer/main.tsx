@@ -124,6 +124,7 @@ import { dingtalkBotStatesAtom } from './atoms/dingtalk-atoms'
 import { wechatBridgeStateAtom } from './atoms/wechat-atoms'
 import { conversationDraftsAtom, currentConversationIdAtom } from './atoms/chat-atoms'
 import { initializeAgentSettings } from './lib/agent-settings-initialization'
+import { coreTargetReady } from './lib/core-readiness'
 import { appModeAtom } from './atoms/app-mode'
 import type { FeishuBotBridgeState, FeishuBridgeState, DingTalkBotBridgeState, DingTalkBridgeState, WeChatBridgeState } from '@profer/shared'
 import { Toaster } from '@profer/ui'
@@ -355,6 +356,7 @@ function PlanningInitializer(): null {
   const setTodoGroups = useSetAtom(todoPlanningGroupsAtom)
   const setCalendarGroups = useSetAtom(calendarPlanningGroupsAtom)
   const setTags = useSetAtom(planningTagsAtom)
+  const coreReady = coreTargetReady(core)
 
   useEffect(() => {
     let disposed = false
@@ -419,12 +421,13 @@ function PlanningInitializer(): null {
     setTodoGroups([])
     setCalendarGroups([])
     setTags([])
-    if (!planningAvailable && core.startup !== 'restoring' && core.currentId !== 'local') toast.error('当前 Core 尚不支持任务/日程，请更新 Core；未读取本机数据', { id: 'core-planning-unavailable' })
-    if (!planningAvailable || core.startup === 'restoring') return
+    // 启动期先等当前目标可路由，避免向尚未就绪的 Core 发起一屏失败请求。
+    if (!coreReady) return
+    if (!planningAvailable) { if (core.currentId !== 'local') toast.error('当前 Core 尚不支持任务/日程，请更新 Core；未读取本机数据', { id: 'core-planning-unavailable' }); return }
     load()
     const unsubscribe = window.electronAPI.onPlanningChanged((change) => load(change.resources))
     return () => { disposed = true; unsubscribe() }
-  }, [core.currentId, core.generation, core.startup, planningAvailable, setCalendarEvents, setCalendarGroups, setTags, setTodoGroups, setTodos])
+  }, [core.currentId, core.generation, core.startup, coreReady, planningAvailable, setCalendarEvents, setCalendarGroups, setTags, setTodoGroups, setTodos])
 
   return null
 }
@@ -456,15 +459,19 @@ function CoreCatalogCacheInitializer(): null {
 
 function AutomationInitializer(): null {
   const setAutomations = useSetAtom(automationsAtom)
+  const core = useAtomValue(coreTargetsAtom)
+  const coreReady = coreTargetReady(core)
 
   useEffect(() => {
+    // Core 启动期不拉取：等就绪快照后本 effect 重新执行。
+    if (!coreReady) return
     const load = (): void => {
       window.electronAPI.listAutomations().then(setAutomations).catch(console.error)
     }
     load()
     const unsub = window.electronAPI.onAutomationChanged(load)
     return unsub
-  }, [setAutomations])
+  }, [coreReady, setAutomations])
 
   return null
 }
@@ -803,10 +810,13 @@ function ChatToolInitializer(): null {
   const setChatTools = useSetAtom(chatToolsAtom)
   const target = useAtomValue(coreTargetsAtom)
   const store = useStore()
+  const coreReady = coreTargetReady(target)
 
   // 目录随当前目标加载：Core 拥有 Chat 时由 getChatTools 路由到 Core，
   // 桌面/本机切换或重连后必须重读，不能把上一个所有者的工具选择带过去。
+  // Core 启动期不发请求：等就绪快照到达后本 effect 重新执行。
   useEffect(() => {
+    if (!coreReady) return
     let live = true
     const current = () => store.get(coreTargetsAtom)
     const stillCurrent = () => current().currentId === target.currentId && current().generation === target.generation
@@ -817,7 +827,7 @@ function ChatToolInitializer(): null {
         console.error('[ChatToolInitializer] 加载工具列表失败:', err)
       })
     return () => { live = false }
-  }, [setChatTools, store, target.currentId, target.generation])
+  }, [coreReady, setChatTools, store, target.currentId, target.generation])
 
   // 订阅自定义工具配置变更并静默刷新工具列表。
   // 用户主动操作的反馈由各设置入口提供，避免文件监听产生重复 Toast。

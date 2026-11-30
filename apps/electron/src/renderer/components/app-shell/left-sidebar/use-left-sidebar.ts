@@ -72,6 +72,7 @@ import {
 import type { SessionIndicatorStatus } from '@/atoms/agent-atoms'
 import { agentGoalsAtom, goalStatusBySessionAtom } from '@/atoms/goal-atoms'
 import { coreTargetsAtom, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
+import { coreTargetReady } from '@/lib/core-readiness'
 import { summarizeGoalRailCounts } from '@/domains/goal/goal-display-policy'
 import { previewFileMapAtom, previewFilesByTabAtom } from '@/atoms/preview-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
@@ -165,6 +166,8 @@ export function useLeftSidebar() {
   activeViewRef.current = activeView
   const authStatus = useAtomValue(authStatusAtom)
   const coreTargetState = useAtomValue(coreTargetsAtom)
+  // Core 尚在启动时（starting/connecting）不发目录请求；就绪后 effect 重新执行。
+  const coreReady = coreTargetReady(coreTargetState)
   const isRemoteCore = coreTargetState.currentId !== 'local'
   // 渠道目录判定与 useCreateSession/AgentView 对齐：独立本机 Core 同样拥有自己的目录，
   // 桌面默认渠道/模型 ID 不能直接传给 Core（主进程 resolveCreateSelection 只是兜底）。
@@ -750,6 +753,7 @@ export function useLeftSidebar() {
   // 用户档案属于当前 Core：目标或代际变化时重读（本机 Core 可能晚于窗口就绪）。
   // 配对连接设置在 Core 上的档案密码由「设置 → 账户」解锁；解锁前保持默认展示，不刷错误日志。
   React.useEffect(() => {
+    if (!coreReady) return
     window.electronAPI
       .getUserProfile()
       .then(setUserProfile)
@@ -758,15 +762,15 @@ export function useLeftSidebar() {
         if (/PROFILE_ACCESS_(REQUIRED|NOT_CONFIGURED|UNSUPPORTED)/.test(message)) return
         console.error(error)
       })
-  }, [coreTargetState.currentId, coreTargetState.generation, setUserProfile])
+  }, [coreReady, coreTargetState.currentId, coreTargetState.generation, setUserProfile])
 
   // 会话导航由全局按Core恢复器统一处理；侧栏只失效旧请求并刷新目录。
   React.useEffect(() => {
     projectSelectionRequestRef.current += 1
     // 视图/内核切换后归档列表需要重新拉取，否则会拿着一份旧的“已落定”结果不显示骨架。
     setArchivedListSettled(false)
-    refreshSidebarLists()
-  }, [coreTargetState.currentId, coreTargetState.generation, refreshSidebarLists])
+    if (coreReady) refreshSidebarLists()
+  }, [coreReady, coreTargetState.currentId, coreTargetState.generation, refreshSidebarLists])
 
   // 窗口聚焦时重新同步列表，修复长时间后前后端不一致（按当前视图，不捎带归档）
   React.useEffect(() => {
