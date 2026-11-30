@@ -20,7 +20,7 @@ mock.module('jotai', () => ({
   useAtomValue: (target: AtomTarget) => store.get(target), useSetAtom: setterFor, useStore: () => store,
 }))
 const errors: string[] = []
-mock.module('sonner', () => ({ toast: { error: (message: string) => errors.push(message), success() {}, info() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: (message: string) => errors.push(message), success() {}, info() {} } }))
 let reloads = 0
 mock.module('../../hooks/useCreditsLoader', () => ({ useCreditsLoader: () => ({ reload: async () => { reloads += 1 } }) }))
 mock.module('./RechargeSection', () => ({ RechargeSection: () => <section>Fixture recharge</section> }))

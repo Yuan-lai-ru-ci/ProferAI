@@ -86,7 +86,7 @@ mock.module('@profer/ui/primitives/select', () => ({
   SelectContent: domComponent('div'),
   SelectItem: domComponent('div'),
 }))
-mock.module('sonner', () => ({ toast: { error() {}, success() {}, warning() {}, info() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error() {}, success() {}, warning() {}, info() {} } }))
 
 const store = createStore()
 const { ChannelForm } = await import('./ChannelForm')

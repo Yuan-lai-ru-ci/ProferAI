@@ -163,10 +163,9 @@ describe('agent block copy serialization', () => {
 
   test('流式回答继续走 Markdown 渲染，展开思考允许外部操作条溢出', async () => {
     const source = await Bun.file(`${import.meta.dir}/message.tsx`).text()
-    const contentBlockSource = await Bun.file(`${import.meta.dir}/../agent/ContentBlock.tsx`).text()
     expect(source).not.toContain("if (streaming) return <div className={cn(containerClassName, 'whitespace-pre-wrap break-words')}>{processed}</div>")
     expect(source).toContain('<Markdown remarkPlugins={plugins} rehypePlugins={REHYPE_PLUGINS}')
-    expect(contentBlockSource).toContain("shouldCollapse && !isExpanded && 'max-h-[5.6em]'")
+    expect(source).toContain("shouldCollapse && !isExpanded && 'max-h-[6.5em]'")
   })
 
   test('按块级节点切分，代码块和表格不按视觉行拆分', () => {

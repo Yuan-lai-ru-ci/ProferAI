@@ -704,7 +704,8 @@ test('local status subscriptions: active windows reopen once; inactive remote, r
     expect(service.listCoreTargets().targets[0]?.status).toBe('error')
     expect(runCoreWindow(localWindowId, service.getCoreTargetGeneration)).toBe(localBefore)
     first.emitStatus('closed'); first.emitStatus('connecting')
-    expect(service.listCoreTargets().targets[0]?.status).toBe('connecting')
+    // 本机目标在恢复完成前不对外呈现 connecting（socket open 不等于已恢复）。
+    expect(service.listCoreTargets().targets[0]?.status).toBe('disconnected')
     expect(service.getCoreTargetGeneration()).toBe(initial)
     first.emitStatus('open')
     expect(service.getCoreTargetGeneration()).toBe(initial + 1)

@@ -9,7 +9,7 @@ let createOrder: () => Promise<unknown> = async () => ({ kind: 'failed', message
 let readStatus: () => Promise<{ status: string; amountRmb?: number }> = async () => ({ status: 'paid', amountRmb: 1000 })
 let orders = 0
 let reloads = 0
-mock.module('sonner', () => ({ toast: { error() {}, success() {}, info() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error() {}, success() {}, info() {} } }))
 mock.module('../../hooks/useCreditsLoader', () => ({ useCreditsLoader: () => ({ reload: async () => { reloads++ } }) }))
 mock.module('../../domains/credits/credits-api', () => ({
   requestRechargeConfig: () => readConfig(), createRechargeOrder: () => { orders++; return createOrder() },

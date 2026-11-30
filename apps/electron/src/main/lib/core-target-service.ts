@@ -66,6 +66,11 @@ let unsubscribeLocalPlanning: (() => void) | undefined
 let unsubscribeLocalChat: (() => void) | undefined
 let unsubscribeLocalChatSnapshot: (() => void) | undefined
 let targetStatus: CoreTargetSummary['status'] = 'disconnected'
+
+/** 本机目标对外状态：恢复/重连期间不呈现 connecting，只有 open 才是 connected。 */
+function localTargetStatus(status: CoreConnectionStatus): CoreTargetSummary['status'] {
+  return status === 'open' ? 'connected' : status === 'connecting' ? 'disconnected' : 'error'
+}
 let latencyMs: number | undefined
 let probeTimer: ReturnType<typeof setTimeout> | undefined
 let startup: CoreTargetsSnapshot['startup']
@@ -564,7 +569,7 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   const previous = activeClient
   selectedId = LOCAL_TARGET_ID
   activeClient = localClient
-  targetStatus = localClient ? localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'connecting' : 'error' : 'disconnected'
+  targetStatus = localClient ? localTargetStatus(localStatus) : 'disconnected'
   clearLatency()
   if (changed || previous !== localClient) generation += 1
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
@@ -723,7 +728,7 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     // 非活动本机连接只记状态，不能使远程窗口的 route 或业务缓存失效。
     if (activeId() !== LOCAL_TARGET_ID || activeClient !== client || previous === status) return
     if (status === 'open') generation += 1
-    targetStatus = status === 'open' ? 'connected' : status === 'connecting' ? 'connecting' : 'error'
+    targetStatus = localTargetStatus(status)
     clearLatency()
     publishSnapshot()
     if (status === 'open' && localIdentity?.capabilities.includes('chat')) {
@@ -765,7 +770,7 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     if (activeClient !== client) generation += 1
     if (activeClient && activeClient !== client) activeClient.close()
     activeClient = client
-    targetStatus = localStatus === 'open' ? 'connected' : localStatus === 'connecting' ? 'connecting' : 'error'
+    targetStatus = localTargetStatus(localStatus)
     publishSnapshot()
     if (identity?.capabilities.includes('chat')) void client.refreshSnapshot().catch(error => console.error('[Core Chat] 本机快照恢复失败：', error))
   }

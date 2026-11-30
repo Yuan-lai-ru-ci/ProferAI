@@ -20,7 +20,7 @@ mock.module('jotai', () => ({
     return [store.get(target), setter]
   },
 }))
-mock.module('sonner', () => ({ toast: { success() {}, error() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { success() {}, error() {} } }))
 const { ComposerToolbarSettings } = await import('./ComposerToolbarSettings')
 const { composerToolbarPreferencesAtom } = await import('../../atoms/composer-toolbar-preferences')
 

@@ -13,13 +13,14 @@ describe('新会话欢迎区位置', () => {
   })
 
   test('Agent 保留同一个 composer 容器，已有会话仍使用原底部间距', () => {
-    expect(agentSource).toContain(": 'shrink-0 px-2.5 pb-2.5 md:px-[18px] md:pb-[18px]'")
+    expect(agentSource).toContain(": 'shrink-0 pt-2 pb-2.5 md:pt-3 md:pb-[18px]'")
+    expect(agentSource).toContain('<div className="px-2.5 md:px-[18px]">{composerStack}</div>')
     expect(agentSource).toContain('key="agent-composer"')
     expect(agentSource).toContain('{isEmptySession && <WelcomeEmptyState variant="inline" />}')
   })
 
   test('Chat 的位置调整只应用于空会话分支', () => {
     expect(chatSource).toContain('{isEmptyConversation ? (')
-    expect(chatSource).toContain(') : (\n            chatComposer\n          )}')
+    expect(chatSource).toContain(') : (\n            <div className="relative mx-auto w-full shrink-0"')
   })
 })

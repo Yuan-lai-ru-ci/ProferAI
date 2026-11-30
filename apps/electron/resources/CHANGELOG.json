@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.17.26",
+      "date": "2026-11-30",
+      "title": "v0.17.26",
+      "notes": "## Core 执行职责与连接改造\n\n- Core 执行职责收敛：会话索引改为合并窗口写（写放大约降 90×）、宿主性能指标与 /debug/metrics、Pi 可选每会话执行器进程（`PROFER_CORE_PI_EXECUTOR=1`，默认关闭）、内嵌 Core 启动零执行（自动调度只属于常驻 profile）。\n- 新增设置「环境」页：本机 / 已配对内核 / SSH 主机作为执行目标；SSH 环境由桌面出站部署独立 Core 并断连续跑。\n- 可选盲中继与 `profer://core-pair#` 配对深链。\n- 本机目标在重连/恢复完成前统一呈现「已断开」，恢复完成才回到「已连接」，不再短暂显示「连接中」。\n- 配套版本：core-daemon 0.1.22、shared 0.1.60、session-store 0.1.10。"
+    },
+    {
       "version": "0.17.19",
       "date": "2026-11-29",
       "title": "v0.17.19",

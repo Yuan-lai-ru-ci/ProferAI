@@ -9,13 +9,22 @@ import { authStatusAtom } from '../../atoms/identity-atoms'
 const store = createStore()
 const errors: string[] = []
 let agentSessionIdForTest: string | null = null
-mock.module('sonner', () => ({ toast: { error: (message: string) => errors.push(message) } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: (message: string) => errors.push(message) } }))
 mock.module('../../lib/model-logo', () => ({ getModelLogo: () => '', getChannelLogo: () => '', DefaultLogo: '' }))
 mock.module('../../lib/navigation-controller', () => ({ navigationController: { register: () => () => {} } }))
 mock.module('./ChannelPlanQuotaBadge', () => ({ ChannelPlanQuotaBadge: () => null }))
 mock.module('../ai-elements/composer/ComposerTool', () => ({ AgentComposerToolTooltip: () => null, getAgentComposerToolTriggerClass: () => '' }))
-mock.module('../../hooks/useConversationSettings', () => ({ useConversationModelOptional: () => [store.get(conversationModelAtomFamily('conversation')), (model: { channelId: string; modelId: string }) => store.set(conversationModelsAtom, new Map([['conversation', model]]))] }))
-mock.module('../../contexts/session-context', () => ({ useConversationIdOptional: () => 'conversation', useAgentSessionIdOptional: () => agentSessionIdForTest }))
+// mock.module 会跨文件残留，这里补齐模块的全部导出，避免后续文件 import 期缺导出报错。
+mock.module('../../hooks/useConversationSettings', () => ({
+  useConversationModel: () => [store.get(conversationModelAtomFamily('conversation')), () => {}],
+  useConversationModelOptional: () => [store.get(conversationModelAtomFamily('conversation')), (model: { channelId: string; modelId: string }) => store.set(conversationModelsAtom, new Map([['conversation', model]]))],
+  useConversationContextLength: () => ['infinite'], useConversationThinkingEnabled: () => [false],
+  useConversationParallelMode: () => [false], useConversationPromptId: () => [''],
+}))
+mock.module('../../contexts/session-context', () => ({
+  useConversationId: () => 'conversation', useConversationIdOptional: () => 'conversation',
+  useAgentSessionId: () => agentSessionIdForTest ?? '', useAgentSessionIdOptional: () => agentSessionIdForTest,
+}))
 const setters = new Map<unknown, (next: unknown) => void>()
 const setter = (target: Parameters<typeof store.set>[0]) => {
   let set = setters.get(target)

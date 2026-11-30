@@ -22,7 +22,7 @@ mock.module('jotai', () => ({
 }))
 const errors: string[] = []
 const successes: string[] = []
-mock.module('sonner', () => ({ toast: { success: (text: string) => successes.push(text), error: (text: string) => errors.push(text) } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { success: (text: string) => successes.push(text), error: (text: string) => errors.push(text) } }))
 const { PresetSelector } = await import('./PresetSelector')
 const { coreTargetsAtom } = await import('../../atoms/core-target-atoms')
 const { agentPresetsAtom, agentPresetsLoadedAtom } = await import('../../atoms/agent-preset-atoms')

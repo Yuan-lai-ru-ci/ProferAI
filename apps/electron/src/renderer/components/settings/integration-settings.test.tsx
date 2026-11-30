@@ -16,7 +16,7 @@ const setterFor = (target: WritableTarget) => {
 }
 mock.module('jotai', () => ({ atom, getDefaultStore: () => store, useAtom: (target: WritableTarget) => [store.get(target), setterFor(target)], useAtomValue: (target: AtomTarget) => store.get(target), useSetAtom: setterFor, useStore: () => store }))
 const errors: string[] = []
-mock.module('sonner', () => ({ toast: { error: (message: string) => errors.push(message), success() {}, warning() {}, info() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: (message: string) => errors.push(message), success() {}, warning() {}, info() {} } }))
 mock.module('../../hooks/useCreateSession', () => ({ useCreateSession: () => ({ createAgent: async () => 'fixture-session' }) }))
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mac fixture', clipboard: { writeText: async () => {} } } })
 Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: { getPlatformInfo: () => ({ platform: 'darwin' }) } } })

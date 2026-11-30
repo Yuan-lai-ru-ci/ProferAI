@@ -10,7 +10,7 @@ import { coreChannelsAtom, coreTargetsAtom } from '../../atoms/core-target-atoms
 mock.module('../../lib/model-logo', () => ({ getChannelLogo: () => '' }))
 mock.module('./ChannelForm', () => ({ ChannelForm: () => null }))
 const errors: string[] = []
-mock.module('sonner', () => ({ toast: { error: (text: string) => errors.push(text) } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: (text: string) => errors.push(text) } }))
 const store = createStore()
 const setters = new Map<unknown, (next: unknown) => void>()
 const setter = (target: Parameters<typeof store.set>[0]) => {

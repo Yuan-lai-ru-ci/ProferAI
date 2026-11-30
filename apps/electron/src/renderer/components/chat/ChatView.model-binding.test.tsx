@@ -7,7 +7,7 @@ import { authStatusAtom } from '../../atoms/identity-atoms'
 
 const store = createStore()
 const errors: string[] = []
-mock.module('sonner', () => ({ toast: { error: (message: string) => errors.push(message) } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: (message: string) => errors.push(message) } }))
 mock.module('./ChatHeader', () => ({ ChatHeader: () => null }))
 mock.module('./ChatMessages', () => ({ ChatMessages: () => null }))
 mock.module('./ChatInput', () => ({ ChatInput: () => null }))
@@ -15,9 +15,13 @@ mock.module('./HistoryDrawer', () => ({ BranchTreeView: () => null }))
 mock.module('./AgentRecommendBanner', () => ({ AgentRecommendBanner: () => null }))
 mock.module('./PromptEditorSidebar', () => ({ PromptEditorSidebar: () => null }))
 mock.module('../../hooks/useGlobalChatListeners', () => ({ registerPendingTitle: () => {} }))
+// 完整覆盖 useConversationSettings 的导出：mock.module 会跨文件残留（--isolate 下也不可靠），
+// 少一个导出就会让后续测试文件在 import 期报 "Export named ... not found"。
 mock.module('../../hooks/useConversationSettings', () => ({
   useConversationModel: () => [store.get(conversationModelAtomFamily('conversation')), () => {}],
+  useConversationModelOptional: () => [store.get(conversationModelAtomFamily('conversation')), () => {}],
   useConversationContextLength: () => ['infinite'], useConversationThinkingEnabled: () => [false],
+  useConversationParallelMode: () => [false],
   useConversationPromptId: () => [''],
 }))
 const setters = new Map<unknown, (next: unknown) => void>()

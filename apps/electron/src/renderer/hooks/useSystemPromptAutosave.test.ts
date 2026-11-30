@@ -2,7 +2,7 @@ import { expect, mock, test } from 'bun:test'
 import { createStore } from 'jotai'
 import { promptConfigAtom, selectedPromptIdAtom } from '../atoms/system-prompt-atoms'
 import type { SystemPromptUpdateInput } from '@profer/shared'
-mock.module('sonner', () => ({ toast: { error() {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error() {} } }))
 const { getSystemPromptAutosave, promptSaveStateAtom, promptDeletingIdsAtom } = await import('./useSystemPromptAutosave')
 
 const prompt = { id: 'fixture', name: 'Original', content: 'Original', isBuiltin: false, createdAt: 1, updatedAt: 1 }

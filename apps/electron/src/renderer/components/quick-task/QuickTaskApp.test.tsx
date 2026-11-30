@@ -5,7 +5,7 @@ import type { Channel } from '@profer/shared'
 import type { QuickTaskSubmitInput } from '../../../types/settings'
 import type { QuickTaskSettings } from './quick-task-model-eligibility'
 
-mock.module('sonner', () => ({ toast: { error: () => {}, success: () => {} } }))
+mock.module('sonner', () => ({ Toaster: () => null, toast: { error: () => {}, success: () => {} } }))
 const { QuickTaskApp } = await import('./QuickTaskApp')
 interface Slot { value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }
 interface Internals { ReactCurrentDispatcher: { current: unknown } }
