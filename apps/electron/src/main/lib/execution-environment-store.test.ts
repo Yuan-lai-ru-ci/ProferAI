@@ -58,3 +58,16 @@ test('已有环境时迁移幂等', () => {
   expect(migrated.changed).toBe(false)
   expect(migrated.file.environments).toHaveLength(1)
 })
+
+test('写入即标记已迁移：删光环境后不会在下次读取时把默认环境迁回来', () => {
+  const { dir, path } = tempFile('environments.json')
+  try {
+    // 模拟用户把所有环境删掉的落盘结果（本模块的删除路径同样经 writeEnvironmentStore）。
+    writeEnvironmentStore(path, { version: 1, environments: [] })
+    const read = readEnvironmentStore(path)
+    expect(read.initialized).toBe(true)
+    const migrated = migrateEnvironmentStore(read, [{ id: 'local', name: 'Mac', kind: 'local' }], 'local')
+    expect(migrated.changed).toBe(false)
+    expect(migrated.file.environments).toEqual([])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

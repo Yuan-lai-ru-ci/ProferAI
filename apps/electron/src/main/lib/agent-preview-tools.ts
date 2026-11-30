@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
+import { createReadStream } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import type {
   AgentFilePreviewInspectRequest,
@@ -122,6 +123,18 @@ export async function executeOpenFilePreviewTool(input: { filePath: string; read
  * `format !== 'pptx'` 就不上报），其它格式走 `onRequest` 只能等到 20s 超时。
  * 这里仍复用同一条 `preview_requested` 事件与同一个预览 Tab，不新建第二套渲染器。
  */
+/** 流式 SHA-256：预览可能是大文件（日志/长文本），不能为算 revision 整体读进内存。 */
+async function sha256Revision(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  await new Promise<void>((resolveDone, reject) => {
+    const stream = createReadStream(filePath)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.once('error', reject)
+    stream.once('end', () => resolveDone())
+  })
+  return `sha256:${hash.digest('hex')}`
+}
+
 export async function executeOpenFilePreviewImmediately(
   input: { filePath: string; readOnly?: boolean },
   context: OpenFilePreviewContext,
@@ -130,9 +143,8 @@ export async function executeOpenFilePreviewImmediately(
   const capability = resolvePreviewCapability(input.filePath.trim())
   if (!capability.agentOpen) throw new Error(capability.reason ?? '该格式无法在 Profer 预览中打开。')
   const resolved = await resolveAuthorizedPreviewFile(input.filePath, context)
-  const data = await readFile(resolved.filePath)
   const metadata = await stat(resolved.filePath)
-  const revision = `sha256:${createHash('sha256').update(data).digest('hex')}`
+  const revision = await sha256Revision(resolved.filePath)
   context.onPreviewEvent({
     type: 'preview_requested',
     requestId: randomUUID(),

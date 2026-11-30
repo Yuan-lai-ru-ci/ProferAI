@@ -1,7 +1,7 @@
 import { writeCoreOAuthChannel } from './channel-oauth'
 import { coreDomainOperationAllowed, projectCoreDomainError } from './domain-operations'
 import { CORE_RESOURCE_OPERATIONS } from './resource-operations'
-import { CORE_RESOURCE_OPERATIONS_CAPABILITY, coreResourceOperationCapability, CORE_CHAT_REQUEST_OPERATIONS, CORE_CHAT_REQUESTS_CAPABILITY, CORE_CHAT_TOOL_CREDENTIAL_OPERATIONS, type CoreChatPublicErrorV1 } from '@profer/shared'
+import { CORE_RESOURCE_OPERATIONS_CAPABILITY, coreResourceOperationCapability, CORE_CHAT_REQUEST_OPERATIONS, CORE_CHAT_REQUESTS_CAPABILITY, CORE_CHAT_TOOL_CREDENTIAL_OPERATIONS, CORE_CHAT_TOOLS_CREDENTIALS_CAPABILITY, type CoreChatPublicErrorV1 } from '@profer/shared'
 import { createAgentRunContext } from '@profer/agent-runtime'
 import { pairedChannelDisplay, pairedHttpAllowed, type CoreRequestPrincipal } from './paired-policy'
 import { readCoreOsId } from './os-identity'
@@ -203,7 +203,10 @@ export function createCoreServer(options: CoreServerOptions): Server {
           // 渠道 OAuth 凭据回写仅 owner server（本机 apiKey）可用。
           ...(principal === 'owner' && runtime && options.apiKey ? ['channels.oauth'] : []),
           ...(runtime?.domainOperation ? runtime.domainOperation.capabilities(principal) : []),
-          ...(runtime?.chat ? ['chat', 'chat.stop.run.v1', ...runtime.chat.chatToolCapabilities] : []),
+          ...(runtime?.chat ? ['chat', 'chat.stop.run.v1',
+            // 凭据写入只对 owner 放行（见下方 /chat/operations 门禁），能力广告必须同口径：
+            // 否则配对连接的设置页会显示「保存凭据」按钮，点击后才收到 403。
+            ...runtime.chat.chatToolCapabilities.filter(capability => principal === 'owner' || capability !== CORE_CHAT_TOOLS_CREDENTIALS_CAPABILITY)] : []),
           ...(runtime?.chat && 'requestProtocolVersion' in runtime.chat && runtime.chat.requestProtocolVersion === 1 ? [CORE_CHAT_REQUESTS_CAPABILITY] : []),
         ],
       })

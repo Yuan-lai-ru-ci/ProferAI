@@ -287,6 +287,9 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
   const isEditableText = isMarkdown || isPlainTextEditable
   const isPdf = previewOnly && capability.human === 'pdf'
   const isDocx = previewOnly && capability.human === 'docx-silurus'
+  // xlsx 由 silurus 原生渲染（能力表 human=xlsx-silurus）。历史上它经 OFV 打开，
+  // 收敛到单一真源后必须显式接回 OfficePreview，否则会落到文本分支把二进制读成乱码。
+  const isSpreadsheet = previewOnly && capability.human === 'xlsx-silurus'
   const isOfficePreview = previewOnly && capability.human === 'pptx-silurus'
   // 普通图片不走 OFV：OFV 的 imagePlugin 要按住 Ctrl/Cmd 滚轮才缩放、且是档位式命令，
   // 不如自渲染的 useSmoothZoom。`.tif/.heic/.jxl` 这类 Chromium 画不出的图在表里归 `ofv`。
@@ -376,12 +379,12 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     setImagePath('')
     setImageDataUrl('')
     resetImageZoom(1)
-    setLoading(!isOfvBacked)
+    setLoading(!isOfvBacked && !isSpreadsheet)
     setMarkdownEditing(false)
     setMarkdownSourceMode(false)
     setMarkdownDraft('')
     setMarkdownSaving(false)
-  }, [filePath, sessionId, previewOnly, isOfvBacked, resetImageZoom])
+  }, [filePath, sessionId, previewOnly, isOfvBacked, isSpreadsheet, resetImageZoom])
 
   // 监听 PDF iframe 发回的缩放百分比
   React.useEffect(() => {
@@ -552,6 +555,10 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
               cacheSet(cacheKey, { oldContent: '', newContent: '', officeHtml: html, officeText: text })
               return
             }
+            if (isSpreadsheet) {
+              // OfficePreview 自己按 fileAccess 读取并渲染 xlsx；不需要主进程转文本。
+              return
+            }
             if (isOfvBacked) {
               // OFV 自己 fetch profer-file URL，不经过主进程读文本。
               return
@@ -600,7 +607,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     load()
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, dirPath, gitRoot, previewOnly, previewContentVersion, fileAccess, isPdf, isDocx, isOfficePreview, isImage, isOfvBacked, sessionId, ext, getContentCacheKey])
+  }, [filePath, dirPath, gitRoot, previewOnly, previewContentVersion, fileAccess, isPdf, isDocx, isSpreadsheet, isOfficePreview, isImage, isOfvBacked, sessionId, ext, getContentCacheKey])
 
   // refreshVersion 触发的静默刷新：仅 diff 模式、内容有变化时才更新 state
   const prevRefreshRef = React.useRef(-1)
@@ -954,6 +961,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     && !isImage
     && !isPdf
     && !isDocx
+    && !isSpreadsheet
     && !isOfficePreview
     && !isOfvBacked
   const copyLabel = isMarkdown ? '复制 Markdown 源码' : '复制文件内容'
@@ -1240,6 +1248,13 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
                 fallback={docxHtml ? (
                   <div className="prose prose-sm dark:prose-invert max-w-none px-4 py-3" dangerouslySetInnerHTML={{ __html: docxHtml }} />
                 ) : undefined}
+              />
+            ) : isSpreadsheet ? (
+              <OfficePreview
+                filePath={filePath}
+                fileName={filePath}
+                access={fileAccess}
+                className="h-full"
               />
             ) : isOfficePreview ? (
               <OfficePreview

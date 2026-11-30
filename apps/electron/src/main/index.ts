@@ -11,6 +11,7 @@ import { existsSync } from 'fs'
 import { appendDevDiagnostic } from './lib/dev-diagnostics-log'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { handleCorePairLink, readCorePairLinkFromArgv } from './lib/core-deep-link'
+import { stopAllSshEnvironments } from './lib/execution-environment-service'
 import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_CORE_READY, STARTUP_STAGE_CORE_FAILED, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
 import { flushSDKMessagePersistence } from './lib/agent-session-manager'
@@ -988,12 +989,21 @@ function sendToMainWindow(channel: string, data?: unknown): void {
 }
 
 app.whenReady().then(bootstrap).then(() => {
-  const initialPairLink = readCorePairLinkFromArgv(process.argv)
-  if (initialPairLink) dispatchCorePairLink(initialPairLink)
+  // 引导完成（Core 目标服务可用）后才处理配对深链。macOS 冷启动时 `open-url` 会早于 ready
+  // 触发，直接配对会对着尚未初始化的服务失败；早到的链接先排队，这里统一补放。
+  pairLinkReady = true
+  const pending = [readCorePairLinkFromArgv(process.argv), ...pendingPairLinks]
+  pendingPairLinks.length = 0
+  for (const link of new Set(pending)) if (link) dispatchCorePairLink(link)
 }).catch(handleBootstrapFailure)
+
+/** 引导完成前收到的配对深链；完成后再处理。 */
+let pairLinkReady = false
+const pendingPairLinks: string[] = []
 
 /** 配对深链：解析失败只记录；配对仍走既有 pin/一次性 token/期限校验。 */
 function dispatchCorePairLink(url: string): void {
+  if (!pairLinkReady) { pendingPairLinks.push(url); return }
   void handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
     .then(result => {
       if (result.status === 'invalid') console.warn('[Core] 配对深链无效：', result.reason)
@@ -1489,6 +1499,8 @@ app.on('before-quit', (event) => {
     const timeoutMs = resolveQuitCleanupTimeoutMs()
     stopLocalCoreResourceSync?.()
     stopLocalCoreResourceSync = undefined
+    // SSH 环境的端口转发是桌面侧子进程；退出前必须显式释放（远端 Core 保持 detached 运行）。
+    try { stopAllSshEnvironments() } catch (error) { console.warn('[退出] SSH 环境转发释放失败：', error) }
     const cleanup = Promise.all([
       awaitQuitCleanup(stopRemoteService(), timeoutMs),
       awaitQuitCleanup(localCoreLifecycle?.quit(timeoutMs).finally(() => detachLocalCoreClient()) ?? Promise.resolve(), timeoutMs),

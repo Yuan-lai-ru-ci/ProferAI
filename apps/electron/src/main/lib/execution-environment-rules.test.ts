@@ -37,6 +37,14 @@ test('文件夹去重、变量与生命周期覆盖', () => {
   expect(env.envVars).toEqual({ A: '1', B: 'two' })
 })
 
+test('Windows 盘符与 UNC 绝对路径同样合法', () => {
+  const env = normalizeEnvironmentCreate({
+    name: 'win', kind: 'local',
+    folders: ['C:\\Users\\me\\work', 'D:/data', '\\\\server\\share\\repo'],
+  }, context, 5)
+  expect(env.folders).toEqual(['C:\\Users\\me\\work', 'D:/data', '\\\\server\\share\\repo'])
+})
+
 test('更新：kind 不可变、跨类型字段拒绝、其余字段按值覆盖', () => {
   const current = normalizeEnvironmentCreate({ name: '当前', kind: 'paired', targetId: 'local', folders: ['/a'], envVars: { X: '1' } }, context, 1)
   const updated = normalizeEnvironmentUpdate(current, { id: current.id, name: '改名', folders: ['/b'], envVars: { Y: '2' }, worktreeDefault: true }, context, 2)

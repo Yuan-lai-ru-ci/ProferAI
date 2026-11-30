@@ -635,14 +635,22 @@ async function connectTarget(store: CoreTargetStore, target: StoredCoreTarget, o
 }
 
 /**
- * 仅 owner 连接装配桌面宿主 RPC。
+ * 装配桌面宿主 RPC 的判据。
  *
- * 配对连接（局域网/隧道）的身份不携带 `desktop.host`，Core 网关也会拒绝
- * `register_desktop_host` / `bind_desktop_host`。若仍然装配宿主，发送消息会先走
- * `bind_desktop_host` 并收到 `owner_only`，导致远程内核完全无法对话。
+ * - 新 Core（P6 起）在 identity 里对 owner 连接下发 `desktop.host`，按能力位放行；
+ * - 旧 Core（0.1.17–0.1.21）没有这个能力位，但 owner 连接一直支持
+ *   `register_desktop_host` / `bind_desktop_host`。若只认能力位，新桌面连旧内核会
+ *   静默失去预览/剪贴板宿主工具。因此 owner 授权线路（端点没有 bindingId）在能力
+ *   缺失时仍装配；配对线路（bindingId 存在）无论新旧都不得注册宿主——旧 Core 会以
+ *   `owner_only` 拒绝，连带让首条消息发送失败。
  */
-function configureCoreHostConnectionIfAllowed(client: CoreClient, target: StoredCoreTarget, capabilities: readonly string[] | undefined): void {
-  if (!coreConnectionAllowsDesktopHost(capabilities)) return
+function configureCoreHostConnectionIfAllowed(
+  client: CoreClient,
+  target: StoredCoreTarget,
+  capabilities: readonly string[] | undefined,
+  ownerAuthorized: boolean,
+): void {
+  if (!coreConnectionAllowsDesktopHost(capabilities) && !ownerAuthorized) return
   configureCoreHostConnection(client, {
     coreId: target.coreId,
     contentRoot: join(app.getPath('temp'), 'profer-core-host'),
@@ -690,7 +698,7 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
     clearLatency()
     targetStatus = 'connected'
     startup = undefined
-    configureCoreHostConnectionIfAllowed(client, target, identity.capabilities)
+    configureCoreHostConnectionIfAllowed(client, target, identity.capabilities, !endpoint.bindingId)
     // 先让 preload 接到新的路由世代，再投递已恢复的事件和审批。
     publishSnapshot()
     client.startEventRecovery()

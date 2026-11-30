@@ -88,15 +88,22 @@ function parseOwner(body: string): CoreOwnerDescriptor | undefined {
   let parsed: unknown
   try { parsed = JSON.parse(body) } catch { return undefined }
   if (!parsed || typeof parsed !== 'object') return undefined
-  const owner = parsed as Partial<CoreOwnerDescriptor>
-  if (!Number.isSafeInteger(owner.port) || !(owner.port! > 0) || typeof owner.token !== 'string'
-    || typeof owner.coreId !== 'string' || !Number.isSafeInteger(owner.pid)) return undefined
+  const owner = parsed as Partial<CoreOwnerDescriptor> & { version?: unknown }
+  // 与 Core `LocalCoreOwnerEndpoint` 同形：version=1，pid 正整数，port 1-65535，token 非空。
+  if (owner.version !== 1 || !Number.isSafeInteger(owner.pid) || owner.pid! < 1
+    || !Number.isInteger(owner.port) || !(owner.port! > 0) || owner.port! > 65_535
+    || typeof owner.token !== 'string' || !owner.token
+    || typeof owner.coreId !== 'string' || !owner.coreId) return undefined
   return { port: owner.port!, token: owner.token, coreId: owner.coreId, pid: owner.pid! }
 }
 
 /** 默认产物：打包用 resources/bin，开发用 apps/core/dist（须由 build 生成）。 */
 export function defaultSshArtifacts(options: { resourcesPath?: string; packaged?: boolean } = {}): SshArtifacts {
   const candidates: string[] = []
+  // 打包后 `process.resourcesPath` 指向 app 的 Resources 目录（bin 由 electron-builder 放入）；
+  // 显式传入的 resourcesPath 优先。未打包的 Electron 里该目录不含 profer-core，会自然落到开发路径。
+  const resourcesPath = options.resourcesPath ?? (process as { resourcesPath?: string }).resourcesPath
+  if (resourcesPath) candidates.push(join(resourcesPath, 'bin'))
   if (options.packaged && options.resourcesPath) candidates.push(join(options.resourcesPath, 'bin'))
   candidates.push(join(process.cwd(), 'apps/core/dist'), join(process.cwd(), '../core/dist'))
   const directory = candidates.find(candidate => existsSync(join(candidate, 'profer-core')) && existsSync(join(candidate, 'core.js')))
@@ -169,7 +176,10 @@ export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDep
 }
 
 async function readOwner(deps: SshEnvironmentDeps, host: string, configDir: string): Promise<CoreOwnerDescriptor | undefined> {
-  const result = await deps.run(host, `cat ${shellQuote(`${configDir}/core-connection.json`)} 2>/dev/null`)
+  // 独立 Core 的 owner 描述符是隐藏文件 `.core-owner.json`（session-store 的
+  // publishLocalCoreOwner 写出：version/pid/port/coreId/token）。
+  // `core-connection.json` 是 TLS 连接状态（证书/共享开关/绑定），不含 token/pid，不能拿来当端点。
+  const result = await deps.run(host, `cat ${shellQuote(`${configDir}/.core-owner.json`)} 2>/dev/null`)
   if (result.code !== 0) return undefined
   return parseOwner(result.stdout)
 }
@@ -213,6 +223,15 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
     if (uploadBinary.code !== 0) throw new Error(`Core 二进制上传失败：${uploadBinary.stderr.trim()}`)
     const chmod = await deps.run(host, `chmod 755 ${shellQuote(`${remoteDir}/profer-core`)}`)
     if (chmod.code !== 0) throw new Error(`Core 权限设置失败：${chmod.stderr.trim()}`)
+    // cat > 不校验字节数：网络中断/配额不足可能留下截断文件，而 marker 只看存在+可执行。
+    // 用可移植的 wc -c（macOS/Linux 都有）核对大小，避免损坏产物被后续打开反复复用。
+    for (const [name, expected] of [['core.js', script.byteLength], ['profer-core', binary.byteLength]] as const) {
+      const check = await deps.run(host, `wc -c < ${shellQuote(`${remoteDir}/${name}`)}`)
+      if (check.code !== 0 || Number(check.stdout.trim()) !== expected) {
+        await deps.run(host, `rm -f ${shellQuote(`${remoteDir}/${name}`)}`).catch(() => undefined)
+        throw new Error(`Core 产物上传不完整（${name}），请重试`)
+      }
+    }
   }
 
   let owner = await readOwner(deps, host, configDir)

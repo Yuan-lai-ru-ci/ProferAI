@@ -85,7 +85,9 @@ export function deleteEnvironment(id: string): EnvironmentListSnapshot {
   const file = loadMigratedFile()
   if (!file.environments.some(environment => environment.id === id)) throw new Error('环境不存在')
   const environments = file.environments.filter(environment => environment.id !== id)
-  const currentId = file.currentId === id ? environments[0]?.id : file.currentId
+  // 删掉的就是当前环境：不能再把另一个环境标成「当前」——它并没有被打开过，
+  // 实际 Core 目标还停在刚被删环境的线路上。让界面回到「无当前环境」，由用户显式打开。
+  const currentId = file.currentId === id ? undefined : file.currentId
   const next: EnvironmentStoreFile = { version: 1, environments, ...(currentId ? { currentId } : {}) }
   writeEnvironmentStore(filePath(), next)
   return { environments, ...(currentId ? { currentId } : {}) }
@@ -122,6 +124,12 @@ export async function openEnvironment(id: string): Promise<{ environment: Profer
   const file = loadMigratedFile()
   const environment = file.environments.find(item => item.id === id)
   if (!environment) throw new Error('环境不存在')
+  // 同一时刻只有一个活动环境：打开任一环境前先释放其它 SSH 转发，避免遗留孤儿 ssh -L 子进程。
+  for (const [handleId, handle] of sshHandles) {
+    if (handleId === environment.id) continue
+    handle.stop()
+    sshHandles.delete(handleId)
+  }
   let targetId: string
   if (environment.kind === 'ssh') {
     if (!environment.sshHost) throw new Error('SSH 环境缺少主机')

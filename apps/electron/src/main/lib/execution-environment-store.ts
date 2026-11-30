@@ -12,6 +12,14 @@ export interface EnvironmentStoreFile {
   version: 1
   environments: ProferEnvironment[]
   currentId?: string
+  /**
+   * 首次迁移已完成标记。
+   *
+   * 只看 `environments.length` 会把「用户删光了所有环境」误判成首次启动，于是下一次读取
+   * 又把默认环境迁回来（删除静默失效）。凡本模块写出的文件都带该标记，
+   * 迁移因此只发生在文件仍缺标记（真正的首次运行）时。
+   */
+  initialized?: boolean
 }
 
 function isEnvironment(value: unknown): value is ProferEnvironment {
@@ -37,13 +45,15 @@ export function readEnvironmentStore(path: string): EnvironmentStoreFile {
     version: 1,
     environments: file.environments.filter(isEnvironment),
     ...(typeof file.currentId === 'string' ? { currentId: file.currentId } : {}),
+    ...(file.initialized === true ? { initialized: true } : {}),
   }
 }
 
 export function writeEnvironmentStore(path: string, file: EnvironmentStoreFile): void {
   mkdirSync(dirname(path), { recursive: true })
   const pending = `${path}.tmp`
-  writeFileSync(pending, JSON.stringify(file, null, 2), 'utf8')
+  // 所有走本函数的写入都意味着迁移已经发生过：带上 initialized，删除全部环境后不再重新迁移。
+  writeFileSync(pending, JSON.stringify({ ...file, initialized: true }, null, 2), 'utf8')
   renameSync(pending, path)
 }
 
@@ -63,6 +73,8 @@ export function migrateEnvironmentStore(
   now = Date.now(),
 ): { file: EnvironmentStoreFile; changed: boolean } {
   if (file.environments.length > 0) return { file, changed: false }
+  // 已迁移过但当前一个环境都不剩 = 用户主动删光，不能再把默认环境迁回来。
+  if (file.initialized === true) return { file, changed: false }
   const environments: ProferEnvironment[] = []
   const make = (name: string, kind: EnvironmentKind, targetId: string | undefined, lifecycle: EnvironmentLifecycle): ProferEnvironment => ({
     id: `env-${randomUUID()}`,

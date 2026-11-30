@@ -77,3 +77,30 @@ test('stop 后不再补充连接', async () => {
   await Bun.sleep(300)
   expect(events.filter(event => event.type === 'agent_registered')).toHaveLength(1)
 })
+
+test('空闲隧道不连接本机 TLS 端口，配对并收到首个字节后才建立', async () => {
+  const events: RelayEvent[] = []
+  const publicPort = await freePort()
+  relay = await startRelayServer({ publicPorts: new Map([['core-token', publicPort]]), onEvent: event => events.push(event) })
+  let echoConnections = 0
+  echo = createServer(socket => { echoConnections += 1; socket.on('data', chunk => socket.write(chunk)) })
+  const localPort = await listen(echo)
+  agent = startCoreRelayAgent({ relayHost: '127.0.0.1', relayPort: relay.dataPort, token: 'core-token', localPort, poolSize: 2 })
+  await waitFor(() => events.filter(event => event.type === 'agent_registered').length >= 2)
+  // 池已注册但还没有公网配对：不能提前连本地端口（否则会被 TLS 握手超时周期性回收）。
+  await Bun.sleep(200)
+  expect(echoConnections).toBe(0)
+
+  const client = connect({ host: '127.0.0.1', port: publicPort })
+  clients.push(client)
+  await new Promise<void>((resolve, reject) => { client.once('connect', resolve); client.once('error', reject) })
+  // 配对只登记了隧道；没有字节前仍不应建立本地连接。
+  await Bun.sleep(150)
+  expect(echoConnections).toBe(0)
+
+  const received: Buffer[] = []
+  client.on('data', chunk => received.push(chunk))
+  client.write('pair-after-idle')
+  await waitFor(() => echoConnections === 1)
+  await waitFor(() => Buffer.concat(received).toString() === 'pair-after-idle')
+})

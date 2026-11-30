@@ -14,6 +14,8 @@ const MAX_ENV_KEY = 64
 const MAX_ENV_VALUE = 4_096
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const SSH_HOST_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/
+/** 文件夹必须是绝对路径：POSIX `/…`、Windows 盘符 `C:\…`/`C:/…`、UNC `\\server\share`，或 `~/…`。 */
+const ABSOLUTE_FOLDER_PATTERN = /^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\[^\\/])/
 
 export interface EnvironmentTargetContext {
   localTargetId: string
@@ -30,7 +32,7 @@ function normalizeFolders(input: string[] | undefined): string[] {
   const folders = [...new Set((input ?? []).map(folder => folder.trim()).filter(Boolean))]
   if (folders.length > MAX_FOLDERS) throw new Error(`文件夹最多 ${MAX_FOLDERS} 个`)
   for (const folder of folders) {
-    if (folder.length > MAX_FOLDER_LENGTH || !(folder.startsWith('/') || folder.startsWith('~/'))) {
+    if (folder.length > MAX_FOLDER_LENGTH || !ABSOLUTE_FOLDER_PATTERN.test(folder)) {
       throw new Error(`文件夹必须是绝对路径或 ~/ 开头: ${folder}`)
     }
   }

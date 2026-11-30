@@ -51,40 +51,56 @@ export function startCoreRelayAgent(options: CoreRelayAgentOptions): CoreRelayAg
   const sockets = new Set<Socket>()
   let stopped = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  // 连续失败退避：令牌错误/中继不可达时 500ms 固定重连会变成每秒 2 次 × 池大小的连接风暴。
+  let retryDelayMs = 500
+  const MAX_RETRY_DELAY_MS = 10_000
 
   const log = (message: string): void => { try { options.onLog?.(message) } catch { /* 观测失败不影响转发 */ } }
 
   const schedule = (): void => {
     if (stopped || retryTimer) return
-    retryTimer = setTimeout(() => { retryTimer = undefined; maintain() }, 500)
+    const delay = retryDelayMs
+    retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS)
+    retryTimer = setTimeout(() => { retryTimer = undefined; maintain() }, delay)
     ;(retryTimer as { unref?: () => void }).unref?.()
   }
+
+  const resetRetryDelay = (): void => { retryDelayMs = 500 }
 
   const openTunnel = (): void => {
     if (stopped) return
     const socket = connect({ host: options.relayHost, port: options.relayPort })
     sockets.add(socket)
-    let paired = false
+    let local: Socket | undefined
     socket.once('connect', () => {
       socket.write(`${JSON.stringify({ type: 'register', token: options.token })}\n`)
-      const local = connect({ host: localHost, port: options.localPort })
-      let localReady = false
-      const destroyBoth = (): void => { socket.destroy(); local.destroy() }
-      local.once('connect', () => {
-        localReady = true
-        socket.pipe(local)
-        local.pipe(socket)
-        socket.resume()
+      // 中继只在公网客户端配对后才会回送隧道字节。等到首个字节再连本机 TLS 端口：
+      // 空闲池里的本地连接没有任何 TLS ClientHello，会被共享 TLS 端口的握手超时回收，
+      // 表现为隧道每两分钟重建一次（日志噪音 + 中继空闲池抖动）。
+      socket.once('data', firstChunk => {
+        socket.pause()
+        resetRetryDelay()
+        log('[Core][Relay] 隧道已配对')
+        const next = connect({ host: localHost, port: options.localPort })
+        local = next
+        let localReady = false
+        const destroyBoth = (): void => { socket.destroy(); next.destroy() }
+        next.once('connect', () => {
+          localReady = true
+          next.write(firstChunk)
+          socket.pipe(next)
+          next.pipe(socket)
+          socket.resume()
+        })
+        next.once('error', () => { if (!localReady) { log(`[Core][Relay] 本机 TLS 端口连接失败: ${options.localPort}`); destroyBoth() } })
+        next.once('close', () => { if (!stopped) destroyBoth() })
+        socket.once('error', () => next.destroy())
+        socket.once('close', () => next.destroy())
       })
-      local.once('error', () => { if (!localReady) { log(`[Core][Relay] 本机 TLS 端口连接失败: ${options.localPort}`); destroyBoth() } })
-      local.once('close', () => { if (!stopped) destroyBoth() })
-      socket.once('close', () => { local.destroy() })
-      socket.once('error', () => local.destroy())
-      // 标记：socket 一旦收到隧道数据即视为被配对（用于日志）。
-      socket.once('data', () => { if (!paired) { paired = true; log('[Core][Relay] 隧道已配对') } })
     })
     socket.once('error', () => { /* close 会处理清理 */ })
     socket.once('close', () => {
+      local?.destroy()
       sockets.delete(socket)
       if (!stopped) schedule()
     })

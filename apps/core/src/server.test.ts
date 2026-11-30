@@ -193,6 +193,10 @@ describe('core server', () => {
       expect(pairedCapabilities.filter(value => value.startsWith('resource:'))).toEqual(operations.map(value => `resource:${value}`))
       expect(pairedCapabilities).not.toContain('desktop.host')
       expect(pairedCapabilities).not.toContain('channels.oauth')
+      // 凭据写入/测试仅 owner（/chat/operations 会 403）：能力广告必须同口径，否则设置页出现死按钮。
+      expect(pairedCapabilities).toContain('chat.tools.v1')
+      expect(pairedCapabilities).toContain('chat.tools.configure.v1')
+      expect(pairedCapabilities).not.toContain('chat.tools.credentials.v1')
       // 无运行时的服务端不宣告任何会话/Agent 或资源能力。
       const emptyCapabilities = (await capabilities(empty)).capabilities
       expect(emptyCapabilities).not.toContain('resources.manage')

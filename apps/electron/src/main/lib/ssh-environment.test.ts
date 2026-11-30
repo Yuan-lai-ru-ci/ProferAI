@@ -2,11 +2,11 @@
  * SSH 环境传输测试：注入假 ssh 执行器/转发器，覆盖部署、复用、启动、转发失败与平台拒绝。
  */
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  openSshEnvironment, type SshEnvironmentDeps, type SshForwardProcess,
+  defaultSshArtifacts, openSshEnvironment, type SshEnvironmentDeps, type SshForwardProcess,
 } from './ssh-environment'
 
 interface ForwardRecord { host: string; localPort: number; remotePort: number; killed: NodeJS.Signals | undefined }
@@ -18,6 +18,7 @@ function fixture(options: {
   markerPresent?: boolean
   prestartOwner?: boolean
   forwardFails?: boolean
+  truncatedUpload?: boolean
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'profer-ssh-env-'))
   const scriptPath = join(dir, 'core.js')
@@ -28,7 +29,7 @@ function fixture(options: {
   const forwards: ForwardRecord[] = []
   let started = false
   const owner = options.owner === undefined
-    ? { port: 7788, token: 'owner-token', coreId: 'ssh-core-1', pid: 4321 }
+    ? { version: 1, port: 7788, token: 'owner-token', coreId: 'ssh-core-1', pid: 4321 }
     : options.owner
   const deps: Partial<SshEnvironmentDeps> = {
     artifacts: { binaryPath, scriptPath, platform: 'linux', arch: 'x64' },
@@ -36,11 +37,18 @@ function fixture(options: {
       runs.push({ command, ...(runOptions?.input ? { input: runOptions.input } : {}) })
       if (command.includes('uname -s')) return { stdout: options.probe ?? 'Linux\nx86_64\n/home/dev', stderr: '', code: 0 }
       if (command.includes('nohup ./profer-core')) { started = true; return { stdout: '12345\n', stderr: '', code: 0 } }
-      if (command.includes('core-connection.json')) {
+      // 独立 Core 只把端点（version/pid/port/coreId/token）写进隐藏文件 .core-owner.json；
+      // core-connection.json 是 TLS 连接状态，不含 token，读它永远无法复用正在运行的 Core。
+      if (command.includes('.core-owner.json')) {
         if (!owner || (!started && !options.prestartOwner)) return { stdout: '', stderr: '', code: 1 }
         return { stdout: JSON.stringify(owner), stderr: '', code: 0 }
       }
       if (command.includes('kill -0')) return { stdout: (options.ownerAlive ?? true) ? 'alive' : 'dead', stderr: '', code: 0 }
+      // 上传后的字节数校验：按文件名回显真实长度（core.js=script-bytes，profer-core=binary）。
+      if (command.includes('wc -c <')) {
+        const bytes = command.includes('core.js') ? Buffer.byteLength('script-bytes') : Buffer.byteLength('binary')
+        return { stdout: `${options.truncatedUpload ? bytes - 1 : bytes}\n`, stderr: '', code: 0 }
+      }
       if (command.includes('test -f')) return { stdout: options.markerPresent === false ? 'missing' : 'present', stderr: '', code: 0 }
       return { stdout: '', stderr: '', code: 0 }
     },
@@ -116,4 +124,26 @@ test('非法主机名拒绝，不执行任何命令', async () => {
     await expect(openSshEnvironment({ host: 'bad host;rm -rf /', deps: f.deps })).rejects.toThrow('SSH 主机名无效')
     expect(f.runs).toHaveLength(0)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+test('上传后字节数不符时明确失败，不启动损坏产物', async () => {
+  const f = fixture({ markerPresent: false, truncatedUpload: true })
+  try {
+    await expect(openSshEnvironment({ host: 'build-box', deps: f.deps })).rejects.toThrow('上传不完整')
+    expect(f.runs.some(run => run.command.includes('nohup ./profer-core'))).toBe(false)
+    expect(f.forwards).toHaveLength(0)
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+test('打包产物优先从 resources/bin 解析，而不是依赖进程 cwd', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'profer-ssh-artifacts-'))
+  try {
+    const bin = join(dir, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'core.js'), 'script')
+    writeFileSync(join(bin, 'profer-core'), 'binary')
+    const artifacts = defaultSshArtifacts({ resourcesPath: dir })
+    expect(artifacts.scriptPath).toBe(join(bin, 'core.js'))
+    expect(artifacts.binaryPath).toBe(join(bin, 'profer-core'))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
