@@ -24,10 +24,17 @@ export class FrameWriteQueue {
   private flush(): void {
     if (this.writing || this.failed) return
     this.writing = true
-    while (this.queue.length > 0) {
+    while (this.queue.length > 0 && !this.failed) {
       const frame = this.queue.shift()!
-      if (!this.output.write(frame)) {
-        this.output.once('drain', () => { this.writing = false; this.flush() })
+      try {
+        if (!this.output.write(frame)) {
+          this.output.once('drain', () => { this.writing = false; this.flush() })
+          return
+        }
+      } catch {
+        // 写入已销毁/已退出的流（EPIPE、ERR_STREAM_DESTROYED）：丢弃队列，由退出路径收敛。
+        this.failed = true
+        this.queue.length = 0
         return
       }
     }
@@ -78,16 +85,23 @@ export class AsyncFrameQueue<T> {
   }
 }
 
-/** 持续读取 Readable 并按解码器产出消息；解析失败时以 onError 汇报。 */
+/** 持续读取 Readable 并按解码器产出消息；解析失败时先摘除监听再汇报，避免坏字节反复触发。 */
 export function pumpFrames<T>(input: Readable, decoder: JsonFrameDecoder<T>, onMessage: (message: T) => void, onError: (error: Error) => void): () => void {
+  const detach = (): void => { input.off('data', onData); input.off('error', onInputError) }
   const onData = (chunk: Buffer): void => {
     let messages: T[]
     try { messages = decoder.push(chunk) }
-    catch (error) { onError(error instanceof Error ? error : new Error(String(error))); return }
+    catch (error) {
+      // 同一 chunk 里先解析成功的帧会随本次异常一起丢弃：协议已违约，终止本次通道，
+      // 继续读只会让坏字节按 chunk 反复触发 onError 刷日志。
+      detach()
+      onError(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
     for (const message of messages) onMessage(message)
   }
-  const onInputError = (error: Error): void => onError(error)
+  const onInputError = (error: Error): void => { detach(); onError(error) }
   input.on('data', onData)
   input.once('error', onInputError)
-  return () => { input.off('data', onData); input.off('error', onInputError) }
+  return detach
 }

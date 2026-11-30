@@ -43,13 +43,8 @@ export interface PreviewInspectionDependencies {
 
 export type PreviewInspectionResult = InspectPreviewResult | InspectPreviewError
 
-const TEXT_EXTENSIONS = new Set([
-  'txt', 'log', 'md', 'markdown', 'html', 'htm', 'svg', 'json', 'csv', 'tsv', 'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
-  'js', 'jsx', 'ts', 'tsx', 'py', 'rb', 'go', 'rs', 'java', 'c', 'cpp', 'h', 'css', 'scss', 'less', 'sh', 'bat', 'sql', 'graphql',
-])
-const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown'])
-const HTML_EXTENSIONS = new Set(['html', 'htm'])
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'])
+// 文件类型判定的唯一真源在 @profer/shared 的 preview/catalog（resolvePreviewCapability）。
+// 这里不再保留任何本地扩展名清单：历史上两份清单漂移，同一个 .doc 得到过两个答案。
 
 function error(code: InspectPreviewError['error']['code'], message: string, retryable = false): InspectPreviewError {
   return { error: { code, message, retryable } }
@@ -241,7 +236,12 @@ export async function inspectPreview(
   try {
     if (mode === 'content' || mode === 'both') {
       let text: string | undefined
-      if (TEXT_EXTENSIONS.has(extname(filePath).slice(1).toLowerCase()) || !extname(filePath)) {
+      // 内容读取策略跟随能力表的 kind：文本/markdown/HTML 与 SVG（XML 文本）直接按
+      // UTF-8 读；PDF/Office 走结构化抽取；其余（位图等）没有可读文本。
+      // 不再维护本地扩展名清单：能力表新增的 .json5/.patch/未知扩展名都属于 text。
+      const rawText = kind === 'text' || kind === 'markdown' || kind === 'html'
+        || extname(filePath).toLowerCase() === '.svg'
+      if (rawText) {
         text = await (dependencies.readText?.(filePath) ?? readFile(filePath, 'utf8'))
       } else {
         text = await readStructuredContent(filePath, kind)

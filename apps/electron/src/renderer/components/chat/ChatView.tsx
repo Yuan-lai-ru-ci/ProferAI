@@ -57,7 +57,7 @@ import { registerPendingTitle } from '@/hooks/useGlobalChatListeners'
 import { chatContentWidthAtom } from '@/atoms/ui-preferences'
 import { ComposerWidthGrip } from './ComposerWidthGrip'
 import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
-import { markUserMessageEntering } from '@/lib/user-message-pop-in'
+import { markUserMessageEntering, transferUserMessagePopIn } from '@/lib/user-message-pop-in'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { cn } from '@/lib/utils'
@@ -307,6 +307,8 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             message.content === incoming.content,
         )
         if (optimisticIndex >= 0) {
+          // temp 气泡已被播过一次入场动画：迁移抑制，避免同一条消息落盘后重播。
+          transferUserMessagePopIn(next[optimisticIndex]!.id, incoming.id)
           next[optimisticIndex] = incoming
         } else {
           next.push(incoming)

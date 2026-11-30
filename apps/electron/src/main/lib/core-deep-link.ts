@@ -9,6 +9,20 @@ import { decodeCoreInvitation } from './core-invitation'
 
 export const CORE_PAIR_LINK_PREFIX = 'profer://core-pair#'
 
+/**
+ * 已配置其它 Core 时不允许深链静默换目标。
+ *
+ * 任意网页/外部程序都能发起 `profer://core-pair#…`，邀请里的 pin/一次性 token 只能证明
+ * 「与邀请方那个 Core 一致」，不能证明邀请方可信。若配对成功就直接 select，等于外部页面
+ * 一句话就能把会话、附件、系统提示词改发到别人的 Core。只有在没有任何其它目标（首次接入）
+ * 时才允许自动切换；否则配对记录保存下来，由用户在「环境/设备」里显式选择。
+ */
+export function shouldAutoSelectPairLink(targets: { targets: Array<{ kind?: string }> }): boolean {
+  // 只有「从未接入任何远程内核」才允许链接配对直接切换；一旦已有远程目标，
+  // 再收到链接就必须由用户确认，避免外部页面把活跃内核换走。
+  return !targets.targets.some(target => target.kind !== 'local')
+}
+
 export type CorePairLinkResult =
   | { status: 'ignored' }
   | { status: 'invalid'; reason: string }

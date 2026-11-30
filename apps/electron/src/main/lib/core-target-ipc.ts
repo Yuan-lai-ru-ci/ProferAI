@@ -2,7 +2,7 @@ import { isIndependentLocalCore } from './core-local-mode'
 import { readCatalogCache } from './core-catalog-cache'
 import { getLocalCoreClient } from './core-local-bridge'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
-import { addCoreTarget, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
+import { addCoreTarget, currentCorePrincipal, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
 import { CORE_TARGET_IPC_CHANNELS, CORE_CONNECTION_IPC_CHANNELS } from '../../types'
 import { getCoreConnectionState, retryLocalCoreConnection, setCoreSharing, createCoreInvitation, pairCoreInvitation, pairAndSelectCoreInvitation, revokeCoreBinding } from './core-connection-service'
 
@@ -41,8 +41,11 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
     // 这里补成字符串/数组，避免任何消费者把缺失字段变成渲染期异常。
     // 旧核心的配对 DTO 还没有 chatUnavailableReason：按可用处理，发送时由 Core 最终校验，
     // 否则升级桌面后远程 Chat 模型列表会被整体判成“无端点”而隐藏。
+    // 兼容注入只对配对线路生效：owner 渠道「没有 baseUrl」是真实配置（如订阅渠道），
+    // 注入 null 会把 Core 的 subscription-only 判定短路掉。
+    const paired = currentCorePrincipal() === 'paired'
     return channels.map(channel => {
-      const redacted = channel.baseUrl === undefined
+      const redacted = paired && channel.baseUrl === undefined
       return {
         ...channel,
         baseUrl: channel.baseUrl ?? '',

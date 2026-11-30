@@ -252,7 +252,8 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
       const message = error instanceof Error ? error.message : String(error)
       // 终态失效（另一端已答、会话已结束、已切到另一个 Core）必须清掉本地残留：
       // 否则横幅永远停在最旧的那条请求上，之后的提问都被它挡住，点确认也没有任何反馈。
-      if (/失效|不存在|不属于当前|not\s*found|invalid/i.test(message)) {
+      // 注意不要用泛化的 "invalid"：那会命中参数校验类的临时错误，把仍然有效的提问误删。
+      if (/失效|不存在|不属于当前|not\s*found|not_found/i.test(message)) {
         setAllRequests((prev) => {
           const current = prev.get(sessionId) ?? []
           const remaining = current.filter((r) => r.requestId !== request.requestId)

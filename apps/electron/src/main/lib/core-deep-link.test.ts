@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { encodeCoreInvitation } from './core-invitation'
-import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv } from './core-deep-link'
+import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './core-deep-link'
 
 function invitationFixture() {
   return encodeCoreInvitation({
@@ -28,6 +28,13 @@ test('解码合法邀请；非法/过期链接给出原因', () => {
   expect('reason' in invalidB64 && invalidB64.reason).toContain('无效')
   const foreign = decodeCorePairLink('https://example.com')
   expect('reason' in foreign && foreign.reason).toContain('不是 Profer 配对链接')
+})
+
+test('配对深链只在没有任何远程内核时自动切换', () => {
+  expect(shouldAutoSelectPairLink({ targets: [] })).toBe(true)
+  expect(shouldAutoSelectPairLink({ targets: [{ kind: 'local' }] })).toBe(true)
+  expect(shouldAutoSelectPairLink({ targets: [{ kind: 'local' }, { kind: 'remote' }] })).toBe(false)
+  expect(shouldAutoSelectPairLink({ targets: [{ kind: 'remote' }] })).toBe(false)
 })
 
 test('handleCorePairLink：合法链接调用配对并回传邀请；错误不调用配对', async () => {

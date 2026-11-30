@@ -14,13 +14,14 @@ import { toast } from 'sonner'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { userProfileAtom } from '@/atoms/user-profile'
 import { SettingsCard, SettingsSection } from './primitives'
+import { toIpcErrorText } from '@/lib/ipc-error-text'
 import { Button } from '@profer/ui/primitives/button'
 import { Input } from '@profer/ui/primitives/input'
 
 const PASSWORD_MIN_CHARS = 6
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return toIpcErrorText(error, '档案访问操作失败')
 }
 
 export function ProfileAccessSettings(): React.ReactElement | null {

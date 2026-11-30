@@ -21,6 +21,7 @@ import { ProferLogoSettings } from './ProferLogoSettings'
 import { PocketModeSettings } from './PocketModeSettings'
 import { pocketServiceLabel } from '@/lib/pocket-mode-summary'
 import { RemoteCoreSettings } from './RemoteCoreSettings'
+import { ProfileAccessSettings } from './ProfileAccessSettings'
 import feishuLogo from '@/assets/bots/feishu.png'
 import dingtalkLogo from '@/assets/bots/dingding.png'
 import wechatLogo from '@/assets/bots/wechat.png'
@@ -258,6 +259,9 @@ export function BotHubSettings(): React.ReactElement {
 
   return (
     <div className="min-w-0 space-y-6">
+      {/* 档案访问密码放在非商业专属页（账户页是商业版独占），保证开源/未登录用户
+          也能在配对 Core 设置过密码时解锁用户档案。组件自己按连接状态降级。 */}
+      <ProfileAccessSettings />
       <nav className="space-y-3" aria-label="远程连接平台">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="设备与内核">
           {PLATFORMS.filter(platform => platform.id === 'pocket' || platform.id === 'core').map(platform => <PlatformSidebarItem key={platform.id} platform={platform} isActive={selectedPlatform === platform.id} onClick={() => setSelectedPlatform(platform.id)} status={platform.id === 'pocket' ? pocketStatusValue : coreStatusValue} meta={platform.id === 'pocket' ? pocketMeta : coreMeta} />)}

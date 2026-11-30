@@ -9,6 +9,7 @@ import { isCommercialBuild } from '@/lib/build-target'
 import * as React from 'react'
 import { useSetAtom, useAtomValue } from 'jotai'
 import { toast } from 'sonner'
+import { toIpcErrorText } from '@/lib/ipc-error-text'
 import {
   ExternalLink,
   Eye,
@@ -798,7 +799,12 @@ function CoreWebSearchCredentials(props: {
 
   const run = React.useCallback(async (task: () => Promise<void>): Promise<void> => {
     setPending(true)
-    try { await task() } finally { setPending(false) }
+    try { await task() }
+    catch (error) {
+      // Core 切换/能力缺失/写入失败都必须可见：否则用户会以为凭据已保存。
+      setResult({ success: false, message: toIpcErrorText(error, '凭据操作失败') })
+    }
+    finally { setPending(false) }
   }, [])
 
   const save = async (): Promise<void> => {

@@ -94,10 +94,15 @@ export async function runPiExecutor(input: Readable = process.stdin, output: Wri
   }
 
   const request = (message: ExecutorRequest, onUpdate?: (update: unknown) => void): Promise<unknown> => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(message.id); reject(new Error(`执行器请求超时: ${message.method}`)) }, REQUEST_TIMEOUT_MS)
+    const release = (): void => { const toolCallId = message.method === 'executor.tool' ? message.params.toolCallId : undefined; if (toolCallId) toolUpdates.delete(toolCallId) }
+    const timer = setTimeout(() => {
+      pending.delete(message.id)
+      // 超时也必须走包装后的 reject：否则 toolUpdates 里的 onUpdate 闭包会泄漏到进程退出。
+      release()
+      reject(new Error(`执行器请求超时: ${message.method}`))
+    }, REQUEST_TIMEOUT_MS)
     ;(timer as { unref?: () => void }).unref?.()
     const toolCallId = message.method === 'executor.tool' ? message.params.toolCallId : undefined
-    const release = (): void => { if (toolCallId) toolUpdates.delete(toolCallId) }
     pending.set(message.id, {
       resolve: value => { clearTimeout(timer); release(); resolve(value) },
       reject: error => { clearTimeout(timer); release(); reject(error) },

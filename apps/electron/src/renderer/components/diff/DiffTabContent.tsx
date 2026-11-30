@@ -43,7 +43,7 @@ import {
  * Open File Viewer 宿主按需加载。
  *
  * `@open-file-viewer/core` 连同 docx-preview / pako / jszip 打包约 800kB，而它只服务长尾格式的
- * 回退预览（见 `lib/ofv-extensions.ts`）。静态 import 会把这整块拖进入口 chunk、冷启动就要解析，
+ * 回退预览（`capability.human === 'ofv'` 分支，长尾格式走 OfvPreview）。静态 import 会把这整块拖进入口 chunk、冷启动就要解析，
  * 所以这里改成动态 import：只有真的打开 OFV 格式文件时才加载。
  */
 const OfvPreview = React.lazy(() =>
@@ -54,7 +54,7 @@ const OfvPreview = React.lazy(() =>
  * 预览分支的全部依据来自 `@profer/shared` 的能力表（单一真源）。
  *
  * 历史上这里有一组本地 Set（MD/HTML/DOCX/PDF/OFFICE_PREVIEW/LEGACY），与
- * ofv-extensions / preview-extension-sets / file-path-chip / preview-inspection 各自维护，
+ * ofv-extensions（已删除）/ preview-extension-sets / file-path-chip / preview-inspection 各自维护，
  * 已经漂移。想让某个格式改走别的渲染器 → 改 catalog，不要在这里加扩展名。
  *
  * 两条不能由表推断的约束（改了会真出问题，见 catalog.ts 同位置注释）：

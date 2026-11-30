@@ -71,7 +71,7 @@ import {
 } from '@/atoms/agent-atoms'
 import type { SessionIndicatorStatus } from '@/atoms/agent-atoms'
 import { agentGoalsAtom, goalStatusBySessionAtom } from '@/atoms/goal-atoms'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
 import { summarizeGoalRailCounts } from '@/domains/goal/goal-display-policy'
 import { previewFileMapAtom, previewFilesByTabAtom } from '@/atoms/preview-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
@@ -111,6 +111,7 @@ import { detectIsMac } from '@profer/ui'
 import { navigationController } from '@/lib/navigation-controller'
 import type { NavigationAction } from '@/lib/navigation-actions'
 import {
+  mergeFetchedAgentSessions,
   replaceAgentSessionInFreshnessOrder,
   sortAgentSessionsByUpdatedAtDesc,
   syncDraftSessionId,
@@ -165,6 +166,9 @@ export function useLeftSidebar() {
   const authStatus = useAtomValue(authStatusAtom)
   const coreTargetState = useAtomValue(coreTargetsAtom)
   const isRemoteCore = coreTargetState.currentId !== 'local'
+  // 渠道目录判定与 useCreateSession/AgentView 对齐：独立本机 Core 同样拥有自己的目录，
+  // 桌面默认渠道/模型 ID 不能直接传给 Core（主进程 resolveCreateSelection 只是兜底）。
+  const coreOwnsCatalog = isRemoteCore || usesIndependentLocalCore(coreTargetState)
   const setAutomationForm = useSetAtom(automationFormAtom)
   const automations = useAtomValue(automationsAtom)
   const setAutomations = useSetAtom(automationsAtom)
@@ -701,6 +705,7 @@ export function useLeftSidebar() {
     const isCurrentTarget = (): boolean => {
       const current = store.get(coreTargetsAtom)
       return current.currentId === requestTarget.currentId && current.generation === requestTarget.generation
+        && requestId === sidebarListRequestRef.current
     }
     const includeArchived = viewMode === 'archived'
     const requestId = ++sidebarListRequestRef.current
@@ -710,7 +715,8 @@ export function useLeftSidebar() {
     }).catch(console.error)
     const sessionsRequest = window.electronAPI.listAgentSessions(includeArchived).then((sessions) => {
       if (!isCurrentTarget()) return
-      setAgentSessions(sessions)
+      // 侧栏直接以 session.id 为 React key：任何来源的重复都必须在入口收敛（dedupe+revision 合并）。
+      setAgentSessions((prev) => mergeFetchedAgentSessions(prev, sessions))
       // 启动恢复：把持久化 completedButUnconfirmed 的会话 id 加回未读集合（Set 幂等），重启后绿标仍在
       const persistedUnreadIds = sessions.filter((s) => s.completedButUnconfirmed).map((s) => s.id)
       if (persistedUnreadIds.length > 0) {
@@ -1112,7 +1118,7 @@ export function useLeftSidebar() {
         toast.error('删除未确认', { description: String(error) })
         try {
           const sessions = await window.electronAPI.listAgentSessions(store.get(sidebarViewModeAtom) === 'archived')
-          if (isCurrent()) { setAgentSessions(sessions); refreshArchivedCounts() }
+          if (isCurrent()) { setAgentSessions(prev => mergeFetchedAgentSessions(prev, sessions)); refreshArchivedCounts() }
         } catch (refreshError) {
           console.error('[侧边栏] 删除后刷新 Agent 会话失败:', refreshError)
         }
@@ -1151,21 +1157,21 @@ export function useLeftSidebar() {
       // 新建会话交给 Core 自己的默认配置解析，避免带着失效渠道被拒绝。
       const meta = await window.electronAPI.createAgentSession(
         undefined,
-        isRemoteCore ? undefined : agentChannelId || undefined,
+        coreOwnsCatalog ? undefined : agentChannelId || undefined,
         targetWorkspaceId,
-        isRemoteCore ? undefined : agentModelId || undefined,
+        coreOwnsCatalog ? undefined : agentModelId || undefined,
         presetId,
       )
       setAgentSessions((prev) => upsertAgentSession(prev, meta))
       // 从全局默认值初始化 per-session 渠道/模型配置（仅桌面自有目录的会话）
-      if (!isRemoteCore && agentChannelId) {
+      if (!coreOwnsCatalog && agentChannelId) {
         setSessionChannelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentChannelId)
           return map
         })
       }
-      if (!isRemoteCore && agentModelId) {
+      if (!coreOwnsCatalog && agentModelId) {
         setSessionModelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentModelId)
@@ -1213,8 +1219,8 @@ export function useLeftSidebar() {
     try {
       const session = await window.electronAPI.ensureProjectDraftAgentSession(
         workspaceId,
-        agentChannelId || undefined,
-        agentModelId || undefined,
+        coreOwnsCatalog ? undefined : agentChannelId || undefined,
+        coreOwnsCatalog ? undefined : agentModelId || undefined,
       )
       setAgentSessions((previous) => {
         const index = previous.findIndex((item) => item.id === session.id)
@@ -1234,7 +1240,7 @@ export function useLeftSidebar() {
       console.error('[侧边栏] 创建项目草稿会话失败:', error)
       toast.error(toIpcErrorText(error, '创建项目草稿会话失败'))
     }
-  }, [agentChannelId, agentModelId, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
+  }, [agentChannelId, agentModelId, coreOwnsCatalog, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
 
   const handleToggleProjectCollapse = React.useCallback((workspaceId: string): void => {
     setCollapsedWorkspaceIds((previous) => toggleSetEntry(previous, workspaceId))

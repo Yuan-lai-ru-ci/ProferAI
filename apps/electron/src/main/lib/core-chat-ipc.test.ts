@@ -33,15 +33,16 @@ test('Given 本机Core具有Chat能力 When 获取模型目录 Then 读取本机
     } }
     const dependencies = { ipcMain: { handle: (_channel: string, callback: () => Promise<unknown>) => { handler = callback } }, CORE_TARGET_IPC_CHANNELS,
       isIndependentLocalCore: () => independent,
+      currentCorePrincipal: () => 'owner',
       listCoreTargets: () => ({ currentId: 'local', generation, targets: [{ id: 'local', capabilities: independent ? [] : ['chat'] }] }),
       getLocalCoreClient: () => current ? client : null, getActiveCoreClient: () => null }
     new Function(...Object.keys(dependencies), script)(...Object.values(dependencies))
     if (!handler) throw new Error('未注册本机目录handler')
     if (stale !== 'none') await expect(handler()).rejects.toThrow('忽略旧')
-    // 被脱敏、且旧核心没有下发 chatUnavailableReason 的渠道按可用处理；
-// 带 baseUrl 的桌面/owner 渠道保持本地判定，不注入权威结果。
+    // 本机/owner 线路：没有 baseUrl 是真实配置，不能注入 chatUnavailableReason（否则会短路
+    // Core 的 subscription-only 等判定）；只补空串与 models。
     else await expect(handler()).resolves.toEqual([
-      { id: 'from-local-core', baseUrl: '', models: [], chatUnavailableReason: null },
+      { id: 'from-local-core', baseUrl: '', models: [] },
       { id: 'with-chat-endpoint', baseUrl: '', models: [] },
     ])
     expect(calls).toBe(1)

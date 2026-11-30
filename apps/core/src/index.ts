@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.24'
+const VERSION = '0.1.25'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -86,11 +86,19 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     }
     if (relayAgent && relayAgentPort === sharing.port) return
     relayAgent?.stop()
+    relayAgent = undefined
     relayAgentPort = sharing.port
-    relayAgent = startCoreRelayAgent({
-      relayHost: relayConfig.relayHost, relayPort: relayConfig.relayPort, token: relayConfig.token,
-      localPort: sharing.port, onLog: message => console.info(message),
-    })
+    try {
+      relayAgent = startCoreRelayAgent({
+        relayHost: relayConfig.relayHost, relayPort: relayConfig.relayPort, token: relayConfig.token,
+        localPort: sharing.port, onLog: message => console.info(message),
+      })
+    } catch (error) {
+      // 中继是部署增强项：连接参数非法等同步错误不能中断 Core 启动或共享本身。
+      relayAgentPort = undefined
+      console.warn('[Core][Relay] 中继代理启动失败，已忽略：', error instanceof Error ? error.message : error)
+      return
+    }
     console.info(`[Core][Relay] 中继代理已启动（${relayConfig.relayHost}:${relayConfig.relayPort} → 本机共享端口 ${sharing.port}）`)
   }
   let connection: CoreConnectionHost

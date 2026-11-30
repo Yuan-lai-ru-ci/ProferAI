@@ -1,6 +1,6 @@
 import { runCoreWindow } from './lib/core-window-scope'
 import './lib/core-ipc-scope'
-import { currentCoreId, parseCoreSessionId, setWindowCoreChangedHandler, windowUsesLocalCore } from './lib/core-target-service'
+import { currentCoreId, listCoreTargets, parseCoreSessionId, setWindowCoreChangedHandler, windowUsesLocalCore } from './lib/core-target-service'
 import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
 import './lib/core-local-bootstrap'
 import { configureLocalCoreRetry, retryLocalCore, updateLocalCoreStatus } from './lib/core-local-service'
@@ -10,7 +10,7 @@ import { createConnection } from 'net'
 import { existsSync } from 'fs'
 import { appendDevDiagnostic } from './lib/dev-diagnostics-log'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
-import { handleCorePairLink, readCorePairLinkFromArgv } from './lib/core-deep-link'
+import { handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './lib/core-deep-link'
 import { stopAllSshEnvironments } from './lib/execution-environment-service'
 import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_CORE_READY, STARTUP_STAGE_CORE_FAILED, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
@@ -99,7 +99,11 @@ function registerProtocolsAndHandlers(): void {
 
   // 配对深链：profer://core-pair#…（macOS open-url / Windows-Linux second-instance / 首次 argv）
   if (app.isPackaged) {
-    try { app.setAsDefaultProtocolClient('profer') } catch (error) { console.warn('[Core] 注册配对协议失败：', error) }
+    try {
+      // macOS 的协议声明来自 electron-builder 写进 Info.plist 的 CFBundleURLTypes；
+      // 这里主要服务 Windows/Linux 的运行时注册，返回 false 时留一条可诊断日志。
+      if (!app.setAsDefaultProtocolClient('profer')) console.warn('[Core] 系统未接受 profer:// 协议注册（macOS 需依赖打包 Info.plist 声明）')
+    } catch (error) { console.warn('[Core] 注册配对协议失败：', error) }
   }
   app.on('open-url', (event, url) => {
     event.preventDefault()
@@ -1004,12 +1008,28 @@ const pendingPairLinks: string[] = []
 /** 配对深链：解析失败只记录；配对仍走既有 pin/一次性 token/期限校验。 */
 function dispatchCorePairLink(url: string): void {
   if (!pairLinkReady) { pendingPairLinks.push(url); return }
-  void handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
-    .then(result => {
-      if (result.status === 'invalid') console.warn('[Core] 配对深链无效：', result.reason)
-      else if (result.status === 'paired') console.info('[Core] 已通过配对深链接入内核：', result.invitation.coreId)
-    })
-    .catch(error => console.error('[Core] 配对深链失败：', error))
+  void (async () => {
+    // 配对 = 把后续会话数据发往对方 Core。首次接入（还没有远程目标）可直接进行；
+    // 已有其它内核时必须由用户在系统对话框里确认，拒绝外部链接静默换目标。
+    if (!shouldAutoSelectPairLink(listCoreTargets())) {
+      const options = {
+        type: 'warning' as const,
+        title: '配对 Core',
+        message: '是否配对并切换到新的内核？',
+        detail: '配对后，后续会话、消息与附件会发送到该内核。只在信任链接来源时继续。',
+        buttons: ['配对并切换', '取消'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      }
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => !window.isDestroyed())
+      const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+      if (answer.response !== 0) { console.info('[Core] 用户取消配对深链'); return }
+    }
+    const result = await handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
+    if (result.status === 'invalid') console.warn('[Core] 配对深链无效：', result.reason)
+    else if (result.status === 'paired') console.info('[Core] 已通过配对深链接入内核：', result.invitation.coreId)
+  })().catch(error => console.error('[Core] 配对深链失败：', error))
 }
 
 /**

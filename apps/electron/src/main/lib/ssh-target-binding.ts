@@ -14,7 +14,7 @@ export interface SshTargetEndpoint {
 export interface SshTargetPorts {
   list(): { targets: Array<{ id: string; coreId?: string; endpoints?: Array<{ id: string; label?: string }>; selectedEndpointId?: string }> }
   addTarget(input: { name: string; baseUrl: string; token: string; label: string }): Promise<{ id: string }>
-  saveEndpoint(targetId: string, input: { endpointId?: string; label: string; baseUrl: string; token: string }): Promise<unknown>
+  saveEndpoint(targetId: string, input: { endpointId?: string; label: string; baseUrl: string; token: string; plainOwnerEndpoint?: boolean }): Promise<unknown>
   selectTarget(targetId: string): Promise<unknown>
   selectEndpoint(targetId: string, endpointId: string): Promise<unknown>
 }
@@ -37,7 +37,8 @@ export async function attachSshTarget(
     return target.id
   }
   const known = existing.endpoints?.find(item => item.label === label)
-  await ports.saveEndpoint(existing.id, { ...(known ? { endpointId: known.id } : {}), label, baseUrl: endpoint.baseUrl, token: endpoint.token })
+  // SSH 是 owner 直连：明示不继承配对 pin（继承会把 http 线路强校验为 https 而失败）。
+  await ports.saveEndpoint(existing.id, { ...(known ? { endpointId: known.id } : {}), label, baseUrl: endpoint.baseUrl, token: endpoint.token, plainOwnerEndpoint: true })
   await ports.selectTarget(existing.id)
   const fresh = ports.list().targets.find(target => target.id === existing.id)
   const bound = fresh?.endpoints?.find(item => item.label === label)

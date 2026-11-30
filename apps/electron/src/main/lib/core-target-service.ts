@@ -66,6 +66,8 @@ let unsubscribeLocalPlanning: (() => void) | undefined
 let unsubscribeLocalChat: (() => void) | undefined
 let unsubscribeLocalChatSnapshot: (() => void) | undefined
 let targetStatus: CoreTargetSummary['status'] = 'disconnected'
+/** 当前活跃连接的身份：owner=本机/owner 凭据线路；paired=配对授权线路。默认 owner。 */
+let activePrincipal: 'owner' | 'paired' = 'owner'
 
 /** 本机目标对外状态：恢复/重连期间不呈现 connecting，只有 open 才是 connected。 */
 function localTargetStatus(status: CoreConnectionStatus): CoreTargetSummary['status'] {
@@ -499,7 +501,9 @@ function saveCoreEndpoint(id: string, input: CoreEndpointInput): Promise<CoreTar
     if (store.targets.some(item => item.endpoints.some(e => e.baseUrl === baseUrl && e.id !== old?.id))) throw new Error('该 Core 地址已保存')
     const token = input.token?.trim() || (old ? decryptToken(old.encryptedToken) : '')
     if (!token) throw new Error('Core Token 不能为空')
-    const knownPin = old?.identityPin ?? target.endpoints.find(item => item.identityPin)?.identityPin
+    // SSH/owner 直连线路不走配对证书：继承 identityPin 会让 verifyEndpoint 强制 https:，
+// 直接抛「Core 配对地址或身份指纹无效」。
+    const knownPin = input.plainOwnerEndpoint ? undefined : (old?.identityPin ?? target.endpoints.find(item => item.identityPin)?.identityPin)
     const endpoint = { id: old?.id ?? randomUUID(), label: validLabel(input.label) ?? old?.label ?? '备用地址', baseUrl,
       ...(old?.tunnel ? { tunnel: true } : {}),
       ...(knownPin ? { identityPin: knownPin, bindingId: old?.bindingId } : {}),
@@ -570,6 +574,7 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   selectedId = LOCAL_TARGET_ID
   activeClient = localClient
   targetStatus = localClient ? localTargetStatus(localStatus) : 'disconnected'
+  activePrincipal = 'owner'
   clearLatency()
   if (changed || previous !== localClient) generation += 1
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
@@ -697,6 +702,7 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
     activeClient = client
     clearLatency()
     targetStatus = 'connected'
+    activePrincipal = endpoint.bindingId ? 'paired' : 'owner'
     startup = undefined
     configureCoreHostConnectionIfAllowed(client, target, identity.capabilities, !endpoint.bindingId)
     // 先让 preload 接到新的路由世代，再投递已恢复的事件和审批。
@@ -779,6 +785,7 @@ function setLocalCoreClient(client: CoreClient, identity?: Awaited<ReturnType<Co
     if (activeClient && activeClient !== client) activeClient.close()
     activeClient = client
     targetStatus = localTargetStatus(localStatus)
+    activePrincipal = 'owner'
     publishSnapshot()
     if (identity?.capabilities.includes('chat')) void client.refreshSnapshot().catch(error => console.error('[Core Chat] 本机快照恢复失败：', error))
   }
@@ -856,6 +863,8 @@ function currentCoreId(): string | undefined {
 
 function getCoreTargetGeneration(): number { return generation }
 function getCurrentCoreTargetId(): string { return activeId() }
+/** 当前活跃连接的身份：渠道目录注入等配对兼容逻辑据此分流。 */
+function currentCorePrincipal(): 'owner' | 'paired' { return activePrincipal }
 
 function removeCoreTarget(id: string): Promise<CoreTargetsSnapshot> {
   return serialize(() => {
@@ -892,7 +901,7 @@ function restoreInheritedTarget(): Promise<void> {
   })
 }
 
-return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
+return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, currentCorePrincipal, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
  disposed = true
  explicitSelection += 1
  clearTimeout(probeTimer); clearTimeout(startupRetry); clearTimeout(pairedRecoveryTimer)
@@ -948,6 +957,7 @@ export const getManagedLocalCoreClient: ReturnType<typeof createCoreContext>["ge
 export const namespaceCoreSessionId: ReturnType<typeof createCoreContext>["namespaceCoreSessionId"] = (...args) => context().namespaceCoreSessionId(...args)
 export const parseCoreSessionId: ReturnType<typeof createCoreContext>["parseCoreSessionId"] = (...args) => context().parseCoreSessionId(...args)
 export const currentCoreId: ReturnType<typeof createCoreContext>["currentCoreId"] = (...args) => context().currentCoreId(...args)
+export const currentCorePrincipal: ReturnType<typeof createCoreContext>["currentCorePrincipal"] = () => context().currentCorePrincipal()
 export const getCoreTargetGeneration: ReturnType<typeof createCoreContext>["getCoreTargetGeneration"] = (...args) => context().getCoreTargetGeneration(...args)
 export const getCurrentCoreTargetId: ReturnType<typeof createCoreContext>["getCurrentCoreTargetId"] = (...args) => context().getCurrentCoreTargetId(...args)
 export const removeCoreTarget: ReturnType<typeof createCoreContext>["removeCoreTarget"] = async (...args) => { const result = await context().removeCoreTarget(...args); publishAllContextSnapshots(); return result }

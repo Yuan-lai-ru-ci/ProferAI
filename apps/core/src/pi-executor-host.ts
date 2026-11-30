@@ -205,6 +205,9 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
       detached: process.platform !== 'win32',
     })
     const writer = new FrameWriteQueue(child.stdin!)
+    // 子进程退出后 stdin 可能异步 emit EPIPE/ERR_STREAM_DESTROYED；没有监听就是
+    // uncaughtException，会打崩整个 Core 宿主。
+    child.stdin?.on('error', () => { /* 以 exit/close 收敛 */ })
     const queue = new AsyncFrameQueue<SDKMessage>()
     // 宿主侧取消信号：同时响应调用方 abortSignal 与 stop()（adapter.abort 不经过 abortSignal），
     // 保证 stop 后 in-flight 的宿主工具/权限审批立即收到 abort，而不是继续跑到自然结束。
@@ -387,10 +390,11 @@ function stopChild(child: ChildProcess, writer: FrameWriteQueue, stopFrame: Uint
   if (session.stopped) return
   session.stopped = true
   if (children.get(sessionId) === session) children.delete(sessionId)
+  // 子进程可能已经退出：先判断再写帧，避免向已销毁的 stdin 写 stop 帧触发 EPIPE。
+  if (child.exitCode !== null || child.signalCode !== null) { writer.close(); return }
   // 先发 stop 帧请求优雅退出，再按需升级为 SIGTERM/SIGKILL（进程组，覆盖工具子进程）。
   writer.push(stopFrame)
   writer.close()
-  if (child.exitCode !== null || child.signalCode !== null) return
   const kill = (signal: NodeJS.Signals): void => {
     try {
       if (process.platform !== 'win32' && typeof child.pid === 'number') process.kill(-child.pid, signal)

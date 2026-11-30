@@ -127,6 +127,9 @@ export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDep
         ;(timeout as { unref?: () => void }).unref?.()
         child.stdout.on('data', chunk => { stdout += String(chunk) })
         child.stderr.on('data', chunk => { stderr += String(chunk) })
+        // ssh 可能在 stdin 仍写入大 Buffer（Core 产物上传）时提前退出（认证失败/known_hosts/
+        // 超时 SIGKILL），此时 stdin 会发出 EPIPE；没有监听就是未捕获异常，会打崩主进程。
+        child.stdin.on('error', () => { /* 以 close 的退出码收敛错误 */ })
         child.on('error', error => { clearTimeout(timeout); reject(error) })
         child.on('close', code => { clearTimeout(timeout); resolve({ stdout, stderr, code: code ?? 1 }) })
         if (options.input) child.stdin.end(options.input)
@@ -137,9 +140,19 @@ export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDep
       const child = spawn('ssh', ['-N', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-L', `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`, host], {
         windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'],
       })
+      // spawn 失败（系统没有 ssh、EACCES）是异步 error；没有监听就是未捕获异常。
+      const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+      let exited = false
+      const reportExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        if (exited) return
+        exited = true
+        for (const listener of exitListeners) listener(code, signal)
+      }
+      child.on('error', () => reportExit(null, null))
+      child.on('exit', (code, signal) => reportExit(code, signal))
       return {
         kill: signal => { try { child.kill(signal ?? 'SIGTERM') } catch { /* 已退出 */ } },
-        onExit: listener => { child.once('exit', (code, exitSignal) => listener(code, exitSignal)) },
+        onExit: listener => { exitListeners.push(listener) },
       }
     },
     async reserveLocalPort() {
@@ -237,9 +250,12 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
   let owner = await readOwner(deps, host, configDir)
   if (owner && !(await ownerAlive(deps, host, owner.pid))) owner = undefined
   if (!owner) {
+    // 必须带 `--desktop-independent`：Core 的独立常驻判定（owner 执行锁、随机 apiKey、
+    // 127.0.0.1:0 临时端口、发布 .core-owner.json）只看 argv，PROFER_CORE_PROFILE 只影响
+    // profile 字段。缺这个参数时远端会以无鉴权的 owner 模式监听固定端口且永不发布描述符。
     const start = await deps.run(host,
       `cd ${shellQuote(remoteDir)} && PROFER_CORE_PROFILE=independent PROFER_CONFIG_DIR=${shellQuote(configDir)} PROFER_CORE_RUNTIME_DIR=${shellQuote(remoteDir)} ` +
-      `nohup ./profer-core core.js >> ${shellQuote(`${remoteDir}/core.log`)} 2>&1 < /dev/null & echo $!`)
+      `nohup ./profer-core core.js --desktop-independent >> ${shellQuote(`${remoteDir}/core.log`)} 2>&1 < /dev/null & echo $!`)
     if (start.code !== 0) throw new Error(`远端 Core 启动失败：${start.stderr.trim() || `退出码 ${start.code}`}`)
     const deadline = deps.now() + 20_000
     while (!owner) {

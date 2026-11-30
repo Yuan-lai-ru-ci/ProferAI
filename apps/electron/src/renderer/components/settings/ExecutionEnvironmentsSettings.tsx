@@ -6,6 +6,7 @@
 import * as React from 'react'
 import { useAtom } from 'jotai'
 import { toast } from 'sonner'
+import { toIpcErrorText } from '@/lib/ipc-error-text'
 import { Laptop, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { EnvironmentCreateInput, EnvironmentKind, EnvironmentUpdateInput, ProferEnvironment } from '@profer/shared'
 import { Button } from '@profer/ui/primitives/button'
@@ -25,7 +26,7 @@ interface TargetOption {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return toIpcErrorText(error, '环境操作失败')
 }
 
 export function ExecutionEnvironmentsSettings(): React.ReactElement {
@@ -97,7 +98,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
       ) : (
         <div className="grid gap-3">
           {state.environments.map(environment => (
-            <div key={environment.id} className="rounded-xl bg-card p-4 shadow-sm">
+            <div key={environment.id} className="rounded-lg settings-card p-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="flex items-center gap-2 text-sm font-medium">
@@ -200,7 +201,7 @@ function EnvironmentEditor({ initial, targets, onCancel, onSaved }: EnvironmentE
   }
 
   return (
-    <section className="space-y-4 rounded-xl bg-card p-4 shadow-sm" aria-label={initial ? '编辑环境' : '新建环境'}>
+    <section className="settings-card space-y-4 p-4" aria-label={initial ? '编辑环境' : '新建环境'}>
       <h3 className="text-sm font-semibold">{initial ? '编辑环境' : '新建环境'}</h3>
       <div className="grid gap-2">
         <Label htmlFor="environment-name">名称</Label>

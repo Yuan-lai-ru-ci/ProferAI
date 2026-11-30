@@ -16,6 +16,14 @@ directories:
 # 压缩配置
 compression: normal
 
+# 深链协议：profer://core-pair#… 配对。
+# macOS 的协议注册必须写进 Info.plist（CFBundleURLTypes），运行时 setAsDefaultProtocolClient
+# 不会生效；electron-builder 据此生成声明，Windows 同时写入注册表。
+protocols:
+  - name: Profer
+    schemes:
+      - profer
+
 # 打包后钩子（修补 Windows exe 图标）
 afterPack: scripts/after-pack.cjs
 

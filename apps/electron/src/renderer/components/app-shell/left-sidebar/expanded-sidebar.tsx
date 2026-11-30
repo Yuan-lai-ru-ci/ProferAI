@@ -44,7 +44,8 @@ function ArchivedListSkeleton({ rows }: { rows: number }): React.ReactElement {
   )
 }
 
-function CurrentSessionSection({ s }: { s: SidebarModel }): React.ReactElement {  const {
+function CurrentSessionSection({ s }: { s: SidebarModel }): React.ReactElement {
+  const {
     mode,
     conversations,
     agentSessions,

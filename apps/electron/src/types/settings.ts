@@ -739,6 +739,8 @@ export interface CoreEndpointInput {
   label?: string
   baseUrl: string
   token?: string
+  /** Owner 直连线路（如 SSH 转发的 http://127.0.0.1）：不继承配对 identityPin/bindingId。 */
+  plainOwnerEndpoint?: boolean
 }
 
 export interface CoreTargetSummary {

@@ -292,9 +292,19 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
   const writeIndex = (next: AgentSessionMeta[], flush = false): void => {
     metrics.measureSync('sessions.writeIndex', () => {
       next = next.filter(meta => !deletions.isCompleted(meta.id))
-      index.write({ version: 1, sessions: next })
-      // 结构性变更（创建/删除/迁移/锁定）立即落盘；高频元数据更新由合并窗口落盘。
-      if (flush) index.flushSync()
+      const previous = flush ? index.list(true) : undefined
+      try {
+        index.write({ version: 1, sessions: next })
+        // 结构性变更（创建/删除/迁移/锁定）立即落盘；高频元数据更新由合并窗口落盘。
+        if (flush) index.flushSync()
+      } catch (error) {
+        // coalesced 模式下 index.write 只改内存，失败发生在随后的 flushSync：若不回滚，
+        // 调用方收到「写入失败」但内存里已生效（并会由重试定时器落盘），重试创建会产生重复会话。
+        if (previous) {
+          try { index.write({ version: 1, sessions: previous }) } catch { /* 回滚也失败时保留原错误 */ }
+        }
+        throw error
+      }
     })
   }
   const update = (sessionId: string, patch: Partial<AgentSessionMeta>, options?: { touchUpdatedAt?: boolean }): undefined => {

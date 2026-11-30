@@ -75,6 +75,8 @@ test('部署缺失产物、启动 detached Core、建立端口转发并返回端
     expect(f.runs.find(run => run.command.includes('profer-core') && run.command.startsWith('cat >'))?.input?.toString()).toBe('binary')
     expect(commands.some(command => command.includes('chmod 755'))).toBe(true)
     expect(commands.some(command => command.includes('nohup ./profer-core core.js'))).toBe(true)
+    // 独立常驻判定只看 argv：缺 --desktop-independent 时远端 Core 不发布 owner 描述符。
+    expect(commands.find(command => command.includes('nohup ./profer-core'))).toContain('--desktop-independent')
     expect(f.forwards).toEqual([{ host: 'build-box', localPort: 41_000, remotePort: 7788, killed: undefined }])
     expect(opened.endpoint).toMatchObject({ baseUrl: 'http://127.0.0.1:41000', token: 'owner-token', coreId: 'ssh-core-1', remotePort: 7788, pid: 4321 })
     opened.stop()

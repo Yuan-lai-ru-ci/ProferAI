@@ -96,6 +96,9 @@ export function deleteEnvironment(id: string): EnvironmentListSnapshot {
 /** 已打开的 SSH 环境转发；关闭/删除环境或应用退出时释放（远端 Core 保持 detached）。 */
 const sshHandles = new Map<string, OpenedSshEnvironment>()
 
+/** 打开环境在途去重：SSH 打开可能耗时数十秒，两个窗口并发打开同一环境会泄漏转发。 */
+const openOperations = new Map<string, Promise<{ environment: ProferEnvironment; targetId: string }>>()
+
 const targetPorts: SshTargetPorts = {
   list: () => listCoreTargets(),
   addTarget: async input => {
@@ -120,16 +123,18 @@ export function stopAllSshEnvironments(): void {
 }
 
 /** 打开环境：local/paired 切换其关联内核；ssh 部署/连接远端 Core 并绑定为内核线路。 */
-export async function openEnvironment(id: string): Promise<{ environment: ProferEnvironment; targetId: string }> {
+export function openEnvironment(id: string): Promise<{ environment: ProferEnvironment; targetId: string }> {
+  const inFlight = openOperations.get(id)
+  if (inFlight) return inFlight
+  const operation = doOpenEnvironment(id).finally(() => openOperations.delete(id))
+  openOperations.set(id, operation)
+  return operation
+}
+
+async function doOpenEnvironment(id: string): Promise<{ environment: ProferEnvironment; targetId: string }> {
   const file = loadMigratedFile()
   const environment = file.environments.find(item => item.id === id)
   if (!environment) throw new Error('环境不存在')
-  // 同一时刻只有一个活动环境：打开任一环境前先释放其它 SSH 转发，避免遗留孤儿 ssh -L 子进程。
-  for (const [handleId, handle] of sshHandles) {
-    if (handleId === environment.id) continue
-    handle.stop()
-    sshHandles.delete(handleId)
-  }
   let targetId: string
   if (environment.kind === 'ssh') {
     if (!environment.sshHost) throw new Error('SSH 环境缺少主机')
@@ -147,6 +152,15 @@ export async function openEnvironment(id: string): Promise<{ environment: Profer
     await selectCoreTarget(environment.targetId)
     targetId = environment.targetId
   }
-  writeEnvironmentStore(filePath(), { ...file, currentId: environment.id })
+  // 新环境成功接好之后才释放其它 SSH 转发：先拆旧的再失败会让当前内核不可达且无回滚。
+  for (const [handleId, handle] of sshHandles) {
+    if (handleId === environment.id) continue
+    handle.stop()
+    sshHandles.delete(handleId)
+  }
+  // 回写前重读最新文件，只改 currentId：SSH 打开期间其它窗口可能增删过环境，
+  // 用打开前的快照整体覆盖会把新建环境抹掉、把已删环境复活。
+  const latest = loadMigratedFile()
+  writeEnvironmentStore(filePath(), { ...latest, currentId: environment.id })
   return { environment, targetId }
 }

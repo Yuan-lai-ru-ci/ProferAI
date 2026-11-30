@@ -35,6 +35,9 @@ const PENDING_ID_LIMIT = 20
 /** 可重播窗口：id → 截止时间戳。 */
 const replayableUntil = new Map<string, number>()
 
+/** 明确禁止播放的 id（乐观 temp 被落盘消息替换时迁移抑制）：TTL 内重挂载也不再弹。 */
+const suppressedUntil = new Map<string, number>()
+
 export interface UserMessagePopInInput {
   /** 身份按消息 id（chat）或 uuid（agent）；缺失时无法去重，直接不播放。 */
   id: string | undefined
@@ -59,11 +62,8 @@ export function markUserMessageEntering(id: string | undefined): void {
   }
 }
 
-/** 记录一次播放：在 TTL 内同一 id 重新挂载仍可重播。 */
-function markPlayed(id: string, now: number): void {
-  replayableUntil.set(id, now + USER_MESSAGE_POP_IN_REPLAY_MS)
+function ensureReplayCapacity(now: number): void {
   if (replayableUntil.size <= REGISTRY_LIMIT) return
-  // 先清过期项；仍然超限就按插入顺序丢最旧的
   for (const [key, expiry] of replayableUntil) {
     if (expiry <= now) replayableUntil.delete(key)
   }
@@ -72,6 +72,33 @@ function markPlayed(id: string, now: number): void {
     if (oldest === undefined) break
     replayableUntil.delete(oldest)
   }
+}
+
+/**
+ * 乐观 temp 消息被落盘消息原位替换时迁移「已播」状态：
+ * 抑制新 id 的动画（同一视觉消息不弹两次），替换后立即重挂载也不再弹。
+ */
+export function transferUserMessagePopIn(oldId: string | undefined, newId: string | undefined): void {
+  if (!oldId || !newId || oldId === newId) return
+  pendingEnterIds.delete(oldId)
+  replayableUntil.delete(oldId)
+  suppressedUntil.set(newId, Date.now() + USER_MESSAGE_POP_IN_REPLAY_MS)
+  if (suppressedUntil.size > REGISTRY_LIMIT) {
+    for (const [key, expiry] of suppressedUntil) {
+      if (expiry <= Date.now()) suppressedUntil.delete(key)
+    }
+    while (suppressedUntil.size > REGISTRY_LIMIT) {
+      const oldest = suppressedUntil.keys().next().value
+      if (oldest === undefined) break
+      suppressedUntil.delete(oldest)
+    }
+  }
+}
+
+/** 记录一次播放：在 TTL 内同一 id 重新挂载仍可重播。 */
+function markPlayed(id: string, now: number): void {
+  replayableUntil.set(id, now + USER_MESSAGE_POP_IN_REPLAY_MS)
+  ensureReplayCapacity(now)
 }
 
 /**
@@ -85,6 +112,13 @@ export function resolveUserMessagePopIn({
 }: UserMessagePopInInput): UserMessagePopInReason {
   if (role !== 'user' || !id) return 'none'
   const current = now ?? Date.now()
+
+  // 显式抑制（temp→落盘替换）优先：抑制期内连 replay 都不弹。
+  const suppression = suppressedUntil.get(id)
+  if (suppression !== undefined) {
+    if (suppression > current) return 'none'
+    suppressedUntil.delete(id)
+  }
 
   const hadIntent = pendingEnterIds.delete(id)
   if (!hadIntent) {
@@ -108,4 +142,5 @@ export function resolveUserMessagePopIn({
 export function resetUserMessagePopInState(): void {
   pendingEnterIds.clear()
   replayableUntil.clear()
+  suppressedUntil.clear()
 }

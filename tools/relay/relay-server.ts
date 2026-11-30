@@ -36,27 +36,36 @@ export interface RelayServerHandle {
 }
 
 const MAX_HANDSHAKE_BYTES = 1_024
+/** 握手超时：慢连接/半开连接不能长期占用中继端口。 */
+const HANDSHAKE_TIMEOUT_MS = 10_000
 
-/** 读取首行握手；超过上限或对端提前关闭返回 undefined。 */
+/** 读取首行握手；超时、超过上限或对端提前关闭返回 undefined。 */
 function readHandshake(socket: Socket): Promise<string | undefined> {
   return new Promise(resolve => {
     let buffer = ''
-    const cleanup = (): void => { socket.off('data', onData); socket.off('close', onClose); socket.off('error', onClose) }
-    const onClose = (): void => { cleanup(); resolve(undefined) }
+    let settled = false
+    const cleanup = (): void => { socket.off('data', onData); socket.off('close', onClose); socket.off('error', onClose); clearTimeout(timer) }
+    const settle = (value: string | undefined): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const onClose = (): void => settle(undefined)
+    const timer = setTimeout(() => settle(undefined), HANDSHAKE_TIMEOUT_MS)
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8')
       const newline = buffer.indexOf('\n')
       if (newline === -1) {
-        if (buffer.length > MAX_HANDSHAKE_BYTES) { cleanup(); resolve(undefined) }
+        if (buffer.length > MAX_HANDSHAKE_BYTES) { settle(undefined); return }
         return
       }
       const line = buffer.slice(0, newline)
       const rest = buffer.slice(newline + 1)
-      cleanup()
       // 握手后紧邻的字节属于隧道数据：暂停可读流并把剩余放回，等配对后再恢复。
       socket.pause()
       if (rest.length > 0) socket.unshift(Buffer.from(rest))
-      resolve(line)
+      settle(line)
     }
     socket.on('data', onData)
     socket.once('close', onClose)
@@ -78,7 +87,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     list.push(socket)
     idle.set(token, list)
     emit({ type: 'agent_registered', token })
+    // 空闲池里的 socket 只有 close 监听时，对端 RST 会以未处理的 'error' 事件打崩进程。
+    socket.on('error', () => socket.destroy())
     socket.once('close', () => {
+      dataSockets.delete(socket)
       const current = idle.get(token)
       if (!current) return
       const index = current.indexOf(socket)

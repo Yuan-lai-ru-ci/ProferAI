@@ -22,9 +22,22 @@ async function fixture(): Promise<{ root: string; outside: string }> {
   await mkdir(join(root, 'nested'))
   await writeFile(join(root, 'code.ts'), 'const value = 1\n', 'utf8')
   await writeFile(join(root, 'note.md'), '# Preview\n\nHello', 'utf8')
+  // 能力表收录但旧本地清单没有的文本格式；未登记扩展名也应兜底为文本。
+  await writeFile(join(root, 'spec.json5'), '{ kind: "fixture" }\n', 'utf8')
+  await writeFile(join(root, 'fix.patch'), 'diff --git a/x b/x\n', 'utf8')
+  await writeFile(join(root, 'notes.weirdext'), 'plain fallback\n', 'utf8')
   await writeFile(join(outside, 'secret.txt'), 'secret', 'utf8')
   return { root, outside }
 }
+
+test('能力表收录的新文本格式与未登记扩展名都能读到内容（不再静默为空）', async () => {
+    const { root } = await fixture()
+    for (const [name, needle] of [['spec.json5', 'fixture'], ['fix.patch', 'diff --git'], ['notes.weirdext', 'plain fallback']] as const) {
+      const result = await inspectPreview({ filePath: name, mode: 'content' }, { agentCwd: root, allowedRoots: [] })
+      expect('file' in result).toBe(true)
+      if ('file' in result) expect(result.content?.text).toContain(needle)
+    }
+  })
 
 describe('preview inspection service', () => {
   test('resolves relative paths against the agent cwd and applies content defaults', async () => {
