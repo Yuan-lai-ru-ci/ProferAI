@@ -88,13 +88,15 @@ test('用户档案密码：配对连续输错后短暂锁定，正确密码也�
     const ownerBase = `http://127.0.0.1:${(owner.address() as AddressInfo).port}`
     const pairedBase = `http://127.0.0.1:${(paired.address() as AddressInfo).port}`
     await fetch(`${ownerBase}/profile/access`, { method: 'POST', headers: { authorization: 'Bearer owner-fixture', 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct-horse-1' }) })
-    const attempt = async (password: string) => reply(await fetch(`${pairedBase}/domain/operations`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+    const attempt = async (password: string, credential = 'device-a') => reply(await fetch(`${pairedBase}/domain/operations`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
       body: JSON.stringify({ operation: 'getUserProfile', args: [], profilePassword: password }),
     }))
     for (let index = 0; index < 4; index++) expect((await attempt('wrong-password')).body.code).toBe('PROFILE_ACCESS_DENIED')
     expect(await attempt('wrong-password')).toMatchObject({ status: 403, body: { code: 'PROFILE_ACCESS_LOCKED' } })
     expect(await attempt('correct-horse-1')).toMatchObject({ status: 429, body: { code: 'PROFILE_ACCESS_LOCKED' } })
+    // 锁定按连接凭据计数：同一来源地址上的另一台配对设备不受连坐。
+    expect(await attempt('correct-horse-1', 'device-b')).toMatchObject({ status: 200, body: { result: { userName: expect.any(String) } } })
   } finally {
     if (ownerServer) await closeCoreServer(ownerServer)
     if (pairedServer) await closeCoreServer(pairedServer)

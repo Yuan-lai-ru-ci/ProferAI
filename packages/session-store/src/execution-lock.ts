@@ -183,9 +183,11 @@ export function pickLocalCoreEnvironment(source: NodeJS.ProcessEnv, platform = p
   const dataLocation = ['PROFER_CORE_WORKSPACE_ROOT', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE', 'PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE', 'PROFER_CORE_PDF_TEXT_EXECUTABLE',
     // 盲中继是连接部署配置，不是业务数据：桌面拉起的 Core 与独立 Core 都要能读到。
     'PROFER_CORE_RELAY_HOST', 'PROFER_CORE_RELAY_PORT', 'PROFER_CORE_RELAY_TOKEN', 'PROFER_CORE_RELAY_PUBLIC_URL']
+  // 宿主级显式开关：embedded 默认启动零执行，需要「桌面在线时允许调度」的宿主可打开此开关。
+  const launchSwitches = ['PROFER_CORE_EMBEDDED_AUTOMATION']
   const allowed = platform === 'win32'
-    ? ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', ...windowsShell, ...dataLocation]
-    : ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'PROFER_ANTHROPIC_API_KEY', ...dataLocation]
+    ? ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', ...windowsShell, ...dataLocation, ...launchSwitches]
+    : ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'PROFER_ANTHROPIC_API_KEY', ...dataLocation, ...launchSwitches]
   const entries = Object.entries(source)
   return Object.fromEntries(allowed.flatMap(key => {
     const entry = foldCase ? entries.find(([name]) => name.toUpperCase() === key) : [key, source[key]]

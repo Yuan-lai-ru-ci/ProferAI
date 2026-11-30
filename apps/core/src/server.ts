@@ -6,6 +6,7 @@ import { createAgentRunContext } from '@profer/agent-runtime'
 import { pairedChannelDisplay, pairedHttpAllowed, type CoreRequestPrincipal } from './paired-policy'
 import { readCoreOsId } from './os-identity'
 import type { Socket } from 'node:net'
+import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AgentSessionMeta, ChannelCreateInput, ChannelUpdateInput } from '@profer/shared'
 import { ChatRequestRejectedError } from './chat'
@@ -279,7 +280,12 @@ export function createCoreServer(options: CoreServerOptions): Server {
             if (!access.configured()) {
               sendJson(response, 403, { code: 'PROFILE_ACCESS_NOT_CONFIGURED', error: '该 Core 尚未设置用户档案访问密码' }); return
             }
-            const source = request.socket.remoteAddress ?? 'unknown'
+            // 配对连接的档案密码失败计数按「连接凭据」收敛；无凭据的旧调用回落到来源地址。
+          // 只按地址会在中继/隧道后把所有设备并进同一桶：一台输错会连坐其它设备。
+          const authorization = typeof request.headers.authorization === 'string' ? request.headers.authorization.trim() : ''
+          const source = authorization
+            ? `credential:${createHash('sha256').update(authorization).digest('hex').slice(0, 24)}`
+            : `address:${request.socket.remoteAddress ?? 'unknown'}`
             const bucket = profileAccessFailures.get(source)
             const now = Date.now()
             if (bucket && bucket.lockedUntil > now) {
@@ -293,6 +299,12 @@ export function createCoreServer(options: CoreServerOptions): Server {
               const failures = (bucket?.failures ?? 0) + 1
               const locked = failures >= PROFILE_ACCESS_MAX_FAILURES
               profileAccessFailures.set(source, { failures: locked ? 0 : failures, lockedUntil: locked ? now + PROFILE_ACCESS_LOCK_MS : 0 })
+              // 计数表按凭据记账，理论上可被大量伪造凭据撑大；只保留最近 1024 个桶。
+              while (profileAccessFailures.size > 1024) {
+                const oldest = profileAccessFailures.keys().next().value
+                if (oldest === undefined) break
+                profileAccessFailures.delete(oldest)
+              }
               sendJson(response, 403, {
                 code: locked ? 'PROFILE_ACCESS_LOCKED' : 'PROFILE_ACCESS_DENIED',
                 error: locked ? '档案访问密码尝试过多，请稍后再试' : '档案访问密码错误',

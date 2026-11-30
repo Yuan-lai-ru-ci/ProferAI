@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.23'
+const VERSION = '0.1.24'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -69,24 +69,37 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   try { seedCoreBuiltinGlobalSkills(config) }
   catch (error) { console.warn('[Core] 内置 Skill 初始化失败:', error instanceof Error ? error.message : error) }
   const startedAt = Date.now()
-  let connection: CoreConnectionHost
-  try { connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: ownerToken, coreId }, independent ? () => finishShutdown('owner request') : undefined) }
-  catch (error) { await runtime.shutdown(); throw error }
-  // P6：可选盲中继代理——出站连接池把公网入口字节转发到本机共享 TLS 端口。
+  // P6：可选盲中继代理——共享开启时维持到中继的连接池，把公网入口字节转发到本机共享 TLS 端口。
+  // 共享开关是热状态（PUT /connection/sharing 可随时启停），代理随回调启停/换端口，不要求重启 Core。
   const relayConfig = relayConfigFromEnv()
   let relayAgent: CoreRelayAgentHandle | undefined
-  if (relayConfig) {
-    const sharing = connection.service.state()
-    if (sharing.sharingEnabled && sharing.port > 0) {
-      relayAgent = startCoreRelayAgent({
-        relayHost: relayConfig.relayHost, relayPort: relayConfig.relayPort, token: relayConfig.token,
-        localPort: sharing.port, onLog: message => console.info(message),
-      })
-      console.info(`[Core][Relay] 中继代理已启动（${relayConfig.relayHost}:${relayConfig.relayPort} → 本机共享端口 ${sharing.port}）`)
-    } else {
-      console.warn('[Core][Relay] 已配置中继但共享未开启，中继代理未启动（开启共享后需重启 Core）')
+  let relayAgentPort: number | undefined
+  const syncRelayAgent = (sharing: { sharingEnabled: boolean; port: number }): void => {
+    if (!relayConfig) return
+    if (!sharing.sharingEnabled || sharing.port <= 0) {
+      if (!relayAgent) return
+      relayAgent.stop()
+      relayAgent = undefined
+      relayAgentPort = undefined
+      console.info('[Core][Relay] 共享已关闭，中继代理已停止')
+      return
     }
+    if (relayAgent && relayAgentPort === sharing.port) return
+    relayAgent?.stop()
+    relayAgentPort = sharing.port
+    relayAgent = startCoreRelayAgent({
+      relayHost: relayConfig.relayHost, relayPort: relayConfig.relayPort, token: relayConfig.token,
+      localPort: sharing.port, onLog: message => console.info(message),
+    })
+    console.info(`[Core][Relay] 中继代理已启动（${relayConfig.relayHost}:${relayConfig.relayPort} → 本机共享端口 ${sharing.port}）`)
   }
+  let connection: CoreConnectionHost
+  try {
+    connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: ownerToken, coreId },
+      independent ? () => finishShutdown('owner request') : undefined, syncRelayAgent)
+  } catch (error) { await runtime.shutdown(); throw error }
+  // 启动时共享已开启会由 open() 恢复并触发回调；这里兜底同步一次（关闭态为 no-op）。
+  syncRelayAgent(connection.service.state())
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
     version: VERSION, runtime, apiKey: ownerToken, coreId,

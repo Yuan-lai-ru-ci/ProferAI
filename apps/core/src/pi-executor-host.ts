@@ -142,7 +142,9 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
       supportsInterrupt: true,
       // 运行中追加消息依赖子进程内队列；P2-a 以新 query 表达下一轮。
       supportsQueuedMessage: false,
-      supportsBackgroundWakeup: base?.supportsBackgroundWakeup ?? false,
+      // 子进程不持有 backgroundTasks/processRegistration（SPECIAL_KEYS 不桥接），
+      // 不能从进程内 adapter 继承这个能力：否则界面会提供注定失败的后台唤醒。
+      supportsBackgroundWakeup: false,
       supportsNativeMcp: base?.supportsNativeMcp ?? false,
       runtimeSupportsSubagents: base?.runtimeSupportsSubagents ?? true,
     }
@@ -204,11 +206,18 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
     })
     const writer = new FrameWriteQueue(child.stdin!)
     const queue = new AsyncFrameQueue<SDKMessage>()
-    const hostSignal = input.abortSignal ?? new AbortController().signal
+    // 宿主侧取消信号：同时响应调用方 abortSignal 与 stop()（adapter.abort 不经过 abortSignal），
+    // 保证 stop 后 in-flight 的宿主工具/权限审批立即收到 abort，而不是继续跑到自然结束。
+    const runAbort = new AbortController()
+    const hostSignal = runAbort.signal
+    let stopping = false
     const session: ExecutorSession = {
       child,
       stopped: false,
       stop: () => {
+        if (stopping) return
+        stopping = true
+        runAbort.abort()
         stopChild(child, writer, io.encode({ jsonrpc: '2.0', method: 'executor.stop', params: {} }), this.children, sessionId, session)
         // 终止即结束本次查询流，避免消费方在 stop 后仍等待队列。
         finish()
@@ -248,7 +257,10 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
     const initTimer = setTimeout(() => { if (!ready) finish(new Error('Pi 执行器初始化超时')) }, this.options.initTimeoutMs ?? 20_000)
     ;(initTimer as { unref?: () => void }).unref?.()
     const onAbort = (): void => session.stop()
-    hostSignal.addEventListener('abort', onAbort, { once: true })
+    if (input.abortSignal) {
+      if (input.abortSignal.aborted) onAbort()
+      else input.abortSignal.addEventListener('abort', onAbort, { once: true })
+    }
 
     send({
       jsonrpc: '2.0', method: 'executor.init',
@@ -278,7 +290,7 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
     } finally {
       clearTimeout(initTimer)
       if (modeTimer) clearInterval(modeTimer)
-      hostSignal.removeEventListener('abort', onAbort)
+      input.abortSignal?.removeEventListener('abort', onAbort)
       detachStdout()
       session.stop()
     }

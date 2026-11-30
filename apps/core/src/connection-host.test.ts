@@ -72,6 +72,20 @@ test('TLS配对与业务共用入口、owner隔离、关闭监听和重启恢复
   } finally { await host.close(); await closeCoreServer(owner); rmSync(dir, { recursive: true, force: true }) }
 })
 
+test('共享开关变化回调驱动中继热挂载', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-sharing-hook-'))
+  const states: Array<{ sharingEnabled: boolean; port: number }> = []
+  const host = await CoreConnectionHost.open(dir, 'sharing-hook', { version: 'test', coreId: 'sharing-hook', apiKey: 'owner-key' },
+    undefined, state => states.push(state))
+  try {
+    await host.setSharing(true)
+    await host.setSharing(false)
+    expect(states[0]).toMatchObject({ sharingEnabled: true })
+    expect(states[0]!.port).toBeGreaterThan(0)
+    expect(states.at(-1)).toMatchObject({ sharingEnabled: false })
+  } finally { await host.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('两个真实 WSS 客户端，撤销只断开对应 binding，大响应不截断', async () => {
   const { createCoreAgentRuntime } = await import('./runtime')
   const { createRequire } = await import('node:module')

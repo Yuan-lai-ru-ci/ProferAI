@@ -14,13 +14,10 @@ import { toast } from 'sonner'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { userProfileAtom } from '@/atoms/user-profile'
 import { SettingsCard, SettingsSection } from './primitives'
-import { cn } from '@/lib/utils'
+import { Button } from '@profer/ui/primitives/button'
+import { Input } from '@profer/ui/primitives/input'
 
 const PASSWORD_MIN_CHARS = 6
-const INPUT_CLASS = cn(
-  'w-full max-w-[260px] rounded-lg border border-border bg-background px-3 py-2 text-sm',
-  'outline-none focus-visible:ring-2 focus-visible:ring-focus/40',
-)
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -176,31 +173,31 @@ export function ProfileAccessSettings(): React.ReactElement | null {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <input
+              <Input
                 type="password"
                 value={newPassword}
                 onChange={(event) => setNewPassword(event.target.value)}
                 placeholder={state.configured ? '输入新密码以更新' : '设置档案访问密码（至少 6 位）'}
                 autoComplete="new-password"
-                className={INPUT_CLASS}
+                className="w-full max-w-[260px]"
               />
-              <button
-                type="button"
+              <Button
+                size="sm"
                 disabled={busy || newPassword.length < PASSWORD_MIN_CHARS}
                 onClick={() => void setAccessPassword(newPassword)}
-                className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
               >
                 {state.configured ? '更新密码' : '设置密码'}
-              </button>
+              </Button>
               {state.configured && (
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  variant="ghost"
                   disabled={busy}
                   onClick={() => void setAccessPassword(null)}
-                  className="rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-destructive disabled:opacity-50"
+                  className="text-muted-foreground hover:text-destructive"
                 >
                   清除密码
-                </button>
+                </Button>
               )}
             </div>
             <p className="text-[12px] text-muted-foreground">
@@ -225,23 +222,18 @@ export function ProfileAccessSettings(): React.ReactElement | null {
               ) : (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
-                    <input
+                    <Input
                       type="password"
                       value={unlockPassword}
                       onChange={(event) => setUnlockPassword(event.target.value)}
                       onKeyDown={(event) => { if (event.key === 'Enter') void unlock() }}
                       placeholder="输入当前 Core 的档案访问密码"
                       autoComplete="current-password"
-                      className={INPUT_CLASS}
+                      className="w-full max-w-[260px]"
                     />
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void unlock()}
-                      className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-                    >
+                    <Button size="sm" disabled={busy} onClick={() => void unlock()}>
                       {busy ? <Loader2 className="size-4 animate-spin" /> : '解锁'}
-                    </button>
+                    </Button>
                   </div>
                   {unlockError && <p role="alert" className="text-[12px] text-destructive">{unlockError}</p>}
                   <p className="text-[12px] text-muted-foreground">

@@ -14,10 +14,11 @@ async function waitFor(check: () => boolean, timeoutMs = 6_000): Promise<void> {
   expect(check()).toBe(true)
 }
 
-function config(root: string, profile: CoreProfile) {
+function config(root: string, profile: CoreProfile, overrides: Record<string, unknown> = {}) {
   return {
     host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true, profile,
     channels: [{ id: 'fixture', name: 'offline', provider: 'anthropic' as const, apiKey: 'unused', models: [{ id: 'claude-sonnet-4-5', name: 'fixture', enabled: true }] }],
+    ...overrides,
   }
 }
 
@@ -56,6 +57,16 @@ test('embedded profile 启动零执行：到期任务不自动派发，手动运
 test('independent profile 保持自动派发', async () => {
   const root = await mkdtemp(join(tmpdir(), 'core-profile-independent-'))
   const runtime = createCoreAgentRuntime(config(root, 'independent'))
+  try {
+    const task = runtime.automations.create(definition(runtime))
+    runtime.automations.manager.setNextRunAt(task.id, Date.now() - 1_000)
+    await waitFor(() => runtime.automations.list()[0]?.runCount === 1)
+  } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+}, 30_000)
+
+test('embedded + 显式开关时恢复自动派发（默认仍为关闭）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'core-profile-embedded-auto-'))
+  const runtime = createCoreAgentRuntime(config(root, 'embedded', { automationScheduling: true }))
   try {
     const task = runtime.automations.create(definition(runtime))
     runtime.automations.manager.setNextRunAt(task.id, Date.now() - 1_000)

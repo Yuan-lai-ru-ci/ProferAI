@@ -955,7 +955,7 @@ function CoreToolSettings(): React.ReactElement {
           />
         )}
         {tool.meta.id === 'web-search' && !credentialsWritable && !tool.available && (
-          <p className="text-xs text-muted-foreground">当前 Core 版本不支持在桌面配置凭据；请在 Core 配置目录的 web-search.json 中设置 Tavily API Key。</p>
+          <p className="text-xs text-muted-foreground">当前连接无权在此写入凭据（仅 Core owner 连接可配置）；也可在 Core 配置目录的 web-search.json 中设置 Tavily API Key。</p>
         )}
       </SettingsSection>
     ))}

@@ -33,6 +33,14 @@ export interface CoreConfig {
    * independent=常驻/CLI Core（自动调度维持原行为）。缺省按 independent 处理。
    */
   profile?: CoreProfile
+  /**
+   * 自动化调度显式开关（仅 embedded 有差别）。
+   *
+   * embedded 默认启动零执行、不挂到期调度；宿主可用 `PROFER_CORE_EMBEDDED_AUTOMATION=1`
+   * 显式恢复「桌面在线时允许调度」。缺省 undefined 表示按 profile 推断
+   * （independent=开，embedded=关）。
+   */
+  automationScheduling?: boolean
   /** 仅可编程注入的隔离测试服务器；不从环境或CLI读取。 */
   accountServerUrl?: string
   host: string
@@ -177,6 +185,8 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
   return {
     ...parsedListen,
     profile,
+    // 只在宿主显式要求时落字段：既有独立/缺省配置的解析结果保持不变。
+    ...(env.PROFER_CORE_EMBEDDED_AUTOMATION === '1' ? { automationScheduling: true } : {}),
     configDir: resolve(configDir),
     workspaceRoot: resolve(workspaceRoot),
     ...(env.PROFER_CORE_DESKTOP_WORKSPACE_INDEX?.trim() ? { desktopWorkspaceIndexPath: resolve(env.PROFER_CORE_DESKTOP_WORKSPACE_INDEX.trim()) } : {}),

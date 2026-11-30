@@ -321,4 +321,21 @@ describe('sync session index store: Pi 状态拆分', () => {
     store.flushSync()
     expect((await readJson(indexPath) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe('dirty')
   })
+
+  test('合并写失败保留脏数据并可在故障恢复后重试落盘', async () => {
+    await setup()
+    // 把索引的父目录位置先占成一个普通文件：readSafe 视作空索引，persist 的写临时文件报 ENOTDIR。
+    const blockedDir = join(root, 'blocked')
+    await writeFile(blockedDir, 'x')
+    const indexPath = join(blockedDir, 'agent-sessions.json')
+    const store = createSyncSessionIndexStore(() => indexPath, { writeMode: 'coalesced', flushDelayMs: 5 })
+    store.write({ version: 1, sessions: [meta('dirty')] })
+    expect(() => store.flushSync()).toThrow('写入 Agent 会话索引失败')
+    // 失败不清内存：读取仍以脏缓存为准。
+    expect(store.get('dirty')?.id).toBe('dirty')
+    await rm(blockedDir, { force: true })
+    await mkdir(blockedDir)
+    store.flushSync()
+    expect((await readJson(indexPath) as AgentSessionsIndex).sessions[0]?.id).toBe('dirty')
+  })
 })

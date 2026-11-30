@@ -44,6 +44,10 @@ export class CoreAutomationService {
       assertValidBoundAutomation: automation => { this.validateRoute(automation); if (automation.boundSessionId) this.validateSession(automation, this.runtime?.sessions.getMeta(automation.boundSessionId)) },
     })
   }
+  /** 自动到点调度是否开启：embedded 默认关（启动零执行），宿主显式开关可恢复。 */
+  private get schedulingEnabled(): boolean {
+    return this.config.automationScheduling ?? this.config.profile !== 'embedded'
+  }
   bindRuntime(runtime: CoreAgentRuntime): void {
     this.runtime = runtime
     // 重启后无法判断宿主是否已经发送，不能自动重试。
@@ -60,12 +64,12 @@ export class CoreAutomationService {
     }
     if (this.runtime.workspaces.list().some(workspace => workspace.storageMode === 'project') || this.store.read().projectMirrors?.length) this.commit(this.store.read())
     this.retryProjectMirrors()
-    if (this.config.profile !== 'embedded') {
+    if (this.schedulingEnabled) {
       this.timer = setInterval(() => { try { this.tick() } catch (error) { this.failure ??= error; console.error('[Core Automation] 调度失败，已封锁后续派发：', error) } }, 1000)
       this.timer.unref?.()
     } else {
       // 内嵌桌面 profile：启动零执行——不挂自动时钟，只允许显式手动运行。
-      console.info('[Core Automation] 内嵌桌面 profile：自动调度关闭，仅支持手动运行')
+      console.info('[Core Automation] 内嵌桌面 profile：自动调度关闭，仅支持手动运行（可设 PROFER_CORE_EMBEDDED_AUTOMATION=1 显式开启）')
     }
   }
   /** 同一command与业务修改同盘提交；响应丢失后的重试不能再创建或手动派发。 */
@@ -189,8 +193,8 @@ export class CoreAutomationService {
     this.assertAvailable()
     this.retryProjectMirrors()
     const now = this.now()
-    // embedded profile 不派发到期任务；手动触发在当前 tick 内仍会执行。
-    if (this.config.profile !== 'embedded') {
+    // embedded（且未显式开启调度）不派发到期任务；手动触发在当前 tick 内仍会执行。
+    if (this.schedulingEnabled) {
       for (const automation of this.manager.listAutomations()) {
         if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
         const pending = this.manager.listAutomationTriggers().some(trigger => trigger.automationId === automation.id && ['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status))
@@ -198,7 +202,7 @@ export class CoreAutomationService {
       }
     }
     for (const trigger of this.manager.listAutomationTriggers('queued')) {
-      if (this.config.profile === 'embedded' && trigger.kind !== 'manual') continue
+      if (!this.schedulingEnabled && trigger.kind !== 'manual') continue
       if (this.active.has(trigger.triggerId)) continue
       const automation = this.manager.getAutomation(trigger.automationId)
       if (!automation || (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) || (!automation.active && trigger.kind !== 'manual')) continue

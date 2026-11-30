@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { Laptop, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { EnvironmentCreateInput, EnvironmentKind, EnvironmentUpdateInput, ProferEnvironment } from '@profer/shared'
 import { Button } from '@profer/ui/primitives/button'
+import { ConfirmDialog } from '@profer/ui/primitives/confirm-dialog'
 import { Input } from '@profer/ui/primitives/input'
 import { Label } from '@profer/ui/primitives/label'
 import { Switch } from '@profer/ui/primitives/switch'
@@ -31,6 +32,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
   const [state, setState] = useAtom(executionEnvironmentsAtom)
   const [targets, setTargets] = React.useState<TargetOption[]>([])
   const [editing, setEditing] = React.useState<ProferEnvironment | 'new' | null>(null)
+  const [deleteTarget, setDeleteTarget] = React.useState<ProferEnvironment | null>(null)
   const [busy, setBusy] = React.useState(false)
 
   const reload = React.useCallback(async (): Promise<void> => {
@@ -59,6 +61,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
     try {
       const list = await window.electronAPI.deleteEnvironment(environment.id)
       setState({ ...list, loaded: true })
+      setDeleteTarget(null)
       toast.success('环境已删除')
     } catch (error) {
       toast.error(errorMessage(error))
@@ -113,7 +116,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
                 <div className="flex shrink-0 gap-2">
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleOpen(environment)}>打开</Button>
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(environment)}>编辑</Button>
-                  <Button size="sm" variant="ghost" disabled={busy} aria-label={`删除环境 ${environment.name}`} onClick={() => void handleDelete(environment)}>
+                  <Button size="sm" variant="ghost" disabled={busy} aria-label={`删除环境 ${environment.name}`} onClick={() => setDeleteTarget(environment)}>
                     <Trash2 className="size-3.5" aria-hidden="true" />
                   </Button>
                 </div>
@@ -131,6 +134,16 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
           onSaved={() => void handleSaved()}
         />
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={open => { if (!open && !busy) setDeleteTarget(null) }}
+        title="删除环境"
+        description={deleteTarget ? `删除「${deleteTarget.name}」？只会移除桌面上的环境配置；已配对的设备授权与远端 Core 保持不动。` : ''}
+        confirmLabel="删除"
+        loading={busy}
+        onConfirm={() => { if (deleteTarget) void handleDelete(deleteTarget) }}
+      />
     </div>
   )
 }

@@ -198,3 +198,42 @@ test('不可桥接的工具（prepareArguments）回退进程内 adapter', async
   expect(fallback.fallbackQueries).toBe(1)
   adapter.dispose()
 })
+
+test('执行器模式不继承进程内的后台唤醒能力', () => {
+  const fallback = {
+    ...stubFallback('unused'),
+    getCapabilities: () => ({
+      supportsTaskOutput: true, supportsTaskStop: true, supportsRewind: true, supportsInterrupt: true,
+      supportsQueuedMessage: true, supportsBackgroundWakeup: true, supportsNativeMcp: false, runtimeSupportsSubagents: true,
+    }),
+  } as unknown as AgentProviderAdapter
+  const adapter = createAdapter(fallback)
+  expect(adapter.getCapabilities()).toMatchObject({
+    supportsBackgroundWakeup: false, supportsQueuedMessage: false,
+    supportsTaskOutput: false, supportsTaskStop: false,
+  })
+  adapter.dispose()
+})
+
+test('stop 会取消正在执行的宿主工具信号', async () => {
+  const adapter = createAdapter(stubFallback('unused'))
+  let toolSignal: AbortSignal | undefined
+  const echo: ToolDefinition = {
+    name: 'echo', label: 'Echo', description: 'blocking echo', parameters: { type: 'object' },
+    execute: async (_toolCallId: string, _params: unknown, signal?: AbortSignal) => {
+      toolSignal = signal
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) { resolve(); return }
+        signal?.addEventListener('abort', () => resolve(), { once: true })
+      })
+      throw new Error('aborted-by-stop')
+    },
+  } as unknown as ToolDefinition
+  const sessionInput = input('tool', { customTools: [echo] })
+  const consuming = collect(adapter.query(sessionInput)).catch(() => [])
+  await new Promise(resolve => setTimeout(resolve, 300))
+  adapter.abort(sessionInput.sessionId)
+  await consuming
+  expect(toolSignal?.aborted).toBe(true)
+  adapter.dispose()
+})

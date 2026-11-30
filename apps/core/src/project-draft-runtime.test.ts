@@ -76,7 +76,8 @@ test('Core项目草稿原子创建、重启复用、首条输入晋升和归属�
     const projectRoot = join(root, 'project')
     await mkdir(projectRoot)
     const project = runtime.workspaces.bindProject({ rootPath: projectRoot }).workspace
-    await rm(projectRoot, { recursive: true })
+    // 模拟项目根被外部删除（并发清理/用户操作）；force 容忍「已经不存在」的竞态。
+    await rm(projectRoot, { recursive: true, force: true })
     const before = runtime.sessions.list().length
     expect(() => runtime.ensureProjectDraftSession({ workspaceId: project.id })).toThrow('根目录不存在')
     expect(runtime.sessions.list()).toHaveLength(before)

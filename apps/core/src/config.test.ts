@@ -32,6 +32,12 @@ describe('parseCoreConfig', () => {
     expect(() => parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'other' }, homeDir: '/home/tester' })).toThrow('PROFER_CORE_PROFILE')
   })
 
+  test('embedded 自动化调度：默认关闭，PROFER_CORE_EMBEDDED_AUTOMATION=1 显式开启', () => {
+    expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded' }, homeDir: '/home/tester' }).automationScheduling).toBeUndefined()
+    expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded', PROFER_CORE_EMBEDDED_AUTOMATION: '1' }, homeDir: '/home/tester' }).automationScheduling).toBe(true)
+    expect(parseCoreConfig({ env: { PROFER_CORE_EMBEDDED_AUTOMATION: '0' }, homeDir: '/home/tester' }).automationScheduling).toBeUndefined()
+  })
+
   test('显式解析桌面只读索引路径，默认不启用', () => {
     expect(parseCoreConfig({ env: {}, homeDir: '/home/tester' }).desktopWorkspaceIndexPath).toBeUndefined()
     expect(parseCoreConfig({ env: { PROFER_CORE_DESKTOP_WORKSPACE_INDEX: '/desktop/agent-workspaces.json' } }).desktopWorkspaceIndexPath)

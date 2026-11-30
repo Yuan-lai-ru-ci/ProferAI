@@ -54,6 +54,9 @@ export interface SyncSessionIndexStoreOptions {
 export function createSyncSessionIndexStore(getPath: () => string, options: SyncSessionIndexStoreOptions = {}): SyncSessionIndexStore {
   const writeMode = options.writeMode ?? 'immediate'
   const flushDelayMs = Math.max(1, options.flushDelayMs ?? 400)
+  /** 合并写失败后的重试间隔：指数退避，避免 ENOSPC/权限故障时每 400ms 敲盘刷日志。 */
+  const MAX_FLUSH_RETRY_DELAY_MS = 30_000
+  let retryDelayMs = flushDelayMs
   let dirty = false
   let flushTimer: ReturnType<typeof setTimeout> | undefined
   let cache: {
@@ -260,8 +263,13 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     try { persist(data) }
     catch (error) {
       dirty = true
+      // 持续失败时指数退避（下次 scheduleFlush 使用 retryDelayMs）；成功后复位。
+      retryDelayMs = Math.min(Math.max(retryDelayMs * 2, flushDelayMs), MAX_FLUSH_RETRY_DELAY_MS)
+      // 结构性写入触发的 flushSync 失败后没有定时器兜底；补一个，避免无人再写时永远不落盘。
+      if (writeMode === 'coalesced' && !flushTimer) scheduleFlush()
       throw new Error('写入 Agent 会话索引失败', { cause: error })
     }
+    retryDelayMs = flushDelayMs
     // 物化失败不回滚权威索引：派生物下一次 flush 会按最新索引重建。
     try { options.onFlushed?.(data) } catch (error) { console.error('[session-store] 物化回调失败：', error) }
   }
@@ -273,11 +281,11 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
       flushTimer = undefined
       try { flushSync() }
       catch (error) {
-        // 保留 dirty，下个窗口继续重试；错误本身必须可见。
+        // flushSync 已按失败翻倍 retryDelayMs、保留 dirty；这里只负责下一窗口继续重试。
         console.error('[session-store] 合并写盘失败，稍后重试：', error)
         scheduleFlush()
       }
-    }, flushDelayMs)
+    }, retryDelayMs)
     ;(flushTimer as { unref?: () => void }).unref?.()
   }
 

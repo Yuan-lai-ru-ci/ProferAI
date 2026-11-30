@@ -24,9 +24,21 @@ export class CoreConnectionHost {
   private tlsServer?: HttpsServer
   private sockets = new Map<Duplex, Set<string>>()
   private transition = Promise.resolve()
-  private constructor(readonly service: CoreConnectionService, private options: CoreServerOptions, private onShutdown?: () => void) {}
-  static async open(configDir: string, coreId: string, options: CoreServerOptions, onShutdown?: () => void): Promise<CoreConnectionHost> {
-    const host = new CoreConnectionHost(await CoreConnectionService.open(configDir, coreId), options, onShutdown)
+  private constructor(
+    readonly service: CoreConnectionService,
+    private options: CoreServerOptions,
+    private onShutdown?: () => void,
+    /** 共享开关变化（启动恢复、PUT /connection/sharing 都会触发）；用于中继代理热挂载。 */
+    private onSharingChanged?: (state: { sharingEnabled: boolean; port: number }) => void,
+  ) {}
+  static async open(
+    configDir: string,
+    coreId: string,
+    options: CoreServerOptions,
+    onShutdown?: () => void,
+    onSharingChanged?: (state: { sharingEnabled: boolean; port: number }) => void,
+  ): Promise<CoreConnectionHost> {
+    const host = new CoreConnectionHost(await CoreConnectionService.open(configDir, coreId), options, onShutdown, onSharingChanged)
     host.service.onRevoke(id => { for (const [socket, ids] of host.sockets) if (ids.has(id)) socket.destroy() })
     if (host.service.state().sharingEnabled) await host.setSharing(true)
     return host
@@ -71,7 +83,7 @@ export class CoreConnectionHost {
     return next
   }
   private async changeSharing(enabled: boolean): Promise<void> {
-    if (!enabled) { await this.stopTransport(); this.service.setSharing(false); return }
+    if (!enabled) { await this.stopTransport(); this.service.setSharing(false); this.notifySharing(); return }
     if (this.tlsServer?.listening) return
     if (!this.options.apiKey) throw new Error('共享需要本机 owner API Key')
     const authenticate = (token: string | undefined): string | undefined => token === this.options.apiKey ? undefined : this.service.authenticate(token)
@@ -109,6 +121,7 @@ export class CoreConnectionHost {
     this.tlsServer = server
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('TLS 监听失败')
     this.service.setSharing(true, address.port)
+    this.notifySharing()
     this.discovery = new CoreDiscoveryPublisher(() => this.service.state())
     try { await this.discovery.start() } catch (error) { this.discovery.close(); console.warn('[Core] 局域网发现不可用，仍可使用邀请地址', error) }
   }
@@ -116,6 +129,13 @@ export class CoreConnectionHost {
     let ids = this.sockets.get(socket)
     if (!ids) { ids = new Set(); this.sockets.set(socket, ids); socket.once('close', () => this.sockets.delete(socket)) }
     if (id) ids.add(id)
+  }
+  /** 共享状态变化后通知宿主（中继代理据此启停）；观测失败不影响连接状态。 */
+  private notifySharing(): void {
+    if (!this.onSharingChanged) return
+    const state = this.service.state()
+    try { this.onSharingChanged({ sharingEnabled: state.sharingEnabled, port: state.port }) }
+    catch (error) { console.warn('[Core] 共享状态回调失败：', error) }
   }
   private async stopTransport(): Promise<void> {
     this.discovery?.close(); this.discovery = undefined
