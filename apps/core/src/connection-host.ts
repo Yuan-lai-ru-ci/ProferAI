@@ -5,6 +5,7 @@ import { isCoreConnectionTtl } from '@profer/shared'
 import { CoreDiscoveryPublisher } from './connection-discovery'
 import { CoreConnectionService } from './connection-service'
 import { attachCoreWebSocketGateway } from './gateway'
+import { relayConfigFromEnv } from './relay-agent'
 import { createCoreServer, listenCoreServer, type CoreServerOptions } from './server'
 
 function json(response: ServerResponse, status: number, body: unknown): void { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
@@ -70,7 +71,7 @@ export class CoreConnectionHost {
         if (input.addresses !== undefined && (!Array.isArray(input.addresses) || input.addresses.length > 32 || !input.addresses.every(value => typeof value === 'string'))) throw new Error('addresses 无效')
         if (input.ttlSeconds !== undefined && !isCoreConnectionTtl(input.ttlSeconds)) throw new Error('邀请时长无效')
         if (input.bindingTtlSeconds !== undefined && !isCoreConnectionTtl(input.bindingTtlSeconds)) throw new Error('连接期限无效')
-        const relayPublicUrl = process.env.PROFER_CORE_RELAY_PUBLIC_URL?.trim()
+        const relayPublicUrl = relayConfigFromEnv()?.publicUrl
         json(response, 200, this.service.invite(input.addresses as string[] | undefined, typeof input.name === 'string' ? input.name : undefined, input.ttlSeconds as number | undefined, input.bindingTtlSeconds as number | undefined, relayPublicUrl ? [relayPublicUrl] : []))
       } else if (path.startsWith('/connection/bindings/') && request.method === 'DELETE') json(response, 200, { revoked: this.service.revoke(path.slice('/connection/bindings/'.length)) })
       else json(response, 404, { error: 'not_found' })
@@ -84,7 +85,8 @@ export class CoreConnectionHost {
   }
   private async changeSharing(enabled: boolean): Promise<void> {
     if (!enabled) { await this.stopTransport(); this.service.setSharing(false); this.notifySharing(); return }
-    if (this.tlsServer?.listening) return
+    // 已在监听时也要通知：中继代理可能因故障/停止而缺席，重复开启共享是唯一的补挂入口。
+    if (this.tlsServer?.listening) { this.notifySharing(); return }
     if (!this.options.apiKey) throw new Error('共享需要本机 owner API Key')
     const authenticate = (token: string | undefined): string | undefined => token === this.options.apiKey ? undefined : this.service.authenticate(token)
     // authorizeRequest 的成功仅映射为paired；禁止复用owner管理能力或信任请求role/host。

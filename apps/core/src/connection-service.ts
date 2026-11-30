@@ -62,7 +62,9 @@ export class CoreConnectionService {
       } catch { return true }
     })) throw new Error('邀请附加地址无效')
     const state = this.state(addresses)
-    const endpoints = [...new Set([...state.endpoints, ...extraEndpoints.map(value => value.trim())])]
+    // 中继/显式附加地址排在最前并截断到契约上限 32：多网卡机器本地地址可能超过 31 条，
+    // 若把中继挤掉或超限，Core 自己签发的邀请会被客户端解析器判为无效。
+    const endpoints = [...new Set([...extraEndpoints.map(value => value.trim()), ...state.endpoints])].slice(0, 32)
     const invitationToken = secret(); const expiresAt = Date.now() + ttlSeconds * 1000
     for (const [key, expiry] of this.invitations) if (expiry.expiresAt <= Date.now()) this.invitations.delete(key)
     if (this.invitations.size >= 32) throw new Error('有效邀请过多')
@@ -79,7 +81,13 @@ export class CoreConnectionService {
     const expiresAt = createdAt + expiry.bindingTtlSeconds * 1000
     const binding = { expiresAt, id: bindingId, clientName: clientName.trim(), createdAt, hash: hash(credential) }
     this.data.bindings.push(binding)
-    this.save()
+    try { this.save() }
+    catch (error) {
+      // 落盘失败不能把一次性邀请吃掉、也不能留下所有者不知情的内存绑定。
+      this.data.bindings = this.data.bindings.filter(item => item.id !== bindingId)
+      this.invitations.set(digest, expiry)
+      throw error
+    }
     this.scheduleExpiry(binding)
     return { coreId: this.data.coreId, name: this.data.name, bindingId, credential, expiresAt }
   }

@@ -498,11 +498,15 @@ function saveCoreEndpoint(id: string, input: CoreEndpointInput): Promise<CoreTar
     const old = input.endpointId ? target.endpoints.find(item => item.id === input.endpointId) : undefined
     if (input.endpointId && !old) throw new Error('找不到要编辑的 Core 地址')
     const baseUrl = normalizeUrl(input.baseUrl)
-    if (store.targets.some(item => item.endpoints.some(e => e.baseUrl === baseUrl && e.id !== old?.id))) throw new Error('该 Core 地址已保存')
+    // SSH 等临时线路（plainOwnerEndpoint）允许与旧的 ssh: 线路复用同一 loopback 端口；
+    // 其它情况仍保持全局 baseUrl 唯一。
+    const conflicts = store.targets.some(item => item.endpoints.some(e => e.id !== old?.id && e.baseUrl === baseUrl
+      && !(input.plainOwnerEndpoint && e.label?.startsWith('ssh:'))))
+    if (conflicts) throw new Error('该 Core 地址已保存')
     const token = input.token?.trim() || (old ? decryptToken(old.encryptedToken) : '')
     if (!token) throw new Error('Core Token 不能为空')
     // SSH/owner 直连线路不走配对证书：继承 identityPin 会让 verifyEndpoint 强制 https:，
-// 直接抛「Core 配对地址或身份指纹无效」。
+    // 直接抛「Core 配对地址或身份指纹无效」。
     const knownPin = input.plainOwnerEndpoint ? undefined : (old?.identityPin ?? target.endpoints.find(item => item.identityPin)?.identityPin)
     const endpoint = { id: old?.id ?? randomUUID(), label: validLabel(input.label) ?? old?.label ?? '备用地址', baseUrl,
       ...(old?.tunnel ? { tunnel: true } : {}),
@@ -591,7 +595,7 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   return listCoreTargets()
 }
 
-function selectCoreTarget(id: string, options: { reconnect?: boolean } = {}): Promise<CoreTargetsSnapshot> {
+function selectCoreTarget(id: string, options: { reconnect?: boolean; remember?: boolean } = {}): Promise<CoreTargetsSnapshot> {
   explicitSelection += 1
   clearTimeout(startupRetry)
   startupRetry = undefined
@@ -600,7 +604,9 @@ function selectCoreTarget(id: string, options: { reconnect?: boolean } = {}): Pr
     if (id === LOCAL_TARGET_ID) return activateLocal(store, true)
     const target = requireTarget(store, id)
     if (!options.reconnect && id === activeId(store) && targetStatus === 'connected') return listCoreTargets()
-    return connectTarget(store, target, { remember: true })
+    // SSH 等临时线路不能写进 preferredId：桌面退出后 loopback 端口即失效，
+    // 下次启动会对着死端口无限重连，甚至把 owner token 发给复用该端口的本地进程。
+    return connectTarget(store, target, { remember: options.remember ?? true })
   })
 }
 
@@ -796,6 +802,10 @@ async function activateSavedCoreTarget(): Promise<void> {
   const saved = readStore()
   if (saved.preferredId === LOCAL_TARGET_ID) return Promise.resolve()
   const preferred = saved.preferredId
+  // 旧版本曾把 SSH 临时线路写成 preferred：loopback 端口在退出后失效，启动恢复必须跳过。
+  const preferredTarget = saved.targets.find(target => target.id === preferred)
+  const preferredEndpoint = preferredTarget?.endpoints.find(endpoint => endpoint.id === preferredTarget.selectedEndpointId)
+  if (preferredEndpoint?.label?.startsWith('ssh:')) { saved.preferredId = LOCAL_TARGET_ID; writeStore(saved); return Promise.resolve() }
   selectedId ??= preferred
   const request = explicitSelection
   startup = 'restoring'

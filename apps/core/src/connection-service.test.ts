@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CoreConnectionService } from './connection-service'
@@ -149,5 +149,38 @@ test('邀请附加中继线路：HTTPS origin 合并去重，非法地址拒绝'
       expect(() => service.invite(['127.0.0.1'], undefined, 300, 86_400, [invalid])).toThrow('附加地址无效')
     }
     service.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('配对落盘失败时回滚绑定并保留一次性邀请', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return // 只读目录对 root/Windows 不生效
+  const dir = mkdtempSync(join(tmpdir(), 'core-pair-rollback-'))
+  try {
+    const service = await CoreConnectionService.open(dir, 'rollback-core')
+    const invite = service.invite(['127.0.0.1'])
+    chmodSync(dir, 0o500)
+    expect(() => service.pair(invite.invitationToken, 'Mac')).toThrow()
+    chmodSync(dir, 0o700)
+    // 落盘失败没有消费邀请，也没有留下半截绑定；恢复可写后同一邀请仍可配对。
+    expect(service.state().bindings).toHaveLength(0)
+    const paired = service.pair(invite.invitationToken, 'Mac')
+    expect(service.authenticate(paired.credential)).toBe(paired.bindingId)
+  } finally {
+    chmodSync(dir, 0o700)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('邀请端点截断到契约上限 32，且中继地址优先保留', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-invite-cap-'))
+  try {
+    const service = await CoreConnectionService.open(dir, 'cap-core')
+    const addresses = Array.from({ length: 40 }, (_, index) => `10.0.0.${index + 1}`)
+    const invite = service.invite(addresses, undefined, 300, 3600, ['https://relay.example.com'])
+    expect(invite.endpoints).toHaveLength(32)
+    expect(invite.endpoints[0]).toBe('https://relay.example.com')
+    // Core 自己签发的邀请必须能通过共享契约解析。
+    const { parseCoreConnectionInvitation } = await import('@profer/shared')
+    expect(parseCoreConnectionInvitation(JSON.stringify(invite)).endpoints).toHaveLength(32)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

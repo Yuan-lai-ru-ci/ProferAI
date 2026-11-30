@@ -24,10 +24,15 @@ function portsFixture(state: FakeState) {
         target.endpoints.push({ id: 'e-added', label: input.label, baseUrl: input.baseUrl })
       }
     },
-    selectTarget: async targetId => { calls.push(`selectTarget:${targetId}`) },
+    selectTarget: async (targetId, options) => { calls.push(`selectTarget:${targetId}:${options?.remember === false ? 'ephemeral' : 'remember'}`) },
     selectEndpoint: async (targetId, endpointId) => {
       calls.push(`selectEndpoint:${targetId}:${endpointId}`)
       state.targets.find(item => item.id === targetId)!.selectedEndpointId = endpointId
+    },
+    removeEndpoint: async (targetId, endpointId) => {
+      calls.push(`removeEndpoint:${targetId}:${endpointId}`)
+      const target = state.targets.find(item => item.id === targetId)!
+      target.endpoints = target.endpoints.filter(item => item.id !== endpointId)
     },
   }
   return { ports, calls }
@@ -38,7 +43,7 @@ test('新 Core：新增 target 并按 ssh 标签建线路', async () => {
   const { ports, calls } = portsFixture(state)
   const targetId = await attachSshTarget({ id: 'env-1', name: '构建机' }, { coreId: 'core-1', baseUrl: 'http://127.0.0.1:41000', token: 't' }, ports)
   expect(targetId).toBe('t-new')
-  expect(calls).toEqual([`add:${sshEndpointLabel('env-1')}`, 'selectTarget:t-new'])
+  expect(calls).toEqual([`add:${sshEndpointLabel('env-1')}`, 'selectTarget:t-new:ephemeral'])
 })
 
 test('同一 Core 已存在：原地更新既有 ssh 线路并切换选中', async () => {
@@ -49,7 +54,7 @@ test('同一 Core 已存在：原地更新既有 ssh 线路并切换选中', asy
   const { ports, calls } = portsFixture(state)
   const targetId = await attachSshTarget({ id: 'env-1', name: '构建机' }, { coreId: 'core-1', baseUrl: 'http://127.0.0.1:41000', token: 't' }, ports)
   expect(targetId).toBe('t1')
-  expect(calls).toEqual(['save:t1:e2', 'selectTarget:t1', 'selectEndpoint:t1:e2'])
+  expect(calls).toEqual(['save:t1:e2', 'selectEndpoint:t1:e2', 'selectTarget:t1:ephemeral'])
   expect(state.targets[0]?.endpoints[1]?.baseUrl).toBe('http://127.0.0.1:41000')
 })
 
@@ -59,6 +64,5 @@ test('同一 Core 但尚无 ssh 线路：追加新线路并切换选中', async 
   ] }] }
   const { ports, calls } = portsFixture(state)
   await attachSshTarget({ id: 'env-9', name: '构建机' }, { coreId: 'core-1', baseUrl: 'http://127.0.0.1:42000', token: 't' }, ports)
-  expect(calls.slice(0, 2)).toEqual(['save:t1:new', 'selectTarget:t1'])
-  expect(calls[2]).toBe('selectEndpoint:t1:e-added')
+  expect(calls).toEqual(['save:t1:new', 'selectEndpoint:t1:e-added', 'selectTarget:t1:ephemeral'])
 })

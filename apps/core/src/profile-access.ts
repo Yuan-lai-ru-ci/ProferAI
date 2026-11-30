@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /**
@@ -55,6 +55,10 @@ export function createCoreProfileAccess(configDir: string): CoreProfileAccess {
   const readStored = (): StoredProfileAccess | null => {
     if (!existsSync(path)) return null
     try {
+      // 与 core-connection.json 同口径：拒绝符号链接与组/其他可读写，异常按未配置处理。
+      // 写入侧已是 0600，这里防的是被替换/拷贝后的宽松权限。
+      const stat = lstatSync(path)
+      if (!stat.isFile() || stat.isSymbolicLink() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error('档案访问配置权限无效')
       const value = JSON.parse(readFileSync(path, 'utf8')) as Partial<StoredProfileAccess>
       if (value.version !== 1 || typeof value.salt !== 'string' || typeof value.hash !== 'string'
         || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) throw new Error('档案访问配置结构无效')

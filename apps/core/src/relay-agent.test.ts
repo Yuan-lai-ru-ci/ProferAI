@@ -104,3 +104,58 @@ test('空闲隧道不连接本机 TLS 端口，配对并收到首个字节后才
   await waitFor(() => echoConnections === 1)
   await waitFor(() => Buffer.concat(received).toString() === 'pair-after-idle')
 })
+
+test('隧道配对后立即补位：池满时第二个客户端仍能配对', async () => {
+  const events: RelayEvent[] = []
+  const publicPort = await freePort()
+  relay = await startRelayServer({ publicPorts: new Map([['core-token', publicPort]]), onEvent: event => events.push(event) })
+  echo = createServer(socket => { socket.on('data', chunk => socket.write(chunk)) })
+  const localPort = await listen(echo)
+  agent = startCoreRelayAgent({ relayHost: '127.0.0.1', relayPort: relay.dataPort, token: 'core-token', localPort, poolSize: 1 })
+  await waitFor(() => events.filter(event => event.type === 'agent_registered').length >= 1)
+
+  const first = connect({ host: '127.0.0.1', port: publicPort })
+  clients.push(first)
+  await new Promise<void>((resolve, reject) => { first.once('connect', resolve); first.once('error', reject) })
+  first.write('first-client')
+  await waitFor(() => events.filter(event => event.type === 'agent_registered').length >= 2)
+
+  // 第二条隧道在第一条仍开着时就绪：第二个公网客户端不会收到 no_agent。
+  const second = connect({ host: '127.0.0.1', port: publicPort })
+  clients.push(second)
+  await new Promise<void>((resolve, reject) => { second.once('connect', resolve); second.once('error', reject) })
+  const received: Buffer[] = []
+  second.on('data', chunk => received.push(chunk))
+  second.write('second-client')
+  await waitFor(() => Buffer.concat(received).toString() === 'second-client')
+})
+
+test('静默客户端占住的隧道会在首字节超时后被回收并补位', async () => {
+  const events: RelayEvent[] = []
+  const publicPort = await freePort()
+  relay = await startRelayServer({ publicPorts: new Map([['core-token', publicPort]]), onEvent: event => events.push(event) })
+  let echoConnections = 0
+  echo = createServer(socket => { echoConnections += 1; socket.on('data', chunk => socket.write(chunk)) })
+  const localPort = await listen(echo)
+  agent = startCoreRelayAgent({
+    relayHost: '127.0.0.1', relayPort: relay.dataPort, token: 'core-token', localPort, poolSize: 1, firstByteTimeoutMs: 200,
+  })
+  await waitFor(() => events.filter(event => event.type === 'agent_registered').length >= 1)
+
+  // 只建 TCP、不发任何字节：Core 侧不能让它永久占住唯一的池位。
+  const silent = connect({ host: '127.0.0.1', port: publicPort })
+  clients.push(silent)
+  await new Promise<void>((resolve, reject) => { silent.once('connect', resolve); silent.once('error', reject) })
+  // 首字节超时销毁隧道后，Core 会重新注册一条（已消费的空闲池连接不会触发 agent_closed 事件）。
+  await waitFor(() => events.filter(event => event.type === 'agent_registered').length >= 2, 3_000)
+  expect(echoConnections).toBe(0)
+
+  // 补位后的新隧道仍能正常转发。
+  const client = connect({ host: '127.0.0.1', port: publicPort })
+  clients.push(client)
+  await new Promise<void>((resolve, reject) => { client.once('connect', resolve); client.once('error', reject) })
+  const received: Buffer[] = []
+  client.on('data', chunk => received.push(chunk))
+  client.write('after-reclaim')
+  await waitFor(() => Buffer.concat(received).toString() === 'after-reclaim')
+})

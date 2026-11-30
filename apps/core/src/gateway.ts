@@ -391,6 +391,12 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
           } else throw new Error(`unsupported command: ${String(type)}`)
           if (!repliedEarly && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: true, data }))
         } catch (error) {
+          // ask-user 已先回包并恢复 Agent：后续异常（如发布订阅者抛错）只记录，
+          // 绝不能再对同一 commandId 发第二帧，否则桌面看到「成功后又失败」。
+          if (repliedEarly) {
+            console.error('[Core] 问答已回包后的收尾失败：', error instanceof Error ? error.message : error)
+            return
+          }
           const errorCode = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[A-Z_]+$/.test(error.code)
             ? error.code : undefined
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'command_result', requestId: commandId, commandId, ok: false, error: error instanceof Error ? error.message : String(error), code: errorCode }))

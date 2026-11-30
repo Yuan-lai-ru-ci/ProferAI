@@ -33,7 +33,6 @@ export function captureCoreDomainRoute(rawArgs: unknown[]) {
   }
   return {
     targetId: state.currentId, generation: state.generation, client, args, assertCurrent,
-    capabilities: current.capabilities ?? [],
     projectSessionId(id: string) { return !local && coreId ? namespaceCoreSessionId(id, coreId) : id },
     rawSessionId(id: string) {
       const parsed = parseCoreSessionId(id)

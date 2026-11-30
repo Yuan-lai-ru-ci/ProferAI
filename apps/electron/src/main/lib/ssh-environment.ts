@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, connect } from 'node:net'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
 const HOST_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/
 
@@ -27,10 +27,20 @@ export interface SshArtifacts {
   scriptPath: string
   platform: NodeJS.Platform
   arch: string
+  /**
+   * 完整运行目录（apps/core/dist 或打包 resources/bin）。
+   *
+   * core.js 的 external 依赖（zod / Claude SDK / Pi 包）、`core-runtime.json` 与
+   * `default-skills/` 都在同目录：只传两个文件的结果是新机器上 `Cannot find package 'zod'`
+   * 或退化成联网自动安装未锁定版本。存在该字段时按整目录流式部署。
+   */
+  directory?: string
 }
 
 export interface SshEnvironmentDeps {
   run(host: string, command: string, options?: SshRunOptions): Promise<SshCommandResult>
+  /** 把本地运行目录（tar 流）上传到远端目录；未提供时回退到旧的双文件上传。 */
+  uploadDirectory?(host: string, remoteDir: string, directory: string, timeoutMs?: number): Promise<void>
   spawnForward(host: string, localPort: number, remotePort: number): SshForwardProcess
   reserveLocalPort(): Promise<number>
   waitLocalPort(port: number, timeoutMs: number): Promise<void>
@@ -104,13 +114,13 @@ export function defaultSshArtifacts(options: { resourcesPath?: string; packaged?
   // 显式传入的 resourcesPath 优先。未打包的 Electron 里该目录不含 profer-core，会自然落到开发路径。
   const resourcesPath = options.resourcesPath ?? (process as { resourcesPath?: string }).resourcesPath
   if (resourcesPath) candidates.push(join(resourcesPath, 'bin'))
-  if (options.packaged && options.resourcesPath) candidates.push(join(options.resourcesPath, 'bin'))
   candidates.push(join(process.cwd(), 'apps/core/dist'), join(process.cwd(), '../core/dist'))
   const directory = candidates.find(candidate => existsSync(join(candidate, 'profer-core')) && existsSync(join(candidate, 'core.js')))
   if (!directory) throw new Error('未找到可部署的 Core 产物（需要 apps/core/dist 或打包 resources/bin）')
   return {
     binaryPath: join(directory, 'profer-core'),
     scriptPath: join(directory, 'core.js'),
+    directory,
     platform: process.platform,
     arch: process.arch,
   }
@@ -134,6 +144,35 @@ export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDep
         child.on('close', code => { clearTimeout(timeout); resolve({ stdout, stderr, code: code ?? 1 }) })
         if (options.input) child.stdin.end(options.input)
         else child.stdin.end()
+      })
+    },
+    uploadDirectory(host, remoteDir, directory, timeoutMs = 600_000) {
+      // 本地 tar 流 → ssh 远端解包：整目录（core.js + node_modules + default-skills +
+      // core-runtime.json）必须一起部署，external 依赖不会随 core.js 打包。
+      return new Promise<void>((resolveDone, reject) => {
+        const remote = `mkdir -p ${shellQuote(remoteDir)} && tar -xf - -C ${shellQuote(remoteDir)}`
+        const tar = spawn('tar', ['-C', directory, '-cf', '-', '.'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        const ssh = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, remote], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })
+        let stderr = ''
+        let settled = false
+        const finish = (error?: Error): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          try { tar.kill('SIGKILL') } catch { /* 已退出 */ }
+          try { ssh.kill('SIGKILL') } catch { /* 已退出 */ }
+          if (error) reject(error); else resolveDone()
+        }
+        const timer = setTimeout(() => finish(new Error(`SSH 运行目录上传超时：${host}`)), timeoutMs)
+        ;(timer as { unref?: () => void }).unref?.()
+        tar.on('error', error => finish(error))
+        ssh.on('error', error => finish(error))
+        tar.stdout.on('error', error => finish(error))
+        ssh.stdin?.on('error', () => { /* 以 ssh 退出码收敛 */ })
+        ssh.stderr?.on('data', chunk => { stderr += String(chunk) })
+        tar.stdout.pipe(ssh.stdin!)
+        tar.on('close', code => { if (code !== 0) finish(new Error(`本地打包失败（退出码 ${code}）`)) })
+        ssh.on('close', code => code === 0 ? finish() : finish(new Error(stderr.trim() || `远端解包失败（退出码 ${code}）`)))
       })
     },
     spawnForward(host, localPort, remotePort) {
@@ -222,29 +261,47 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
 
   const script = readFileSync(artifacts.scriptPath)
   const binary = readFileSync(artifacts.binaryPath)
-  const hash = createHash('sha256').update(script).digest('hex').slice(0, 16)
+  const manifestPath = artifacts.directory ? join(artifacts.directory, 'core-runtime.json') : undefined
+  // 目录部署的键必须覆盖运行清单：launcher/node_modules 变化时 core.js 可能不变。
+  const hash = createHash('sha256').update(script)
+    .update(manifestPath && existsSync(manifestPath) ? readFileSync(manifestPath) : Buffer.alloc(0))
+    .digest('hex').slice(0, 16)
   const remoteDir = `${home.trim()}/.profer/remote/${hash}`
   const configDir = `${home.trim()}/.profer`
 
+  // 整目录部署必须同时看到运行清单与 node_modules：core.js 的 external 依赖（zod /
+  // Claude SDK / Pi 包）与 default-skills 不在 core.js 里，只传两个文件会起不来。
+  const directoryDeploy = Boolean(artifacts.directory)
+  const markerCommand = directoryDeploy
+    ? `test -f ${shellQuote(`${remoteDir}/core.js`)} && test -x ${shellQuote(`${remoteDir}/profer-core`)} && test -f ${shellQuote(`${remoteDir}/core-runtime.json`)} && test -d ${shellQuote(`${remoteDir}/node_modules`)} && echo present || echo missing`
+    : `test -f ${shellQuote(`${remoteDir}/core.js`)} && test -x ${shellQuote(`${remoteDir}/profer-core`)} && echo present || echo missing`
+
   const mkdir = await deps.run(host, `mkdir -p ${shellQuote(remoteDir)}`)
   if (mkdir.code !== 0) throw new Error(`远端目录创建失败：${mkdir.stderr.trim()}`)
-  const marker = await deps.run(host, `test -f ${shellQuote(`${remoteDir}/core.js`)} && test -x ${shellQuote(`${remoteDir}/profer-core`)} && echo present || echo missing`)
+  const marker = await deps.run(host, markerCommand)
   if (!marker.stdout.includes('present')) {
-    const uploadScript = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/core.js`)}`, { input: script, timeoutMs: 120_000 })
-    if (uploadScript.code !== 0) throw new Error(`Core 脚本上传失败：${uploadScript.stderr.trim()}`)
-    const uploadBinary = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/profer-core`)}`, { input: binary, timeoutMs: 300_000 })
-    if (uploadBinary.code !== 0) throw new Error(`Core 二进制上传失败：${uploadBinary.stderr.trim()}`)
-    const chmod = await deps.run(host, `chmod 755 ${shellQuote(`${remoteDir}/profer-core`)}`)
-    if (chmod.code !== 0) throw new Error(`Core 权限设置失败：${chmod.stderr.trim()}`)
-    // cat > 不校验字节数：网络中断/配额不足可能留下截断文件，而 marker 只看存在+可执行。
-    // 用可移植的 wc -c（macOS/Linux 都有）核对大小，避免损坏产物被后续打开反复复用。
-    for (const [name, expected] of [['core.js', script.byteLength], ['profer-core', binary.byteLength]] as const) {
-      const check = await deps.run(host, `wc -c < ${shellQuote(`${remoteDir}/${name}`)}`)
-      if (check.code !== 0 || Number(check.stdout.trim()) !== expected) {
-        await deps.run(host, `rm -f ${shellQuote(`${remoteDir}/${name}`)}`).catch(() => undefined)
-        throw new Error(`Core 产物上传不完整（${name}），请重试`)
+    if (artifacts.directory && deps.uploadDirectory) {
+      try { await deps.uploadDirectory(host, remoteDir, artifacts.directory) }
+      catch (error) { throw new Error(`Core 运行目录上传失败：${error instanceof Error ? error.message : String(error)}`) }
+    } else {
+      const uploadScript = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/core.js`)}`, { input: script, timeoutMs: 120_000 })
+      if (uploadScript.code !== 0) throw new Error(`Core 脚本上传失败：${uploadScript.stderr.trim()}`)
+      const uploadBinary = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/profer-core`)}`, { input: binary, timeoutMs: 300_000 })
+      if (uploadBinary.code !== 0) throw new Error(`Core 二进制上传失败：${uploadBinary.stderr.trim()}`)
+      // cat > 不校验字节数：网络中断/配额不足可能留下截断文件，而 marker 只看存在+可执行。
+      // 用可移植的 wc -c（macOS/Linux 都有）核对大小，避免损坏产物被后续打开反复复用。
+      for (const [name, expected] of [['core.js', script.byteLength], ['profer-core', binary.byteLength]] as const) {
+        const check = await deps.run(host, `wc -c < ${shellQuote(`${remoteDir}/${name}`)}`)
+        if (check.code !== 0 || Number(check.stdout.trim()) !== expected) {
+          await deps.run(host, `rm -f ${shellQuote(`${remoteDir}/${name}`)}`).catch(() => undefined)
+          throw new Error(`Core 产物上传不完整（${name}），请重试`)
+        }
       }
     }
+    const chmod = await deps.run(host, `chmod 755 ${shellQuote(`${remoteDir}/profer-core`)}`)
+    if (chmod.code !== 0) throw new Error(`Core 权限设置失败：${chmod.stderr.trim()}`)
+    const deployed = await deps.run(host, markerCommand)
+    if (!deployed.stdout.includes('present')) throw new Error('Core 运行目录部署后仍缺少必需文件（core.js / profer-core / core-runtime.json / node_modules）')
   }
 
   let owner = await readOwner(deps, host, configDir)
@@ -258,10 +315,18 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
       `nohup ./profer-core core.js --desktop-independent >> ${shellQuote(`${remoteDir}/core.log`)} 2>&1 < /dev/null & echo $!`)
     if (start.code !== 0) throw new Error(`远端 Core 启动失败：${start.stderr.trim() || `退出码 ${start.code}`}`)
     const deadline = deps.now() + 20_000
+    let lastSeenPid: number | undefined
     while (!owner) {
       if (deps.now() >= deadline) throw new Error('远端 Core 未在超时内发布连接描述符（检查 core.log）')
       await deps.sleep(250)
-      owner = await readOwner(deps, host, configDir)
+      const candidate = await readOwner(deps, host, configDir)
+      // 远端可能残留上次崩溃的 .core-owner.json：只接受仍存活的 pid，且不接受本次启动前
+      // 就已存在的陈旧描述符（否则会把 token 转发到已被别的服务复用的端口）。
+      if (candidate && candidate.pid === lastSeenPid) continue
+      if (!candidate) { lastSeenPid = undefined; continue }
+      lastSeenPid = candidate.pid
+      if (!(await ownerAlive(deps, host, candidate.pid))) continue
+      owner = candidate
     }
   }
 

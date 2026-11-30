@@ -15,10 +15,12 @@ export interface CorePairingResult { coreId: string; bindingId: string; credenti
 /**
  * 本次连接是否允许桌面登记为宿主（clipboard / preview / browser RPC）。
  *
- * 宿主 RPC 仍只对 owner 身份开放：Core 向 owner 额外签发 `desktop.host`，
- * 配对连接（局域网/隧道 TLS）不会获得，网关也会拒绝 `register_desktop_host` /
- * `bind_desktop_host`。桌面必须按同一口径决定是否装配宿主 RPC：对配对连接注册宿主
- * 会以 `owner_only` 被拒，连带阻断该会话的首条消息。
+ * 宿主 RPC 仍只对 owner 身份开放：Core 向 owner 额外签发 `desktop.host`，配对连接
+ * （局域网/隧道 TLS）不会获得。桌面必须按同一口径决定是否装配宿主 RPC。
+ *
+ * 兼容说明：新 Core 对配对连接的 `register_desktop_host` / `bind_desktop_host` 返回
+ * **成功空操作**（兼容旧桌面，不 attach、不绑定会话），而不是报 `owner_only`；
+ * 因此“命令是否成功”不能作为宿主能力判据，唯一判据是能力位。
  */
 export function coreConnectionAllowsDesktopHost(capabilities: readonly string[] | undefined): boolean {
   return capabilities?.includes('desktop.host') === true

@@ -15,8 +15,9 @@ export interface SshTargetPorts {
   list(): { targets: Array<{ id: string; coreId?: string; endpoints?: Array<{ id: string; label?: string }>; selectedEndpointId?: string }> }
   addTarget(input: { name: string; baseUrl: string; token: string; label: string }): Promise<{ id: string }>
   saveEndpoint(targetId: string, input: { endpointId?: string; label: string; baseUrl: string; token: string; plainOwnerEndpoint?: boolean }): Promise<unknown>
-  selectTarget(targetId: string): Promise<unknown>
+  selectTarget(targetId: string, options?: { remember?: boolean }): Promise<unknown>
   selectEndpoint(targetId: string, endpointId: string): Promise<unknown>
+  removeEndpoint(targetId: string, endpointId: string): Promise<unknown>
 }
 
 export function sshEndpointLabel(environmentId: string): string {
@@ -30,18 +31,21 @@ export async function attachSshTarget(
 ): Promise<string> {
   const label = sshEndpointLabel(environment.id)
   const snapshot = ports.list()
-  const existing = snapshot.targets.find(target => target.coreId === endpoint.coreId)
+  const existing = snapshot.targets.find(target => target.id !== 'local' && target.coreId === endpoint.coreId)
   if (!existing) {
     const target = await ports.addTarget({ name: environment.name, baseUrl: endpoint.baseUrl, token: endpoint.token, label })
-    await ports.selectTarget(target.id)
+    // SSH 是临时 loopback 线路：不写 preferredId，退出后重启不会对着死端口重连。
+    await ports.selectTarget(target.id, { remember: false })
     return target.id
   }
   const known = existing.endpoints?.find(item => item.label === label)
   // SSH 是 owner 直连：明示不继承配对 pin（继承会把 http 线路强校验为 https 而失败）。
   await ports.saveEndpoint(existing.id, { ...(known ? { endpointId: known.id } : {}), label, baseUrl: endpoint.baseUrl, token: endpoint.token, plainOwnerEndpoint: true })
-  await ports.selectTarget(existing.id)
   const fresh = ports.list().targets.find(target => target.id === existing.id)
   const bound = fresh?.endpoints?.find(item => item.label === label)
-  if (bound && fresh?.selectedEndpointId !== bound.id) await ports.selectEndpoint(existing.id, bound.id)
+  // 先把新线路设为选中再切 target：selectTarget 会按当前选中线路连接，
+  // 旧线路（LAN/旧 SSH 端口）不可达时会把刚建好的健康线路误判为打开失败。
+  if (bound) await ports.selectEndpoint(existing.id, bound.id)
+  await ports.selectTarget(existing.id, { remember: false })
   return existing.id
 }

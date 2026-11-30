@@ -233,22 +233,25 @@ function EnvironmentEditor({ initial, targets, onCancel, onSaved }: EnvironmentE
         <div className="grid gap-2">
           <Label htmlFor="environment-ssh-host">SSH 主机</Label>
           <Input id="environment-ssh-host" value={sshHost} onChange={event => setSshHost(event.currentTarget.value)} placeholder="~/.ssh/config 中的 Host 名" />
+          <p className="text-xs text-muted-foreground">当前仅支持与桌面同平台同架构的远端（macOS ⇄ macOS、Linux ⇄ Linux）；Windows 桌面暂不支持 SSH 环境。</p>
         </div>
       )}
       <div className="grid gap-2">
         <Label htmlFor="environment-folders">文件夹（每行一个，绝对路径或 ~/ 开头）</Label>
         <Textarea id="environment-folders" rows={3} value={foldersText} onChange={event => setFoldersText(event.currentTarget.value)} placeholder="/Users/you/work" />
+        <p className="text-xs text-muted-foreground">当前版本仅保存此配置；会话执行接入后生效。</p>
       </div>
       <div className="flex items-center justify-between gap-3">
         <div>
           <Label htmlFor="environment-worktree">每会话使用独立 git worktree</Label>
-          <p className="text-xs text-muted-foreground">默认关闭；仅对 git 仓库中的文件夹生效。</p>
+          <p className="text-xs text-muted-foreground">默认关闭；仅对 git 仓库中的文件夹生效，执行接入后启用。</p>
         </div>
         <Switch id="environment-worktree" checked={worktreeDefault} onCheckedChange={setWorktreeDefault} />
       </div>
       <div className="grid gap-2">
         <Label htmlFor="environment-env-vars">环境变量（每行 KEY=VALUE）</Label>
         <Textarea id="environment-env-vars" rows={3} value={envVarsText} onChange={event => setEnvVarsText(event.currentTarget.value)} placeholder="PATH=/opt/tools/bin" />
+        <p className="text-xs text-muted-foreground">当前版本仅保存此配置；会话执行接入后注入。</p>
       </div>
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>取消</Button>

@@ -38,6 +38,8 @@ export interface RelayServerHandle {
 const MAX_HANDSHAKE_BYTES = 1_024
 /** 握手超时：慢连接/半开连接不能长期占用中继端口。 */
 const HANDSHAKE_TIMEOUT_MS = 10_000
+/** 配对后等待首批 TLS 字节的上限：静默客户端不能永久占住一条 Core 隧道。 */
+const PAIR_FIRST_BYTE_TIMEOUT_MS = 30_000
 
 /** 读取首行握手；超时、超过上限或对端提前关闭返回 undefined。 */
 function readHandshake(socket: Socket): Promise<string | undefined> {
@@ -61,6 +63,8 @@ function readHandshake(socket: Socket): Promise<string | undefined> {
         return
       }
       const line = buffer.slice(0, newline)
+      // 已出现换行也要校验行长度：单 chunk 可以有几十 KB，超限行不应交给 JSON.parse。
+      if (newline > MAX_HANDSHAKE_BYTES) { settle(undefined); return }
       const rest = buffer.slice(newline + 1)
       // 握手后紧邻的字节属于隧道数据：暂停可读流并把剩余放回，等配对后再恢复。
       socket.pause()
@@ -129,7 +133,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       emit({ type: 'pair', token })
       publicSocket.setNoDelay(true)
       agentSocket.setNoDelay(true)
-      const teardown = (): void => { publicSocket.destroy(); agentSocket.destroy() }
+      let firstByteSeen = false
+      const teardown = (): void => {
+        clearTimeout(firstByteTimer)
+        publicSocket.destroy(); agentSocket.destroy()
+      }
+      // 只建 TCP 不发字节的客户端会一直占着这条 agent 隧道（Core 侧池容量有限）。
+      // 配对后必须尽快看到 TLS ClientHello，否则双向销毁、让 Core 补新隧道。
+      const firstByteTimer = setTimeout(teardown, PAIR_FIRST_BYTE_TIMEOUT_MS)
+      publicSocket.once('data', () => { if (!firstByteSeen) { firstByteSeen = true; clearTimeout(firstByteTimer) } })
       publicSocket.once('error', teardown)
       agentSocket.once('error', teardown)
       publicSocket.pipe(agentSocket)
@@ -143,12 +155,20 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     await new Promise<void>((resolve, reject) => {
       publicServer.once('error', reject)
       publicServer.listen(publicPort, host, () => resolve())
+    }).catch(error => {
+      // 启动失败必须回收本 server，否则端口/句柄泄漏且外部无句柄可关。
+      try { publicServer.close() } catch { /* 未监听时 close 会报 ERR_SERVER_NOT_RUNNING */ }
+      throw error
     })
     publicServers.push(publicServer)
   }
   await new Promise<void>((resolve, reject) => {
     dataServer.once('error', reject)
     dataServer.listen(options.dataPort ?? 0, host, () => resolve())
+  }).catch(error => {
+    // 已创建成功的 public server 也要随启动失败一并回收。
+    for (const server of publicServers) { try { server.close() } catch { /* 已关闭 */ } }
+    throw error
   })
   const address = dataServer.address()
   const dataPort = typeof address === 'object' && address ? address.port : 0

@@ -18,21 +18,31 @@ function fixture(options: {
   markerPresent?: boolean
   prestartOwner?: boolean
   forwardFails?: boolean
-  truncatedUpload?: boolean
+  uploadFails?: boolean
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'profer-ssh-env-'))
   const scriptPath = join(dir, 'core.js')
   const binaryPath = join(dir, 'profer-core')
   writeFileSync(scriptPath, 'script-bytes')
   writeFileSync(binaryPath, 'binary')
+  writeFileSync(join(dir, 'core-runtime.json'), JSON.stringify({ format: 1 }))
+  mkdirSync(join(dir, 'node_modules'))
   const runs: Array<{ command: string; input?: Buffer }> = []
   const forwards: ForwardRecord[] = []
+  const uploads: Array<{ host: string; remoteDir: string; directory: string }> = []
   let started = false
+  // 目录部署是一个整体：上传前 marker 必须是 missing，上传成功后才 present。
+  let uploaded = options.markerPresent !== false
   const owner = options.owner === undefined
     ? { version: 1, port: 7788, token: 'owner-token', coreId: 'ssh-core-1', pid: 4321 }
     : options.owner
   const deps: Partial<SshEnvironmentDeps> = {
-    artifacts: { binaryPath, scriptPath, platform: 'linux', arch: 'x64' },
+    artifacts: { binaryPath, scriptPath, directory: dir, platform: 'linux', arch: 'x64' },
+    uploadDirectory: async (host, remoteDir, directory) => {
+      uploads.push({ host, remoteDir, directory })
+      if (options.uploadFails) throw new Error('fixture upload failure')
+      uploaded = true
+    },
     run: async (host, command, runOptions) => {
       runs.push({ command, ...(runOptions?.input ? { input: runOptions.input } : {}) })
       if (command.includes('uname -s')) return { stdout: options.probe ?? 'Linux\nx86_64\n/home/dev', stderr: '', code: 0 }
@@ -43,13 +53,12 @@ function fixture(options: {
         if (!owner || (!started && !options.prestartOwner)) return { stdout: '', stderr: '', code: 1 }
         return { stdout: JSON.stringify(owner), stderr: '', code: 0 }
       }
-      if (command.includes('kill -0')) return { stdout: (options.ownerAlive ?? true) ? 'alive' : 'dead', stderr: '', code: 0 }
-      // 上传后的字节数校验：按文件名回显真实长度（core.js=script-bytes，profer-core=binary）。
-      if (command.includes('wc -c <')) {
-        const bytes = command.includes('core.js') ? Buffer.byteLength('script-bytes') : Buffer.byteLength('binary')
-        return { stdout: `${options.truncatedUpload ? bytes - 1 : bytes}\n`, stderr: '', code: 0 }
+      if (command.includes('kill -0')) {
+        // 「进程已死」场景在重启后应变为存活：轮询只接受 ownerAlive 的描述符。
+        const alive = options.ownerAlive === false ? started : (options.ownerAlive ?? true)
+        return { stdout: alive ? 'alive' : 'dead', stderr: '', code: 0 }
       }
-      if (command.includes('test -f')) return { stdout: options.markerPresent === false ? 'missing' : 'present', stderr: '', code: 0 }
+      if (command.includes('test -f')) return { stdout: uploaded ? 'present' : 'missing', stderr: '', code: 0 }
       return { stdout: '', stderr: '', code: 0 }
     },
     spawnForward: (host, localPort, remotePort): SshForwardProcess => {
@@ -62,7 +71,7 @@ function fixture(options: {
     sleep: async () => {},
     now: () => Date.now(),
   }
-  return { dir, deps, runs, forwards }
+  return { dir, deps, runs, forwards, uploads }
 }
 
 test('部署缺失产物、启动 detached Core、建立端口转发并返回端点', async () => {
@@ -71,8 +80,9 @@ test('部署缺失产物、启动 detached Core、建立端口转发并返回端
     const opened = await openSshEnvironment({ host: 'build-box', deps: f.deps })
     const commands = f.runs.map(run => run.command)
     expect(commands.some(command => command.startsWith('mkdir -p '))).toBe(true)
-    expect(f.runs.find(run => run.command.includes('core.js') && run.command.startsWith('cat >'))?.input?.toString()).toBe('script-bytes')
-    expect(f.runs.find(run => run.command.includes('profer-core') && run.command.startsWith('cat >'))?.input?.toString()).toBe('binary')
+    // 整目录部署：core.js 的 external 依赖、core-runtime.json 与 default-skills 必须一起上传。
+    expect(f.uploads).toEqual([{ host: 'build-box', remoteDir: expect.stringContaining('/.profer/remote/'), directory: f.dir }])
+    expect(f.runs.some(run => run.command.startsWith('cat >'))).toBe(false)
     expect(commands.some(command => command.includes('chmod 755'))).toBe(true)
     expect(commands.some(command => command.includes('nohup ./profer-core core.js'))).toBe(true)
     // 独立常驻判定只看 argv：缺 --desktop-independent 时远端 Core 不发布 owner 描述符。
@@ -88,6 +98,7 @@ test('产物已存在且远端 Core 存活时直接复用，不重复上传/启�
   const f = fixture({ markerPresent: true, prestartOwner: true, ownerAlive: true })
   try {
     const opened = await openSshEnvironment({ host: 'build-box', deps: f.deps })
+    expect(f.uploads).toHaveLength(0)
     expect(f.runs.some(run => run.command.startsWith('cat >'))).toBe(false)
     expect(f.runs.some(run => run.command.includes('nohup ./profer-core'))).toBe(false)
     expect(opened.endpoint.coreId).toBe('ssh-core-1')
@@ -128,10 +139,10 @@ test('非法主机名拒绝，不执行任何命令', async () => {
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 })
 
-test('上传后字节数不符时明确失败，不启动损坏产物', async () => {
-  const f = fixture({ markerPresent: false, truncatedUpload: true })
+test('运行目录上传失败时明确失败，不启动残缺产物', async () => {
+  const f = fixture({ markerPresent: false, uploadFails: true })
   try {
-    await expect(openSshEnvironment({ host: 'build-box', deps: f.deps })).rejects.toThrow('上传不完整')
+    await expect(openSshEnvironment({ host: 'build-box', deps: f.deps })).rejects.toThrow('Core 运行目录上传失败')
     expect(f.runs.some(run => run.command.includes('nohup ./profer-core'))).toBe(false)
     expect(f.forwards).toHaveLength(0)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }

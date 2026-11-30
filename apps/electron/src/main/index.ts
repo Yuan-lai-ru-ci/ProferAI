@@ -10,7 +10,7 @@ import { createConnection } from 'net'
 import { existsSync } from 'fs'
 import { appendDevDiagnostic } from './lib/dev-diagnostics-log'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
-import { handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './lib/core-deep-link'
+import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './lib/core-deep-link'
 import { stopAllSshEnvironments } from './lib/execution-environment-service'
 import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_CORE_READY, STARTUP_STAGE_CORE_FAILED, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
@@ -1009,27 +1009,47 @@ const pendingPairLinks: string[] = []
 function dispatchCorePairLink(url: string): void {
   if (!pairLinkReady) { pendingPairLinks.push(url); return }
   void (async () => {
+    // 先校验再弹确认：非 core-pair 的 profer:// 链接不应触发「是否切换内核」的安全提示，
+    // 失效/用过的邀请也要给用户明确反馈，而不是只写控制台。
+    const decoded = decodeCorePairLink(url)
+    if ('reason' in decoded) {
+      console.warn('[Core] 配对深链无效：', decoded.reason)
+      await showPairLinkDialog({ type: 'warning', title: '配对链接无效', message: '无法使用该配对链接', detail: decoded.reason })
+      return
+    }
     // 配对 = 把后续会话数据发往对方 Core。首次接入（还没有远程目标）可直接进行；
     // 已有其它内核时必须由用户在系统对话框里确认，拒绝外部链接静默换目标。
     if (!shouldAutoSelectPairLink(listCoreTargets())) {
-      const options = {
-        type: 'warning' as const,
+      const response = await showPairLinkDialog({
+        type: 'warning',
         title: '配对 Core',
         message: '是否配对并切换到新的内核？',
         detail: '配对后，后续会话、消息与附件会发送到该内核。只在信任链接来源时继续。',
         buttons: ['配对并切换', '取消'],
         defaultId: 1,
         cancelId: 1,
-        noLink: true,
-      }
-      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => !window.isDestroyed())
-      const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
-      if (answer.response !== 0) { console.info('[Core] 用户取消配对深链'); return }
+      })
+      if (response !== 0) { console.info('[Core] 用户取消配对深链'); return }
     }
-    const result = await handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
-    if (result.status === 'invalid') console.warn('[Core] 配对深链无效：', result.reason)
-    else if (result.status === 'paired') console.info('[Core] 已通过配对深链接入内核：', result.invitation.coreId)
-  })().catch(error => console.error('[Core] 配对深链失败：', error))
+    try {
+      const result = await handleCorePairLink(url, invitation => pairAndSelectCoreInvitation(invitation))
+      if (result.status === 'paired') console.info('[Core] 已通过配对深链接入内核：', result.invitation.coreId)
+    } catch (error) {
+      console.error('[Core] 配对深链失败：', error)
+      await showPairLinkDialog({
+        type: 'error', title: '配对失败', message: '未能配对到该内核',
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  })().catch(error => console.error('[Core] 配对深链处理异常：', error))
+}
+
+/** 配对深链相关的系统对话框；没有可用窗口时退回无父窗口版本。 */
+async function showPairLinkDialog(options: { type: 'warning' | 'error'; title: string; message: string; detail?: string; buttons?: string[]; defaultId?: number; cancelId?: number }): Promise<number> {
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => !window.isDestroyed())
+  const messageBoxOptions = { ...options, buttons: options.buttons ?? ['知道了'], defaultId: options.defaultId ?? 0, cancelId: options.cancelId, noLink: true }
+  const answer = parent ? await dialog.showMessageBox(parent, messageBoxOptions) : await dialog.showMessageBox(messageBoxOptions)
+  return answer.response
 }
 
 /**
