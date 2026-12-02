@@ -8,7 +8,7 @@ import type { AgentRuntimePreparationFailure } from './query-preparation'
 import { createAgentRunOwnershipRegistry, createAgentRunRejectionError } from './run-ownership'
 import type { AgentRunOwnershipRegistry, AgentRunOwnershipToken } from './run-ownership'
 import { readAgentStreamNext } from './stream-reader'
-import { canRetry, getRetryDelayMs, isRetryableError, waitForRetryDelay } from './retry'
+import { canRetry, DEFAULT_MAX_RETRIES, getRetryDelayMs, isRetryableError, waitForRetryDelay } from './retry'
 import type { RetryPolicy } from './retry'
 import type { AgentRuntimeAdapter, AgentRuntimeCallbacks, AgentRuntimePorts, AgentRuntimeQuery, AgentRuntimeRunReference, AgentRuntimeQueuedInput, AgentRuntimeQueuedInputResult } from './contract'
 import { createAgentRunContext, stampRunMessage } from './run-context'
@@ -607,7 +607,7 @@ export class AgentRuntimeCoordinator {
         if (outcome.status !== 'failed' || controller.signal.aborted) return controller.signal.aborted ? { status: 'stopped' } : outcome
 
         const shouldRetry = this.options.retry?.shouldRetry ?? ((error: string) => isRetryableError({ message: error }))
-        const policy: RetryPolicy = { ...this.options.retry, maxRetries: this.options.retry?.maxRetries ?? 0 }
+        const policy: RetryPolicy = { ...this.options.retry, maxRetries: this.options.retry?.maxRetries ?? DEFAULT_MAX_RETRIES }
         if (providerHasSideEffects || !shouldRetry(outcome.error) || !canRetry(retryCount + 1, retryWaitedMs, policy)) return outcome
         retryCount += 1
         const delayMs = getRetryDelayMs(retryCount, retryWaitedMs, policy)
