@@ -49,7 +49,13 @@ export interface TabContentProps {
   surface?: 'main' | 'right'
 }
 
-export function TabContent({ tabId, surface = 'main' }: TabContentProps): React.ReactElement {
+/**
+ * 标签内容渲染器。
+ *
+ * 性能约束：分屏缝拖拽时 MainArea 每帧重渲染（栏宽是它的状态），
+ * 这里用 memo 挡住——props 只有 tabId / surface 两个原始值，栏宽变化不会传导到两栏内容。
+ */
+function TabContentView({ tabId, surface = 'main' }: TabContentProps): React.ReactElement {
   const tabs = useAtomValue(tabsAtom)
   const tab = tabs.find((t) => t.id === tabId)
 
@@ -206,3 +212,5 @@ function MarkdownDocTab({ load, errorText, docClassName }: { load: () => Promise
     </div>
   )
 }
+
+export const TabContent = React.memo(TabContentView)

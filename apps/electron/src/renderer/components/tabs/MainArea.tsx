@@ -97,7 +97,14 @@ const GROUP_COLLAPSE_SNAP_PROGRESS = 0.5
 const GROUP_COLLAPSE_SNAP_MS = 160
 const GROUP_COLLAPSE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)'
 
-export function MainArea(): React.ReactElement {
+/**
+ * 主区根组件。
+ *
+ * 性能约束：AppShell 在拖拽分隔条时每帧都会重渲染（宽度预览状态在它身上），
+ * 这里必须用 memo 挡住父级重渲染，否则一次拖拽会把整个主区（TabBar / TabContent /
+ * AgentView 等）全部重算一遍。组件本身无 props，memo 永远命中；内部 atom 订阅不受影响。
+ */
+function MainAreaView(): React.ReactElement {
   const coreNavigationPhase = useAtomValue(coreSessionNavigationPhaseAtom)
   const tabs = useAtomValue(tabsAtom)
   const activeTabId = useAtomValue(activeTabIdAtom)
@@ -733,3 +740,5 @@ return subscribe(state => {
     </div>
   )
 }
+
+export const MainArea = React.memo(MainAreaView)

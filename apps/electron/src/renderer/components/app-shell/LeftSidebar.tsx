@@ -39,7 +39,13 @@ const COLLAPSED_WIDTH = 58;
 const DEFAULT_LIST_WIDTH = 246;
 const MIN_LIST_WIDTH = 230;
 
-export function LeftSidebar({
+/**
+ * 侧栏外壳。
+ *
+ * 性能约束：拖拽宽度时 AppShell 每帧重渲染，这里必须用 memo 挡住。
+ * 所有 props 都是原始值（数字/布尔），浅比较即可生效；内部 atom 订阅不受影响。
+ */
+function LeftSidebarView({
   width,
   noTransition,
   collapsedOverride,
@@ -141,3 +147,5 @@ export function LeftSidebar({
     </div>
   );
 }
+
+export const LeftSidebar = React.memo(LeftSidebarView)

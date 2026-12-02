@@ -136,7 +136,13 @@ function Guest({ request, bridge }: { request: BrowserGuestRequest; bridge: Brow
 
 export interface BrowserGuestHostProps { bridge?: BrowserGuestHostBridge; zIndex?: number }
 
-export function BrowserGuestHost({ bridge: suppliedBridge, zIndex = 1 }: BrowserGuestHostProps): React.ReactElement {
+/**
+ * 受管浏览器宿主。
+ *
+ * 性能约束：AppShell 在拖拽时每帧重渲染，这里用 memo 挡住，
+ * 避免每次拖拽都重新 diff 一遍 webview 宿主树。
+ */
+function BrowserGuestHostView({ bridge: suppliedBridge, zIndex = 1 }: BrowserGuestHostProps): React.ReactElement {
   const bridge = React.useMemo(() => suppliedBridge ?? window.electronAPI, [suppliedBridge])
   const [requests, setRequests] = React.useState<BrowserGuestRequest[]>([])
   const [status, setStatus] = React.useState('connecting')
@@ -160,3 +166,5 @@ export function BrowserGuestHost({ bridge: suppliedBridge, zIndex = 1 }: Browser
     {requests.map(request => <Guest key={`${browserGuestHostKey(request)}:${request.ticket}`} request={request} bridge={bridge} />)}
   </div>
 }
+
+export const BrowserGuestHost = React.memo(BrowserGuestHostView)

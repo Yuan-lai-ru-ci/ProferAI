@@ -45,7 +45,13 @@ import {
   DropdownMenuTrigger,
 } from '@profer/ui/primitives/dropdown-menu'
 
-export function RightSidePanel({ width }: { width?: number }): React.ReactElement | null {
+/**
+ * 右侧文件面板。
+ *
+ * 性能约束：宽度变化由 AppShell 每帧传入，memo 能让其它状态（如左栏拖拽预览）
+ * 引起的父级重渲染在这里断链；宽度自身变化仍会正常重渲染。
+ */
+function RightSidePanelView({ width }: { width?: number }): React.ReactElement | null {
   const store = useStore()
   const workTabs = useAtomValue(rightWorkspaceTabsAtom)
   const selected = useAtomValue(rightWorkspaceSelectionAtom)
@@ -258,3 +264,5 @@ export function RightSidePanel({ width }: { width?: number }): React.ReactElemen
     />
   )
 }
+
+export const RightSidePanel = React.memo(RightSidePanelView)
