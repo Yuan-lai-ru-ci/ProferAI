@@ -98,7 +98,7 @@ import { getChannelById } from './channel-manager'
 import { runDesktopRuntimeAgent } from './agent-runtime-desktop-entry'
 import { beginPiCheckpointTurn } from './pi-file-checkpoint-lifecycle'
 import type { AgentRuntimePolicyResolutionInput } from './agent-runtime-policy-snapshot'
-import { ensurePresetSystemReady, getAgentPresetByReference, presetReferenceForId } from './agent-preset-manager'
+import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPresetReference } from './agent-preset-manager'
 import { DEFAULT_MODEL_ID, DEFAULT_SESSION_TITLE } from './agent-prompt-utils'
 import { evaluatePptCapability } from './ppt-capability-gate'
 import { sdkPermissionModeForProferMode } from './agent-retry-utils'
@@ -878,12 +878,16 @@ export async function runAgent(
   // 本函数不自读环境变量（parity 断言：函数体内不得出现开关字面量），只调判定函数一次。
   // 顺序：开关判定 → 桌面入口自承担 registerWebContents / backlog / 入口清未读 → 守卫 → claim；
   // claim 之前不得有 await（runDesktopRuntimeAgent 内部同样保证）。
+  // 桌面 IPC 发送默认按用户发起；显式传入的 initiator（自动化 / 委派等）优先。
+  // Core Pi 路径和桌面 runtime 路径都必须带上它，否则 run_complete 的
+  // completion.initiator 会缺失，依赖它的收尾逻辑（未读策略、输入建议等）会静默跳过。
+  const resolvedInitiator = input.initiator ?? resolveInputInitiator(input, undefined)
   if (isIndependentLocalCore() || isLocalCorePiInput(input)) {
-    await runAgentThroughLocalCore(input, webContents)
+    await runAgentThroughLocalCore({ ...input, initiator: resolvedInitiator }, webContents)
     return
   }
   if (resolveDesktopRunChain(input) === 'runtime') {
-    await runDesktopRuntimeAgent(input, {
+    await runDesktopRuntimeAgent({ ...input, initiator: resolvedInitiator }, {
       // 桌面入口在结束时调用 sender；原始窗口可能已交出会话，按当前绑定送达一次。
       sender: {
         isDestroyed: () => !getSessionWebContents(input.sessionId),
@@ -1283,8 +1287,8 @@ function resolveRuntimeHeadlessPolicyContext(
   workspaceSlug: string | undefined,
 ): AgentRuntimePolicyResolutionInput | undefined {
   ensurePresetSystemReady()
-  const presetReference = sessionMeta?.presetReference
-    ?? presetReferenceForId(workspaceSlug, sessionMeta?.presetId)
+  const presetReference = resolveSessionPresetReference(sessionMeta, workspaceSlug)
+  if (!presetReference) throw new Error('AGENT_PRESET_REQUIRED: 当前工作区还没有可用预设，请先在设置中创建或启用一个 Agent 预设')
   const preset = getAgentPresetByReference(presetReference, workspaceSlug)
   // PPT 能力门禁：复用既有判定，不另写一套。
   const pptDecision = evaluatePptCapability({

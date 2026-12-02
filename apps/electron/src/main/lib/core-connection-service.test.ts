@@ -16,9 +16,23 @@ function harness(fail = false) {
     listCoreTargets: () => ({ currentId: 'old', targets: [{ id: 'unrelated-first' }] }),
     selectCoreTarget: async (id: string, options?: { reconnect?: boolean }) => { forcedReconnect = options?.reconnect === true; calls.push(id); if (fail) throw new Error('secret transport details'); return { currentId: id } },
   }
-  const api = new Function(...Object.keys(deps), `${script}; return { pairCoreInvitation, pairAndSelectCoreInvitation }`)(...Object.values(deps))
+  const api = new Function(...Object.keys(deps), `${script}; return { pairCoreInvitation, pairAndSelectCoreInvitation, projectCoreConnectionState }`)(...Object.values(deps))
   return { api, calls, saved, forcedReconnect: () => forcedReconnect }
 }
+test('共享状态投影只暴露可管理字段；关闭共享时不暴露线路', () => {
+  const { api } = harness()
+  const shared = {
+    coreId: 'core', name: 'Host', sharingEnabled: true, port: 443, endpoints: ['https://10.0.0.2:443'],
+    pin: { algorithm: 'spki-sha256', value: `sha256/${'A'.repeat(43)}=` },
+    bindings: [{ id: 'b', clientName: '手机', createdAt: 1, expiresAt: 2 }],
+  }
+  expect(api.projectCoreConnectionState(shared)).toMatchObject({
+    sharing: true, coreId: 'core', name: 'Host', endpoints: ['https://10.0.0.2:443'], manageable: true, localDesktop: false,
+    bindings: [{ id: 'b', name: '手机', createdAt: 1, expiresAt: 2 }],
+  })
+  expect(api.projectCoreConnectionState({ ...shared, sharingEnabled: false }).endpoints).toEqual([])
+})
+
 test('旧配对仅保存，新配对精确选择保存返回的目标', async () => {
   const { api, calls } = harness()
   expect((await api.pairCoreInvitation('invitation')).currentId).toBe('old')

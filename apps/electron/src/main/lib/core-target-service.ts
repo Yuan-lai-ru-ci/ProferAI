@@ -3,7 +3,6 @@ import { sendCoreWindowEvent, isSessionWindowHandoff } from './window-handoff-bu
 import type { WebContents } from 'electron'
 import { invalidatesAgentActivity, invalidateAgentActivity, isAgentCatalogPayload, sessionWebContents } from './agent-window-delivery'
 import { getAppWindowSummaries, getPrimaryMainWindow, isSecondaryWindowSessionOwner } from './main-app-windows'
-import { isIndependentLocalCore, isLocalCoreEnabled } from './core-local-mode'
 import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, CORE_MIN_COMPATIBLE_VERSION, isCoreVersionCompatible, coreConnectionAllowsDesktopHost } from '@profer/shared'
 import { BrowserWindow, app, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -12,7 +11,6 @@ import { projectRemoteGoalState, projectRemoteRunEvent } from './core-run-projec
 import { projectCoreChatEvent } from './core-chat-projection'
 import { observeCoreSessionMirrorPayload } from './core-session-mirror'
 import { pushChatStream } from './chat-stream-bus'
-import { getLocalCoreState, retryLocalCore } from './core-local-service'
 import { discoverPairedCore } from './core-discovery'
 import { CoreClient, CoreClientError, type CoreChatEvent, type CoreConnectionStatus } from './core-client'
 import { configureCoreHostConnection } from './core-host-connection'
@@ -339,13 +337,8 @@ function requireTarget(store: CoreTargetStore, id: string): StoredCoreTarget {
 
 function summaries(store: CoreTargetStore): CoreTargetSummary[] {
   const currentId = activeId(store)
-  const local = getLocalCoreState()
-  const localName = local.status === 'failed' ? '本机 Core（启动失败）' : local.status === 'starting' ? '本机 Core（启动中）' : local.status === 'stopped' ? '本机 Core（已停止）' : '本机 Core'
   return [
-    { id: LOCAL_TARGET_ID, name: localName, kind: 'local', status: currentId === LOCAL_TARGET_ID && activeClient && local.status === 'running' ? targetStatus : local.status === 'failed' ? 'error' : local.status === 'starting' ? 'starting' : 'disconnected',
-      executionOwner: isLocalCoreEnabled() ? 'core' : 'legacy',
-      ...(isIndependentLocalCore() ? { independent: true } : {}),
-      ...(localIdentity ? { coreId: localIdentity.coreId, version: localIdentity.version, capabilities: localIdentity.capabilities, platform: localIdentity.platform, osId: localIdentity.osId } : {}) },
+    { id: LOCAL_TARGET_ID, name: 'Desktop', kind: 'local', status: 'connected', executionOwner: 'legacy' },
     ...store.targets.map(target => ({
       id: target.id, name: target.name, kind: 'remote' as const, baseUrl: selectedEndpoint(target).baseUrl,
       endpoints: target.endpoints.map(({ id, label, baseUrl }) => ({ id, label, baseUrl })),
@@ -364,7 +357,7 @@ function listCoreTargets(): CoreTargetsSnapshot {
   const store = readStore()
   const currentId = activeId(store)
   const startupState = currentId === LOCAL_TARGET_ID
-    ? (getLocalCoreState().status === 'starting' ? 'restoring' : undefined)
+    ? undefined
     : startup ?? (!selectedId ? 'restoring' : undefined)
   return { currentId, generation, revision, startup: startupState, targets: summaries(store) }
 }
@@ -584,10 +577,6 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   if (windowId === undefined && localClient && (changed || previous !== localClient)) attachLocalCoreClient(localClient, publishLocalAgentEvent)
   if (previous && previous !== localClient) previous.close()
   publishSnapshot()
-  // 切回本机时若内核尚未拉起，主动走统一恢复入口，而不是把页面永久留在“未连接”。
-  if (!localClient && getLocalCoreState().status !== 'starting') {
-    void retryLocalCore().catch(error => console.error('[Core] 本机内核恢复失败:', error))
-  }
   if (changed) publishConnectedResources()
   if (localClient && changed && localIdentity?.capabilities.includes('chat')) {
     void localClient.refreshSnapshot().catch(error => console.error('[Core] 本机会话刷新失败:', error))
@@ -805,7 +794,7 @@ async function activateSavedCoreTarget(): Promise<void> {
   // 旧版本曾把 SSH 临时线路写成 preferred：loopback 端口在退出后失效，启动恢复必须跳过。
   const preferredTarget = saved.targets.find(target => target.id === preferred)
   const preferredEndpoint = preferredTarget?.endpoints.find(endpoint => endpoint.id === preferredTarget.selectedEndpointId)
-  if (preferredEndpoint?.label?.startsWith('ssh:')) { saved.preferredId = LOCAL_TARGET_ID; writeStore(saved); return Promise.resolve() }
+  if (preferredEndpoint?.label?.startsWith('ssh:')) { selectedId = preferred; startup = 'offline'; targetStatus = 'error'; publishSnapshot(); return }
   selectedId ??= preferred
   const request = explicitSelection
   startup = 'restoring'
@@ -880,7 +869,7 @@ function removeCoreTarget(id: string): Promise<CoreTargetsSnapshot> {
   return serialize(() => {
     const store = readStore()
     requireTarget(store, id)
-    if ([defaultContext, ...windowContexts.values()].some(target => target.getCurrentCoreTargetId() === id)) throw new Error('请先切回本机内核，再移除此连接')
+    if ([defaultContext, ...windowContexts.values()].some(target => target.getCurrentCoreTargetId() === id)) throw new Error('请先切回本机，再移除此连接')
     store.targets = store.targets.filter(target => target.id !== id)
     if (store.preferredId === id) store.preferredId = LOCAL_TARGET_ID
     remoteReconnectStates.delete(id)

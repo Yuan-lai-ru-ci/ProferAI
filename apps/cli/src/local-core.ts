@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, realpathSync } from 'node:fs'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { ensureIndependentOwner, readLocalCoreOwner, type LocalCoreOwnerOptions } from '@profer/session-store/execution-lock'
 import { resolveConfigDir, type PathOptions } from './paths'
 
@@ -23,9 +23,17 @@ export function resolveCoreLaunch(platform: NodeJS.Platform = process.platform, 
   const candidates = platform === 'win32' ? [adjacent]
     : [adjacent, ...(env.PATH ?? '').split(delimiter).filter(isAbsolute).map(dir => join(dir, executable))]
   for (const command of candidates) {
-    try { accessSync(command, constants.X_OK); return { command, args: [], runtimeDir: dirname(command) } } catch {}
+    try {
+      const resolved = realpathSync(command)
+      if (!statSync(resolved).isFile()) continue
+      accessSync(resolved, constants.X_OK)
+      const runtimeDir = dirname(resolved)
+      // 旧桌面把 CLI 与 Core 同放 resources/bin；即使 CLI 或 PATH 经过软链也不隐式启动该副本。
+      if (basename(runtimeDir).toLowerCase() === 'bin' && existsSync(join(dirname(runtimeDir), 'app.asar'))) continue
+      return { command: resolved, args: [], runtimeDir }
+    } catch { /* 不存在或不可执行：尝试下一个独立安装位置。 */ }
   }
-  throw new Error('未找到 profer-core；请安装 Core 或设置 PROFER_CORE_BIN')
+  throw new Error('未找到 profer-core；请单独安装独立 Core，或用 PROFER_CORE_BIN 指定其绝对路径')
 }
 
 /** Windows 的 status/stop 也必须明确同一 Core 安装，但绝不启动它。 */

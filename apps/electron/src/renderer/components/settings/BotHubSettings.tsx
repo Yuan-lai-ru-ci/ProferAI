@@ -253,7 +253,7 @@ export function BotHubSettings(): React.ReactElement {
       ? '未开启'
       : `${pocketServiceLabel(pocketStatus)}${pairedDevices ? ` · ${pairedDevices.length} 台已配对` : ''}`
   const coreMeta = currentCore
-    ? `${currentCore.name} · ${currentCore.status === 'connected' ? '已连接' : currentCore.status === 'error' ? '连接异常' : '未连接'}${remoteCoreCount > 0 ? ` · ${remoteCoreCount} 个远程内核` : ''}`
+    ? `${currentCore.name} · ${currentCore.executionOwner === 'legacy' && currentCore.kind === 'local' ? '桌面直接运行' : currentCore.status === 'connected' ? '已连接' : currentCore.status === 'error' ? '连接异常' : '未连接'}${remoteCoreCount > 0 ? ` · ${remoteCoreCount} 个远程内核` : ''}`
     : '正在读取内核状态'
   const coreStatusValue = currentCore?.status ?? 'disconnected'
 

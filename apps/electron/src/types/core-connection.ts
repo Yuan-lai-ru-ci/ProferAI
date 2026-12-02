@@ -18,6 +18,10 @@ export interface CoreConnectionState {
   name?: string
   endpoints: string[]
   bindings: CoreBindingSummary[]
+  /** 当前目标是桌面直跑的本机：不提供设备共享与邀请管理。 */
+  localDesktop?: boolean
+  /** 当前连接能否管理该 Core 的共享与设备授权（仅远程 owner 连接为 true）。 */
+  manageable?: boolean
 }
 
 export interface CoreInvitationResult {

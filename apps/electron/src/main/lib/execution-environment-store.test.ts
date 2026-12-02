@@ -45,11 +45,11 @@ test('首次迁移：本机环境 + 每个远程内核一对一枚举，当前�
   expect(migrated.file.currentId).toBe(paired!.id)
 })
 
-test('本机独立常驻 Core 迁移为 detached 生命周期', () => {
+test('本机环境始终随桌面退出，不再迁移为 detached', () => {
   const migrated = migrateEnvironmentStore({ version: 1, environments: [] }, [
-    { id: 'local', name: 'Mac', kind: 'local', detached: true },
+    { id: 'local', name: 'Mac', kind: 'local' },
   ], 'local', 1)
-  expect(migrated.file.environments[0]).toMatchObject({ kind: 'local', lifecycle: 'detached' })
+  expect(migrated.file.environments[0]).toMatchObject({ kind: 'local', lifecycle: 'app' })
 })
 
 test('已有环境时迁移幂等', () => {

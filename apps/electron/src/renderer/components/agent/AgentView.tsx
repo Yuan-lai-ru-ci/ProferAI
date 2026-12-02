@@ -76,7 +76,7 @@ import { updateComposerRuntime, updateComposerSettings, openComposerFileDialog, 
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
 import { registerShortcut } from '@/lib/shortcut-registry'
 import { autoPreviewEnabledAtom, previewFileMapAtom, pendingQuoteInsertMapAtom, agentInterruptionMapAtom } from '@/atoms/preview-atoms'
-import { coreTargetsAtom, coreTargetsLoadedAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, coreTargetTransient, ownsCoreResources, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom, coreTargetsLoadedAtom, coreChannelsAtom, coreChannelsLoadedAtom, coreCatalogRevisionAtom, coreTargetTransient, ownsCoreResources } from '@/atoms/core-target-atoms'
 import { openFilePreviewTabForSession } from '@/components/diff/preview-opener'
 import type { AgentInterruptionState } from '@/atoms/preview-atoms'
 import {
@@ -100,6 +100,7 @@ import {
   agentSessionDraftHtmlAtom,
   agentSessionDraftHtmlAtomFamily,
   agentPromptSuggestionsAtom,
+  agentTurnSuggestionsAtom,
   agentMessageRefreshAtom,
   agentDiffRefreshVersionAtom,
   agentNonGitFileChangesAtom,
@@ -131,7 +132,7 @@ import { persistedGraphAtomFamily } from '@/atoms/graph-atoms'
 import { generateSummary } from '@profer/project-core'
 import { isTaskProgressTool } from './task-progress'
 import { useSessionContextUsage } from './use-session-context-usage'
-import { settingsOpenAtom, settingsTabAtom } from '@/atoms/settings-tab'
+import { settingsOpenAtom } from '@/atoms/settings-tab'
 import { activeViewAtom } from '@/atoms/active-view'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { openExplorationBranchTab } from '@/lib/exploration-tab'
@@ -400,7 +401,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const [thinkingExpanded, setThinkingExpanded] = useAtom(thinkingExpandedAtom)
   const globalEffort = useAtomValue(agentEffortAtom)
   const setSettingsOpen = useSetAtom(settingsOpenAtom)
-  const setSettingsTab = useSetAtom(settingsTabAtom)
   const setActiveView = useSetAtom(activeViewAtom)
   const globalWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
   const coreTarget = useAtomValue(coreTargetsAtom)
@@ -491,12 +491,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const localChannels = useAtomValue(channelsAtom)
   const remoteChannels = useAtomValue(coreChannelsAtom)
   const setRemoteChannels = useSetAtom(coreChannelsAtom)
-  const independentCore = usesIndependentLocalCore(coreTarget)
-  const usesCoreCatalog = isRemoteCore || independentCore
+  const usesCoreCatalog = isRemoteCore
   const supportsRewindReceipts = coreTarget.targets.find(item => item.id === coreTarget.currentId)?.capabilities?.includes('agent.rewind.recovery.v1') ?? false
   const catalogStatus = coreTarget.targets.find(target => target.id === coreTarget.currentId)?.status
   const coreSnapshotLoaded = useAtomValue(coreTargetsLoadedAtom)
-  const catalogTransient = coreTargetTransient(catalogStatus)
+  const catalogTransient = isRemoteCore && coreTargetTransient(catalogStatus)
   const catalogRevision = useAtomValue(coreCatalogRevisionAtom)
   const globalChannels = usesCoreCatalog ? remoteChannels : localChannels
   // 非本机内核的渠道归属所属 Core，桌面没有“已启用渠道”清单；
@@ -710,6 +709,39 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const suggestionsMap = useAtomValue(agentPromptSuggestionsAtom)
   const suggestion = suggestionsMap.get(sessionId) ?? null
   const setPromptSuggestions = useSetAtom(agentPromptSuggestionsAtom)
+  const turnSuggestionsMap = useAtomValue(agentTurnSuggestionsAtom)
+  const turnSuggestion = turnSuggestionsMap.get(sessionId) ?? null
+  const setTurnSuggestions = useSetAtom(agentTurnSuggestionsAtom)
+  const clearTurnSuggestion = React.useCallback(() => {
+    setTurnSuggestions((prev) => {
+      if (!prev.has(sessionId)) return prev
+      const map = new Map(prev)
+      map.delete(sessionId)
+      return map
+    })
+    void window.electronAPI.clearTurnSuggestion(sessionId).catch(() => { /* 清理失败不影响 UI */ })
+  }, [sessionId, setTurnSuggestions])
+  // 重启/重新打开会话后，从桌面持久化文件恢复最近一次建议。
+  React.useEffect(() => {
+    if (isPlanMode) return
+    let cancelled = false
+    void window.electronAPI.getTurnSuggestion(sessionId).then((persisted) => {
+      if (cancelled || !persisted) return
+      setTurnSuggestions((prev) => {
+        if (prev.has(sessionId)) return prev
+        const map = new Map(prev)
+        map.set(sessionId, persisted)
+        return map
+      })
+    }).catch(() => { /* 恢复失败按无建议处理 */ })
+    return () => { cancelled = true }
+  }, [sessionId, setTurnSuggestions, isPlanMode])
+  // 新一轮开始时旧建议立即作废；初次挂载时即使 streaming 还是恢复态，也不能清掉刚恢复的持久化建议。
+  const wasStreamingRef = React.useRef(streaming)
+  React.useEffect(() => {
+    if (streaming && !wasStreamingRef.current) clearTurnSuggestion()
+    wasStreamingRef.current = streaming
+  }, [streaming, clearTurnSuggestion])
   const openSession = useOpenSession()
   const setAttachedDirsMap = useSetAtom(agentAttachedDirectoriesMapAtom)
   const attachedDirsMap = useAtomValue(agentAttachedDirectoriesMapAtom)
@@ -830,11 +862,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   )
   // 选择器里至少得有一个本内核可选的模型，否则引导用户去设置页。
   const canRepairBinding = React.useMemo(
-    () => bindingState !== null && bindingState !== 'ok' && (bindingState !== 'unbound' || independentCore)
+    () => bindingState !== null && bindingState !== 'ok' && bindingState !== 'unbound'
       && resolveAgentModelSelection(repairCandidateChannels, sessionAgentRuntime, agentChannelIds, null) !== null,
-    [bindingState, independentCore, repairCandidateChannels, sessionAgentRuntime, agentChannelIds],
+    [bindingState, repairCandidateChannels, sessionAgentRuntime, agentChannelIds],
   )
-  const unboundModelHint = independentCore ? '请先配置或选择本机 Core 的模型' : '请在设置中选择 Agent 渠道'
+  const unboundModelHint = '请在设置中选择 Agent 渠道'
   // 目录变化只影响可用性；历史空绑定也由用户明确选择模型后持久化。
   // 默认模型在启动 initializer 中解析，不通过历史会话反向改写默认或 metadata。
 
@@ -2005,7 +2037,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 发送失败要还原草稿（含引用节点），所以先留一份 HTML 快照
     const draftHtmlSnapshot = inputHtmlContent
     // 插入过引用时正文至少是 `[n]`，非空，因此不会再被系统建议顶替
-    const effectiveText = text || (hasQuotedSelections ? '' : suggestion) || ''
+    // 用户只挂了附件、没打字时不要把回合建议一并发出去；Plan 模式建议保留原有行为。
+    const fallbackSuggestion = pendingFilesSnapshot.length === 0 ? (turnSuggestion ?? suggestion) : suggestion
+    const effectiveText = text || (hasQuotedSelections ? '' : fallbackSuggestion) || ''
     if (!messagesLoaded || (!effectiveText && pendingFilesSnapshot.length === 0 && !hasQuotedSelections) || !agentChannelId || !hasAvailableModel) return
     if (streamState?.stopping) {
       toast.info('Agent 正在停止', { description: '停止完成前不会发送或清除你的草稿。' })
@@ -2041,6 +2075,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         map.delete(sessionId)
         return map
       })
+      clearTurnSuggestion()
       return
     }
 
@@ -2062,6 +2097,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         map.delete(sessionId)
         return map
       })
+      clearTurnSuggestion()
       sendPlainTextAgentMessage(effectiveText, quotedSelections).catch((error) => {
         console.error('[AgentView] 追加消息失败:', error)
         toast.error('追加消息失败', { description: String(error) })
@@ -2086,6 +2122,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       map.delete(sessionId)
       return map
     })
+    clearTurnSuggestion()
 
     // 1. 如果有 pending 文件，先保存到 session 目录
     let fileReferences = ''
@@ -2348,7 +2385,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
     })
-  }, [attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
+  }, [attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
 
   /** 经唯一入口请求停止；只有主进程 STREAM_COMPLETE 才能将 UI 收敛为空闲。 */
   const handleStop = React.useCallback((): void => {
@@ -2995,7 +3032,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
   const hasTextInput = hasInputDraft
   const isCompacting = streamState?.isCompacting ?? false
-  const canSend = !runtimeSwitchInFlight && messagesLoaded && (hasTextInput || pendingFiles.length > 0 || !!suggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
+  // 回合结束建议只在输入框可用、当前空闲时显示；Plan 模式仍走原来的建议条。
+  const activeTurnSuggestion = turnSuggestion && !isPlanMode && !streaming && !coreConnectionLost && !isCompacting && agentChannelId !== null && hasAvailableModel
+    ? turnSuggestion
+    : null
+  const canSend = !runtimeSwitchInFlight && messagesLoaded && (hasTextInput || pendingFiles.length > 0 || !!suggestion || !!activeTurnSuggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
   const voiceDictationEnabled = useAtomValue(voiceDictationEnabledAtom)
   const composerToolbarPreferences = useAtomValue(composerToolbarPreferencesAtom)
   useLoadVoiceDictationSettings()
@@ -3149,7 +3190,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       state="destructive"
       className="hover:!text-[hsl(0,75%,55%)] hover:!bg-[var(--stop-hover-bg)]"
       onClick={handleStop}
-      disabled={streamState?.stopping}
     >
       <Square className="size-[16px]" fill="currentColor" strokeWidth={0} />
     </AgentComposerToolTrigger>
@@ -3212,13 +3252,10 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                   className="text-xs underline underline-offset-2 hover:text-foreground transition-colors"
                   onClick={() => {
                     if (canRepairBinding) requestModelSelectorOpen(sessionId)
-                    else {
-                      if (independentCore) setSettingsTab('channels')
-                      setSettingsOpen(true)
-                    }
+                    else setSettingsOpen(true)
                   }}
                 >
-                  {canRepairBinding ? (bindingState === 'unbound' ? '选择模型' : '重新选择模型') : independentCore ? '打开模型配置' : '前往设置'}
+                  {canRepairBinding ? '重新选择模型' : '前往设置'}
                 </button>
               </div>
             )}
@@ -3301,22 +3338,28 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               onPasteLongText={handlePasteLongText}
               longTextPasteThreshold={longTextPasteAsAttachmentEnabled ? LONG_TEXT_ATTACHMENT_THRESHOLD : undefined}
               placeholder={
-                coreConnectionLost
-                  ? '当前 Core 未连接，正在等待内核恢复...'
+                activeTurnSuggestion ?? (
+                  coreConnectionLost
+                    ? '当前 Core 未连接，正在等待内核恢复...'
                     : isCompacting
-                    ? '正在压缩上下文，完成后可继续对话...'
-                    : agentChannelId && hasAvailableModel
-                      ? sendWithCmdEnter
-                        ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
-                        : '输入消息... (Enter 发送，Shift+Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
-                      : bindingState === null
-                        ? '正在加载渠道...'
-                        : bindingState === 'unbound'
-                          ? independentCore ? unboundModelHint : '请先在设置中选择 Agent 供应商'
-                          : bindingState === 'channel_missing' || bindingState === 'channel_disabled'
-                            ? '该会话绑定的渠道已失效，请重新选择模型'
-                            : '该会话绑定的模型不可用，请重新选择模型'
+                      ? '正在压缩上下文，完成后可继续对话...'
+                      : agentChannelId && hasAvailableModel
+                        ? sendWithCmdEnter
+                          ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
+                          : '输入消息... (Enter 发送，Shift+Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
+                        : bindingState === null
+                          ? '正在加载渠道...'
+                          : bindingState === 'unbound'
+                            ? '请先在设置中选择 Agent 供应商'
+                            : bindingState === 'channel_missing' || bindingState === 'channel_disabled'
+                              ? '该会话绑定的渠道已失效，请重新选择模型'
+                              : '该会话绑定的模型不可用，请重新选择模型'
+                )
               }
+              suggestionActive={!!activeTurnSuggestion}
+              suggestion={activeTurnSuggestion}
+              onAcceptSuggestion={clearTurnSuggestion}
+              onDismissSuggestion={clearTurnSuggestion}
               disabled={coreConnectionLost || !agentChannelId || !hasAvailableModel}
               autoFocusTrigger={sessionId}
               collapsible

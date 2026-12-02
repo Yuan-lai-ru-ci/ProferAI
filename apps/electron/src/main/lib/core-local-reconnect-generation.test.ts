@@ -118,7 +118,7 @@ test('managed local same-client automatic WebSocket reconnect publishes a new ro
   const oldRoute = captureCoreNativeRoute('s')!
   const f = fixture(first); const hook = f.create()
   try {
-    expect(first.targets[0]).toMatchObject({ executionOwner: 'core', status: 'connected' })
+    expect(first.targets[0]).toMatchObject({ executionOwner: 'legacy', status: 'connected' })
     hook.render(); await tick(); expect(hook.render()?.inputTokens).toBe(42)
     sockets[0]!.close(); expect(client.isConnected).toBe(false)
     for (let i = 0; i < 100 && sockets.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 3))
@@ -163,9 +163,7 @@ async function localClientFixture(holdInitial = false) {
   setLocalCoreClient(client, identity)
   return { client, sockets, handshake, close() { clearLocalCoreTargetClient(); client.close(); updateLocalCoreStatus('starting') } }
 }
-for (const mode of ['managed', 'independent'] as const) test(`${mode} injected actual client: recovery gates status; two automatic socket replacements each advance exactly once`, async () => {
-  const previousMode = process.env.PROFER_LOCAL_CORE_MODE
-  process.env.PROFER_LOCAL_CORE_MODE = mode
+test('injected local client: recovery gates generation; two automatic socket replacements each advance exactly once', async () => {
   const f = await localClientFixture()
   const statuses: string[] = []
   const unsubscribe = f.client.addStatusListener(status => statuses.push(status))
@@ -179,17 +177,17 @@ for (const mode of ['managed', 'independent'] as const) test(`${mode} injected a
       oldSocket.close(); await tick()
       expect(f.client.connectionStatus).toBe('closed')
       expect(listCoreTargets().generation).toBe(before.generation + cycle - 1)
-      expect(listCoreTargets().targets[0]?.status).toBe('error')
+      expect(listCoreTargets().targets[0]?.status).toBe('connected')
       for (let i = 0; i < 100 && f.sockets.length < cycle + 1; i++) await new Promise(resolve => setTimeout(resolve, 3))
       expect(f.sockets).toHaveLength(cycle + 1)
       const newSocket = f.sockets.at(-1)!
       const reconnect = f.client.connect(); newSocket.open(); await tick()
       expect(f.client.isConnected).toBe(true) // socket open is not authoritative recovered status
       expect(f.client.connectionStatus).toBe('connecting')
-      expect(listCoreTargets().targets[0]?.status).toBe('disconnected')
+      expect(listCoreTargets().targets[0]?.status).toBe('connected')
       expect(listCoreTargets().generation).toBe(before.generation + cycle - 1)
       setLocalCoreClient(f.client, identity)
-      expect(listCoreTargets().targets[0]?.status).toBe('disconnected')
+      expect(listCoreTargets().targets[0]?.status).toBe('connected')
       expect(listCoreTargets().generation).toBe(before.generation + cycle - 1)
       expect(newSocket).not.toBe(oldSocket)
       expect(newSocket.releaseRecovery).toBeFunction()
@@ -204,16 +202,15 @@ for (const mode of ['managed', 'independent'] as const) test(`${mode} injected a
     expect(statuses).toEqual(['closed', 'connecting', 'open', 'closed', 'connecting', 'open'])
   } finally {
     unsubscribe(); f.close()
-    if (previousMode === undefined) delete process.env.PROFER_LOCAL_CORE_MODE; else process.env.PROFER_LOCAL_CORE_MODE = previousMode
   }
 })
 
-test('initial in-progress actual client injection is disconnected until recovery finishes', async () => {
+test('initial in-progress local client injection keeps the desktop summary and advances generation after recovery', async () => {
   const f = await localClientFixture(true)
   try {
     expect(f.client.isConnected).toBe(true)
     const initial = listCoreTargets()
-    expect(initial.targets[0]?.status).toBe('disconnected')
+    expect(initial.targets[0]?.status).toBe('connected')
     expect(f.client.connectionStatus).toBe('connecting')
     f.sockets[0]!.releaseRecovery!(); await f.handshake
     expect(listCoreTargets().targets[0]?.status).toBe('connected')

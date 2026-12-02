@@ -56,7 +56,7 @@ test('old-generation native mutation is not sent on a recovered socket when the 
     sockets[0]!.close()
     const reconnect = client.connect()
     sockets[1]!.holdRecovery = true; sockets[1]!.open(); await tick()
-    expect(listCoreTargets()).toMatchObject({ generation: initial.generation, targets: [{ status: 'disconnected' }] })
+    expect(listCoreTargets()).toMatchObject({ generation: initial.generation, targets: [{ status: 'connected' }] })
     // Exercise the same native helper used by the rewind-execute IPC, with no real Core.
     const resolution = invokeCoreNative('s', 'rewind_execute', { planId: 'fixture-plan', expectedRevision: { session: 1, files: 1, state: 1 } })
       .then(() => 'accepted', error => error instanceof Error ? error.message : String(error))

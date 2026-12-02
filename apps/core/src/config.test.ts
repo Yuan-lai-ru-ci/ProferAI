@@ -22,14 +22,16 @@ describe('parseCoreConfig', () => {
     })).toEqual({ host: '0.0.0.0', port: 9000, configDir: resolve('/srv/profer'), workspaceRoot: resolve('/srv/profer/workspaces'), profile: 'independent' })
   })
 
-  test('profile：默认 independent，桌面伴随标志推断 embedded，显式覆盖且独立模式优先', () => {
+  test('profile：默认 independent，仅显式选择 embedded；常驻 owner 始终 independent', () => {
     expect(parseCoreConfig({ env: {}, homeDir: '/home/tester' }).profile).toBe('independent')
-    expect(parseCoreConfig({ env: { PROFER_CORE_DESKTOP_PARENT_PIPE: '1' }, homeDir: '/home/tester' }).profile).toBe('embedded')
-    expect(parseCoreConfig({ env: { PROFER_CORE_DESKTOP_PIPE: '1' }, homeDir: '/home/tester' }).profile).toBe('embedded')
     expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded' }, homeDir: '/home/tester' }).profile).toBe('embedded')
     expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'embedded' }, argv: ['--desktop-independent'], homeDir: '/home/tester' }).profile).toBe('independent')
     expect(parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'independent' }, homeDir: '/home/tester' }).profile).toBe('independent')
     expect(() => parseCoreConfig({ env: { PROFER_CORE_PROFILE: 'other' }, homeDir: '/home/tester' })).toThrow('PROFER_CORE_PROFILE')
+  })
+
+  test.each(['PROFER_CORE_DESKTOP_PARENT_PIPE', 'PROFER_CORE_DESKTOP_PIPE'])('%s fails closed instead of starting a standalone listener', flag => {
+    expect(() => parseCoreConfig({ argv: [], env: { [flag]: '1' }, homeDir: '/home/tester' })).toThrow('桌面管道')
   })
 
   test('embedded 自动化调度：默认关闭，PROFER_CORE_EMBEDDED_AUTOMATION=1 显式开启', () => {

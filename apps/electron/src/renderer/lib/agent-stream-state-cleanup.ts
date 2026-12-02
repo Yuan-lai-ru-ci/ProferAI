@@ -56,6 +56,10 @@ export function settleCompletedAgentStreamState(
     awaitingOwnerTerminal: false,
     backgroundWaiting: backgroundTasksPending,
     stopping: false,
+    // 自动重试属于「本轮还没结束」的状态：终态到达（完成 / 失败 / 用户停止 / 连接断开）
+    // 时必须收敛，否则用户暂停后界面会一直停在「重试 N/M · Ns 后继续」。
+    // 已失败的重试历史保留给错误卡片展示。
+    retrying: state.retrying?.failed ? state.retrying : undefined,
     // compact_boundary 并非所有失败路径都会出现。任何真实终态都必须释放压缩 UI 锁，
     // 否则输入和后续压缩会被永久禁用。
     isCompacting: false,

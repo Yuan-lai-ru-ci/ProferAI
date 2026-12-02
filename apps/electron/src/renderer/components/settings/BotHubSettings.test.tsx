@@ -28,7 +28,7 @@ describe('远程连接导航', () => {
     const store = createStore()
     store.set(coreTargetsAtom, {
       currentId: 'local', generation: 1,
-      targets: [{ id: 'local', kind: 'local', name: '本机内核', status: 'connected' }, { id: 'remote', kind: 'remote', name: '远程内核', status: 'disconnected', baseUrl: 'https://remote.example' }],
+      targets: [{ id: 'local', kind: 'local', name: '本机', executionOwner: 'legacy', status: 'connected' }, { id: 'remote', kind: 'remote', name: '远程内核', status: 'disconnected', baseUrl: 'https://remote.example' }],
     })
     store.set(pocketModeStatusAtom, {
       enabled: true, running: true, port: 7789, defaultPort: 7789, localUrl: 'http://127.0.0.1:7789', lanUrl: 'http://192.168.1.10:7789', token: 'secret', publicEndpoint: null, error: null, notice: null,
@@ -36,6 +36,6 @@ describe('远程连接导航', () => {
     store.set(pocketPairedDevicesAtom, [{ id: 'p1', name: 'Pixel', createdAt: 1 }])
     const html = renderToStaticMarkup(<Provider store={store}><BotHubSettings /></Provider>)
     expect(html).toContain('可供移动端连接 · 1 台已配对')
-    expect(html).toContain('本机内核 · 已连接 · 1 个远程内核')
+    expect(html).toContain('本机 · 桌面直接运行 · 1 个远程内核')
   })
 })

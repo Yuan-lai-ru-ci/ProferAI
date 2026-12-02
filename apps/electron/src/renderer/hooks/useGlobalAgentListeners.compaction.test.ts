@@ -31,6 +31,12 @@ describe('压缩系统消息 → 流式事件', () => {
   })
 })
 
+test('turn_suggestion 转为独立事件，且不改变流式状态', () => {
+  const event = { type: 'turn_suggestion' as const, suggestion: '跑一遍测试' }
+  expect(payloadToLegacyEvents({ kind: 'profer_event', event })).toEqual([event])
+  expect(applyAgentEvent(initial, event)).toBe(initial)
+})
+
 const initial: AgentStreamState = { running: true, content: '', toolActivities: [], contextWindow: 64, cacheCreationTokens: 8 }
 const snapshot = { inputTokens: 250, outputTokens: 18, cacheReadTokens: 99, contextWindow: 1024, usageUpdatedAt: 1111 }
 

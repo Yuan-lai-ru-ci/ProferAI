@@ -1,5 +1,5 @@
 import { captureCoreDomainRoute, registerCoreDomainHandler } from './lib/core-domain-routing'
-import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
+import { isLocalCoreEnabled } from './lib/core-local-mode'
 import { routeCoreChatTools, routeCoreChatToolTest } from './lib/core-chat-tool-routing'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { routeAutomationToCore } from './lib/automation-core-routing'
@@ -244,6 +244,7 @@ import { listAgentPresets, listGlobalAgentPresets, getDefaultPresetId, setDefaul
 import { getAgentSessionNavigationIndex } from './lib/agent-navigation-index'
 import { createHandoffSession } from './lib/session-handoff-service'
 import { getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
+import { registerTurnSuggestionService, getPersistedTurnSuggestion, clearPersistedTurnSuggestion } from './lib/turn-suggestion-service'
 import { publishAgentSessionProjection, setAgentSessionUnread, updateAgentSessionUiMeta } from './lib/agent-session-ui-projection-publisher'
 import { requestSessionDeletion, requestSessionDeletions, resumePendingSessionDeletions, waitForSessionDeletions } from './lib/agent-session-deletion-service'
 import { setQuoteableSelection } from './menu'
@@ -258,7 +259,7 @@ import { GoalSessionService } from './lib/goal-session-service'
 import { loadGoalStates, saveGoalStates, archiveGoalState, loadGoalHistory, loadGoalOverview } from './lib/goal-store'
 import { resolveEffectivePermissionMode } from '@profer/shared'
 import type { AgentGoalContract, AgentGoalLimitsPatch, AgentGoalOverview, AgentGoalOverviewEntry, AgentGoalState, McpConnectionSnapshot, McpProbeFailureReason, McpServerRestartResult, McpToolSummary } from '@profer/shared'
-import { getAgentPresetByReference, presetReferenceForId } from './lib/agent-preset-manager'
+import { getAgentPresetByReference, presetReferenceForId, resolveSessionPresetReference } from './lib/agent-preset-manager'
 import { permissionService } from './lib/agent-permission-service'
 import { askUserService } from './lib/agent-ask-user-service'
 import { goalProposalService, normalizeGoalProposalPolicy } from './lib/goal-proposal-service'
@@ -393,7 +394,8 @@ const GOAL_STORE_PATH = () => join(app.getPath('userData'), 'goals.json')
 const isSessionPlanMode = (sessionId: string): boolean => {
   const session = getAgentSessionMeta(sessionId)
   const workspaceSlug = session?.workspaceId ? getAgentWorkspace(session.workspaceId)?.slug : undefined
-  const reference = session?.presetReference ?? presetReferenceForId(workspaceSlug, session?.presetId)
+  const reference = resolveSessionPresetReference(session, workspaceSlug)
+  if (!reference) return false
   const preset = getAgentPresetByReference(reference, workspaceSlug)
   return resolveEffectivePermissionMode(preset.permissionMode, session?.permissionMode) === 'plan'
 }
@@ -455,6 +457,9 @@ const goalSessionService = new GoalSessionService({
 onAgentRunComplete((sessionId, initiator) => {
   if (!isLocalCoreEnabled() && !getLocalCoreClient()) void goalSessionService.onRunFinished(sessionId, initiator)
 })
+
+// 回合结束后的输入建议：独立于 Plan 模式的「请执行该计划」建议。
+registerTurnSuggestionService()
 
 function restoreGoalStatesOnce(): void {
   if (isLocalCoreEnabled() || getLocalCoreClient()) return
@@ -2132,6 +2137,22 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  // 回合结束输入建议：持久化在桌面配置目录，重启/重开会话后恢复。
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.GET_TURN_SUGGESTION,
+    (_event, sessionId: string): string | null => {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) return null
+      return getPersistedTurnSuggestion(sessionId)
+    }
+  )
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.CLEAR_TURN_SUGGESTION,
+    (_event, sessionId: string): void => {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) return
+      clearPersistedTurnSuggestion(sessionId)
+    }
+  )
+
   // 渲染进程上报「当前选区是否可引用」：只用于右键菜单是否出现「引用到输入框」。
   ipcMain.handle(
     AGENT_IPC_CHANNELS.SET_QUOTEABLE_SELECTION,
@@ -2188,9 +2209,9 @@ export function registerIpcHandlers(): void {
         ensureCoreSessionMirror(session as AgentSessionMeta)
         return session as AgentSessionMeta
       }
-      // 只有未接管的旧桌面链解析桌面默认配置。
+      // 只有未接管的旧桌面链解析桌面默认配置；空串视为未选择，交给会话创建统一兜底。
       const workspaceSlug = workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined
-      const effectivePresetId = presetId ?? getDefaultPresetId(workspaceSlug)
+      const effectivePresetId = presetId?.trim() || getDefaultPresetId(workspaceSlug) || undefined
       const session = createAgentSession(title, channelId, workspaceId, modelId, getSettings().agentRuntime ?? DEFAULT_AGENT_RUNTIME, false, effectivePresetId)
       feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
         console.error('[飞书 Session 镜像] 新会话建群失败:', error)
@@ -3682,7 +3703,6 @@ export function registerIpcHandlers(): void {
         return
       }
       input = normalizeUserSendInput(input)
-      if (isIndependentLocalCore()) return runAgent(input, event.sender)
       // 用户发起的普通轮次才注入 propose_goal：内部轮次（Goal / 自动化 / 委派）不提议。
       if (!input.triggeredBy || input.triggeredBy === 'user') {
         input = { ...input, goalProposal: goalProposalInputFor(input.sessionId) }
@@ -3695,15 +3715,13 @@ export function registerIpcHandlers(): void {
           // Core按所属资源校验并保存预设；桌面不得自愈共享业务索引。
           if (getLocalCoreClient() || isLocalCoreEnabled()) return
           const workspaceSlug = session.workspaceId ? getAgentWorkspace(session.workspaceId)?.slug : undefined
-          // 兼容作用域引用上线前/回归期间产生的脏会话：若引用缺失或为空，
-          // 按会话 ID 重新解析；连 presetId 也缺失时使用内置 standard。
-          const reference = session.presetReference?.presetId
-            ? session.presetReference
-            : presetReferenceForId(workspaceSlug, session.presetId || DEFAULT_PRESET_ID)
-          if (!reference.presetId) throw new Error('AGENT_PRESET_REQUIRED: 请先选择一个 Agent 预设，然后再开始对话')
+          // 旧会话/导入会话/迁移丢字段的草稿：引用缺失时落到工作区默认预设，
+          // 而不是伪造空 presetId 触发「引用损坏」。
+          const reference = resolveSessionPresetReference(session, workspaceSlug)
+          if (!reference) throw new Error('AGENT_PRESET_REQUIRED: 当前工作区还没有可用预设，请先在设置中创建或启用一个 Agent 预设')
           // 不能只在这里使用兜底引用：编排器会重新读取 session meta。
           // 将旧会话/回归期间生成的空引用自愈为正确引用，避免下一阶段再次失败。
-          if (!session.presetReference?.presetId || session.presetId !== reference.presetId) {
+          if (session.presetReference?.presetId !== reference.presetId || session.presetId !== reference.presetId) {
             updateAgentSessionUiMeta(session.id, { presetId: reference.presetId, presetReference: reference })
           }
           getAgentPresetByReference(reference, workspaceSlug)
@@ -3885,7 +3903,14 @@ export function registerIpcHandlers(): void {
       const route = captureCoreNativeRoute(sessionId)
       if (route) {
         const target = listCoreTargets().targets.find(item => item.id === getCurrentCoreTargetId())
-        if (!target?.capabilities?.includes('agent.stop.run.v1')) throw new Error('当前 Core 版本不支持按运行停止，请更新 Core')
+        // 旧 Core 没有按 run 停止的能力位：退回会话级停止（同一会话只有一个 owner run，
+        // 不会误停其他会话）。否则旧内核上的「暂停」永远失败，界面停在 stopping。
+        if (!target?.capabilities?.includes('agent.stop.run.v1')) {
+          console.warn('[Core] 当前 Core 不支持按运行停止，退回会话级停止')
+          const outcome = await route.client.stop(route.sessionId, undefined, route.assertCurrent)
+          stopCoreSessionMirror(sessionId)
+          return outcome.stopped ? 'stopped' : 'already_finished'
+        }
         if (!runId) throw new Error('该轮未取得Core运行身份，不会停止其他轮')
         const outcome = await route.client.stop(route.sessionId, runId, route.assertCurrent)
         stopCoreSessionMirror(sessionId)

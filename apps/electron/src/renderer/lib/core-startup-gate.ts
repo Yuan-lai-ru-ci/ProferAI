@@ -1,6 +1,6 @@
 /** 本机/所选 Core 启动期的就绪等待；渲染层用它决定何时挂载数据初始化器。 */
 export interface CoreStartupSnapshotLike {
-  startup?: 'restoring' | 'offline' | 'fallback'
+  startup?: 'restoring' | 'offline'
   currentId?: string
 }
 export interface CoreStartupProbe {
@@ -11,9 +11,8 @@ export interface CoreStartupProbe {
 /**
  * 等待 Core 目标完成启动恢复。
  *
- * 只把“远程目标恢复”视为未就绪；本机内核启动中不阻塞首屏——界面先渲染，
- * 数据初始化器靠目标代际变化与失败重试自行追平，避免整窗空白等内核。
- * 失败、离线或旧链都立即放行，让首屏显示可诊断的错误态。
+ * 本机收到操作路由即放行，不等待独立服务握手；远程离线/超时仍放行界面，
+ * 让用户能重试或主动切回本机。资源访问始终遵循真实路由。
  */
 export async function waitForCoreStartupSettled(
   probe: CoreStartupProbe,

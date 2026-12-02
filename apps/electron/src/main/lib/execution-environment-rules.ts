@@ -53,7 +53,9 @@ function normalizeEnvVars(input: Record<string, string> | undefined): Record<str
 
 function normalizeLifecycle(kind: EnvironmentKind, value: EnvironmentLifecycle | undefined): EnvironmentLifecycle {
   if (value !== undefined && value !== 'app' && value !== 'detached') throw new Error('环境生命周期无效')
-  return value ?? (kind === 'local' ? 'app' : 'detached')
+  // 本机由桌面直接运行，永远随桌面退出；只有独立 Core（paired/ssh）才可能常驻。
+  if (kind === 'local') return 'app'
+  return value ?? 'detached'
 }
 
 function normalizeKind(value: string): EnvironmentKind {
@@ -69,7 +71,7 @@ export function normalizeEnvironmentCreate(input: EnvironmentCreateInput, contex
   if (kind === 'local') {
     targetId = context.localTargetId
   } else if (kind === 'paired') {
-    if (!input.targetId || !context.targetIds.has(input.targetId)) throw new Error('所关联的内核不存在')
+    if (!input.targetId || !context.targetIds.has(input.targetId) || input.targetId === context.localTargetId) throw new Error('请选择已配对的远程内核')
     targetId = input.targetId
   } else {
     sshHost = (input.sshHost ?? '').trim()
@@ -93,7 +95,7 @@ export function normalizeEnvironmentCreate(input: EnvironmentCreateInput, contex
 export function normalizeEnvironmentUpdate(current: ProferEnvironment, input: EnvironmentUpdateInput, context: EnvironmentTargetContext, now = Date.now()): ProferEnvironment {
   if (input.targetId !== undefined) {
     if (current.kind !== 'paired') throw new Error('只有配对环境可以更换关联内核')
-    if (!context.targetIds.has(input.targetId)) throw new Error('所关联的内核不存在')
+    if (!context.targetIds.has(input.targetId) || input.targetId === context.localTargetId) throw new Error('请选择已配对的远程内核')
   }
   if (input.sshHost !== undefined) {
     if (current.kind !== 'ssh') throw new Error('只有 SSH 环境可以修改主机')

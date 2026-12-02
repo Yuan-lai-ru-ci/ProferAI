@@ -42,7 +42,7 @@ import { collectAttachedDirectories } from './agent-directory-utils'
 import { assertEnabledModelForChannel } from './agent-model-selection'
 import { copyForkWorkspaceFiles } from './agent-fork-workspace-copy'
 import { copyForkFile, buildForkProjectKey, renameForkFile, removeForkPathAsync } from './fork-file-ops'
-import { getAgentPresetByReference, listAgentPresets, normalizeSessionPresetId, presetReferenceForId } from './agent-preset-manager'
+import { getAgentPresetByReference, listAgentPresets, normalizeSessionPresetId, presetReferenceForId, resolveFallbackPresetReference, resolveSessionPresetReference } from './agent-preset-manager'
 import { copySettledPiHarnessEventsForFork } from './pi-harness/pi-harness-store'
 import { forkPiSessionArtifact } from './pi-session-fork'
 import { isRecoveredEphemeralTransportError } from './error-patterns'
@@ -1029,9 +1029,10 @@ export function createAgentSession(
   // presetId 时，前者会回退为 standard，而后者会得到空引用，发送校验就会
   // 错误地报 AGENT_PRESET_REQUIRED。
   const normalizedPresetId = normalizeSessionPresetId(presetWorkspaceSlug, presetId)
-  // 未显式指定或默认值已被清除时，自动选择当前工作区首个仍启用的预设。
+  // 未显式指定或默认值已被清除时，落到工作区默认预设；默认不可用再取首个仍启用的预设。
   // 只有工作区确实没有任何可用预设时才保留空值，让 UI 展示配置提示。
-  const effectivePresetId = normalizedPresetId || listAgentPresets(presetWorkspaceSlug)
+  const defaultReference = normalizedPresetId ? undefined : resolveFallbackPresetReference(presetWorkspaceSlug)
+  const effectivePresetId = normalizedPresetId || defaultReference?.presetId || listAgentPresets(presetWorkspaceSlug)
     .find((preset) => preset.enabledInWorkspace !== false)?.id || ''
   const presetReference = effectivePresetId ? presetReferenceForId(presetWorkspaceSlug, effectivePresetId) : undefined
   const presetPermissionMode = presetReference
@@ -1089,12 +1090,23 @@ export function ensureProjectDraftAgentSession(
     return createAgentSession(undefined, channelId, workspaceId, modelId, agentRuntime, true)
   }
 
+  // 旧草稿可能没有预设（字段迁移丢失 / 早期版本创建）：打开项目时就地补齐，
+  // 否则用户点进项目再发消息会被预设校验拦下。
+  let repaired = existing
+  if (!existing.presetReference?.presetId) {
+    const workspaceSlug = getAgentWorkspace(workspaceId)?.slug
+    const reference = resolveSessionPresetReference(existing, workspaceSlug)
+    if (reference) {
+      try { repaired = updateAgentSessionMeta(existing.id, { presetId: reference.presetId, presetReference: reference }) } catch { /* 会话可能正在删除 */ }
+    }
+  }
+
   // SDK 的用户输入以 type: 'user' 持久化；Agent 错误为 assistant/system 消息，不能据此晋升草稿。
   if (getAgentSessionSDKMessages(existing.id).some((message) => message.type === 'user')) {
     return updateAgentSessionMeta(existing.id, { draft: false })
   }
 
-  return existing
+  return repaired
 }
 
 /**

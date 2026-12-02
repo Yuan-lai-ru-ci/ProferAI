@@ -20,12 +20,12 @@ function render(snapshot: Partial<CoreTargetsSnapshot> = {}): string {
 }
 
 describe('远程内核设置', () => {
-  test('空态保留添加入口；恢复失败时明确说明回到本机', () => {
-    const markup = render({ targets: [], startup: 'fallback' })
+  test('空态保留添加入口；本机直接运行且没有 Core 重试入口', () => {
+    const markup = render({ targets: [] })
     expect(markup).toContain('使用地址 + Token')
     expect(markup).not.toContain('暂无已保存设备')
-    expect(markup).toContain('本次已回到本机')
-    expect(markup).toContain('下次从本机启动')
+    expect(markup).toContain('桌面直接运行')
+    expect(markup).not.toContain('重试连接')
   })
 
   test('同一个内核只有一张卡片，两条线路可见且默认线路不能直接删除', () => {

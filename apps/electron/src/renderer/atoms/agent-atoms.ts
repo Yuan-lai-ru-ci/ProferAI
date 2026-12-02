@@ -1052,6 +1052,10 @@ export function applyAgentEvent(
       // 提示建议由全局监听器处理，不影响流式状态
       return prev
 
+    case 'turn_suggestion':
+      // 回合结束建议同样只进独立 atom，不影响流式状态
+      return prev
+
     default:
       return prev
   }
@@ -1264,6 +1268,16 @@ export const currentAgentSuggestionAtom = atom<string | null>((get) => {
   const currentId = get(currentAgentSessionIdAtom)
   if (!currentId) return null
   return get(agentPromptSuggestionsAtom).get(currentId) ?? null
+})
+
+/** 回合结束后的「下一句输入建议」Map — 与 Plan 模式的 prompt_suggestion 分开存放。 */
+export const agentTurnSuggestionsAtom = atom<Map<string, string>>(new Map())
+
+/** 当前 Agent 会话的回合结束建议（派生只读原子）。 */
+export const currentAgentTurnSuggestionAtom = atom<string | null>((get) => {
+  const currentId = get(currentAgentSessionIdAtom)
+  if (!currentId) return null
+  return get(agentTurnSuggestionsAtom).get(currentId) ?? null
 })
 
 // ===== 后台任务管理 =====

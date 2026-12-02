@@ -40,7 +40,7 @@ export function installAgentActivityObserver(store: ReturnType<typeof createStor
     const state = store.get(agentStreamingStatesAtom).get(id)
     const core = store.get(coreTargetsAtom)
     const selected = core.targets.find(t => t.id === core.currentId)
-    if ((core.currentId !== 'local' || selected?.independent) && selected?.status !== 'connected') {
+    if (core.currentId !== 'local' && selected?.status !== 'connected') {
       reads.delete(id); idleProof.delete(id); publish(id, 'unknown')
       return
     }
@@ -56,7 +56,8 @@ export function installAgentActivityObserver(store: ReturnType<typeof createStor
         // Require two separated confirmations for the exact unchanged state. Keep content/approvals intact.
         const proof = idleProof.get(id)
         if (!state.stopping && !state.backgroundWaiting && proof?.state === state && host.now() - proof.since >= pollMs) {
-          store.set(agentStreamingStatesAtom, prev => new Map(prev).set(id, { ...state, running: false, awaitingOwnerTerminal: true, isCompacting: false, compactInFlight: false }))
+          // owner 已确认空闲：连同进行中的自动重试一起收敛，避免 RetryingNotice 在终态后继续转圈。
+          store.set(agentStreamingStatesAtom, prev => new Map(prev).set(id, { ...state, running: false, awaitingOwnerTerminal: true, isCompacting: false, compactInFlight: false, retrying: state.retrying?.failed ? state.retrying : undefined }))
           idleProof.delete(id)
         } else if (proof?.state !== state) idleProof.set(id, { state, since: host.now() })
       } else idleProof.delete(id)
@@ -87,7 +88,7 @@ export function installAgentActivityObserver(store: ReturnType<typeof createStor
   const updateCore = () => {
     const core = store.get(coreTargetsAtom)
     const selected = core.targets.find(target => target.id === core.currentId)
-    const key = JSON.stringify([core.currentId, core.generation, core.startup, selected?.coreId, selected?.independent, selected?.status])
+    const key = JSON.stringify([core.currentId, core.generation, core.startup, selected?.coreId, selected?.status])
     if (key === lastCore) return
     lastCore = key
     reads.clear(); idleProof.clear(); deferred.clear(); store.set(agentObservedActivityAtom, new Map())

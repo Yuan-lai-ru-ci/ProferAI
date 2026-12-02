@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { settingsTabAtom } from '@/atoms/settings-tab'
 import { chatToolsAtom } from '@/atoms/chat-tool-atoms'
 import { agentEffortAtom } from '@/atoms/agent-atoms'
-import { SettingsSection, SettingsCard, SettingsSegmentedControl } from './primitives'
+import { SettingsSection, SettingsCard, SettingsSegmentedControl, SettingsToggle } from './primitives'
 import type { AgentEffort } from '@profer/shared'
 import { toast } from 'sonner'
 import { useSessionSettingMutation } from '@/lib/use-session-setting-mutation'
@@ -78,6 +78,48 @@ function HandoffSuggestTurnCountSetting(): React.ReactElement {
         <span className="text-xs text-muted-foreground">轮</span>
       </div>
     </div>
+  )
+}
+
+/**
+ * 「回合结束建议」开关。
+ *
+ * 开启后，用户发起的一轮正常结束后，主进程会用当前会话的渠道/模型生成一句
+ * 下一句输入建议，显示在输入框占位符里；Tab 接受，Esc 忽略。
+ */
+function TurnSuggestionSetting(): React.ReactElement {
+  const [enabled, setEnabled] = React.useState(true)
+  const [loaded, setLoaded] = React.useState(false)
+
+  React.useEffect(() => {
+    let cancelled = false
+    void window.electronAPI.getSettings()
+      .then((settings) => {
+        if (cancelled) return
+        setEnabled(settings.turnSuggestionsEnabled !== false)
+        setLoaded(true)
+      })
+      .catch(() => { if (!cancelled) setLoaded(true) })
+    return () => { cancelled = true }
+  }, [])
+
+  const handleChange = (next: boolean): void => {
+    const previous = enabled
+    setEnabled(next)
+    void window.electronAPI.updateSettings({ turnSuggestionsEnabled: next }).catch(() => {
+      setEnabled(previous)
+      toast.error('保存失败，请重试')
+    })
+  }
+
+  return (
+    <SettingsToggle
+      label="回合结束建议"
+      description="每轮正常结束后，用当前模型生成一句下一句输入建议，显示在输入框占位符里。Tab 接受，Esc 忽略；会额外消耗少量 token。"
+      checked={enabled}
+      onCheckedChange={handleChange}
+      disabled={!loaded}
+    />
   )
 }
 
@@ -152,6 +194,15 @@ export function AgentSettings(): React.ReactElement {
       >
         <SettingsCard>
           <HandoffSuggestTurnCountSetting />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title="输入建议"
+        description="回合结束后，在输入框里给出下一句可发送的建议，减少重复输入。"
+      >
+        <SettingsCard>
+          <TurnSuggestionSetting />
         </SettingsCard>
       </SettingsSection>
 

@@ -17,8 +17,19 @@ describe('Core 就绪判定', () => {
   test('Given legacy 本机目标 When 判定 Then 不等待 Core', () => {
     expect(coreTargetReady(local('starting', 'legacy'))).toBe(true)
   })
-  test('Given 目标列表缺少当前目标 When 判定 Then 不阻塞', () => {
-    expect(coreTargetReady({ currentId: 'local', generation: 0, targets: [] })).toBe(true)
+  test('Given 尚无当前目标 When 判定 Then 等待权威路由', () => {
+    expect(coreTargetReady({ currentId: 'local', generation: 0, targets: [] })).toBe(false)
+  })
+  test('首帧不假定本机；收到本机直跑快照即放行，远程离线不放行', () => {
+    const store = createStore()
+    let calls = 0
+    const stop = runWhenCoreReady(store, () => { calls++ })
+    expect(calls).toBe(0)
+    store.set(coreTargetsAtom, { currentId: 'remote', generation: 1, startup: 'offline', targets: [{ id: 'remote', name: 'Remote', kind: 'remote', status: 'disconnected' }] })
+    expect(calls).toBe(0)
+    store.set(coreTargetsAtom, local('disconnected', 'legacy'))
+    expect(calls).toBe(1)
+    stop()
   })
   test('Given 启动中 When 等待就绪 Then 就绪后只执行一次', () => {
     const store = createStore()

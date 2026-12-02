@@ -347,6 +347,13 @@ export interface AppSettings {
    * 压缩是「让这一轮继续跑」，交接是「让下一个会话从头开始」。
    */
   handoffSuggestTurnCount?: number
+  /**
+   * 回合结束后是否生成「下一句输入建议」（默认开启）。
+   *
+   * 开启后，用户发起的一轮正常结束后，主进程会用当前会话的渠道/模型发一次
+   * 短请求，把建议显示在输入框占位符里；Tab 接受，Esc 忽略。
+   */
+  turnSuggestionsEnabled?: boolean
   /** 已确认的受管浏览器风险告知版本；低于当前版本时首次使用会再次要求确认。 */
   browserRiskDisclaimerVersion?: number
   /** 新标签页默认首页 URL；空串/未设置 = 显示自定义起始页。 */
@@ -777,7 +784,7 @@ export interface CoreTargetsSnapshot {
   currentId: string
   generation: number
   revision?: number
-  startup?: 'restoring' | 'offline' | 'fallback'
+  startup?: 'restoring' | 'offline'
   targets: CoreTargetSummary[]
 }
 

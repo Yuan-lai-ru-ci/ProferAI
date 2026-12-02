@@ -176,7 +176,7 @@ export function initializeCoreSessionNavigation(store: Store, deps: NavigationDe
     if (!preserveScratch) clear()
     else store.set(coreSessionNavigationPhaseAtom, 'loading')
     seedKey ??= requestedKey
-    if (requestedTarget.startup === 'restoring') return
+    if (requestedTarget.currentId !== 'local' && requestedTarget.startup === 'restoring') return
     const initialNavigationRevision = navigationRevision
     let acceptedMeta: AgentSessionMeta | null = null
     try {

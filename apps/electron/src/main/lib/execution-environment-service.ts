@@ -36,7 +36,6 @@ function targetContext(): { context: EnvironmentTargetContext; targets: KnownTar
     id: target.id,
     name: target.name,
     kind: target.kind === 'local' ? 'local' : 'remote',
-    ...(target.kind === 'local' && target.independent ? { detached: true } : {}),
   }))
   const local = targets.find(target => target.kind === 'local')
   return {
@@ -181,7 +180,7 @@ async function doOpenEnvironment(id: string): Promise<{ environment: ProferEnvir
     await selectCoreTarget(environment.targetId)
     targetId = environment.targetId
     const target = listCoreTargets().targets.find(item => item.id === targetId)
-    // 本机 Core 启动失败时 activateLocal 也返回快照；这里不能把「未就绪」报成打开成功。
+    // 桌面直跑恒为已连接；保留状态校验兜底，避免将来出现未就绪却被报成打开成功。
     if (target?.kind === 'local' && target.status !== 'connected') throw new Error('本机内核尚未就绪，请稍后重试')
   }
   // 串行队列保证此刻没有并发打开；释放其它环境的旧转发。

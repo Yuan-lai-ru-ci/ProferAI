@@ -98,6 +98,8 @@ Download from [Releases](https://github.com/Yuan-lai-ru-ci/ProferAI/releases):
 
 Profer checks dependencies on first launch (Git, Node.js or Bun, working shell).
 
+**Local or remote?** The desktop app runs local tasks without a separate Core install. For remote execution, install [headless Core](./apps/core/resources/HEADLESS-README.md) on the server and select that target in the desktop app. The server does not need Electron. Each host owns its workspaces, sessions and model credentials; do not share a writable data directory between runtimes.
+
 ### 2. Connect a model
 
 **Settings → Model Configuration**  

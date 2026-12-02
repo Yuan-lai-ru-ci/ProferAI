@@ -15,20 +15,17 @@ export const STARTUP_PROBE_ENV = 'PROFER_STARTUP_PROBE_FILE'
 
 /** 加载阶段已完成（bundle 的模块求值走到 index.ts 顶部）。 */
 export const STARTUP_STAGE_MAIN_LOADED = 'main-loaded'
-/** 主窗口对象已创建；仍需等待 Core 就绪才能通过启动验收。 */
+/** 主窗口对象已创建；仍需等待桌面运行时就绪才能通过启动验收。 */
 export const STARTUP_STAGE_WINDOW_CREATED = 'window-created'
-/** 本机 Core 完成连接、资源同步与目标接线。 */
-export const STARTUP_STAGE_CORE_READY = 'core-ready'
-/** 本机 Core 启动失败。 */
-export const STARTUP_STAGE_CORE_FAILED = 'core-failed'
+/** 桌面业务运行时与目标路由就绪（本机直跑或远程目标接线完成）。 */
+export const STARTUP_STAGE_DESKTOP_RUNTIME_READY = 'desktop-runtime-ready'
 /** bootstrap 抛错后的降级路径，不算启动成功。 */
 export const STARTUP_STAGE_BOOTSTRAP_FAILED = 'bootstrap-failed'
 
 export type StartupStage =
   | typeof STARTUP_STAGE_MAIN_LOADED
   | typeof STARTUP_STAGE_WINDOW_CREATED
-  | typeof STARTUP_STAGE_CORE_READY
-  | typeof STARTUP_STAGE_CORE_FAILED
+  | typeof STARTUP_STAGE_DESKTOP_RUNTIME_READY
   | typeof STARTUP_STAGE_BOOTSTRAP_FAILED
 
 /** 追加一条探针记录；任何失败都静默（观测手段不能影响启动）。 */

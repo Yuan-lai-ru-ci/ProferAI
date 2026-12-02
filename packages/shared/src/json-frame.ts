@@ -1,7 +1,7 @@
 /**
  * 通用 NUL 分隔 JSON 帧编解码。
  *
- * 与 core-pipe-protocol 相同的物理格式：UTF-8 JSON + 单个 NUL 结尾，支持跨 chunk、
+ * 物理格式：UTF-8 JSON + 单个 NUL 结尾，支持跨 chunk、
  * 一包多帧与帧上限。协议层只需提供 accept(value) 做形状校验并决定错误类型。
  */
 export type JsonFrameErrorCode = 'FRAME_TOO_LARGE' | 'INVALID_FRAME'

@@ -1,19 +1,16 @@
+import './lib/core-local-bootstrap'
 import { runCoreWindow } from './lib/core-window-scope'
 import './lib/core-ipc-scope'
 import { currentCoreId, listCoreTargets, parseCoreSessionId, setWindowCoreChangedHandler, windowUsesLocalCore } from './lib/core-target-service'
-import { isIndependentLocalCore, isLocalCoreEnabled } from './lib/core-local-mode'
-import './lib/core-local-bootstrap'
-import { configureLocalCoreRetry, retryLocalCore, updateLocalCoreStatus } from './lib/core-local-service'
 import { app, BrowserWindow, dialog, Menu, powerMonitor, protocol, screen, shell } from 'electron'
 import { join } from 'path'
 import { createConnection } from 'net'
 import { existsSync } from 'fs'
 import { appendDevDiagnostic } from './lib/dev-diagnostics-log'
-import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
 import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './lib/core-deep-link'
 import { stopAllSshEnvironments } from './lib/execution-environment-service'
 import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
-import { STARTUP_STAGE_CORE_READY, STARTUP_STAGE_CORE_FAILED, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
+import { STARTUP_STAGE_DESKTOP_RUNTIME_READY, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
 import { flushSDKMessagePersistence } from './lib/agent-session-manager'
 import { flushAgentContextUsageWrites } from './lib/agent-context-usage-store'
 
@@ -170,14 +167,9 @@ import { createElectronAgentRewindService } from './lib/agent-rewind-host'
 import { setRemoteServiceEnabled, startRemoteService, stopRemoteService } from './lib/remote-service'
 import { startAgentFabricService, stopAgentFabricService } from './lib/agent-fabric/agent-fabric-service'
 import { createTray, destroyTray, getTray } from './tray'
-import { getRuntimeStatus, initializeRuntime } from './lib/runtime-init'
+import { initializeRuntime } from './lib/runtime-init'
 import { seedDefaultSkills, VITE_DEV_SERVER_URL } from './lib/config-paths'
-import { getConfigDir } from './lib/config-paths'
-import { getWorkspacesRootPath } from './lib/workspace-locator'
-import { LocalCoreLifecycle } from './lib/core-lifecycle'
-import { detachLocalCoreClient } from './lib/core-local-bridge'
-import { listSessionDeletionRequestsForTransfer, acknowledgeTransferredSessionDeletions, type SessionDeletionRequest } from './lib/agent-session-deletion-queue'
-import { setLocalCoreClient, clearLocalCoreTargetClient, publishCoreTargetsSnapshot, activateSavedCoreTarget } from './lib/core-target-service'
+import { activateSavedCoreTarget } from './lib/core-target-service'
 import { configureGlobalSkillSystem, ensureGlobalSkillSystemReady } from './lib/global-skill-manager'
 import { ensurePresetSystemReady } from './lib/agent-preset-manager'
 import { getMainWindow, setMainWindow } from './lib/main-window-state'
@@ -1127,32 +1119,20 @@ async function bootstrap(): Promise<void> {
     startDebugChannel()
   })
 
-  // 默认新核先冻结旧 writer；显式 legacy 启动已在 bootstrap 取得同根锁。
-  if (isLocalCoreEnabled()) {
-    const { claimWorkspaceIndexForCore } = await import('./lib/agent-workspace-manager')
-    const { claimAutomationsForCore } = await import('./lib/automation-manager')
-    claimWorkspaceIndexForCore()
-    claimAutomationsForCore()
-  }
-
   // Register IPC handlers
   registerIpcHandlers()
   registerPluginIpcHandlers()
 
-  if (isLocalCoreEnabled()) {
-    configureLocalCoreRetry(startLocalCore)
-
-    // 与 Profer 一同启动；是否共享由独立的连接开关控制。
-    void safeAwait('startLocalCore', async () => {
-      try { await startLocalCore() }
-      catch (error) {
-        writeStartupProbe(STARTUP_STAGE_CORE_FAILED)
-        logLifecycle('core.start-failed', { error: error instanceof Error ? error.message : String(error) })
-        updateLocalCoreStatus('failed', error instanceof Error ? error.message : String(error))
-        throw error
-      }
-    })
-  }
+  // Core 会话的桌面镜像（飞书群 + 流式卡片）：Core 事件不经过 agentEventBus，由两个 Core 桥转发到这里。
+  const { registerCoreSessionMirror } = await import('./lib/core-session-mirror')
+  registerCoreSessionMirror({
+    ensure: session => feishuBridgeManager.ensureSessionMirror(session),
+    start: session => feishuBridgeManager.startSessionMirrorRun(session),
+    stop: sessionId => feishuBridgeManager.stopSessionMirrorRun(sessionId),
+    payload: (sessionId, payload) => feishuBridgeManager.handleHostAgentPayload(sessionId, payload as import('@profer/shared').AgentStreamPayload),
+  })
+  writeStartupProbe(STARTUP_STAGE_DESKTOP_RUNTIME_READY)
+  void activateSavedCoreTarget().catch(error => console.error('[Core] 无法读取启动内核配置:', error))
 
   // 远程服务（remote-service）：显式启动参数 PROFER_REMOTE=1 兼容保留；
   // 设置页开启「启用移动端连接」后，下次启动自动恢复监听（正式版与开发版一致）。
@@ -1400,132 +1380,6 @@ app.on('window-all-closed', () => {
   }
 })
 
-let localCoreLifecycle: LocalCoreLifecycle | null = null
-let stopLocalCoreResourceSync: (() => void) | undefined
-let localCoreAutoRestartTimer: ReturnType<typeof setTimeout> | undefined
-let localCoreAutoRestartAttempts = 0
-const LOCAL_CORE_AUTO_RESTART_LIMIT = 3
-
-/**
- * 本机内核异常退出时自动重启，而不是让页面永久停在“未连接”。
- * 只在本机自有 Core 上生效；连接失败/锁冲突也按有限次数退避重试，避免无限拉起。
- */
-function scheduleLocalCoreAutoRestart(reason: string): void {
-  if (localCoreAutoRestartTimer || localCoreAutoRestartAttempts >= LOCAL_CORE_AUTO_RESTART_LIMIT || isIndependentLocalCore()) return
-  localCoreAutoRestartAttempts += 1
-  const delay = 1000 * 2 ** (localCoreAutoRestartAttempts - 1)
-  console.warn(`[Core] 本机内核中断（${reason}），${delay}ms 后自动重启（${localCoreAutoRestartAttempts}/${LOCAL_CORE_AUTO_RESTART_LIMIT}）`)
-  localCoreAutoRestartTimer = setTimeout(() => {
-    localCoreAutoRestartTimer = undefined
-    void retryLocalCore().catch(error => console.error('[Core] 本机内核自动重启失败:', error))
-  }, delay)
-  localCoreAutoRestartTimer.unref?.()
-}
-
-async function startLocalCore(): Promise<void> {
-  if (!isLocalCoreEnabled() || remoteExitPending || remoteExitComplete) return
-  void activateSavedCoreTarget().catch(error => console.error('[Core] 无法读取启动内核配置:', error))
-  stopLocalCoreResourceSync?.()
-  stopLocalCoreResourceSync = undefined
-  await localCoreLifecycle?.stop()
-  clearLocalCoreTargetClient()
-  detachLocalCoreClient()
-  const { setLocalCoreStartFailure } = await import('./lib/core-local-bridge')
-  setLocalCoreStartFailure(null)
-  updateLocalCoreStatus('starting')
-  const { claimWorkspaceIndexForCore } = await import('./lib/agent-workspace-manager')
-  claimWorkspaceIndexForCore()
-  const { claimAutomationsForCore } = await import('./lib/automation-manager')
-  claimAutomationsForCore()
-  if (remoteExitPending || remoteExitComplete) return
-  const lifecycle = localCoreLifecycle = new LocalCoreLifecycle({
-    independent: isIndependentLocalCore(),
-    configDir: getConfigDir(),
-    workspaceRoot: getWorkspacesRootPath(),
-    resourcesPath: process.resourcesPath,
-    packaged: app.isPackaged,
-    bunCommand: process.env.PROFER_BUN_PATH ?? getRuntimeStatus()?.bun?.path ?? undefined,
-    // 凭据在每次发送时由桌面解析，经已鉴权请求传递；不冻结启动时快照。
-    onOutput: line => { if (line) console.log(`[Core] ${line}`) },
-    // 生命周期 ready 仅表示握手完成；资源同步与 target 接线完成后才向 UI 报 ready。
-    onStatus: (status, error) => {
-      if (status === 'ready') {
-        localCoreAutoRestartAttempts = 0
-        if (localCoreAutoRestartTimer) { clearTimeout(localCoreAutoRestartTimer); localCoreAutoRestartTimer = undefined }
-        return
-      }
-      updateLocalCoreStatus(status === 'error' ? 'failed' : status, error)
-      if (status === 'error' || status === 'stopped') clearLocalCoreTargetClient()
-      else publishCoreTargetsSnapshot()
-      if (status === 'error') scheduleLocalCoreAutoRestart(error ?? 'unknown')
-    },
-  })
-  const { setLocalCorePublisher } = await import('./lib/core-local-bridge')
-  setLocalCorePublisher((channel, payload) => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed() && windowUsesLocalCore(window.webContents.id)) window.webContents.send(channel, payload) })
-  // Core 会话的桌面镜像（飞书群 + 流式卡片）：Core 事件不经过 agentEventBus，由两个 Core 桥转发到这里。
-  const { registerCoreSessionMirror } = await import('./lib/core-session-mirror')
-  registerCoreSessionMirror({
-    ensure: session => feishuBridgeManager.ensureSessionMirror(session),
-    start: session => feishuBridgeManager.startSessionMirrorRun(session),
-    stop: sessionId => feishuBridgeManager.stopSessionMirrorRun(sessionId),
-    payload: (sessionId, payload) => feishuBridgeManager.handleHostAgentPayload(sessionId, payload as import('@profer/shared').AgentStreamPayload),
-  })
-  let started: Awaited<ReturnType<typeof lifecycle.start>>
-  try {
-    started = await lifecycle.start()
-  } catch (error) {
-    const { setLocalCoreStartFailure } = await import('./lib/core-local-bridge')
-    setLocalCoreStartFailure(error instanceof Error ? error.message : String(error))
-    throw error
-  }
-  try {
-    if (!isIndependentLocalCore()) {
-      const localResources = await import('./lib/core-local-resources')
-      await localResources.syncLocalCoreChannels(started.client)
-      stopLocalCoreResourceSync = localResources.maintainLocalCoreChannels(started.client)
-    }
-    const identity = await started.client.identity()
-    if (remoteExitPending || remoteExitComplete) { stopLocalCoreResourceSync?.(); stopLocalCoreResourceSync = undefined; return }
-    setLocalCoreClient(started.client, identity)
-    // 本机 owner 接线完成后恢复账号；启动早期的恢复可能尚无 Core。
-    safeRun('core:restoreAccountSession', async () => {
-      const { editionProviders } = require('./lib/edition') as typeof import('./lib/edition')
-      await editionProviders.account.restoreSession()
-    })
-    await transferLegacySessionDeletions(started.client)
-    updateLocalCoreStatus('running')
-    writeStartupProbe(STARTUP_STAGE_CORE_READY)
-    publishCoreTargetsSnapshot()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    stopLocalCoreResourceSync?.()
-    stopLocalCoreResourceSync = undefined
-    await lifecycle.stop()
-    updateLocalCoreStatus('failed', message)
-    detachLocalCoreClient()
-    throw error
-  }
-}
-
-async function transferLegacySessionDeletions(client: import('./lib/core-client').CoreClient): Promise<void> {
-  let requests: SessionDeletionRequest[]
-  try { requests = listSessionDeletionRequestsForTransfer() }
-  catch (error) { console.error('[Core] 历史删除队列未能安全读取，未交接：', error); return }
-  if (!requests.length) return
-  const acknowledged: SessionDeletionRequest[] = []
-  for (const request of requests) {
-    try {
-      // 不预读可见列表：Core已接管/完成后会隐藏会话，重复交接必须仍可按源ID取回ACK。
-      const result = await client.importLegacyDeletion({ sourceRequestId: request.id, sessionId: request.sessionId,
-        sessionIds: request.sessionIds, workspaceId: request.workspaceId, requestedAt: request.requestedAt, reason: request.reason })
-      if (!result.requestId || result.sessionIds.length !== request.sessionIds.length || result.sessionIds.some((id, index) => id !== request.sessionIds[index])) throw new Error('Core确认快照与原请求不一致')
-      acknowledged.push(request)
-    } catch (error) { console.error(`[Core] 历史删除请求${request.id}未确认，旧队列保留：`, error) }
-  }
-  try { acknowledgeTransferredSessionDeletions(acknowledged) }
-  catch (error) { console.error('[Core] Core已接管但旧队列未能安全出队，下次启动幂等重试：', error) }
-}
-
 let remoteExitComplete = false
 let remoteExitPending = false
 let persistenceExitComplete = false
@@ -1537,23 +1391,13 @@ app.on('before-quit', (event) => {
     if (remoteExitPending) return
     remoteExitPending = true
     const timeoutMs = resolveQuitCleanupTimeoutMs()
-    stopLocalCoreResourceSync?.()
-    stopLocalCoreResourceSync = undefined
     // SSH 环境的端口转发是桌面侧子进程；退出前必须显式释放（远端 Core 保持 detached 运行）。
     try { stopAllSshEnvironments() } catch (error) { console.warn('[退出] SSH 环境转发释放失败：', error) }
-    const cleanup = Promise.all([
-      awaitQuitCleanup(stopRemoteService(), timeoutMs),
-      awaitQuitCleanup(localCoreLifecycle?.quit(timeoutMs).finally(() => detachLocalCoreClient()) ?? Promise.resolve(), timeoutMs),
-    ])
-    void cleanup.then(([remote, core]) => {
+    void awaitQuitCleanup(stopRemoteService(), timeoutMs).then(remote => {
       remoteExitPending = false
       remoteExitComplete = true
-      for (const [service, result] of [['远控服务', remote], ['本机 Core', core]] as const) {
-        if (result.outcome === 'completed') continue
-        console.error(`[退出] ${service}清理未完成（${result.outcome}，${result.elapsedMs}ms）：${result.error ?? '超过预算'}；继续退出`)
-      }
+      if (remote.outcome !== 'completed') console.error('[quit] Remote service cleanup:', remote)
       logLifecycle('quit.remote-cleanup', { ...remote, timeoutMs })
-      logLifecycle('quit.core-cleanup', { ...core, timeoutMs })
       app.quit()
     })
     return
@@ -1564,8 +1408,6 @@ app.on('before-quit', (event) => {
     persistenceExitPending = true
     const timeoutMs = 1_500
     const flushPromise = Promise.resolve().then(async () => {
-      // 无论 Core 已停止还是仍独立运行，桌面不得重新刷回旧队列。
-      if (localCoreOwnsBusinessData()) return
       const flushed = await flushSDKMessagePersistence(timeoutMs)
       if (!flushed) throw new Error('超过退出 flush 预算')
       await flushAgentContextUsageWrites()

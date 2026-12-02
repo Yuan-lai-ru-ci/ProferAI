@@ -26,9 +26,9 @@ mock.module('./core-target-service', () => ({
 const { routePlanningToCore } = await import('./planning-core-routing')
 
 describe('Planning IPC Core ownership', () => {
-  test('本机 Core 未就绪和远端断线均不回退旧数据库', async () => {
+  test('本机直跑不路由 Core；远端断线不回退旧数据库', async () => {
     selected = 'local'; connected = false
-    await expect(routePlanningToCore(C.LIST_TODOS, [])).rejects.toThrow('未连接')
+    expect(await routePlanningToCore(C.LIST_TODOS, [])).toBeNull()
     selected = 'remote'; connected = false
     await expect(routePlanningToCore(C.LIST_TODOS, [])).rejects.toThrow('未连接')
     connected = true; supported = false
