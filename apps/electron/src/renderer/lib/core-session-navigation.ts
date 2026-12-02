@@ -14,6 +14,7 @@ import { appModeAtom } from '../atoms/app-mode'
 import { activeViewAtom } from '../atoms/active-view'
 import { windowBootstrapAtom } from '../atoms/app-windows'
 import { getVisibleAgentWorkspaces } from './product-feature-flags'
+import { coreTargetReady } from './core-readiness'
 
 interface NavigationDeps {
   /** 次级窗口只保留自身内存导航，不读写 primary 历史。 */
@@ -177,6 +178,10 @@ export function initializeCoreSessionNavigation(store: Store, deps: NavigationDe
     else store.set(coreSessionNavigationPhaseAtom, 'loading')
     seedKey ??= requestedKey
     if (requestedTarget.startup === 'restoring') return
+    // 本机 Core 尚未握手完成时先不拉目录：启动早期请求只会得到「未就绪」。
+    // error 状态放行，让真实失败照常呈现给用户，而不是停在加载态。
+    const requestedCurrent = requestedTarget.targets.find(item => item.id === requestedTarget.currentId)
+    if (!coreTargetReady(requestedTarget) && requestedCurrent?.status !== 'error') return
     const initialNavigationRevision = navigationRevision
     let acceptedMeta: AgentSessionMeta | null = null
     try {

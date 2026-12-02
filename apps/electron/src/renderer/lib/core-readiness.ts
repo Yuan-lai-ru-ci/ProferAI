@@ -18,6 +18,17 @@ export function coreTargetReady(snapshot: CoreTargetsSnapshot): boolean {
   return current.executionOwner === 'legacy' || current.status === 'connected'
 }
 
+/**
+ * 「Core 已切换」类拒绝是过期请求的正常结果，不是故障。
+ *
+ * 主进程按目标代次作废旧请求时会抛这些消息（维护作用域、Chat 路由、preload
+ * 资源作用域各有一处），渲染层不应把它们当成错误刷控制台。
+ */
+export function isCoreSwitchError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /Core\s*已切换/.test(message)
+}
+
 export function useCoreTargetReady(): boolean {
   return coreTargetReady(useAtomValue(coreTargetsAtom))
 }

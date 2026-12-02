@@ -72,7 +72,7 @@ import {
 import type { SessionIndicatorStatus } from '@/atoms/agent-atoms'
 import { agentGoalsAtom, goalStatusBySessionAtom } from '@/atoms/goal-atoms'
 import { coreTargetsAtom, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
-import { coreTargetReady } from '@/lib/core-readiness'
+import { coreTargetReady, isCoreSwitchError } from '@/lib/core-readiness'
 import { summarizeGoalRailCounts } from '@/domains/goal/goal-display-policy'
 import { previewFileMapAtom, previewFilesByTabAtom } from '@/atoms/preview-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
@@ -698,7 +698,10 @@ export function useLeftSidebar() {
       if (current.currentId !== target.currentId || current.generation !== target.generation) return
       setArchivedConversationCount(conversations)
       setArchivedAgentSessionCount(agentSessions)
-    }).catch(console.error)
+    }).catch((error: unknown) => {
+      // 目标在请求途中切换属于预期结果（旧回执作废），不是需要排查的故障。
+      if (!isCoreSwitchError(error)) console.error(error)
+    })
   }, [store])
 
   /**
@@ -718,7 +721,7 @@ export function useLeftSidebar() {
     if (includeArchived) setArchivedListLoading(true)
     const conversationsRequest = window.electronAPI.listConversations(includeArchived).then(items => {
       if (isCurrentTarget()) setConversations(items)
-    }).catch(console.error)
+    }).catch((error: unknown) => { if (!isCoreSwitchError(error)) console.error(error) })
     const sessionsRequest = window.electronAPI.listAgentSessions(includeArchived).then((sessions) => {
       if (!isCurrentTarget()) return
       // 侧栏直接以 session.id 为 React key：任何来源的重复都必须在入口收敛（dedupe+revision 合并）。
@@ -737,7 +740,7 @@ export function useLeftSidebar() {
           return next
         })
       }
-    }).catch(console.error)
+    }).catch((error: unknown) => { if (!isCoreSwitchError(error)) console.error(error) })
     // 归档视图需要等两个列表都回来才收尾，避免只到一半就撤掉加载态。
     if (includeArchived) void Promise.allSettled([conversationsRequest, sessionsRequest])
       .then(() => {
@@ -749,7 +752,7 @@ export function useLeftSidebar() {
     // 顺带刷新工作区列表：窗口聚焦/列表刷新时同步最新工作区（否则 pocket 新建工作区一直不出现）
     window.electronAPI.listAgentWorkspaces().then(workspaces => {
       if (isCurrentTarget()) setWorkspacesStable(workspaces)
-    }).catch(console.error)
+    }).catch((error: unknown) => { if (!isCoreSwitchError(error)) console.error(error) })
     refreshArchivedCounts()
   }, [store, viewMode, setConversations, setAgentSessions, setUnviewedCompleted, setWorkspacesStable, refreshArchivedCounts])
 
