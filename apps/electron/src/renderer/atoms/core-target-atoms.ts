@@ -1,5 +1,5 @@
 import { atom } from 'jotai'
-import { coreCapabilitiesOwnBusinessData, supportsCoreResourceOperation, type AgentWorkspace, type Channel } from '@profer/shared'
+import { coreCapabilitiesOwnBusinessData, supportsCoreDomainOperation, supportsCoreResourceOperation, type AgentWorkspace, type Channel } from '@profer/shared'
 import type { CoreTargetsSnapshot, CoreTargetSummary } from '@/types/settings'
 
 export interface CoreTargetsState {
@@ -89,4 +89,38 @@ export function coreResourceAccessMessage(access: CoreResourceAccess): string | 
     case 'unsupported': return '当前 Core 未提供此全局 MCP 操作；不会回退桌面。'
     default: return null
   }
+}
+
+export type CoreDomainAccess = 'legacy' | 'available' | 'disconnected' | 'unsupported'
+
+/**
+ * 领域操作（工作区记忆、可视化、全局记忆等）在当前连接上的可用性。
+ *
+ * 与资源管理不同，领域操作没有统一的版本标记，Core 只广告本连接可用的操作：
+ * 配对连接只有只读集合，工作区记忆这类 owner 操作不在其中。渲染层必须据此
+ * 直接给出「当前连接不可用」，而不是发一个必然被拒绝的请求再弹错误。
+ */
+export function coreDomainAccess(target: CoreTargetsSnapshot, operation: string): CoreDomainAccess {
+  if (!ownsCoreResources(target)) return 'legacy'
+  const current = target.targets.find(item => item.id === target.currentId)
+  if (current?.status !== 'connected') return 'disconnected'
+  return supportsCoreDomainOperation(current.capabilities, operation) ? 'available' : 'unsupported'
+}
+
+export function coreDomainAccessMessage(access: CoreDomainAccess, label: string): string | null {
+  switch (access) {
+    case 'disconnected': return `当前 Core 未连接，暂不能${label}。`
+    case 'unsupported': return `当前连接未向本设备开放${label}（配对连接默认只读）；请在本机 Core 上查看，或解除配对限制。`
+    default: return null
+  }
+}
+
+/**
+ * 是否应阻断领域操作请求。
+ *
+ * legacy 表示本机不启用 Core、业务由桌面主进程直接实现：此时能力位为空不代表
+ * 未授权，按「不是 available 就阻断」粗判会把可用的本地功能一起挡掉。
+ */
+export function coreDomainAccessBlocked(access: CoreDomainAccess): boolean {
+  return access !== 'available' && access !== 'legacy'
 }

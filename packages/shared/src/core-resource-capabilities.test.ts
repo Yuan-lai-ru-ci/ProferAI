@@ -1,5 +1,13 @@
 import { expect, test } from 'bun:test'
-import { coreCapabilitiesOwnBusinessData, supportsCoreResourceOperation } from './core-resource-capabilities'
+import { coreCapabilitiesOwnBusinessData, coreDomainOperationCapability, supportsCoreDomainOperation, supportsCoreResourceOperation } from './core-resource-capabilities'
+
+test('领域操作能力位与 Core 侧命名一致，只按广告名单放行', () => {
+  expect(coreDomainOperationCapability('getWorkspaceMemorySummary')).toBe('domain.getWorkspaceMemorySummary.v1')
+  expect(supportsCoreDomainOperation(['domain.getWorkspaceMemorySummary.v1'], 'getWorkspaceMemorySummary')).toBe(true)
+  // 配对连接只广告只读操作：工作区记忆不在其中。
+  expect(supportsCoreDomainOperation(['domain.archivedCounts.v1'], 'getWorkspaceMemorySummary')).toBe(false)
+  expect(supportsCoreDomainOperation(undefined, 'getWorkspaceMemorySummary')).toBe(false)
+})
 
 test('legacy只放行已知旧操作；marker存在时名单严格且仍需要owner管理权限', () => {
   expect(supportsCoreResourceOperation(['resources.manage'], 'getWorkspaceMcpConfig')).toBe(true)

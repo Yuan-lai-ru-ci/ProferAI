@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useSetAtom } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { toast } from 'sonner'
 import { ChevronDown, ChevronRight, Code2, Eye, FileText, FolderOpen, Loader2, RefreshCw, Save, Search, Sparkles } from 'lucide-react'
 import type { SkillFileNode, WorkspaceMemorySummary, MemoryWikilinkTarget, MemoryBacklink } from '@profer/shared'
@@ -9,6 +9,7 @@ import { DefaultAppOpenButton } from '@/components/diff/DefaultAppOpenButton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
 import { MessageResponse, remarkWikilinks, WikilinkClickProvider } from '@/components/ai-elements/message'
 import { agentPendingPromptAtom } from '@/atoms/agent-atoms'
+import { coreTargetsAtom, coreDomainAccess, coreDomainAccessBlocked, coreDomainAccessMessage } from '@/atoms/core-target-atoms'
 import { useCreateSession } from '@/hooks/useCreateSession'
 import { cn } from '@/lib/utils'
 import { getFileBaseName } from '@/lib/file-utils'
@@ -155,12 +156,16 @@ function withVirtualMemoryIndex(nodes: SkillFileNode[]): SkillFileNode[] {
 export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTabProps): React.ReactElement {
   const { createAgent } = useCreateSession()
   const setPendingPrompt = useSetAtom(agentPendingPromptAtom)
+  const coreTargets = useAtomValue(coreTargetsAtom)
+  const access = coreDomainAccess(coreTargets, 'getWorkspaceMemorySummary')
+  // legacy（本机不启用 Core）由主进程直接实现，不参与 Core 能力位判定。
+  const blocked = coreDomainAccessBlocked(access)
   const [summary, setSummary] = React.useState<WorkspaceMemorySummary | null>(null)
   const [autoFiles, setAutoFiles] = React.useState<SkillFileNode[]>([])
   const [archiveFiles, setArchiveFiles] = React.useState<SkillFileNode[]>([])
   const [selected, setSelected] = React.useState<SelectedMemoryFile | null>(null)
   const [editText, setEditText] = React.useState('')
-  const [loading, setLoading] = React.useState(true)
+  const [loading, setLoading] = React.useState(!blocked)
   const [loadingFile, setLoadingFile] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set())
@@ -420,6 +425,9 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
     setEditText('')
     setIsDirty(false)
     setExpanded(new Set())
+    // 当前连接未开放工作区记忆（典型：配对到远程 Core 的只读身份）时不发请求，
+    // 直接给出可读说明；请求本身会被主进程以能力位拒绝，变成一条误以为故障的错误。
+    if (blocked) { setLoading(false); return }
     setLoading(true)
     void (async () => {
       try {
@@ -449,7 +457,7 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
       }
     })()
     return () => { cancelled = true }
-  }, [workspaceSlug])
+  }, [access, blocked, workspaceSlug])
 
   // 防抖自动保存：编辑内容变脏后 800ms 内无新输入则自动保存（按钮显示 loading 动画）
   React.useEffect(() => {
@@ -525,6 +533,16 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
     () => archiveFiles,
     [archiveFiles],
   )
+
+  // 连接未开放该领域操作（配对只读身份）或尚未连接：给说明而不是无限加载或错误弹窗。
+  if (blocked) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 py-24 text-center text-sm text-muted-foreground">
+        <FileText size={18} className="text-muted-foreground/50" />
+        <p>{coreDomainAccessMessage(access, '查看工作区记忆') ?? '当前连接暂不能查看工作区记忆'}</p>
+      </div>
+    )
+  }
 
   if (loading || !summary) {
     return (
