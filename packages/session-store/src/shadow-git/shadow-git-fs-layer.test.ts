@@ -28,6 +28,7 @@ import {
   isWithinPath,
   shouldSkipShadowDirectory,
   shouldSkipShadowFile,
+  workspaceShadowExclusions,
 } from './exclusions'
 import { DEFAULT_SHADOW_LIMITS, walkShadowRoot } from './walk'
 
@@ -150,7 +151,7 @@ describe('roots', () => {
 
 describe('exclusions', () => {
   test('高噪声目录被排除，用户源码目录不被排除', () => {
-    for (const name of ['node_modules', '.git', 'dist', 'coverage', '.profer', 'shadow.git']) {
+    for (const name of ['node_modules', '.git', 'dist', 'coverage', '.profer', 'shadow.git', '.gradle']) {
       expect(shouldSkipShadowDirectory(name)).toBe(true)
       expect(SHADOW_NEVER_ENTER_DIRS.has(name)).toBe(true)
     }
@@ -159,6 +160,18 @@ describe('exclusions', () => {
     for (const name of ['src', 'docs', 'vendor', 'lib', 'test']) {
       expect(shouldSkipShadowDirectory(name)).toBe(false)
     }
+  })
+
+  test('managed 根下的会话工作台目录（UUID）被排除，普通目录保留', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shadow-exclusions-'))
+    tempDirs.push(root)
+    const sessionDir = join(root, '3f2504e0-4f89-41d3-9a0c-0305e82c3301')
+    const sourceDir = join(root, 'src')
+    await mkdir(sessionDir)
+    await mkdir(sourceDir)
+    const excludes = workspaceShadowExclusions({ storageMode: 'managed', rootPath: root })
+    expect(excludes).toContain(sessionDir)
+    expect(excludes).not.toContain(sourceDir)
   })
 
   test('系统噪音文件与运行时锁被跳过，依赖声明锁文件保留', () => {

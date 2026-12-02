@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { GitCommandResult, GitRunner } from './git-command'
 import { createGitRunner } from './git-command'
@@ -55,6 +55,27 @@ export interface WorkspaceShadowRepositoryOptions {
   excludeAbsolutePaths?: () => string[]
   now?: () => number
   captureId?: () => string
+}
+
+/** 受控写入的一文件前后版本；缺席表示新建/删除。 */
+export interface ShadowFileEdit {
+  rootId: string
+  rootPath: string
+  /** 相对 rootPath 的路径，正斜杠。 */
+  relativePath: string
+  /** 写入前内容；undefined 表示新建。 */
+  before?: Uint8Array
+  /** 写入后内容；undefined 表示删除。 */
+  after?: Uint8Array
+}
+
+export interface ShadowEditCaptureResult {
+  ok: boolean
+  beforeCommitId?: string
+  beforeTreeSha?: string
+  afterCommitId?: string
+  afterTreeSha?: string
+  error?: string
 }
 
 /**
@@ -417,6 +438,103 @@ export class WorkspaceShadowRepository {
     }
   }
 
+  /**
+   * 编辑集采集：只把本轮受控写入触碰的文件写入对象库。
+   *
+   * 与 capture() 的全量 walk 不同，这里不枚举任何目录——调用方已经持有
+   * 受控写入的前后字节（Pi 的 onFileMutation），直接写 blob 并生成边界树。
+   * 成本只与「本轮改了几个文件」相关，而不是工作区大小。
+   */
+  async captureEdits(input: {
+    reason: ShadowCaptureReason
+    roots: readonly ShadowRoot[]
+    edits: readonly ShadowFileEdit[]
+  }): Promise<ShadowEditCaptureResult> {
+    const edits = input.edits.filter(edit => edit.before !== undefined || edit.after !== undefined)
+    if (edits.length === 0) return { ok: true }
+    const rootIds = new Set(input.roots.map(root => root.rootId))
+    for (const edit of edits) {
+      if (!rootIds.has(edit.rootId)) return { ok: false, error: `编辑路径的根不存在：${edit.rootId}` }
+      if (!isSafeEditRelativePath(edit.relativePath)) return { ok: false, error: `编辑路径不合法：${edit.relativePath}` }
+    }
+    const headRef = shadowWorkspaceHeadRef(this.workspaceId)
+    try {
+      mkdirSync(this.tempDir, { recursive: true })
+      const parentCommitId = (await resolveShadowCommit(this.runner, this.repoDir, headRef)) ?? undefined
+      const beforeTreeSha = await this.buildEditTree(edits, 'before')
+      const afterTreeSha = await this.buildEditTree(edits, 'after')
+      const beforeCommit = await commitShadowTree(this.runner, {
+        repoDir: this.repoDir,
+        treeSha: beforeTreeSha,
+        message: `profer-shadow: ${input.reason} before-edit`,
+        ...(parentCommitId === undefined ? {} : { parentCommitId }),
+      })
+      if (!beforeCommit.ok) return { ok: false, error: '写入编辑前 commit 失败' }
+      const afterCommit = await commitShadowTree(this.runner, {
+        repoDir: this.repoDir,
+        treeSha: afterTreeSha,
+        message: `profer-shadow: ${input.reason} after-edit`,
+        parentCommitId: beforeCommit.commitId,
+      })
+      if (!afterCommit.ok) return { ok: false, error: '写入编辑后 commit 失败' }
+      if (!(await updateShadowRef(this.runner, this.repoDir, headRef, afterCommit.commitId))) {
+        return { ok: false, error: '更新工作区 head ref 失败' }
+      }
+      return {
+        ok: true,
+        beforeCommitId: beforeCommit.commitId,
+        beforeTreeSha,
+        afterCommitId: afterCommit.commitId,
+        afterTreeSha,
+      }
+    } catch (error) {
+      return { ok: false, error: describeError(error) }
+    }
+  }
+
+  private async buildEditTree(edits: readonly ShadowFileEdit[], phase: 'before' | 'after'): Promise<string> {
+    const indexFile = join(this.tempDir, `index-edits-${phase}-${randomUUID()}`)
+    rmSync(indexFile, { force: true })
+    try {
+      const entries: string[] = []
+      for (const edit of edits) {
+        const content = phase === 'before' ? edit.before : edit.after
+        // 缺席表示该侧不存在（新建/删除），不进入这棵边界树。
+        if (!content) continue
+        const sha = await this.hashEditContent(content)
+        const relativePath = edit.relativePath.replace(/\\/g, '/')
+        entries.push(`100644 ${sha}\troots/${edit.rootId}/${relativePath}\u0000`)
+      }
+      if (entries.length > 0) {
+        const updated = await this.runner.run(['update-index', '-z', '--add', '--index-info'], {
+          gitDir: this.repoDir,
+          indexFile,
+          input: entries.join(''),
+        })
+        if (!updated.ok) throw new Error(updated.stderr.trim() || 'update-index 失败')
+      }
+      const tree = await this.runner.run(['write-tree'], { gitDir: this.repoDir, indexFile })
+      const sha = tree.ok ? tree.stdout.trim() : ''
+      if (!isObjectId(sha)) throw new Error(tree.stderr.trim() || 'write-tree 失败')
+      return sha
+    } finally {
+      rmSync(indexFile, { force: true })
+    }
+  }
+
+  private async hashEditContent(content: Uint8Array): Promise<string> {
+    const tempFile = join(this.tempDir, `blob-${randomUUID()}`)
+    try {
+      writeFileSync(tempFile, content)
+      const hashed = await this.runner.run(['hash-object', '-w', '--no-filters', '--', tempFile], { gitDir: this.repoDir })
+      const sha = hashed.ok ? hashed.stdout.trim() : ''
+      if (!isObjectId(sha)) throw new Error(hashed.stderr.trim() || 'hash-object 失败')
+      return sha
+    } finally {
+      rmSync(tempFile, { force: true })
+    }
+  }
+
   /** 排除路径每次采集重新取：挂载点/临时目录可能在会话中途变化。 */
   private excludeAbsolutePathsResolved(): string[] {
     if (!this.excludeAbsolutePaths) return []
@@ -521,6 +639,13 @@ function toRootCaptures(
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 编辑集路径必须是根内相对路径，且不能含空段/点段或盘符。 */
+function isSafeEditRelativePath(value: string): boolean {
+  if (!value || value.startsWith('/') || value.startsWith('\\') || value.includes('\u0000')) return false
+  if (/^[A-Za-z]:/.test(value)) return false
+  return value.replace(/\\/g, '/').split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..')
 }
 
 function describeGitFailure(result: GitCommandResult): string {

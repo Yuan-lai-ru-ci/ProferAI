@@ -12,6 +12,7 @@
  * 却在回退时发现文件没被记录（不可感知）。因此 src/vendor/docs 这类目录永不排除。
  */
 
+import { readdirSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /**
@@ -40,6 +41,7 @@ export const SHADOW_NEVER_ENTER_DIRS: ReadonlySet<string> = new Set([
   '.turbo',
   '.cache',
   'target',
+  '.gradle',
   '.venv',
   '__pycache__',
 ])
@@ -146,8 +148,27 @@ const MANAGED_ROOT_FILES = [
   'skill-overrides.json.bak',
 ] as const
 
-/** managed 工作区根下由 Profer 自己维护、不属于用户内容的目录。 */
+/** managed 根下由 Profer 按 sessionId 创建、不属于用户内容的目录。 */
 const MANAGED_ROOT_DIRS = ['skills', 'skills-inactive', 'workspace-files', 'sessions', 'attachments'] as const
+
+/** Agent 会话工作台目录名：`<workspace>/<sessionId>`，UUID 形状。 */
+const SESSION_DIR_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * managed 根下已存在的会话工作台目录。
+ *
+ * 这些目录是 Agent 的运行现场（工具产物、附件、日志），每轮都在变；纳入回退会
+ * 占满采集预算，真正的用户文件反而被截断。只认 UUID 形状，避免误排用户同名目录。
+ */
+function managedSessionDirectories(rootPath: string): string[] {
+  try {
+    return readdirSync(rootPath, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && SESSION_DIR_PATTERN.test(entry.name))
+      .map(entry => join(rootPath, entry.name))
+  } catch {
+    return []
+  }
+}
 
 /**
  * 工作区级 Profer 私有路径的排除规则（桌面与 Core 共用）。
@@ -167,5 +188,6 @@ export function workspaceShadowExclusions(input: {
   return [
     ...MANAGED_ROOT_FILES.map((name) => join(input.rootPath, name)),
     ...MANAGED_ROOT_DIRS.map((name) => join(input.rootPath, name)),
+    ...managedSessionDirectories(input.rootPath),
   ]
 }
