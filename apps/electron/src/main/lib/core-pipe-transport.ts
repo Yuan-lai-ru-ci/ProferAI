@@ -11,12 +11,13 @@ import {
   CORE_PIPE_MAX_QUEUE_BYTES, CorePipeFrameDecoder, encodeCorePipeFrame,
   type CorePipeMessage,
 } from '@profer/shared'
-import type { CoreWebSocket } from './core-client'
+import { CoreClientError, type CoreWebSocket } from './core-client'
 
 interface PendingRequest {
   resolve: (result: { status: number; body: unknown }) => void
   reject: (error: Error) => void
   cleanup: () => void
+  sent: boolean
 }
 
 export interface CorePipeClient {
@@ -25,8 +26,13 @@ export interface CorePipeClient {
   close(): void
 }
 
-function createWriter(output: Writable, onOverflow: () => void): { send(message: CorePipeMessage): void; close(): void } {
-  const queue: Uint8Array[] = []
+interface QueuedFrame {
+  frame: Uint8Array
+  onStart?: () => void
+}
+
+function createWriter(output: Writable, onOverflow: () => void): { send(message: CorePipeMessage, onStart?: () => void): void; close(): void } {
+  const queue: QueuedFrame[] = []
   let queued = 0
   let writing = false
   let failed = false
@@ -34,9 +40,13 @@ function createWriter(output: Writable, onOverflow: () => void): { send(message:
     if (writing || failed) return
     writing = true
     while (queue.length > 0) {
-      const frame = queue.shift()!
-      queued -= frame.length
-      if (!output.write(frame)) {
+      const entry = queue.shift()!
+      queued -= entry.frame.length
+      // Writable.write() is the first point at which this frame has left our
+      // user-space queue. It is not an execution acknowledgement from Core.
+      const accepted = output.write(entry.frame)
+      entry.onStart?.()
+      if (!accepted) {
         output.once('drain', () => { writing = false; flush() })
         return
       }
@@ -44,10 +54,10 @@ function createWriter(output: Writable, onOverflow: () => void): { send(message:
     writing = false
   }
   return {
-    send(message) {
+    send(message, onStart) {
       if (failed) return
       const frame = encodeCorePipeFrame(message)
-      queue.push(frame)
+      queue.push({ frame, onStart })
       queued += frame.length
       if (queued > CORE_PIPE_MAX_QUEUE_BYTES) { failed = true; queue.length = 0; onOverflow(); return }
       flush()
@@ -92,14 +102,31 @@ class PipeCoreSocket implements CoreWebSocket {
   }
 }
 
-export function createCorePipeClient(options: { input: Writable; output: Readable }): CorePipeClient {
+export interface CorePipeClientOptions {
+  input: Writable
+  output: Readable
+  /** 仅供测试和受控宿主覆盖；生产调用沿用健康检查 2s、普通请求 30s。 */
+  requestTimeoutMs?: number
+  healthTimeoutMs?: number
+}
+
+export function createCorePipeClient(options: CorePipeClientOptions): CorePipeClient {
   const requests = new Map<string, PendingRequest>()
   const events: CorePipeMessage[] = []
   const decoder = new CorePipeFrameDecoder()
   let socket: PipeCoreSocket | null = null
   let closed = false
 
-  const failAll = (error: Error): void => { for (const [id, pending] of requests) { requests.delete(id); pending.cleanup(); pending.reject(error) } }
+  const failAll = (error: Error): void => {
+    for (const [id, pending] of requests) {
+      requests.delete(id)
+      pending.cleanup()
+      const disposition = pending.sent ? 'sent_unknown' : 'not_sent'
+      pending.reject(error instanceof CoreClientError
+        ? new CoreClientError(error.message, { code: error.code, disposition })
+        : new CoreClientError(error.message, { code: 'pipe_closed', disposition }))
+    }
+  }
   const closeSocket = (): void => {
     if (closed) return
     closed = true
@@ -145,24 +172,37 @@ export function createCorePipeClient(options: { input: Writable; output: Readabl
   options.input.once?.('error', onError)
 
   const request = (method: string, path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<{ status: number; body: unknown }> => {
-    if (closed) return Promise.reject(new Error('本机 Core 管道已关闭'))
+    if (closed) return Promise.reject(new CoreClientError('本机 Core 管道已关闭', { code: 'pipe_closed', disposition: 'not_sent' }))
     const id = randomUUID()
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        requests.delete(id)
-        reject(new Error('本机 Core 管道请求超时'))
-      }, Math.max(1, timeoutMs))
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let pending!: PendingRequest
       const onAbort = (): void => {
         if (!requests.has(id)) return
         requests.delete(id)
-        cleanup()
-        reject(new Error('本机 Core 管道请求已中止'))
+        pending.cleanup()
+        reject(new CoreClientError('本机 Core 管道请求已中止', { code: 'request_aborted', disposition: pending.sent ? 'sent_unknown' : 'not_sent' }))
       }
-      const cleanup = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
-      if (signal?.aborted) { cleanup(); reject(new Error('本机 Core 管道请求已中止')); return }
+      pending = {
+        resolve,
+        reject,
+        sent: false,
+        cleanup: () => { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', onAbort) },
+      }
+      const startTimeout = (): void => {
+        if (!requests.has(id)) return
+        pending.sent = true
+        timer = setTimeout(() => {
+          if (!requests.has(id)) return
+          requests.delete(id)
+          pending.cleanup()
+          reject(new CoreClientError('本机 Core 管道请求超时（Core 可能已执行）', { code: 'request_timeout', disposition: 'sent_unknown' }))
+        }, Math.max(1, timeoutMs))
+      }
+      if (signal?.aborted) { pending.cleanup(); reject(new CoreClientError('本机 Core 管道请求已中止', { code: 'request_aborted', disposition: 'not_sent' })); return }
       signal?.addEventListener('abort', onAbort, { once: true })
-      requests.set(id, { resolve, reject, cleanup })
-      writer.send({ jsonrpc: '2.0', id, method: 'core.request', params: { method, path, ...(body === undefined ? {} : { body }) } })
+      requests.set(id, pending)
+      writer.send({ jsonrpc: '2.0', id, method: 'core.request', params: { method, path, ...(body === undefined ? {} : { body }) } }, startTimeout)
     })
   }
 
@@ -175,7 +215,9 @@ export function createCorePipeClient(options: { input: Writable; output: Readabl
         try { body = JSON.parse(String(init.body)) } catch { throw new Error('本机 Core 请求体不是 JSON') }
       }
       // 健康检查在启动轮询里高频重试，必须有短硬顶；其余请求沿用 30s 上限。
-      const result = await request(method, `${url.pathname}${url.search}`, body, url.pathname === '/health' ? 2_000 : 30_000, init?.signal ?? undefined)
+      const result = await request(method, `${url.pathname}${url.search}`, body, url.pathname === '/health'
+        ? options.healthTimeoutMs ?? 2_000
+        : options.requestTimeoutMs ?? 30_000, init?.signal ?? undefined)
       // 204/205/304 与 HEAD 不允许带 body：Core 的 sendJson(204, {}) 会带回空对象，
       // 直接透传会让 undici 的 Response 构造器抛 TypeError。这里必须丢弃响应体。
       const noBody = [204, 205, 304].includes(result.status) || method === 'HEAD' || result.body === undefined

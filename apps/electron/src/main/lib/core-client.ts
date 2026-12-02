@@ -134,9 +134,9 @@ export type CoreHostOutgoingResponse = Pick<CoreHostIncomingRequest, 'coreId' | 
 export class CoreClientError extends Error {
   readonly status?: number
   readonly code?: string
-  readonly disposition?: 'rejected' | 'unknown'
+  readonly disposition?: 'rejected' | 'unknown' | 'not_sent' | 'sent_unknown'
 
-  constructor(message: string, options?: { status?: number; code?: string; disposition?: 'rejected' | 'unknown' }) {
+  constructor(message: string, options?: { status?: number; code?: string; disposition?: 'rejected' | 'unknown' | 'not_sent' | 'sent_unknown' }) {
     super(message)
     this.name = 'CoreClientError'
     this.status = options?.status
