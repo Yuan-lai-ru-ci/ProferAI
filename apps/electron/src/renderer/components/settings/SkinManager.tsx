@@ -62,7 +62,7 @@ function SkinGroup({ title, skins, themeMode, themeStyle, onSelect, onDelete, em
       {skins.length === 0 ? empty : <div className="grid grid-cols-1 gap-3 p-4 min-[360px]:grid-cols-2 xl:grid-cols-4">{skins.map((skin) => {
         const active = themeMode === 'special' && themeStyle === skin.id
         return <div key={skin.id} className="relative">
-          <button type="button" disabled={busy} aria-pressed={active} aria-label={`使用皮肤 ${skin.name}`} onClick={() => onSelect(skin.id)} className={`w-full overflow-hidden rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 ${active ? 'border-primary ring-1 ring-primary' : 'border-surface-border hover:border-primary/50'}`}>
+          <button type="button" disabled={busy} aria-pressed={active} aria-label={`使用皮肤 ${skin.name}`} onClick={() => onSelect(skin.id)} className={`w-full select-none overflow-hidden rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 ${active ? 'border-primary ring-1 ring-primary' : 'border-surface-border hover:border-primary/50'}`}>
             <SkinPreview skin={skin} />
             <div className="p-2"><div className="flex items-center gap-1 truncate text-xs font-medium">{skin.name}{active && <Check size={13} className="shrink-0 text-primary" />}</div><div className="truncate text-[11px] text-muted-foreground">{skin.author || (skin.builtin ? 'Profer 内置' : '本地皮肤')} · {skin.tone === 'dark' ? '深色' : '浅色'}</div></div>
           </button>
@@ -82,7 +82,8 @@ function SkinPreview({ skin }: { skin: SkinInfo }): React.ReactElement {
     return () => { cancelled = true }
   }, [skin.id])
 
-  return <div className="h-20 overflow-hidden bg-surface-sunken">{src ? <img src={src} alt="" onError={() => setSrc(null)} className="h-full w-full object-cover" style={{ transform: `scale(${skin.previewScale ?? 1})`, objectPosition: skin.previewPosition }} /> : <div className="h-full border-b border-surface-border bg-surface-raised" />}</div>
+  // 缩略图只是按钮内的装饰：默认 img 可被原生拖拽并拖出幽灵图，会抢走点击选择皮肤的操作。
+  return <div className="h-20 overflow-hidden bg-surface-sunken">{src ? <img src={src} alt="" draggable={false} onError={() => setSrc(null)} className="h-full w-full object-cover" style={{ transform: `scale(${skin.previewScale ?? 1})`, objectPosition: skin.previewPosition }} /> : <div className="h-full border-b border-surface-border bg-surface-raised" />}</div>
 }
 
 function CopyTemplate({ label, value }: { label: string; value: string }): React.ReactElement {

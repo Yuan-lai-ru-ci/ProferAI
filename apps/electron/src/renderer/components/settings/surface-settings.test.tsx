@@ -193,13 +193,21 @@ describe('外观与皮肤真实事件（mock IPC）', () => {
     click(host.button('删除皮肤')); await tick(); host.render(); expect(removes).toBe(2)
   })
   test('皮肤按钮选中/忙碌/图片装饰可访问性，当前用户皮肤不可删', async () => {
-    api()
+    api({ getSkinPreview: async () => 'data:image/png;base64,AA==' })
     const skin = { id: 'fixture', name: 'Fixture', builtin: false, tone: 'dark' as const, contractVersion: 2 }
     const component = () => SkinManager({ skins: [skin], themeMode: 'special', themeStyle: 'fixture', busy: false, onSelect() {}, onDelete() {}, onRefresh: async () => {}, onImport: async () => {}, onOpenFolder() {} })
     const group = mount(component).elements().find((item) => typeof item.type === 'function' && item.type.name === 'SkinGroup' && item.props.title === '我的皮肤')!
     const host = mount(() => (group.type as (props: Props) => React.ReactElement)(group.props))
     expect(host.button('使用皮肤 Fixture')['aria-pressed']).toBe(true)
     expect(host.button('删除皮肤 Fixture').disabled).toBe(true)
+    // 缩略图不能参与原生拖拽，否则拖动会拖出一张幽灵图而不是选择皮肤
+    const card = host.button('使用皮肤 Fixture')
+    expect(String(card.className)).toContain('select-none')
+    const previewNode = host.elements().find((item) => typeof item.type === 'function' && item.type.name === 'SkinPreview')!
+    const previewHost = mount(() => (previewNode.type as (props: Props) => React.ReactElement)(previewNode.props))
+    await tick(); previewHost.render()
+    const image = previewHost.elements().find((item) => item.type === 'img')!
+    expect(image.props.src).toBe('data:image/png;base64,AA=='); expect(image.props.draggable).toBe(false)
     const markup = renderToStaticMarkup(React.createElement(component))
     expect(markup).toContain('aria-pressed="true"'); expect(markup).toContain('刷新皮肤库')
   })
