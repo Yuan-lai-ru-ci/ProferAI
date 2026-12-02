@@ -183,14 +183,16 @@ describe('远程内核生命周期', () => {
   }, 8_000)
 })
 
-test('本机摘要透传发行版 ID，旧 Core 缺省时仍兼容', () => {
+test('本机摘要固定为桌面直跑，不再透传本机 Core 身份', () => {
   const client = new FixtureCoreClient({ baseUrl: 'http://local.test' })
   const identity = { protocolVersion: 1, coreId: 'local-core', version: 'fixture', capabilities: [], platform: 'linux', osId: 'debian' }
-  service.setLocalCoreClient(client as unknown as Parameters<typeof service.setLocalCoreClient>[0], identity)
-  expect(service.listCoreTargets().targets.find(target => target.kind === 'local')).toMatchObject({ platform: 'linux', osId: 'debian' })
-  const { osId: _osId, ...legacyIdentity } = identity
-  service.setLocalCoreClient(client as unknown as Parameters<typeof service.setLocalCoreClient>[0], legacyIdentity)
-  expect(service.listCoreTargets().targets.find(target => target.kind === 'local')?.osId).toBeUndefined()
+  try {
+    service.setLocalCoreClient(client as unknown as Parameters<typeof service.setLocalCoreClient>[0], identity)
+    const local = service.listCoreTargets().targets.find(target => target.kind === 'local')
+    expect(local).toMatchObject({ name: 'Desktop', status: 'connected', executionOwner: 'legacy' })
+    expect(local?.platform).toBeUndefined()
+    expect(local?.osId).toBeUndefined()
+  } finally { service.clearLocalCoreTargetClient() }
 })
 
 test('完整窗口的选择、并行 await、事件和关闭相互隔离，后台默认保持兼容', async () => {
@@ -361,35 +363,30 @@ test('同远端 Core 的独立连接只提示本人窗口、仅一个流接收�
 
 describe('Main snapshot execution ownership and connection epoch', () => {
   const asClient = (client: FixtureCoreClient) => client as unknown as Parameters<typeof service.setLocalCoreClient>[0]
-  test('未取得identity的本机启动与断连清除identity仍明确core；只有显式legacy才legacy', async () => {
-    const mode = process.env.PROFER_LOCAL_CORE_MODE
+  test('本机目标固定为桌面直跑：本机客户端与状态不再改变对外摘要', async () => {
     const { updateLocalCoreStatus } = await import('./core-local-service')
     try {
-      delete process.env.PROFER_LOCAL_CORE_MODE
       await service.selectCoreTarget('local')
       service.clearLocalCoreTargetClient()
       updateLocalCoreStatus('starting')
       const starting = service.listCoreTargets()
-      expect(starting).toMatchObject({ currentId: 'local', startup: 'restoring' })
-      expect(starting.targets[0]).toMatchObject({ id: 'local', executionOwner: 'core', status: 'starting' })
+      expect(starting).toMatchObject({ currentId: 'local' })
+      expect(starting.startup).toBeUndefined()
+      expect(starting.targets[0]).toMatchObject({ id: 'local', name: 'Desktop', kind: 'local', executionOwner: 'legacy', status: 'connected' })
       expect(starting.targets[0]?.coreId).toBeUndefined()
       expect(starting.targets[0]?.capabilities).toBeUndefined()
       const client = asClient(new FixtureCoreClient({ baseUrl: 'http://local-epoch.test' }))
       updateLocalCoreStatus('running')
       service.setLocalCoreClient(client, { coreId: 'local-core', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] })
-      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'core', coreId: 'local-core', status: 'connected' })
+      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'legacy', status: 'connected' })
+      expect(service.listCoreTargets().targets[0]?.coreId).toBeUndefined()
       service.clearLocalCoreTargetClient()
-      const disconnected = service.listCoreTargets().targets[0]!
-      expect(disconnected).toMatchObject({ executionOwner: 'core', status: 'disconnected' })
-      expect(disconnected.coreId).toBeUndefined()
-      expect(disconnected.capabilities).toBeUndefined()
+      const cleared = service.listCoreTargets().targets[0]!
+      expect(cleared).toMatchObject({ executionOwner: 'legacy', status: 'connected' })
+      expect(cleared.coreId).toBeUndefined()
+      expect(cleared.capabilities).toBeUndefined()
       expect(published.filter(item => item.channel === 'core-target:changed').at(-1)?.data).toEqual(service.listCoreTargets())
-      process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
-      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'legacy' })
-      process.env.PROFER_LOCAL_CORE_MODE = 'independent'
-      expect(service.listCoreTargets().targets[0]).toMatchObject({ executionOwner: 'core', independent: true })
     } finally {
-      if (mode === undefined) delete process.env.PROFER_LOCAL_CORE_MODE; else process.env.PROFER_LOCAL_CORE_MODE = mode
       service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting')
     }
   })
@@ -521,7 +518,7 @@ test('active本机client替换/清除为每个本机窗口广播其各自新gene
     expect(service.getCoreTargetGeneration()).toBe(mainEpoch + 1)
     expect(runCoreWindow(id, service.getCoreTargetGeneration)).toBe(windowEpoch + 1)
     expect(emissions.at(-1)).toMatchObject({ currentId: 'local', generation: windowEpoch + 1 })
-    expect(runCoreWindow(id, service.listCoreTargets).targets[0]).toMatchObject({ executionOwner: 'core' })
+    expect(runCoreWindow(id, service.listCoreTargets).targets[0]).toMatchObject({ executionOwner: 'legacy', status: 'connected' })
     service.clearLocalCoreTargetClient()
     expect(service.getCoreTargetGeneration()).toBe(mainEpoch + 2)
     expect(runCoreWindow(id, service.getCoreTargetGeneration)).toBe(windowEpoch + 2)
@@ -610,21 +607,17 @@ function bridgeFixture(sessionId: string, live?: Partial<AgentStreamState>) {
   }
 }
 
-test('parent bridge: actual startup and managed disconnect snapshots never enable anonymous/desktop fallback; explicit legacy remains positive', async () => {
-  const mode = process.env.PROFER_LOCAL_CORE_MODE
-  const { updateLocalCoreStatus } = await import('./core-local-service')
-  delete process.env.PROFER_LOCAL_CORE_MODE
-  await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting'); service.publishCoreTargetsSnapshot()
+test('parent bridge: local desktop usage is always served; local client injection no longer gates it', async () => {
+  await service.selectCoreTarget('local'); service.clearLocalCoreTargetClient(); service.publishCoreTargetsSnapshot()
   const f = bridgeFixture('s', { inputTokens: 808 })
   try {
     f.setRead(async () => bridgeUsage('local-core'))
-    f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.calls).toBe(0)
+    f.sync(); expect(f.hook.render()?.inputTokens).toBe(808); await bridgeTick(); expect(f.calls).toBe(0)
     const client = new FixtureCoreClient({ baseUrl: 'http://local-parent.test' }) as unknown as Parameters<typeof service.setLocalCoreClient>[0]
-    updateLocalCoreStatus('running'); service.setLocalCoreClient(client, { coreId: 'local-core', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] })
-    f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()?.inputTokens).toBe(42); expect(f.requestIds).toEqual(['s'])
-    service.clearLocalCoreTargetClient(); f.sync(); expect(f.hook.render()).toBeNull(); await bridgeTick(); expect(f.hook.render()).toBeNull(); expect(f.calls).toBe(1)
-    process.env.PROFER_LOCAL_CORE_MODE = 'legacy'; service.publishCoreTargetsSnapshot(); f.sync(); expect(f.hook.render()?.inputTokens).toBe(808); expect(f.calls).toBe(1)
-  } finally { f.cleanup(); if (mode === undefined) delete process.env.PROFER_LOCAL_CORE_MODE; else process.env.PROFER_LOCAL_CORE_MODE = mode; service.clearLocalCoreTargetClient(); updateLocalCoreStatus('starting') }
+    service.setLocalCoreClient(client, { coreId: 'local-core', protocolVersion: 1, version: 'fixture', capabilities: ['sessions.read'] })
+    f.sync(); expect(f.hook.render()?.inputTokens).toBe(808); await bridgeTick(); expect(f.calls).toBe(0)
+    service.clearLocalCoreTargetClient(); f.sync(); expect(f.hook.render()?.inputTokens).toBe(808); await bridgeTick(); expect(f.calls).toBe(0)
+  } finally { f.cleanup(); service.clearLocalCoreTargetClient() }
 })
 
 test('parent bridge: actual same-Core endpoint commit advances generation and refreshes saved reading; catalog-only publication does not', async () => {
@@ -701,11 +694,11 @@ test('local status subscriptions: active windows reopen once; inactive remote, r
     expect(firstCallbacks).toHaveLength(3)
     first.emitStatus('error')
     expect(service.getCoreTargetGeneration()).toBe(initial)
-    expect(service.listCoreTargets().targets[0]?.status).toBe('error')
+    expect(service.listCoreTargets().targets[0]?.status).toBe('connected')
     expect(runCoreWindow(localWindowId, service.getCoreTargetGeneration)).toBe(localBefore)
     first.emitStatus('closed'); first.emitStatus('connecting')
-    // 本机目标在恢复完成前不对外呈现 connecting（socket open 不等于已恢复）。
-    expect(service.listCoreTargets().targets[0]?.status).toBe('disconnected')
+    // 本机直跑不随本机客户端状态变化；generation 仍只在恢复完成时推进。
+    expect(service.listCoreTargets().targets[0]?.status).toBe('connected')
     expect(service.getCoreTargetGeneration()).toBe(initial)
     first.emitStatus('open')
     expect(service.getCoreTargetGeneration()).toBe(initial + 1)

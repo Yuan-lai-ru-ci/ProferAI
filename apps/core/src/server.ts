@@ -951,13 +951,6 @@ export function listenCoreServer(server: Server, host: string, port: number): Pr
 const coreServerBeginShutdown = new WeakMap<Server, () => void>()
 const coreServerGateways = new WeakMap<Server, WebSocketServer>()
 
-/** 管道/测试传输把自造 socket 接入与 HTTP upgrade 相同的网关分发。 */
-export function emitCoreServerConnection(server: Server, socket: unknown, request: unknown): boolean {
-  const gateway = coreServerGateways.get(server)
-  if (!gateway) return false
-  gateway.emit('connection', socket as never, request as never)
-  return true
-}
 const coreServerSockets = new WeakMap<Server, Set<Socket>>()
 const coreServerClosures = new WeakMap<Server, Promise<void>>()
 

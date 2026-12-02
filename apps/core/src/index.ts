@@ -4,7 +4,6 @@ import { CoreConnectionHost } from './connection-host'
 import { parseCoreConfig } from './config'
 import { createCoreAgentRuntime } from './runtime'
 import { seedCoreBuiltinGlobalSkills } from './default-skills'
-import { startDesktopPipeServer } from './desktop-pipe'
 import { corePerfMetrics } from './perf-metrics'
 import { runPiExecutor } from './pi-executor-child'
 import { relayConfigFromEnv, startCoreRelayAgent, type CoreRelayAgentHandle } from './relay-agent'
@@ -50,20 +49,12 @@ export async function startCore(argv = process.argv.slice(2)): Promise<void> {
 }
 
 async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, release: () => void | Promise<void>, independent: boolean, owner?: Awaited<ReturnType<typeof acquireLocalCoreOwner>>): Promise<void> {
-  // 管道模式下 stdout 只承载 RPC 帧；所有日志改走 stderr，避免污染协议流。
-  if (config.desktopPipe) {
-    const log = (...args: unknown[]): void => { process.stderr.write(args.map(value => typeof value === 'string' ? value : String(value)).join(' ') + '\n') }
-    console.log = log
-    console.info = log
-    console.debug = log
-  }
   const coreId = stableCoreId(config.configDir, config.coreId)
   if (config.host !== '127.0.0.1' && config.host !== 'localhost' && config.host !== '::1' && !config.apiKey) {
     throw new Error('PROFER_CORE_API_KEY is required when listening on a non-loopback address')
   }
   const metrics = corePerfMetrics()
   metrics.startSampling()
-  const ownerToken = config.apiKey ?? (config.desktopPipe ? randomUUID() : undefined)
   const runtime = createCoreAgentRuntime({ ...config, coreId }, { independent })
   // 无头 Core 没有桌面参与播种；随包内置 Skill 必须先于任何 Agent/Skill 读取就位。
   try { seedCoreBuiltinGlobalSkills(config) }
@@ -103,29 +94,26 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   }
   let connection: CoreConnectionHost
   try {
-    connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: ownerToken, coreId },
+    connection = await CoreConnectionHost.open(config.configDir, coreId, { version: VERSION, runtime, apiKey: config.apiKey, coreId },
       independent ? () => finishShutdown('owner request') : undefined, syncRelayAgent)
   } catch (error) { await runtime.shutdown(); throw error }
   // 启动时共享已开启会由 open() 恢复并触发回调；这里兜底同步一次（关闭态为 no-op）。
   syncRelayAgent(connection.service.state())
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
-    version: VERSION, runtime, apiKey: ownerToken, coreId,
+    version: VERSION, runtime, apiKey: config.apiKey, coreId,
     ...(config.debug ? { debug: { configDir: config.configDir, workspaceRoot: config.workspaceRoot, mockAgent: config.mockAgent === true, startedAt, profile: config.profile } } : {}),
   })
 
   let shutdownPromise: Promise<void> | undefined
-  let pipeServer: { close(): Promise<void> } | undefined
   const shutdown = (signal: string): Promise<void> => {
     if (shutdownPromise) return shutdownPromise
     process.stdout.write(`[Core] 收到 ${signal}，正在关闭\n`)
-    if (!independent && process.env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1') process.stdin.pause()
     shutdownPromise = (async () => {
       metrics.stopSampling()
       relayAgent?.stop()
       try { await owner?.remove() } catch (error) { console.error('[Core] 无法撤下本机连接文件', error) }
       await connection.close()
-      await pipeServer?.close()
       await closeCoreServer(server)
       await runtime.shutdown()
       await release()
@@ -136,7 +124,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
     void shutdown(signal).then(() => {
       process.removeListener('SIGINT', finishShutdown)
       process.removeListener('SIGTERM', finishShutdown)
-      // 管道/共享监听可能仍持有底层句柄；关闭完成即显式退出，避免“已停服但进程不退”。
+      // 共享监听可能仍持有底层句柄；关闭完成即显式退出，避免“已停服但进程不退”。
       process.exit(0)
     }).catch((error: unknown) => {
       console.error('[Core] 关闭失败', error)
@@ -146,47 +134,28 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
 
   process.on('SIGINT', finishShutdown)
   process.on('SIGTERM', finishShutdown)
-  // 随桌面启动的 Core 通过匿名管道感知宿主消失；独立服务不绑定桌面寿命。
-  if (!independent && process.env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1') {
-    process.stdin.once('end', () => finishShutdown('desktop pipe closed'))
-    process.stdin.resume()
-    if (process.stdin.readableEnded) finishShutdown('desktop pipe closed')
-  }
-
   let boundPort = config.port
   try {
-    if (config.desktopPipe) {
-      if (!ownerToken) throw new Error('桌面管道需要内部 owner 凭据')
-      pipeServer = startDesktopPipeServer({
-        server, ownerToken,
-        input: process.stdin,
-        output: process.stdout,
-        onShutdown: signal => finishShutdown(signal),
-      })
-    } else {
-      await listenCoreServer(server, config.host, config.port)
-      const address = server.address()
-      if (address && typeof address !== 'string') boundPort = address.port
-      if (independent && !shutdownPromise) await owner!.publish({ version: 1, pid: process.pid, port: boundPort, coreId, token: config.apiKey! })
-    }
+    await listenCoreServer(server, config.host, config.port)
+    const address = server.address()
+    if (address && typeof address !== 'string') boundPort = address.port
+    if (independent && !shutdownPromise) await owner!.publish({ version: 1, pid: process.pid, port: boundPort, coreId, token: config.apiKey! })
   } catch (error) {
     metrics.stopSampling()
     relayAgent?.stop()
     process.removeListener('SIGINT', finishShutdown)
     process.removeListener('SIGTERM', finishShutdown)
-    await pipeServer?.close()
     await connection.close()
     await closeCoreServer(server)
     await runtime.shutdown()
     throw error
   }
 
-  if (!config.desktopPipe) process.stdout.write(`[Core] listening on http://${config.host}:${boundPort}\n`)
-  ;(config.desktopPipe ? process.stderr : process.stdout).write(`[Core] config directory: ${config.configDir}\n`)
+  process.stdout.write(`[Core] listening on http://${config.host}:${boundPort}\n`)
+  process.stdout.write(`[Core] config directory: ${config.configDir}\n`)
   if (config.debug) {
-    const log = config.desktopPipe ? process.stderr : process.stdout
-    log.write('[Core] debug routes enabled: GET /debug/state, GET /debug/metrics, POST /debug/reset\n')
-    if (config.mockAgent) log.write('[Core] mock agent enabled: replies are synthetic, no provider call\n')
+    process.stdout.write('[Core] debug routes enabled: GET /debug/state, GET /debug/metrics, POST /debug/reset\n')
+    if (config.mockAgent) process.stdout.write('[Core] mock agent enabled: replies are synthetic, no provider call\n')
   }
 }
 

@@ -29,8 +29,8 @@ export type CoreProfile = 'embedded' | 'independent'
 
 export interface CoreConfig {
   /**
-   * 组装职责：embedded=桌面拉起的本机 Core（不挂自动调度，启动零执行）；
-   * independent=常驻/CLI Core（自动调度维持原行为）。缺省按 independent 处理。
+   * 调度策略：embedded 默认不挂自动调度；independent=常驻/CLI Core（缺省）。
+   * 此字段不选择或创建桌面传输。
    */
   profile?: CoreProfile
   /**
@@ -49,7 +49,7 @@ export interface CoreConfig {
   workspaceRoot: string
   /** 桌面宿主显式指定的 v4 工作区索引；未启用 writable 时Core只读。 */
   desktopWorkspaceIndexPath?: string
-  /** 仅本机随桌面启动的Core可成为桌面v4索引写者。 */
+  /** 持有同根执行锁的本机 owner 可写 v4 工作区索引。 */
   desktopWorkspaceIndexWritable?: boolean
   /** 桌面停止旧调度后传入原IANA时区；显式启用旧Automation交接。 */
   desktopAutomationTimeZone?: string
@@ -61,8 +61,6 @@ export interface CoreConfig {
   browser?: { executablePath?: string }
   /** 管理员配置的 poppler pdftotext 绝对路径；未配置时使用内置 PDF.js 文本提取。 */
   pdfTextExecutable?: string
-  /** 由桌面通过 fd 3/4 直连；不监听 HTTP owner 端口。 */
-  desktopPipe?: boolean
   /** 临时调试开关：挂载 /debug/* 路由。 */
   debug?: boolean
   /** 临时调试开关：用合成回复替代真实模型调用。 */
@@ -175,12 +173,11 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
   if (requestedProfile && requestedProfile !== 'embedded' && requestedProfile !== 'independent') {
     throw new Error(`invalid PROFER_CORE_PROFILE: ${requestedProfile}`)
   }
-  // --desktop-independent 是自己持锁的常驻形态；其余按桌面伴随标志推断，缺省保持 independent。
-  const profile: CoreProfile = independent || requestedProfile === 'independent'
-    ? 'independent'
-    : requestedProfile === 'embedded' || env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1' || env.PROFER_CORE_DESKTOP_PIPE === '1'
-      ? 'embedded'
-      : 'independent'
+  // 旧桌面启动参数不能静默降级为开放监听的 standalone 服务。
+  if (env.PROFER_CORE_DESKTOP_PIPE === '1' || env.PROFER_CORE_DESKTOP_PARENT_PIPE === '1') {
+    throw new Error('独立 Core 不再支持桌面管道，请使用独立发行物的 HTTP/WS 网关')
+  }
+  const profile: CoreProfile = !independent && requestedProfile === 'embedded' ? 'embedded' : 'independent'
 
   return {
     ...parsedListen,
@@ -203,7 +200,6 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
         ...(env.PROFER_CORE_WEB_SEARCH_ENABLED !== undefined ? { enabled: env.PROFER_CORE_WEB_SEARCH_ENABLED === '1' || env.PROFER_CORE_WEB_SEARCH_ENABLED.toLowerCase() === 'true' } : {}),
       },
     } : {}),
-    ...(env.PROFER_CORE_DESKTOP_PIPE === '1' && !independent ? { desktopPipe: true } : {}),
     ...(env.PROFER_CORE_DEBUG === '1' || argv.includes('--debug') ? { debug: true } : {}),
     ...(env.PROFER_CORE_MOCK_AGENT === '1' || argv.includes('--mock-agent') ? { mockAgent: true } : {}),
   }

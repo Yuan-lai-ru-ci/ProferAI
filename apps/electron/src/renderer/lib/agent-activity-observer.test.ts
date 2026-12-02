@@ -88,4 +88,21 @@ describe('window-local read-only activity', () => {
     expect(isCurrentAgentStreamCompletion(settleCompletedAgentStreamState(repaired, false), { runId: 'old' })).toBe(false)
     h.observer.dispose()
   })
+
+  test('stranded owner repair clears an in-flight auto retry so the notice cannot outlive the run', async () => {
+    const h = harness()
+    const retrying = {
+      currentAttempt: 2,
+      maxAttempts: 3,
+      history: [{ attempt: 2, timestamp: 1, reason: '连接中断', errorMessage: '连接中断', delaySeconds: 5 }],
+      failed: false,
+    }
+    h.store.set(agentStreamingStatesAtom, new Map([['p', { runId: 'old', running: true, content: '', startedAt: 1, toolActivities: [], retrying }]]))
+    h.mount('p'); h.reads[0]!.resolve(false); await done()
+    h.tick(); h.reads[1]!.resolve(false); await done()
+    const repaired = h.store.get(agentStreamingStatesAtom).get('p')
+    expect(repaired).toMatchObject({ running: false, awaitingOwnerTerminal: true })
+    expect(repaired?.retrying).toBeUndefined()
+    h.observer.dispose()
+  })
 })

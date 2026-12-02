@@ -1,6 +1,4 @@
-import { isIndependentLocalCore } from './core-local-mode'
 import { readCatalogCache } from './core-catalog-cache'
-import { getLocalCoreClient } from './core-local-bridge'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { addCoreTarget, currentCorePrincipal, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
 import { CORE_TARGET_IPC_CHANNELS, CORE_CONNECTION_IPC_CHANNELS } from '../../types'
@@ -29,14 +27,12 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CHANNELS, async () => {
     const state = listCoreTargets()
-    const selected = state.targets.find(target => target.id === state.currentId)
-    if (state.currentId === 'local' && !isIndependentLocalCore() && !selected?.capabilities?.includes('chat')) return []
-    const client = state.currentId === 'local' ? getLocalCoreClient() : getActiveCoreClient()
+    if (state.currentId === 'local') return []
+    const client = getActiveCoreClient()
     if (!client) throw new Error('当前内核未连接，不能读取模型目录')
     const channels = await client.listChannels()
     const latest = listCoreTargets()
-    if (latest.currentId !== state.currentId || latest.generation !== state.generation
-      || (state.currentId === 'local' && isIndependentLocalCore() && getLocalCoreClient() !== client)) throw new Error('Core已切换，忽略旧模型目录')
+    if (latest.currentId !== state.currentId || latest.generation !== state.generation) throw new Error('Core已切换，忽略旧模型目录')
     // 配对 Core 的渠道 DTO 不携带 baseUrl（脱敏）且可能省略 models；渲染层按 Channel 使用，
     // 这里补成字符串/数组，避免任何消费者把缺失字段变成渲染期异常。
     // 旧核心的配对 DTO 还没有 chatUnavailableReason：按可用处理，发送时由 Core 最终校验，
@@ -55,20 +51,18 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
     })
   })
   /**
-   * 渠道写入只允许归属该 Core 的客户端：远程 Core 或独立本机 Core。
-   * 嵌入式本机 Core 的渠道仍由桌面持有并单向同步，不能从这里直写 Core。
+   * 渠道写入只允许归属该 Core 的客户端：远程 Core 或独立 Core。
+   * 本机直跑的渠道由桌面自己持有并管理，不能从这里直写 Core。
    * 响应返回后复核目标与客户端实例，迟到的旧响应不落到新目标。
    */
   const coreChannelClient = () => {
     const state = listCoreTargets()
-    const local = state.currentId === 'local'
-    if (local && !isIndependentLocalCore()) throw new Error('嵌入式本机 Core 的渠道由桌面管理，不能直接写入 Core')
-    const client = local ? getLocalCoreClient() : getActiveCoreClient()
-    if (!client) throw new Error(local ? '本机 Core 未连接，不能管理渠道' : '当前远程内核未连接，不能管理渠道')
+    if (state.currentId === 'local') throw new Error('本机直跑的渠道由桌面管理，不能直接写入 Core')
+    const client = getActiveCoreClient()
+    if (!client) throw new Error('当前远程内核未连接，不能管理渠道')
     const assertCurrent = () => {
       const now = listCoreTargets()
-      const current = now.currentId === 'local' ? getLocalCoreClient() : getActiveCoreClient()
-      if (now.currentId !== state.currentId || now.generation !== state.generation || current !== client) throw new Error('Core已切换，忽略旧渠道响应')
+      if (now.currentId !== state.currentId || now.generation !== state.generation || getActiveCoreClient() !== client) throw new Error('Core已切换，忽略旧渠道响应')
     }
     return { client, assertCurrent }
   }

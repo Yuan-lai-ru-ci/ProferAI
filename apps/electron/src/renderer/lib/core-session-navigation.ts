@@ -177,8 +177,9 @@ export function initializeCoreSessionNavigation(store: Store, deps: NavigationDe
     if (!preserveScratch) clear()
     else store.set(coreSessionNavigationPhaseAtom, 'loading')
     seedKey ??= requestedKey
-    if (requestedTarget.startup === 'restoring') return
-    // 本机 Core 尚未握手完成时先不拉目录：启动早期请求只会得到「未就绪」。
+    // 本机直跑无需等待握手；其余目标在启动恢复期先不拉目录。
+    if (requestedTarget.currentId !== 'local' && requestedTarget.startup === 'restoring') return
+    // 连接尚未就绪时也不拉：启动早期请求只会得到「未就绪」。
     // error 状态放行，让真实失败照常呈现给用户，而不是停在加载态。
     const requestedCurrent = requestedTarget.targets.find(item => item.id === requestedTarget.currentId)
     if (!coreTargetReady(requestedTarget) && requestedCurrent?.status !== 'error') return

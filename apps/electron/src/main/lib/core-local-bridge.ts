@@ -122,7 +122,7 @@ export function getLocalCoreClient(): CoreClient | null {
   return client
 }
 
-/** 内置 Core 未就绪时明确报错，不退回旧桌面执行链。 */
+/** 本机 Core 客户端未就绪时明确报错；桌面直跑不进入该分支。 */
 export function shouldUseLocalCorePi(runtime: string | undefined, enabled = isLocalCoreEnabled()): boolean {
   if ((runtime !== 'pi' && runtime !== 'claude') || (!enabled && !client)) return false
   if (!client) throw new Error('本地 Core 尚未就绪或启动失败，请检查启动日志后重试')

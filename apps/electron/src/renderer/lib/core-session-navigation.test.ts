@@ -94,11 +94,12 @@ test('Given 旧全局tabState When 启动 Then 只迁移当前Core目录中有�
  x.store.set(coreTargetsAtom,snapshot('linux-target',1));await settle()
  expect(x.store.get(currentAgentSessionIdAtom)).toBeNull()
 })
-test('Given 本机 Core 慢启动 When 就绪并初始化 Scratch Pad Then 恢复原会话', async () => {
+test('Given 本机直跑 When 初始化 Scratch Pad Then 无需握手直接恢复原会话', async () => {
  const store = createStore()
  const initial = snapshot('local', 0)
  initial.startup = 'restoring'
  initial.targets[0]!.status = 'disconnected'
+ initial.targets[0]!.executionOwner = 'legacy'
  const reads: string[] = []
  const failures: unknown[] = []
  const navigation = initializeCoreSessionNavigation(store, {
@@ -114,11 +115,7 @@ test('Given 本机 Core 慢启动 When 就绪并初始化 Scratch Pad Then 恢�
   updateSettings: async () => ({}), onFailure: error => failures.push(error),
  })
  cleanups.push(navigation.dispose)
- await settle()
- expect(reads).toEqual([])
- expect(store.get(coreSessionNavigationPhaseAtom)).toBe('loading')
- store.set(coreTargetsAtom, {...snapshot('local', 0), revision: 1})
- await settle()
+ await navigation.ready
  expect(reads).toEqual(['sessions', 'chat', 'workspaces'])
  expect(failures).toEqual([])
  expect(store.get(coreSessionNavigationPhaseAtom)).toBe('ready')

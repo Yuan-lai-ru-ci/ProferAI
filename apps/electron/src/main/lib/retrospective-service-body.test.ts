@@ -80,6 +80,16 @@ describe('buildOneShotBody：按协议改写一次性调用请求体', () => {
     buildOneShotBody(skeleton, 'google', SYSTEM, USER, MAX)
     expect(skeleton).toEqual(snapshot)
   })
+
+  test('纯文本模式：Google 不要求 JSON MIME，Chat Completions 不带 response_format', () => {
+    const google = buildOneShotBody({ contents: [], generationConfig: {} }, 'google', SYSTEM, USER, 200, false)
+    expect(google.generationConfig).toEqual({ maxOutputTokens: 200, temperature: 0 })
+    expect((google.generationConfig as Record<string, unknown>).responseMimeType).toBeUndefined()
+
+    const chat = buildOneShotBody({ model: 'gpt-5' }, 'openai-chat', SYSTEM, USER, 200, false)
+    expect(chat.response_format).toBeUndefined()
+    expect(chat.max_tokens).toBe(200)
+  })
 })
 
 describe('resolveOneShotProtocol：协议跟随 Chat 适配器（含官方厂商端点覆盖）', () => {

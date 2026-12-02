@@ -22,13 +22,12 @@ interface CoreTargetPanelProps {
   current: CoreTargetSummary
   busy: boolean
   restoring: boolean
-  fallback?: boolean
   error?: string
   onSelect: (target: CoreTargetSummary) => void
   onManage?: () => void
 }
 
-export function CoreTargetSegments({ targets, current, busy, restoring, fallback, onSelect, onManage }: CoreTargetPanelProps): React.ReactElement {
+export function CoreTargetSegments({ targets, current, busy, restoring, onSelect, onManage }: CoreTargetPanelProps): React.ReactElement {
   const [hovered, setHovered] = React.useState<string>()
   const [focused, setFocused] = React.useState<string>()
   const expandedId = hovered ?? focused ?? current.id
@@ -51,9 +50,9 @@ export function CoreTargetSegments({ targets, current, busy, restoring, fallback
         {items.map((item, index) => {
           const { target } = item
           const selected = target?.id === current.id
-          const available = !target || !busy && (target.kind === 'local' && (restoring || fallback) || !restoring && canSelectTarget(target, current.id))
-          const retry = selected && target?.kind === 'remote' && target.status !== 'connected'
-          const label = fallback && selected ? '设为启动内核：本机内核' : retry ? `重试连接 ${item.name}` : item.name
+          const available = !target || !busy && (target.kind === 'local' && restoring || !restoring && canSelectTarget(target, current.id))
+          const retry = selected && target?.kind === 'remote' && target.status !== 'connected' && !target.reconnecting
+          const label = retry ? `重试连接 ${item.name}` : item.name
           const expanded = item.id === expandedId
           const distance = expandedIndex < 0 ? Infinity : Math.abs(index - expandedIndex)
           return (
@@ -80,9 +79,9 @@ export function CoreTargetSegments({ targets, current, busy, restoring, fallback
   )
 }
 
-export function CoreTargetPanel({ targets, current, busy, restoring, fallback, onSelect, onManage, error }: CoreTargetPanelProps): React.ReactElement {
+export function CoreTargetPanel({ targets, current, busy, restoring, onSelect, onManage, error }: CoreTargetPanelProps): React.ReactElement {
   const isRemote = current.kind === 'remote'
-  const status = restoring ? '正在恢复连接' : current.status === 'connected' ? '已连接' : '未连接'
+  const status = !isRemote ? '桌面直接运行' : restoring ? '正在恢复连接' : current.status === 'connected' ? '已连接' : '未连接'
   const latency = current.latencyMs
   const showLatency = !restoring && isRemote && current.status === 'connected' && latency !== undefined && Number.isFinite(latency) && latency >= 0
 
@@ -103,7 +102,7 @@ export function CoreTargetPanel({ targets, current, busy, restoring, fallback, o
             </div>
           </div>
         </div>
-        <CoreTargetSegments targets={targets} current={current} busy={busy} restoring={restoring} fallback={fallback} onSelect={onSelect} onManage={onManage} />
+        <CoreTargetSegments targets={targets} current={current} busy={busy} restoring={restoring} onSelect={onSelect} onManage={onManage} />
       </div>
       {error && <p role="alert" className="px-3 py-2 text-xs text-destructive-text">{error}</p>}
     </>
@@ -121,10 +120,9 @@ export function CoreTargetSwitcher(): React.ReactElement | null {
   const targets = getCoreSwitcherTargets(state)
   const current = targets.find(target => target.id === state.currentId)
   const restoring = state.startup === 'restoring'
-  const fallback = state.startup === 'fallback'
 
   const select = async (target: CoreTargetSummary): Promise<void> => {
-    const explicitLocal = target.kind === 'local' && (restoring || fallback)
+    const explicitLocal = target.kind === 'local' && restoring
     if (inFlight.current || (!explicitLocal && (restoring || !canSelectTarget(target, state.currentId)))) return
     inFlight.current = true
     setBusy(true)
@@ -151,7 +149,7 @@ export function CoreTargetSwitcher(): React.ReactElement | null {
         </button>
       </PopoverTrigger>
       <PopoverContent aria-label="切换内核" side="right" align="end" className="w-64 max-w-[var(--radix-popover-content-available-width)] p-1.5" sideOffset={8}>
-        <CoreTargetPanel targets={targets} current={current} busy={busy} restoring={restoring} fallback={fallback} error={error} onManage={() => { setSettingsTab('bots'); setSettingsOpen(true); setOpen(false) }} onSelect={target => void select(target)} />
+        <CoreTargetPanel targets={targets} current={current} busy={busy} restoring={restoring} error={error} onManage={() => { setSettingsTab('bots'); setSettingsOpen(true); setOpen(false) }} onSelect={target => void select(target)} />
       </PopoverContent>
     </Popover>
   )

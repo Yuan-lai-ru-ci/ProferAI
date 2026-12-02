@@ -50,25 +50,36 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
   }
 })
 
-test('独立本机发送保留本机会话 ID，失败不进入桌面绑定', async () => {
+test('本机直跑发送保留本机会话 ID，走桌面协调链而非 Core', async () => {
   const start = source.indexOf('  ipcMain.handle(\n    AGENT_IPC_CHANNELS.SEND_MESSAGE,')
   const end = source.indexOf('\n  )', start)
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end + 4))
   const sender = {}
   const input = { sessionId: 'local-session', channelId: 'core-channel', userMessage: 'fixture' }
   let invoke: ((event: object, input: object) => Promise<void>) | undefined
+  let coordinated: object | undefined
   const deps = {
     AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
-    normalizeUserSendInput: (value: object) => value, isIndependentLocalCore: () => true,
-    startCoreSessionMirror: async () => {},
-    coordinateAgentSend: () => { throw new Error('unexpected desktop fallback') },
+    normalizeUserSendInput: (value: object) => value,
+    isLocalCoreEnabled: () => false, getLocalCoreClient: () => null,
+    goalProposalInputFor: () => undefined,
+    coordinateAgentSend: async (value: object, ports: { startAgent: () => Promise<void> }) => { coordinated = value; await ports.startAgent() },
+    getAgentSessionMeta: () => ({ id: 'local-session' }),
+    getAgentWorkspace: () => ({ slug: 'ws' }),
+    getChannelById: () => undefined,
+    presetReferenceForId: () => ({ presetId: 'standard' }),
+    DEFAULT_PRESET_ID: 'standard',
+    updateAgentSessionUiMeta: () => {},
+    getAgentPresetByReference: () => ({}),
+    feishuBridgeManager: { startSessionMirrorRun: async () => {} },
     async runAgent(value: object, owner: object) {
-      expect(value).toEqual(input)
+      expect(value).toMatchObject(input)
+      expect((value as { goalProposal?: unknown }).goalProposal).toBeUndefined()
       expect(owner).toBe(sender)
-      throw new Error('fixture Core unavailable')
     },
     ipcMain: { handle: (_name: string, callback: typeof invoke) => { invoke = callback } },
   }
   new Function(...Object.keys(deps), js)(...Object.values(deps))
-  await expect(invoke!({ sender }, input)).rejects.toThrow('fixture Core unavailable')
+  await invoke!({ sender }, input)
+  expect(coordinated).toMatchObject(input)
 })

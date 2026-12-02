@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { acquireCoreExecutionLock, publishLocalCoreOwner, readLocalCoreOwner } from '@profer/session-store/execution-lock'
 import { connectLocalCore, resolveCoreLaunch } from './local-core'
 
@@ -17,6 +17,29 @@ test('Given Windows CLI When PATH 存在同名干扰 Then 只接受相邻安装�
     expect(resolveCoreLaunch('win32', cli, { PATH: pathDir }).command).toBe(join(realpathSync(cliDir), 'profer-core.exe'))
     expect(resolveCoreLaunch('win32', cli, { PROFER_CORE_BIN: interferer }).command).toBe(interferer)
     expect(() => resolveCoreLaunch('win32', cli, { PROFER_CORE_BIN: 'relative' })).toThrow('绝对路径')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test.each(['darwin', 'linux', 'win32'] as const)('%s: discovery skips the old desktop resources/bin and selects a separate Core install', platform => {
+  const root = mkdtempSync(join(tmpdir(), 'cli-core-bundle-'))
+  try {
+    const resources = platform === 'darwin' ? join(root, 'Profer.app/Contents/Resources') : join(root, 'Profer/resources')
+    const bundled = join(resources, 'bin'), standalone = join(root, 'standalone')
+    const binary = platform === 'win32' ? 'profer-core.exe' : 'profer-core'
+    mkdirSync(bundled, { recursive: true }); mkdirSync(standalone)
+    writeFileSync(join(resources, 'app.asar'), 'old desktop')
+    const cli = join(bundled, 'profer'); writeFileSync(cli, 'cli')
+    writeFileSync(join(bundled, binary), 'obsolete core', { mode: 0o700 })
+    expect(() => resolveCoreLaunch(platform, cli, { PATH: bundled })).toThrow('独立 Core')
+    // Even a PATH symlink in another directory must not select the old desktop copy.
+    if (platform !== 'win32' && process.platform !== 'win32') {
+      const links = join(root, 'links'); mkdirSync(links)
+      symlinkSync(join(bundled, binary), join(links, binary))
+      expect(() => resolveCoreLaunch(platform, cli, { PATH: links })).toThrow('独立 Core')
+      writeFileSync(join(standalone, binary), 'new core', { mode: 0o700 })
+      const found = resolveCoreLaunch(platform, cli, { PATH: [bundled, links, standalone].join(delimiter) })
+      expect(found.command).toBe(join(realpathSync(standalone), binary))
+    }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

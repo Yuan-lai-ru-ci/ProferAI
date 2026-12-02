@@ -708,6 +708,8 @@ export type AgentEvent =
   | { type: 'plan_mode_changed'; active: boolean; source: AgentPlanModeChangeSource }
   // 提示建议
   | { type: 'prompt_suggestion'; suggestion: string }
+  // 回合结束后的下一句输入建议（区别于 Plan 模式的 prompt_suggestion）
+  | { type: 'turn_suggestion'; suggestion: string }
   // 模型确认（SDK 确认实际使用的模型）
   | { type: 'model_resolved'; model: string }
   // 权限模式变更（Plan → bypassPermissions 等）
@@ -775,6 +777,8 @@ export type ProferEvent =
   | { type: 'image_generation_updated'; sessionId: string; record: AgentImageGenerationCard }
   | { type: 'visualization_updated'; sessionId: string; record: import('./visualization').VisualizationRecord }
   | { type: 'title_updated'; title: string }
+  // 回合结束后的下一句输入建议（区别于 Plan 模式的 prompt_suggestion）
+  | { type: 'turn_suggestion'; suggestion: string }
   | { type: 'external_run_started'; source: AgentExternalRunSource; sessionId: string; parentSessionId?: string; title?: string; workspaceId?: string; modelId?: string; startedAt: number; session?: AgentSessionMeta; initiator?: AgentRunInitiator }
   | { type: 'delegation_session_updated'; session: AgentSessionMeta }
   // 协作子会话被阻塞（提问 / 权限）。父会话据此获得一次决策机会，用户界面据此提示待回答。
@@ -2521,6 +2525,10 @@ export const AGENT_IPC_CHANNELS = {
   LIST_SESSIONS: 'agent:list-sessions',
   /** 获取单个会话 meta（归档会话兜底读取；不存在返回 null） */
   GET_SESSION_META: 'agent:get-session-meta',
+  /** 读取某会话持久化的回合结束输入建议（重启后恢复） */
+  GET_TURN_SUGGESTION: 'agent:get-turn-suggestion',
+  /** 清除某会话持久化的回合结束输入建议（接受/忽略后） */
+  CLEAR_TURN_SUGGESTION: 'agent:clear-turn-suggestion',
   /** 渲染进程上报「当前选区是否位于可引用区域」，用于决定右键菜单是否出现「引用到输入框」 */
   SET_QUOTEABLE_SELECTION: 'agent:set-quoteable-selection',
   /** 主进程 → 渲染进程：用户在右键菜单里点了「引用到输入框」 */

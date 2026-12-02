@@ -61,8 +61,6 @@ export interface KnownTarget {
   id: string
   name: string
   kind: 'local' | 'remote'
-  /** 本机独立常驻 Core：生命周期按 detached 迁移。 */
-  detached?: boolean
 }
 
 /** 首次启动：把现有 Core target 迁移为默认环境（本机固定一个 local，远程一对一枚举）。 */
@@ -88,7 +86,8 @@ export function migrateEnvironmentStore(
     updatedAt: now,
   })
   for (const target of targets) {
-    if (target.kind === 'local') environments.push(make('这台电脑', 'local', target.id, target.detached ? 'detached' : 'app'))
+    // 本机由桌面直接运行，永远随桌面退出；远程 Core 才是常驻执行端。
+    if (target.kind === 'local') environments.push(make('这台电脑', 'local', target.id, 'app'))
     else environments.push(make(target.name, 'paired', target.id, 'detached'))
   }
   const current = environments.find(environment => environment.targetId === preferredTargetId) ?? environments[0]

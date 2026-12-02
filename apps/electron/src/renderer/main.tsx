@@ -360,13 +360,13 @@ function PlanningInitializer(): null {
 
   useEffect(() => {
     let disposed = false
-    let fallbackShown = false
+    let offlineNoticeShown = false
     const update = (snapshot: import('@/types/settings').CoreTargetsSnapshot): void => {
       if (disposed) return
       setCore(current => mergeWindowCoreSnapshot(current, snapshot))
       setCoreLoaded(true)
-      if (snapshot.startup === 'offline' && !fallbackShown) {
-        fallbackShown = true
+      if (snapshot.startup === 'offline' && !offlineNoticeShown) {
+        offlineNoticeShown = true
         toast.info('所选 Core 暂时离线，已保留原目标；可重试连接或主动切回本机', { id: 'core-startup-offline' })
       }
     }
@@ -1019,13 +1019,13 @@ function TabStatePersistenceInitializer(): null {
     const listReadyCoreTargets = async () => {
       const initial = await window.electronAPI.listCoreTargets()
       if (disposed) return initial
-      // 启动连接未决或本机 Core 尚未握手完成时都只等结果；原会话导航规则不变。
-      if (initial.startup !== 'restoring' && coreTargetReady(initial)) return initial
+      // 直跑本机立即恢复；所选远程只在恢复连接后装载目录。
+      if (coreTargetReady(initial)) return initial
       return new Promise<typeof initial>(resolve => {
         releaseWait = () => resolve(initial)
         const readSettled = () => {
           const current = store.get(coreTargetsAtom)
-          if (current.startup === 'restoring' || !coreTargetReady(current) || (current.revision ?? 0) <= (initial.revision ?? 0)) return
+          if (!coreTargetReady(current) || (current.revision ?? 0) <= (initial.revision ?? 0)) return
           stopWaiting?.()
           releaseWait = undefined
           resolve(current)

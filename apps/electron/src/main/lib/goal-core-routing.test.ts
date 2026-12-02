@@ -16,9 +16,9 @@ mock.module('./core-target-service', () => ({
   parseCoreSessionId: (value: string) => { const match = /^core:([^:]+):(.+)$/.exec(value); return match ? { coreId: match[1], sessionId: match[2] } : null },
 }))
 const { routeGoalToCore } = await import('./goal-core-routing')
-test('本机 Core 未就绪和远端断线均不回退旧 Goal 后端', async () => {
+test('本机直跑不路由 Core；远端断线不回退旧 Goal 后端', async () => {
   selected = 'local'
-  await expect(routeGoalToCore('list')).rejects.toThrow('未连接')
+  expect(await routeGoalToCore('list')).toBeNull()
   selected = 'remote'; connected = false
   await expect(routeGoalToCore('list')).rejects.toThrow('未连接')
   connected = true

@@ -1,55 +1,68 @@
 import { describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { CoreConnectionView, CoreInvitationContent, CoreTunnelInput, copyCoreInvitation, coreInvitationRemaining, authorizationExpiryLabel, performCoreConnectionAction, pollCoreConnectionState, coreConnectionError, coreEndpointLabel, isCoreInvitationExpired } from './CoreConnectionSettings'
+import { CoreConnectionView, CoreInvitationContent, CoreTunnelInput, copyCoreInvitation, coreInvitationRemaining, authorizationExpiryLabel, performCoreConnectionAction, coreConnectionError, coreEndpointLabel, isCoreInvitationExpired, connectCoreInvitation } from './CoreConnectionSettings'
 import type { CoreConnectionState } from '@/types/core-connection'
 
-const state: CoreConnectionState = { local: { status: 'running' }, sharing: false, endpoints: [], bindings: [] }
+const state: CoreConnectionState = { local: { status: 'running' }, sharing: false, endpoints: [], bindings: [], localDesktop: false, manageable: true }
 function fixture() {
   return {
     getCoreConnectionState: mock(async () => state),
-    retryLocalCore: mock(async () => ({ status: 'running' as const })),
     setCoreSharing: mock(async (sharing: boolean) => ({ ...state, sharing })),
     createCoreInvitation: mock(async (_ttl?: number, _bindingTtl?: number) => ({ url: 'profer://invite/secret', expiresAt: 1000 })),
-    pairAndSelectCoreInvitation: mock(async (_invitation: string, _tunnelUrl?: string) => ({ currentId: 'local', generation: 0, targets: [] })),
+    pairAndSelectCoreInvitation: mock(async (_invitation: string, _tunnelUrl?: string) => ({ currentId: 'remote', generation: 0, targets: [] })),
     revokeCoreBinding: mock(async (_id: string) => state),
   }
 }
-describe('Core 连接设置', () => {
-  test('本机只提供故障重试，分享和撤销刷新设备连接状态', async () => {
+
+describe('Core 设备共享与邀请', () => {
+  test('分享、生成邀请与撤销都作用于当前 owner Core', async () => {
     const api = fixture()
-    expect((await performCoreConnectionAction(api, state, { kind: 'retry' })).state?.local.status).toBe('running')
-    expect(api.retryLocalCore).toHaveBeenCalledTimes(1)
-    expect((await performCoreConnectionAction(api, state, { kind: 'share', enabled: true })).state?.sharing).toBe(true)
-    await performCoreConnectionAction(api, state, { kind: 'revoke', id: 'device-1' })
+    expect((await performCoreConnectionAction(api, { kind: 'share', enabled: true })).state?.sharing).toBe(true)
+    expect(api.setCoreSharing).toHaveBeenCalledWith(true)
+    expect((await performCoreConnectionAction(api, { kind: 'invite', bindingTtlSeconds: 1800 })).invitation?.url).toBe('profer://invite/secret')
+    expect(api.createCoreInvitation).toHaveBeenCalledWith(1800, 1800)
+    await performCoreConnectionAction(api, { kind: 'revoke', id: 'device-1' })
     expect(api.revokeCoreBinding).toHaveBeenCalledWith('device-1')
   })
-  test('生成邀请传递时长，导入邀请直接配对并选择对应目标', async () => {
+
+  test('导入邀请直接配对并选择对应目标', async () => {
     const api = fixture()
-    expect((await performCoreConnectionAction(api, state, { kind: 'invite', bindingTtlSeconds: 1800 })).invitation?.url).toBe('profer://invite/secret')
-    expect((await performCoreConnectionAction(api, state, { kind: 'pair', invitation: '  invitation  ' })).message).toContain('已连接并使用')
+    expect((await performCoreConnectionAction(api, { kind: 'pair', invitation: '  invitation  ' })).message).toContain('已连接并使用')
     expect(api.pairAndSelectCoreInvitation).toHaveBeenCalledWith('invitation')
-    expect(api.createCoreInvitation).toHaveBeenCalledWith(1800, 1800)
-    await performCoreConnectionAction(api, state, { kind: 'pair', invitation: ' token ', tunnelUrl: ' https://127.0.0.1:17788 ' })
+    await performCoreConnectionAction(api, { kind: 'pair', invitation: ' token ', tunnelUrl: ' https://127.0.0.1:17788 ' })
     expect(api.pairAndSelectCoreInvitation).toHaveBeenCalledWith('token', 'https://127.0.0.1:17788')
   })
-  test('错误抛给界面，失败后可重试且不丢失导入文本', async () => {
-    const api = fixture()
-    api.pairAndSelectCoreInvitation.mockRejectedValueOnce(new Error('邀请已过期'))
-    await expect(performCoreConnectionAction(api, state, { kind: 'pair', invitation: 'original' })).rejects.toThrow('邀请已过期')
-    await performCoreConnectionAction(api, state, { kind: 'pair', invitation: 'original' })
-    expect(api.pairAndSelectCoreInvitation).toHaveBeenCalledTimes(2)
+
+  test('配对不依赖本机服务，直连与 SSH 隧道都选择远程设备；错误不回退', async () => {
+    const pairAndSelectCoreInvitation = mock(async (_invitation: string, _tunnel?: string) => ({ currentId: 'remote', generation: 1, targets: [] }))
+    const api = { pairAndSelectCoreInvitation }
+    await connectCoreInvitation(api, ' invitation ')
+    expect(pairAndSelectCoreInvitation).toHaveBeenCalledWith('invitation')
+    await connectCoreInvitation(api, ' invitation ', ' https://127.0.0.1:17788 ')
+    expect(pairAndSelectCoreInvitation).toHaveBeenCalledWith('invitation', 'https://127.0.0.1:17788')
+    pairAndSelectCoreInvitation.mockRejectedValueOnce(new Error('邀请已过期'))
+    await expect(connectCoreInvitation(api, 'expired')).rejects.toThrow('邀请已过期')
   })
-  test('紧凑本机与Token入口，反馈仅驻留所属区域', () => {
-    const props = { state: { ...state, sharing: true }, busy: false, invitationText: 'draft', onInvitationTextChange: () => {}, onAction: () => {}, onRetry: () => {} }
-    const html = renderToStaticMarkup(<CoreConnectionView {...props} error="邀请错误" feedbackScope="pair" />)
-    expect(html).toContain('允许连接')
-    expect(html).toContain('生成邀请')
-    expect(html).toContain('输入邀请 Token')
-    expect(html).toContain('Token 不提供公网中继')
-    expect(html).toContain('通过隧道连接')
-    expect(html.match(/邀请错误/g)).toHaveLength(1)
-    expect(html).not.toContain('<textarea')
+
+  test('本机直跑不提供共享控件；owner Core 显示允许连接、邀请与设备授权', () => {
+    const props = { busy: false, invitationText: 'draft', onInvitationTextChange: () => {}, onAction: () => {} }
+    const local = renderToStaticMarkup(<CoreConnectionView {...props} state={{ ...state, localDesktop: true, manageable: false }} />)
+    expect(local).toContain('本机由桌面直接运行，不提供设备共享')
+    for (const text of ['允许连接', '生成邀请', '已授权访问该 Core']) expect(local).not.toContain(text)
+    expect(local).toContain('输入邀请 Token')
+
+    const owner = renderToStaticMarkup(<CoreConnectionView {...props} state={{ ...state, sharing: true, bindings: [{ id: 'b', name: '手机', createdAt: 1 }] }} />)
+    expect(owner).toContain('允许连接')
+    expect(owner).toContain('生成邀请')
+    expect(owner).toContain('已授权访问该 Core')
+    expect(owner).toContain('撤销 手机 的授权')
+    expect(owner).toContain('输入邀请 Token')
+    expect(owner).toContain('Token 不提供公网中继')
+
+    const paired = renderToStaticMarkup(<CoreConnectionView {...props} state={{ ...state, manageable: false }} />)
+    expect(paired).toContain('只有 owner 连接')
+    expect(paired).not.toContain('允许连接')
   })
 })
 
@@ -61,34 +74,11 @@ test('隧道输入默认收起，展开显示保留TLS的HTTPS地址', () => {
   expect(expanded).toContain('保留 Core 原始 TLS 证书')
 })
 
-test('启动轮询到终态停止，达到上限报错，卸载后不再更新', async () => {
-  const starting: CoreConnectionState = { ...state, local: { ...state.local, status: 'starting' } }
-  const running: CoreConnectionState = { ...state, local: { ...state.local, status: 'running' } }
-  const read = mock(async () => running)
-  const update = mock(() => {})
-  const fail = mock(() => {})
-  const stop = pollCoreConnectionState(read, update, fail, 1, 2)
-  await Bun.sleep(15)
-  expect(read).toHaveBeenCalledTimes(1)
-  expect(update).toHaveBeenCalledWith(running)
-  stop()
-  const pending = mock(async () => starting)
-  const cancel = pollCoreConnectionState(pending, update, fail, 1, 2)
-  await Bun.sleep(15)
-  expect(pending).toHaveBeenCalledTimes(2)
-  expect(fail).toHaveBeenCalledTimes(1)
-  cancel()
-  const cancelledRead = mock(async () => running)
-  pollCoreConnectionState(cancelledRead, update, fail, 1, 2)()
-  await Bun.sleep(10)
-  expect(cancelledRead).not.toHaveBeenCalled()
-})
 test('安全的 API 短原因原样展示', () => {
   for (const message of ['邀请已过期', 'Core 身份不匹配', '安全存储不可用']) {
     expect(coreConnectionError(new Error(message))).toBe(message)
   }
 })
-
 
 test('连接地址只展示 origin，隐藏认证、路径和查询凭据', () => {
   expect(coreEndpointLabel('https://user:password@192.168.1.2:443/path?token=secret#secret')).toBe('https://192.168.1.2')
@@ -102,6 +92,7 @@ test('邀请过期和授权截止保留权威含义', () => {
   expect(authorizationExpiryLabel(100, 100)).toContain('已到期')
   expect(authorizationExpiryLabel(100, 99)).toContain('截止')
 })
+
 test('较长邀请用天或小时展示，不堆积分钟数', () => {
   expect(coreInvitationRemaining(86400000, 0)).toBe('1 天')
   expect(coreInvitationRemaining(3600000, 0)).toBe('1 小时')

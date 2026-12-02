@@ -43,10 +43,10 @@ function mount(overrides: Record<string, unknown> = {}, remote = false) {
   const localSnapshot = [{ ...fixture, id: 'fixture-local-preserved' }]
   store.set(channelsAtom, localSnapshot)
   store.set(coreChannelsAtom, [])
-  store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'disconnected' }] })
+  store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机', kind: 'local', status: 'connected', executionOwner: 'legacy' }] })
   store.set(authStatusAtom, { isLoggedIn: true, teamAccountId: 'a' })
   store.set(agentChannelIdsAtom, ['fixture-local'])
-  if (remote) store.set(coreTargetsAtom, { currentId: 'remote-a', generation: 1, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'disconnected' }, { id: 'remote-a', name: 'Remote A', kind: 'remote', status: 'connected' }] })
+  if (remote) store.set(coreTargetsAtom, { currentId: 'remote-a', generation: 1, targets: [{ id: 'local', name: '本机', kind: 'local', status: 'connected', executionOwner: 'legacy' }, { id: 'remote-a', name: 'Remote A', kind: 'remote', status: 'connected' }] })
   let local = [fixture]
   const reads: unknown[] = []
   const updates: ChannelUpdateInput[] = []
@@ -122,7 +122,7 @@ function mount(overrides: Record<string, unknown> = {}, remote = false) {
 }
 afterEach(() => {
   mounts.splice(0).forEach((cleanup) => cleanup())
-  store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'disconnected' }] })
+  store.set(coreTargetsAtom, { currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机', kind: 'local', status: 'connected', executionOwner: 'legacy' }] })
   Reflect.deleteProperty(globalThis, 'window')
 })
 
@@ -134,24 +134,14 @@ describe('ChannelSettings 实际事件回归（fixture IPC）', () => {
     expect(typeof row.props.onEdit).toBe('function')
     expect(typeof row.props.onDelete).toBe('function')
   })
-  test('独立本机目录只读，可刷新且不读取桌面渠道', async () => {
-    let catalog = [fixture]
-    const scope = mount({ listCoreChannels: async () => catalog })
-    scope.reads.length = 0
-    store.set(coreTargetsAtom, { currentId: 'local', generation: 1, targets: [
-      { id: 'local', name: '本机内核', kind: 'local', status: 'connected', independent: true },
-    ] })
-    scope.render()
+  test('本机由桌面管理渠道，不读取独立 Core 目录', async () => {
+    const listCoreChannels = mock(async () => [])
+    const scope = mount({ listCoreChannels })
     await scope.flush()
-    expect(scope.findText('刷新目录')).toBeDefined()
-    expect(scope.findText('profer channel add --name NAME --provider PROVIDER --model MODEL_ID')).toBeDefined()
-    expect(scope.findText('添加配置')).toBeUndefined()
-    expect(scope.row()).toBeUndefined()
-    expect(scope.reads).toEqual([])
-    catalog = [{ ...fixture, name: 'New Core catalog' }]
-    ;(scope.findText('刷新目录').props.onClick as () => void)()
-    await scope.flush()
-    expect(store.get(coreChannelsAtom)[0]?.name).toBe('New Core catalog')
+    expect(scope.reads.length).toBeGreaterThan(0)
+    expect(listCoreChannels).not.toHaveBeenCalled()
+    expect(typeof scope.row().props.onEdit).toBe('function')
+    expect(scope.findText('刷新目录')).toBeUndefined()
   })
   test('Given remote Core channel list When settings loads Then only shared remote snapshot changes', async () => {
     const scope = mount({}, true)

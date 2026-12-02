@@ -12,39 +12,46 @@ test('Given Chat业务入口 When 扫描IPC注册 Then 全部经Core归属分发
     expect(CHAT_IPC_CHANNELS[key]).toStartWith('chat:')
   }
 })
-test('Given 本机Core具有Chat能力 When 获取模型目录 Then 读取本机Core而不是空数组或桌面渠道', async () => {
+test('Given 本机直跑 When 获取模型目录 Then 返回空数组且不触达 Core', async () => {
   const source=readFileSync(new URL('./core-target-ipc.ts',import.meta.url),'utf8')
   const start=source.indexOf('  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CHANNELS,')
   const end=source.indexOf('\n  ipcMain.handle(',start+5)
   const script=new Bun.Transpiler({loader:'ts'}).transformSync(source.slice(start,end))
-  for (const { independent, stale } of [
-    { independent: false, stale: 'none' },
-    { independent: false, stale: 'generation' },
-    { independent: true, stale: 'none' },
-    { independent: true, stale: 'client' },
-  ]) {
-    let generation = 2, calls = 0, handler: (() => Promise<unknown>) | undefined
-    let current = true
+  let calls = 0, handler: (() => Promise<unknown>) | undefined
+  const client = { listChannels: async () => { calls++; return [{ id: 'from-core' }] } }
+  const dependencies = { ipcMain: { handle: (_channel: string, callback: () => Promise<unknown>) => { handler = callback } }, CORE_TARGET_IPC_CHANNELS,
+    currentCorePrincipal: () => 'owner',
+    listCoreTargets: () => ({ currentId: 'local', generation: 2, targets: [{ id: 'local' }] }),
+    getActiveCoreClient: () => client }
+  new Function(...Object.keys(dependencies), script)(...Object.values(dependencies))
+  if (!handler) throw new Error('未注册目录handler')
+  await expect(handler()).resolves.toEqual([])
+  expect(calls).toBe(0)
+})
+
+test('Given 远程 owner 连接 When 获取模型目录 Then 规范化 DTO 且拒绝旧世代响应', async () => {
+  const source=readFileSync(new URL('./core-target-ipc.ts',import.meta.url),'utf8')
+  const start=source.indexOf('  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.CHANNELS,')
+  const end=source.indexOf('\n  ipcMain.handle(',start+5)
+  const script=new Bun.Transpiler({loader:'ts'}).transformSync(source.slice(start,end))
+  for (const stale of [false, true]) {
+    let generation = 2, handler: (() => Promise<unknown>) | undefined
     const client = { listChannels: async () => {
-      calls++
-      if (stale === 'generation') generation++
-      if (stale === 'client') current = false
-      return [{ id: 'from-local-core' }, { id: 'with-chat-endpoint', baseUrl: '' }]
+      if (stale) generation++
+      return [{ id: 'from-core' }, { id: 'with-chat-endpoint', baseUrl: '' }]
     } }
     const dependencies = { ipcMain: { handle: (_channel: string, callback: () => Promise<unknown>) => { handler = callback } }, CORE_TARGET_IPC_CHANNELS,
-      isIndependentLocalCore: () => independent,
       currentCorePrincipal: () => 'owner',
-      listCoreTargets: () => ({ currentId: 'local', generation, targets: [{ id: 'local', capabilities: independent ? [] : ['chat'] }] }),
-      getLocalCoreClient: () => current ? client : null, getActiveCoreClient: () => null }
+      listCoreTargets: () => ({ currentId: 'remote', generation, targets: [{ id: 'remote', coreId: 'core' }] }),
+      getActiveCoreClient: () => client }
     new Function(...Object.keys(dependencies), script)(...Object.values(dependencies))
-    if (!handler) throw new Error('未注册本机目录handler')
-    if (stale !== 'none') await expect(handler()).rejects.toThrow('忽略旧')
-    // 本机/owner 线路：没有 baseUrl 是真实配置，不能注入 chatUnavailableReason（否则会短路
+    if (!handler) throw new Error('未注册目录handler')
+    if (stale) await expect(handler()).rejects.toThrow('忽略旧')
+    // owner 线路：没有 baseUrl 是真实配置，不能注入 chatUnavailableReason（否则会短路
     // Core 的 subscription-only 等判定）；只补空串与 models。
     else await expect(handler()).resolves.toEqual([
-      { id: 'from-local-core', baseUrl: '', models: [] },
+      { id: 'from-core', baseUrl: '', models: [] },
       { id: 'with-chat-endpoint', baseUrl: '', models: [] },
     ])
-    expect(calls).toBe(1)
   }
 })

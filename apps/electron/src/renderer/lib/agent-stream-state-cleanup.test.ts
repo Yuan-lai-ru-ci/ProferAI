@@ -111,3 +111,21 @@ describe('compactCompletedBackgroundStreamState', () => {
     expect(compactCompletedBackgroundStreamState(waiting)).toBe(waiting)
   })
 })
+
+describe('settleCompletedAgentStreamState：自动重试随终态收敛', () => {
+  test('Given 用户停止时仍有未完成的自动重试 When 终态到达 Then 不再显示重试', () => {
+    const pending = settleCompletedAgentStreamState(state({
+      running: true,
+      stopping: true,
+      retrying: { currentAttempt: 2, maxAttempts: 3, history: [], failed: false },
+    }), false)
+    expect(pending.running).toBe(false)
+    expect(pending.stopping).toBe(false)
+    expect(pending.retrying).toBeUndefined()
+  })
+
+  test('Given 重试已失败 When 终态到达 Then 保留失败历史给错误卡片', () => {
+    const failed = { currentAttempt: 3, maxAttempts: 3, history: [], failed: true }
+    expect(settleCompletedAgentStreamState(state({ running: true, retrying: failed }), false).retrying).toEqual(failed)
+  })
+})

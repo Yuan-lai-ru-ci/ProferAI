@@ -105,7 +105,7 @@ export function ProfileAccessSettings(): React.ReactElement | null {
               <span className="text-foreground/70">当前 Core 版本不支持档案访问密码</span>
             </div>
             <p className="text-[12px] text-muted-foreground">
-              远程配对连接无法读取该 Core 的用户档案；请把远程 Core 升级到与本机同版本的 Profer Core 后再设置密码。
+              远程配对连接无法读取该 Core 的用户档案；请把远程 Core 升级到支持档案访问密码的版本 后再设置密码。
             </p>
           </div>
         </SettingsCard>
@@ -202,7 +202,7 @@ export function ProfileAccessSettings(): React.ReactElement | null {
               )}
             </div>
             <p className="text-[12px] text-muted-foreground">
-              设置后，局域网/隧道里配对的桌面连接必须输入密码才能读取或修改该 Core 的用户档案；本机 owner 连接不受影响。
+              设置后，局域网/隧道里配对的桌面连接必须输入密码才能读取或修改该 Core 的用户档案；owner 连接不受影响。
             </p>
           </div>
         ) : (
@@ -238,7 +238,7 @@ export function ProfileAccessSettings(): React.ReactElement | null {
                   </div>
                   {unlockError && <p role="alert" className="text-[12px] text-destructive">{unlockError}</p>}
                   <p className="text-[12px] text-muted-foreground">
-                    密码由 Core owner 在连接本机内核时设置，只存在 Core 上；解锁仅在本次连接内有效。
+                    密码由 Core owner 在连接该独立 Core 时设置，只存在 Core 上；解锁仅在本次连接内有效。
                   </p>
                 </>
               )

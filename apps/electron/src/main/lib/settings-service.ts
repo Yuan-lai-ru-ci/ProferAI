@@ -45,6 +45,8 @@ function getDefaultSettings(): AppSettings {
     agentRuntime: DEFAULT_AGENT_RUNTIME,
     // 建议新开会话默认关闭：这是常驻提示，应由用户主动开启。
     handoffSuggestTurnCount: DEFAULT_HANDOFF_SUGGEST_TURN_COUNT,
+    // 回合结束后的输入建议默认开启；用户可在 Agent 设置里关闭。
+    turnSuggestionsEnabled: true,
     developerModeEnabled: false,
   }
 }
@@ -99,6 +101,8 @@ export function getSettings(): AppSettings {
       feishuSessionMirror: data.feishuSessionMirror ?? { mode: 'off' },
       agentRuntime: normalizeAgentRuntime(data.agentRuntime),
       handoffSuggestTurnCount: normalizeHandoffSuggestTurnCount(data.handoffSuggestTurnCount),
+      // 旧配置没有该键时默认开启；只有字面 false 才视为关闭。
+      turnSuggestionsEnabled: data.turnSuggestionsEnabled !== false,
       goalProposalPolicy: normalizeGoalProposalPolicy(data.goalProposalPolicy),
       developerModeEnabled,
     }
@@ -141,6 +145,9 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (updates.handoffSuggestTurnCount !== undefined) {
     normalizedUpdates.handoffSuggestTurnCount = normalizeHandoffSuggestTurnCount(updates.handoffSuggestTurnCount)
+  }
+  if (updates.turnSuggestionsEnabled !== undefined) {
+    normalizedUpdates.turnSuggestionsEnabled = updates.turnSuggestionsEnabled !== false
   }
   delete normalizedUpdates.pluginSystemEnabled
   const updated: AppSettings = {

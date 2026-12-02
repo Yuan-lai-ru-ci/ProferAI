@@ -174,6 +174,12 @@ interface RichTextInputProps {
   placeholder?: string
   /** 是否显示建议样式（斜体占位符） */
   suggestionActive?: boolean
+  /** 回合结束建议：编辑器为空时按 Tab 接受，Esc 忽略 */
+  suggestion?: string | null
+  /** 接受建议后通知外层（通常是清掉建议 atom） */
+  onAcceptSuggestion?: () => void
+  /** 忽略建议 */
+  onDismissSuggestion?: () => void
   /** 是否禁用 */
   disabled?: boolean
   /** 自动聚焦触发器（当此值变化时自动聚焦，通常传入对话 ID） */
@@ -241,6 +247,9 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   longTextPasteThreshold,
   placeholder = '有什么可以帮助到你的呢？',
   suggestionActive = false,
+  suggestion = null,
+  onAcceptSuggestion,
+  onDismissSuggestion,
   className,
   disabled = false,
   autoFocusTrigger,
@@ -296,6 +305,13 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   // 发送模式引用
   const sendWithCmdEnterRef = useRef(sendWithCmdEnter)
   sendWithCmdEnterRef.current = sendWithCmdEnter
+  // 回合结束建议引用：keydown 闭包不随 prop 重建，必须用 ref 取最新值
+  const suggestionRef = useRef(suggestion)
+  suggestionRef.current = suggestion
+  const onAcceptSuggestionRef = useRef(onAcceptSuggestion)
+  onAcceptSuggestionRef.current = onAcceptSuggestion
+  const onDismissSuggestionRef = useRef(onDismissSuggestion)
+  onDismissSuggestionRef.current = onDismissSuggestion
   // Mention 活跃状态（阻止 Enter 发送消息）
   const mentionActiveRef = useRef(false)
   // Mention 弹窗中的可选项数量（0 时 Enter 不阻塞发送）
@@ -586,6 +602,26 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
         return true
       },
       handleKeyDown: (view, event) => {
+        // 回合结束建议：空编辑器时 Tab 接受、Esc 忽略。
+        // 必须在 Enter/mention 逻辑之前处理，避免 Tab 被浏览器拿去切焦点。
+        const suggestionText = suggestionRef.current
+        const editorEmpty = editor ? editor.isEmpty : view.state.doc.textContent.trim().length === 0
+        if (suggestionText && editorEmpty) {
+          if (event.key === 'Tab' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            event.preventDefault()
+            if (editor) {
+              editor.chain().focus().insertContent({ type: 'text', text: suggestionText }).run()
+              onAcceptSuggestionRef.current?.()
+            }
+            return true
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            onDismissSuggestionRef.current?.()
+            return true
+          }
+        }
+
         // macOS 上 Cmd+B/S 被全局快捷键占用，用 Ctrl+B/S 作为格式化替代键
         // 纯文本模式下跳过，避免无效操作且不吃事件
         if (richTextEnabledRef.current) {
@@ -987,6 +1023,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
       className={cn(
         // 保留 class 供 CSS 选择器（.rich-text-input .tiptap）和调用方 className 覆盖尺寸
         'rich-text-input relative w-full overflow-y-auto scrollbar-thin',
+        suggestion && !disabled && value.trim() === '' && 'has-suggestion',
         disabled && 'opacity-50 cursor-not-allowed',
         className
       )}
@@ -1000,6 +1037,30 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
       } as React.CSSProperties}
     >
       <EditorContent editor={editor} className="w-full" />
+      {/* 回合结束建议：自己画幽灵文本，不依赖 Placeholder 的动态更新（TipTap 不会随选项变更重算装饰）。 */}
+      {suggestion && !disabled && value.trim() === '' && (
+        <>
+          <div className="pointer-events-none absolute left-[15px] right-24 top-[9px] z-[1] truncate text-[15px] leading-[1.6] text-muted-foreground/55">
+            {suggestion}
+          </div>
+          <div className="pointer-events-none absolute right-3 top-2 z-10 flex items-center gap-1.5">
+            <button
+              type="button"
+              className="pointer-events-auto inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
+              onClick={() => {
+                if (!editor) return
+                editor.chain().focus().insertContent({ type: 'text', text: suggestion }).run()
+                onAcceptSuggestionRef.current?.()
+              }}
+              aria-label="接受输入建议"
+              title="接受建议（Tab）；忽略建议（Esc）"
+            >
+              <kbd className="font-mono text-[9px] tracking-tight">Tab</kbd>
+              <span>补全</span>
+            </button>
+          </div>
+        </>
+      )}
       {/* 折叠/展开切换按钮 — sticky 悬浮在滚动区域内 */}
       {showCollapseToggle && (
         <Tooltip>
@@ -1051,6 +1112,10 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
           height: 0;
           opacity: 0.5;
           font-style: ${suggestionActive ? 'italic' : 'normal'};
+        }
+        /* 有回合建议时由自定义幽灵层接管文本，隐藏 TipTap 的普通 placeholder。 */
+        .rich-text-input.has-suggestion .ProseMirror p.is-editor-empty:first-child::before {
+          content: none;
         }
         .ProseMirror::-webkit-scrollbar {
           width: 3px;

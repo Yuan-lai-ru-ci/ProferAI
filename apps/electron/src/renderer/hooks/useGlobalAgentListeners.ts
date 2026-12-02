@@ -39,6 +39,7 @@ import {
   askUserAnswersAtom,
   allPendingExitPlanRequestsAtom,
   agentPromptSuggestionsAtom,
+  agentTurnSuggestionsAtom,
   backgroundTasksAtomFamily,
   sdkBackgroundTasksAtomFamily,
   fileBrowserAutoRevealAtom,
@@ -169,6 +170,8 @@ function legacyEventsFromPayload(payload: AgentStreamPayload): AgentEvent[] {
         return [{ type: 'enter_plan_mode', sessionId: evt.sessionId }]
       case 'plan_mode_changed':
         return [{ type: 'plan_mode_changed', active: evt.active, source: evt.source }]
+      case 'turn_suggestion':
+        return [{ type: 'turn_suggestion', suggestion: evt.suggestion }]
       case 'model_resolved':
         return [{ type: 'model_resolved', model: evt.model }]
       case 'context_window':
@@ -1132,7 +1135,7 @@ export function installGlobalAgentListeners(
             continue
           }
           // 会话首次进入 running 时，清除旧的完成提醒状态
-          if (event.type !== 'prompt_suggestion') {
+          if (event.type !== 'prompt_suggestion' && event.type !== 'turn_suggestion') {
             const prevState = store.get(agentStreamingStatesAtom).get(sessionId)
             if (!prevState || !prevState.running) {
               store.set(unviewedCompletedSessionIdsAtom, (prev: Set<string>) => {
@@ -1146,7 +1149,7 @@ export function installGlobalAgentListeners(
 
           // 文本/thinking 增量在一帧内合并；工具、权限和其他控制事件先刷新待处理文本，
           // 保持原有事件顺序和交互语义。prompt_suggestion 不影响流式状态。
-          if (event.type !== 'prompt_suggestion') {
+          if (event.type !== 'prompt_suggestion' && event.type !== 'turn_suggestion') {
             const highFrequency = event.type === 'text_delta'
               || event.type === 'text_complete'
               || event.type === 'thinking_tokens'
@@ -1179,7 +1182,7 @@ export function installGlobalAgentListeners(
           // RightSidePanel 由用户完全控制，Agent 行为不影响其开关状态
 
           // 跟踪当前 run 的 startedAt，用于非 Git 文件变更的 run 分组
-          if (event.type !== 'prompt_suggestion') {
+          if (event.type !== 'prompt_suggestion' && event.type !== 'turn_suggestion') {
             const activeState = store.get(agentStreamingStatesAtom).get(sessionId)
             if (activeState?.startedAt != null) {
               const activeRunId = String(activeState.startedAt)
@@ -1386,6 +1389,13 @@ export function installGlobalAgentListeners(
               map.set(sessionId, event.suggestion)
               return map
             })
+          } else if (event.type === 'turn_suggestion') {
+            // 回合结束后的输入建议：与 Plan 模式的 prompt_suggestion 分开存放
+            store.set(agentTurnSuggestionsAtom, (prev) => {
+              const map = new Map(prev)
+              map.set(sessionId, event.suggestion)
+              return map
+            })
           } else if (event.type === 'permission_request') {
             // 权限请求入队（统一通道，不区分当前/后台会话）
             store.set(allPendingPermissionRequestsAtom, (prev) => {
@@ -1582,26 +1592,25 @@ export function installGlobalAgentListeners(
     }
 
     // 次级完整窗口启动时只恢复交接会话，不争抢 primary 的其他活跃流。
-    // Core 启动期先不恢复：就绪后由下面的目标订阅统一补一次，避免必然失败的请求。
+    // 本机确认直跑、远程重连及切换目标都须恢复；先拿到窗口身份再限定认领范围。
     let restoringDisposed = false
-    void getWindowBootstrap().then(bootstrap => {
-      if (restoringDisposed || !coreTargetReady(store.get(coreTargetsAtom))) return
+    let bootstrap: Awaited<ReturnType<typeof getWindowBootstrap>> | undefined
+    let restoredRoute: string | undefined
+    const restoreForRoute = (): void => {
+      if (restoringDisposed || !bootstrap) return
+      const current = store.get(coreTargetsAtom)
+      if (!coreTargetReady(current)) { restoredRoute = undefined; return }
+      const key = `${current.generation}:${current.currentId}`
+      if (restoredRoute === key) return
+      restoredRoute = key
       const initial = bootstrap.initialTab
       const ids = standaloneSessionId ? [standaloneSessionId]
         : bootstrap.isPrimary ? undefined : initial?.type === 'agent' ? [initial.sessionId] : []
-      return restoreActiveStreams(ids)
-    }).catch(error => console.error('[Agent] 刷新后恢复活跃流失败:', error))
-    let lastRestoreTarget = store.get(coreTargetsAtom)
-    const unsubscribeRestoreTarget = store.sub(coreTargetsAtom, () => {
-      const before = lastRestoreTarget
-      const current = lastRestoreTarget = store.get(coreTargetsAtom)
-      const selected = current.targets.find(item => item.id === current.currentId)
-      if (restoringDisposed || !coreTargetReady(current)) return
-      if (current.currentId === 'local' && selected?.executionOwner !== 'core') return
-      // 就绪首次到达（同一目标、同一代际）也需要补一次恢复。
-      if (before.currentId === current.currentId && before.generation === current.generation && coreTargetReady(before)) return
-      void restoreActiveStreams(standaloneSessionId ? [standaloneSessionId] : undefined).catch(error => console.error('[Agent] 重连后恢复活跃流失败:', error))
-    })
+      void restoreActiveStreams(ids).catch(error => console.error('[Agent] 恢复活跃流失败:', error))
+    }
+    const unsubscribeRestoreTarget = store.sub(coreTargetsAtom, restoreForRoute)
+    void getWindowBootstrap().then(result => { bootstrap = result; restoreForRoute() })
+      .catch(error => console.error('[Agent] 读取恢复窗口失败:', error))
 
     // ===== 2. 流式完成 =====
     const handleStreamComplete = (data: AgentStreamCompletePayload): void => {

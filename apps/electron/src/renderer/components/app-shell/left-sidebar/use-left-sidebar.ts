@@ -64,6 +64,7 @@ import {
   sessionExistsAtom,
   agentStreamErrorsAtom,
   agentPromptSuggestionsAtom,
+  agentTurnSuggestionsAtom,
   allPendingPermissionRequestsAtom,
   allPendingAskUserRequestsAtom,
   askUserAnswersAtom,
@@ -71,7 +72,7 @@ import {
 } from '@/atoms/agent-atoms'
 import type { SessionIndicatorStatus } from '@/atoms/agent-atoms'
 import { agentGoalsAtom, goalStatusBySessionAtom } from '@/atoms/goal-atoms'
-import { coreTargetsAtom, usesIndependentLocalCore } from '@/atoms/core-target-atoms'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { coreTargetReady, isCoreSwitchError } from '@/lib/core-readiness'
 import { summarizeGoalRailCounts } from '@/domains/goal/goal-display-policy'
 import { previewFileMapAtom, previewFilesByTabAtom } from '@/atoms/preview-atoms'
@@ -169,9 +170,6 @@ export function useLeftSidebar() {
   // Core 尚在启动时（starting/connecting）不发目录请求；就绪后 effect 重新执行。
   const coreReady = coreTargetReady(coreTargetState)
   const isRemoteCore = coreTargetState.currentId !== 'local'
-  // 渠道目录判定与 useCreateSession/AgentView 对齐：独立本机 Core 同样拥有自己的目录，
-  // 桌面默认渠道/模型 ID 不能直接传给 Core（主进程 resolveCreateSelection 只是兜底）。
-  const coreOwnsCatalog = isRemoteCore || usesIndependentLocalCore(coreTargetState)
   const setAutomationForm = useSetAtom(automationFormAtom)
   const automations = useAtomValue(automationsAtom)
   const setAutomations = useSetAtom(automationsAtom)
@@ -520,6 +518,7 @@ export function useLeftSidebar() {
   const setSessionPendingFiles = useSetAtom(agentSessionPendingFilesAtom)
   const setAgentStreamErrors = useSetAtom(agentStreamErrorsAtom)
   const setAgentPromptSuggestions = useSetAtom(agentPromptSuggestionsAtom)
+  const setAgentTurnSuggestions = useSetAtom(agentTurnSuggestionsAtom)
   const setAllPendingPermissionRequests = useSetAtom(allPendingPermissionRequestsAtom)
   const setAllPendingAskUserRequests = useSetAtom(allPendingAskUserRequestsAtom)
   const setAskUserAnswers = useSetAtom(askUserAnswersAtom)
@@ -570,6 +569,7 @@ export function useLeftSidebar() {
     // per-session 请求/错误/提示词状态：删除/归档后清理 Map 条目，避免跨会话累积
     setAgentStreamErrors(deleteKey)
     setAgentPromptSuggestions(deleteKey)
+    setAgentTurnSuggestions(deleteKey)
     setAllPendingPermissionRequests(deleteKey)
     setAllPendingAskUserRequests(deleteKey)
     // AskUser 答案草稿按 requestId 存，需按该会话当前请求逐个清理
@@ -609,7 +609,7 @@ export function useLeftSidebar() {
     sessionExistsAtom.remove(id)
 
     clearPreviewCacheForSession(id)
-  }, [setConvModels, setConvContextLength, setConvThinking, setConvParallel, setConvPromptId, setPreviewFile, setPreviewFilesByTab, setBrowserState, setDiffPanelTab, setDiffRefreshVersion, setDiffUnseen, setDiffUnseenFiles, setDiffData, setSessionChannelMap, setSessionModelMap, setSessionPathMap, setStreamingStates, setLiveMessagesMap, setAgentStreamErrors, setAgentPromptSuggestions, setAllPendingPermissionRequests, setAllPendingAskUserRequests, setAskUserAnswers, setAllPendingExitPlanRequests, setSessionPendingFiles, store, setAgentMessagesCache, setResolvedBlobMessages])
+  }, [setConvModels, setConvContextLength, setConvThinking, setConvParallel, setConvPromptId, setPreviewFile, setPreviewFilesByTab, setBrowserState, setDiffPanelTab, setDiffRefreshVersion, setDiffUnseen, setDiffUnseenFiles, setDiffData, setSessionChannelMap, setSessionModelMap, setSessionPathMap, setStreamingStates, setLiveMessagesMap, setAgentStreamErrors, setAgentPromptSuggestions, setAgentTurnSuggestions, setAllPendingPermissionRequests, setAllPendingAskUserRequests, setAskUserAnswers, setAllPendingExitPlanRequests, setSessionPendingFiles, store, setAgentMessagesCache, setResolvedBlobMessages])
 
 
   const currentWorkspaceSlug = React.useMemo(() => {
@@ -756,7 +756,7 @@ export function useLeftSidebar() {
     refreshArchivedCounts()
   }, [store, viewMode, setConversations, setAgentSessions, setUnviewedCompleted, setWorkspacesStable, refreshArchivedCounts])
 
-  // 用户档案属于当前 Core：目标或代际变化时重读（本机 Core 可能晚于窗口就绪）。
+  // 用户档案属于当前 Core：目标或代际变化时重读。
   // 配对连接设置在 Core 上的档案密码由「设置 → 账户」解锁；解锁前保持默认展示，不刷错误日志。
   React.useEffect(() => {
     if (!coreReady) return
@@ -1167,21 +1167,21 @@ export function useLeftSidebar() {
       // 新建会话交给 Core 自己的默认配置解析，避免带着失效渠道被拒绝。
       const meta = await window.electronAPI.createAgentSession(
         undefined,
-        coreOwnsCatalog ? undefined : agentChannelId || undefined,
+        isRemoteCore ? undefined : agentChannelId || undefined,
         targetWorkspaceId,
-        coreOwnsCatalog ? undefined : agentModelId || undefined,
+        isRemoteCore ? undefined : agentModelId || undefined,
         presetId,
       )
       setAgentSessions((prev) => upsertAgentSession(prev, meta))
       // 从全局默认值初始化 per-session 渠道/模型配置（仅桌面自有目录的会话）
-      if (!coreOwnsCatalog && agentChannelId) {
+      if (!isRemoteCore && agentChannelId) {
         setSessionChannelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentChannelId)
           return map
         })
       }
-      if (!coreOwnsCatalog && agentModelId) {
+      if (!isRemoteCore && agentModelId) {
         setSessionModelMap((prev) => {
           const map = new Map(prev)
           map.set(meta.id, agentModelId)
@@ -1229,8 +1229,8 @@ export function useLeftSidebar() {
     try {
       const session = await window.electronAPI.ensureProjectDraftAgentSession(
         workspaceId,
-        coreOwnsCatalog ? undefined : agentChannelId || undefined,
-        coreOwnsCatalog ? undefined : agentModelId || undefined,
+        isRemoteCore ? undefined : agentChannelId || undefined,
+        isRemoteCore ? undefined : agentModelId || undefined,
       )
       setAgentSessions((previous) => {
         const index = previous.findIndex((item) => item.id === session.id)
@@ -1250,7 +1250,7 @@ export function useLeftSidebar() {
       console.error('[侧边栏] 创建项目草稿会话失败:', error)
       toast.error(toIpcErrorText(error, '创建项目草稿会话失败'))
     }
-  }, [agentChannelId, agentModelId, coreOwnsCatalog, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
+  }, [agentChannelId, agentModelId, isRemoteCore, openSession, setAgentSessions, setCollapsedWorkspaceIds, setCurrentWorkspaceId, setDraftSessionIds, visibleWorkspaceIds])
 
   const handleToggleProjectCollapse = React.useCallback((workspaceId: string): void => {
     setCollapsedWorkspaceIds((previous) => toggleSetEntry(previous, workspaceId))

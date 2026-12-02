@@ -108,7 +108,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
                   </p>
                   <p className="mt-1 truncate text-xs text-muted-foreground">
                     {ENVIRONMENT_KIND_LABELS[environment.kind]}
-                    {' · '}{environment.lifecycle === 'app' ? '随桌面退出' : '常驻'}
+                    {' · '}{environment.kind === 'local' ? '随桌面退出' : environment.lifecycle === 'app' ? '随桌面退出' : '常驻'}
                     {' · '}{environment.folders.length} 个文件夹
                     {' · '}{Object.keys(environment.envVars).length} 个变量
                     {environment.kind === 'ssh' && environment.sshHost ? ` · ${environment.sshHost}` : ''}
@@ -159,7 +159,7 @@ interface EnvironmentEditorProps {
 function EnvironmentEditor({ initial, targets, onCancel, onSaved }: EnvironmentEditorProps): React.ReactElement {
   const [name, setName] = React.useState(initial?.name ?? '')
   const [kind, setKind] = React.useState<EnvironmentKind>(initial?.kind ?? 'local')
-  const [targetId, setTargetId] = React.useState(initial?.targetId ?? targets[0]?.id ?? '')
+  const [targetId, setTargetId] = React.useState(initial?.targetId && initial.targetId !== 'local' ? initial.targetId : targets.find(target => target.kind === 'remote')?.id ?? '')
   const [sshHost, setSshHost] = React.useState(initial?.sshHost ?? '')
   const [foldersText, setFoldersText] = React.useState(initial ? formatFolders(initial.folders) : '')
   const [worktreeDefault, setWorktreeDefault] = React.useState(initial?.worktreeDefault === true)
@@ -224,7 +224,7 @@ function EnvironmentEditor({ initial, targets, onCancel, onSaved }: EnvironmentE
           <Select value={targetId} onValueChange={setTargetId}>
             <SelectTrigger><SelectValue placeholder="选择内核" /></SelectTrigger>
             <SelectContent>
-              {targets.map(target => <SelectItem key={target.id} value={target.id}>{target.name}</SelectItem>)}
+              {targets.filter(target => target.kind === 'remote').map(target => <SelectItem key={target.id} value={target.id}>{target.name}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>

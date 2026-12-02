@@ -689,13 +689,13 @@ export interface ElectronAPI {
   /** 通知主进程 renderer 已完成首屏初始化 */
   notifyRendererReady: () => void
 
+  /** 当前连接所属 Core 的设备共享状态；本机直跑返回 localDesktop。 */
   getCoreConnectionState: () => Promise<import('../types').CoreConnectionState>
-  retryLocalCore: () => Promise<import('../types').LocalCoreState>
   setCoreSharing: (enabled: boolean) => Promise<import('../types').CoreConnectionState>
   createCoreInvitation: (ttlSeconds?: number, bindingTtlSeconds?: number) => Promise<import('../types').CoreInvitationResult>
+  revokeCoreBinding: (bindingId: string) => Promise<import('../types').CoreConnectionState>
   pairCoreInvitation: (invitation: string, tunnelUrl?: string) => Promise<import('../types').CoreTargetsSnapshot>
   pairAndSelectCoreInvitation: (invitation: string, tunnelUrl?: string) => Promise<import('../types').CoreTargetsSnapshot>
-  revokeCoreBinding: (bindingId: string) => Promise<import('../types').CoreConnectionState>
 
   /** 获取当前 Core 目标目录（不包含 Token）。 */
   listCoreTargets: () => Promise<import('../types').CoreTargetsSnapshot>
@@ -879,6 +879,11 @@ export interface ElectronAPI {
 
   /** 获取单个 Agent 会话 meta（归档会话兜底读取；不存在返回 null） */
   getAgentSessionMeta: (id: string) => Promise<AgentSessionMeta | null>
+
+  /** 读取某会话持久化的回合结束输入建议（重启后恢复） */
+  getTurnSuggestion: (sessionId: string) => Promise<string | null>
+  /** 清除某会话持久化的回合结束输入建议（接受/忽略后） */
+  clearTurnSuggestion: (sessionId: string) => Promise<void>
 
   /** 上报当前选区是否位于可引用区域（决定右键菜单是否出现「引用到输入框」） */
   setQuoteableSelection: (enabled: boolean) => Promise<void>
@@ -2491,12 +2496,11 @@ const electronAPI: ElectronAPI = {
   },
 
   getCoreConnectionState: () => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.STATE),
-  retryLocalCore: () => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.RETRY_LOCAL),
   setCoreSharing: enabled => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.SET_SHARING, enabled),
   createCoreInvitation: (ttlSeconds, bindingTtlSeconds) => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.INVITE, ttlSeconds, bindingTtlSeconds),
+  revokeCoreBinding: id => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.REVOKE, id),
   pairAndSelectCoreInvitation: (invitation, tunnelUrl) => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.PAIR_AND_SELECT, invitation, tunnelUrl),
   pairCoreInvitation: (invitation, tunnelUrl) => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.PAIR, invitation, tunnelUrl),
-  revokeCoreBinding: id => ipcRenderer.invoke(CORE_CONNECTION_IPC_CHANNELS.REVOKE, id),
   listCoreTargets: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.LIST),
   getCoreCatalogCache: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.CATALOG_CACHE),
   listCoreChannels: () => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.CHANNELS),
@@ -2745,6 +2749,14 @@ const electronAPI: ElectronAPI = {
 
   getAgentSessionMeta: (id: string) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_SESSION_META, id)
+  },
+
+  getTurnSuggestion: (sessionId: string) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_TURN_SUGGESTION, sessionId)
+  },
+
+  clearTurnSuggestion: (sessionId: string) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CLEAR_TURN_SUGGESTION, sessionId)
   },
 
   createAgentSession: (title?: string, channelId?: string, workspaceId?: string, modelId?: string, presetId?: string, reuseWorkspaceSession?: boolean) => {

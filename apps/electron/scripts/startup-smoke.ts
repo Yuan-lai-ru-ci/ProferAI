@@ -6,8 +6,8 @@
  * 顶层 require 了纯 ESM 包，应用在加载阶段抛 ERR_PACKAGE_PATH_NOT_EXPORTED，窗口根本没创建。
  * typecheck / 单测 / 包结构 / 签名 / 元数据都发现不了——因为它们从不启动产物。
  *
- * 做法：用隔离的 userData 与配置目录启动解包产物，等主进程探针写出 `window-created`；
- * 探针由 `PROFER_STARTUP_PROBE_FILE` 启用（src/main/lib/startup-probe.ts）。
+ * 做法：用隔离的 userData 与配置目录启动解包产物，等主进程探针写出 `window-created`
+ * 与 `desktop-runtime-ready`；探针由 `PROFER_STARTUP_PROBE_FILE` 启用（src/main/lib/startup-probe.ts）。
  *
  * 用法（apps/electron 目录下）：
  *   bun run verify:startup
@@ -120,7 +120,7 @@ export function parseProbeStages(content: string): string[] {
 /**
  * 判定一次启动是否成功。
  *
- * - 窗口创建与 Core 就绪都必须通过；
+ * - 窗口创建与桌面运行时就绪都必须通过；
  * - stderr 特征串优先报出来，方便直接认出 0.16.27 这类加载期崩溃；
  * - 只有 `main-loaded` 说明模块求值过了但没建出窗口，与完全没加载区分开。
  */
@@ -130,12 +130,11 @@ export function evaluateStartup(input: {
   exitCode: number | null
   timedOut: boolean
 }): StartupEvaluation {
-  if (input.stages.includes('core-failed')) return { ok: false, reason: '本机 Core 启动失败' }
   const fatal = FATAL_STDERR_PATTERNS.find(pattern => input.stderr.includes(pattern))
   if (fatal) return { ok: false, reason: `主进程加载阶段崩溃（stderr 命中 "${fatal}"）` }
   if (input.stages.includes('bootstrap-failed')) return { ok: false, reason: 'bootstrap 抛错（探针记录 bootstrap-failed），应用进入了降级模式' }
-  if (input.stages.includes('window-created') && input.stages.includes('core-ready')) return { ok: true, reason: '主窗口已创建且本机 Core 已连接' }
-  if (input.stages.includes('window-created')) return { ok: false, reason: '主窗口已创建，但本机 Core 未就绪' }
+  if (input.stages.includes('window-created') && input.stages.includes('desktop-runtime-ready')) return { ok: true, reason: '主窗口已创建且桌面运行时已就绪' }
+  if (input.stages.includes('window-created')) return { ok: false, reason: '主窗口已创建，但桌面运行时未就绪' }
 
   if (input.stages.includes('main-loaded')) {
     return {
@@ -263,14 +262,14 @@ async function main(): Promise<void> {
   while (Date.now() - startedAt < options.timeoutMs) {
     if (existsSync(probeFile)) {
       stages = parseProbeStages(readFileSync(probeFile, 'utf8'))
-      if ((stages.includes('window-created') && stages.includes('core-ready')) || stages.includes('core-failed') || stages.includes('bootstrap-failed')) break
+      if ((stages.includes('window-created') && stages.includes('desktop-runtime-ready')) || stages.includes('bootstrap-failed')) break
     }
     if (exitCode !== null) break
     // 加载阶段崩溃时 Electron 会弹模态对话框并一直挂着：命中特征串就端掉，不等超时。
     if (FATAL_STDERR_PATTERNS.some(pattern => stderr.includes(pattern))) break
     await new Promise(resolvePromise => setTimeout(resolvePromise, POLL_INTERVAL_MS))
   }
-  if (!(stages.includes('window-created') && stages.includes('core-ready')) && exitCode === null) timedOut = true
+  if (!(stages.includes('window-created') && stages.includes('desktop-runtime-ready')) && exitCode === null) timedOut = true
 
   const evaluation = evaluateStartup({ stages, stderr, exitCode, timedOut })
   if (child.pid) {

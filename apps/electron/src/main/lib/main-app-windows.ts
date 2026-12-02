@@ -541,7 +541,7 @@ export function createSecondaryMainWindow(
   })
 
   // context 已同步继承，网络握手与 bundle 加载并行；交接仍由 renderer 确认。
-  void coreReady.then(() => logWindowPhase(record, handoffId, 'core-ready')).catch(error => { logWindowPhase(record, handoffId, 'core-failed'); record.completeBootstrap?.({ ok: false, error: String(error) }) })
+  void coreReady.then(() => logWindowPhase(record, handoffId, 'core-target-ready')).catch(error => { logWindowPhase(record, handoffId, 'core-target-failed'); record.completeBootstrap?.({ ok: false, error: String(error) }) })
   loadRenderer(win)
   console.log(`[窗口] 已创建会话窗口: type=${initialTab.type} session=${initialTab.sessionId}`)
   logWindowPhase(record, handoffId, 'created')

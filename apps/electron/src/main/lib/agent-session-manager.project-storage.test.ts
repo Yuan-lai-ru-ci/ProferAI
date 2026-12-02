@@ -45,6 +45,7 @@ const {
   createAgentSession,
   getAgentSessionMeta,
   getAgentSessionSDKMessages,
+  ensureProjectDraftAgentSession,
   moveSessionToWorkspace,
   updateAgentSessionMeta,
   resolveMessageBlobs,
@@ -308,4 +309,24 @@ test('Given legacy 预设默认权限 When 新建/手动改绑 Then 模式跟随
   expect(rebound).toMatchObject({ permissionMode: 'auto', permissionModeSource: 'preset' })
   const back = rebindAgentSessionPreset(session.id, { presetId: plan.id, presetScope: 'workspace', workspaceSlug: 'default' })
   expect(back).toMatchObject({ permissionMode: 'plan', permissionModeSource: 'preset' })
+})
+
+describe('项目草稿预设自愈', () => {
+  test('Given 旧草稿没有预设 When 打开项目 Then 就地补上工作区默认预设', () => {
+    writeWorkspaces([managedEntry('default')])
+    const created = createAgentSession('旧草稿', undefined, 'id-default', undefined, 'pi', true)
+    // 直接把索引里的预设字段抹掉，模拟迁移丢字段；再让下次读取从磁盘重建。
+    const index = JSON.parse(readFileSync(sessionsIndexPath, 'utf8')) as { sessions: Array<Record<string, unknown>> }
+    const entry = index.sessions.find((item) => item.id === created.id)!
+    delete entry.presetId
+    delete entry.presetReference
+    // 索引缓存按文件签名失效：改写文件后下一次读取会重新读盘。
+    writeFileSync(sessionsIndexPath, JSON.stringify(index), 'utf8')
+    expect(getAgentSessionMeta(created.id)?.presetReference).toBeUndefined()
+
+    const reopened = ensureProjectDraftAgentSession('id-default')
+    expect(reopened.id).toBe(created.id)
+    expect(reopened.presetReference?.presetId).toBeTruthy()
+    expect(getAgentSessionMeta(created.id)?.presetReference?.presetId).toBe(reopened.presetReference?.presetId)
+  })
 })

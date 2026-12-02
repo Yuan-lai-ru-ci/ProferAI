@@ -94,6 +94,8 @@ Agent 可以记录子任务和依赖，把可独立的工作委派给并行会�
 - **macOS：**按 Release 资产选择 Apple Silicon 或 Intel DMG，不假定每次发布都有 universal 包。
 - **Windows：**64 位安装包，以所选 Release 实际资产名为准。
 
+**本地还是远程？** 本地执行只需要桌面版。要在 Linux 服务器上运行任务，在服务器上单独安装 [无头 Core](./apps/core/resources/HEADLESS-README.md)，并在桌面选择该远程目标。远程机器不需要 Electron。两台机器各自保管自己的工作区、会话和模型凭据；请勿让两个执行者同时写同一数据目录。
+
 ### 2. 配置模型
 
 启动 Profer → **设置** → **模型配置**

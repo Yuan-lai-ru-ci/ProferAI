@@ -183,11 +183,13 @@ function readConfig(workspaceSlug: string | undefined): AgentPresetConfig {
     const globalConfig = readGlobalConfig()
     const disabledGlobalPresetIds = data.disabledGlobalPresetIds ?? []
     const disabledWorkspacePresetIds = data.disabledWorkspacePresetIds ?? []
-    const isGlobalPresetEnabled = (presetId: string): boolean => {
+    // 作用域账本只描述用户全局预设；内置元预设的开关是工作区禁用列表（与共享解析器同一口径）。
+    const isUserGlobalPresetEnabled = (presetId: string): boolean => {
       if (disabledGlobalPresetIds.includes(presetId)) return false
       const scopes = globalConfig.workspaceScopes?.[presetId]
       return scopes === undefined || Boolean(workspaceSlug && scopes.includes(workspaceSlug))
     }
+    const isBuiltinPresetEnabled = (presetId: string): boolean => !disabledGlobalPresetIds.includes(presetId)
     const resolveDefaultReference = (reference: unknown): PresetReference | undefined => {
       if (!reference || typeof reference !== 'object') return undefined
       const candidate = reference as Partial<PresetReference>
@@ -195,12 +197,12 @@ function readConfig(workspaceSlug: string | undefined): AgentPresetConfig {
       if (!['builtin-meta', 'user-global', 'workspace'].includes(String(candidate.presetScope))) return undefined
       const presetId = candidate.presetId.trim()
       if (candidate.presetScope === 'builtin-meta') {
-        if (!BUILTIN_AGENT_PRESETS.some((preset) => preset.id === presetId) || !isGlobalPresetEnabled(presetId)) return undefined
+        if (!BUILTIN_AGENT_PRESETS.some((preset) => preset.id === presetId) || !isBuiltinPresetEnabled(presetId)) return undefined
         return { presetId, presetScope: 'builtin-meta' }
       }
       if (candidate.presetScope === 'user-global') {
         const preset = globalConfig.presets.find((item) => item.id === presetId)
-        if (!preset || !isGlobalPresetEnabled(presetId)) return undefined
+        if (!preset || !isUserGlobalPresetEnabled(presetId)) return undefined
         return { presetId, presetScope: 'user-global', ...(candidate.presetVersion ? { presetVersion: candidate.presetVersion } : {}) }
       }
       if (!workspaceSlug || candidate.workspaceSlug !== undefined && candidate.workspaceSlug !== workspaceSlug) return undefined
@@ -208,10 +210,10 @@ function readConfig(workspaceSlug: string | undefined): AgentPresetConfig {
       return { presetId, presetScope: 'workspace', workspaceSlug, ...(candidate.presetVersion ? { presetVersion: candidate.presetVersion } : {}) }
     }
     const referenceFromId = (presetId: string): PresetReference | undefined => {
-      if (BUILTIN_AGENT_PRESETS.some((preset) => preset.id === presetId) && isGlobalPresetEnabled(presetId)) {
+      if (BUILTIN_AGENT_PRESETS.some((preset) => preset.id === presetId) && isBuiltinPresetEnabled(presetId)) {
         return { presetId, presetScope: 'builtin-meta' }
       }
-      if (globalConfig.presets.some((preset) => preset.id === presetId) && isGlobalPresetEnabled(presetId)) {
+      if (globalConfig.presets.some((preset) => preset.id === presetId) && isUserGlobalPresetEnabled(presetId)) {
         return { presetId, presetScope: 'user-global' }
       }
       if (presets.some((preset) => preset.id === presetId) && !disabledWorkspacePresetIds.includes(presetId)) {
@@ -286,9 +288,10 @@ export function listAgentPresets(workspaceSlug?: string, includeInactiveGlobal =
     : globals
   return [
     ...BUILTIN_AGENT_PRESETS.map((preset) => {
-      const scopes = readGlobalConfig().workspaceScopes?.[preset.id]
+      // 内置元预设的开关只认工作区禁用列表；workspaceScopes 账本只描述用户全局预设。
+      // 历史账本里残留的内置 ID 若在这里生效，新建工作区会被误判「已解除范围」，拿不到默认预设。
       const explicitlyDisabled = workspaceConfig.disabledGlobalPresetIds?.includes(preset.id) ?? false
-      return { ...preset, ...(workspaceSlug ? { enabledInWorkspace: !explicitlyDisabled && (scopes === undefined || scopes.includes(workspaceSlug)) } : {}) }
+      return { ...preset, ...(workspaceSlug ? { enabledInWorkspace: !explicitlyDisabled } : {}) }
     }),
     ...visibleGlobals,
     ...workspacePresets,
@@ -300,9 +303,9 @@ export function listGlobalAgentPresets(workspaceSlug?: string): AgentPreset[] {
   const config = readGlobalConfig()
   return [
     ...BUILTIN_AGENT_PRESETS.map((preset) => {
-      const scopes = config.workspaceScopes?.[preset.id]
+      // 同 listAgentPresets：内置预设只按工作区禁用列表判定，不被 workspaceScopes 账本拦截。
       const disabled = workspaceSlug ? readConfig(workspaceSlug).disabledGlobalPresetIds?.includes(preset.id) ?? false : false
-      return { ...preset, ...(workspaceSlug ? { enabledInWorkspace: !disabled && (scopes === undefined || scopes.includes(workspaceSlug)) } : {}) }
+      return { ...preset, ...(workspaceSlug ? { enabledInWorkspace: !disabled } : {}) }
     }),
     ...config.presets.map((preset) => {
       const scopes = config.workspaceScopes?.[preset.id]
@@ -414,6 +417,8 @@ export function setDefaultPresetId(workspaceSlug: string | undefined, presetId: 
 
 /** 将旧裸 ID 转为带作用域引用；未知值必须显式失败，禁止静默回退 standard。 */
 export function presetReferenceForId(workspaceSlug: string | undefined, presetId: string | undefined): PresetReference {
+  // 没有 ID 时给出「未指定」信号，由调用方决定兜底；不能伪造一个空 presetId 的引用，
+  // 那会让严格解析器抛 PRESET_UNKNOWN_REFERENCE，把「没选预设」误报成「引用损坏」。
   if (!presetId?.trim()) return { presetId: '', presetScope: 'builtin-meta' }
   const id = presetId.trim()
   const builtin = BUILTIN_AGENT_PRESETS.find((preset) => preset.id === id)
@@ -423,6 +428,42 @@ export function presetReferenceForId(workspaceSlug: string | undefined, presetId
   const workspace = workspaceSlug ? readConfig(workspaceSlug).presets.find((preset) => preset.id === id) : undefined
   if (workspace) return referenceForPreset(workspace, workspaceSlug)
   throw new AgentPresetError('PRESET_UNKNOWN_REFERENCE', `无法将旧预设 ID 转换为稳定引用: ${id}`)
+}
+
+/**
+ * 会话/自动化没有可用预设时的统一兜底：工作区默认预设 → 首个可用预设。
+ *
+ * 旧会话、导入项目会话、迁移丢字段的草稿都可能既没有 `presetReference` 也没有 `presetId`。
+ * 这种情况不是「引用损坏」，而是「从未选过」：应当落到当前工作区默认预设，
+ * 而不是让严格解析器抛错、把发送拦死。只有工作区确实没有任何可用预设时才返回 undefined，
+ * 由调用方给出可操作的配置提示。
+ */
+export function resolveFallbackPresetReference(workspaceSlug: string | undefined): PresetReference | undefined {
+  if (workspaceSlug) {
+    try {
+      const config = readConfig(workspaceSlug)
+      const configured = config.defaultPresetReference ?? (config.defaultPresetId ? presetReferenceForId(workspaceSlug, config.defaultPresetId) : undefined)
+      if (configured?.presetId) return configured
+    } catch { /* 配置损坏时继续尝试首个可用预设 */ }
+  }
+  for (const preset of listAgentPresets(workspaceSlug)) {
+    if (preset.enabledInWorkspace === false) continue
+    try {
+      const reference = referenceForPreset(preset, preset.scope === 'workspace' ? workspaceSlug : undefined)
+      if (reference.presetId) return reference
+    } catch { /* 单个预设引用无效不影响其余候选 */ }
+  }
+  return undefined
+}
+
+/** 解析会话的有效预设引用：已有引用/裸 ID 优先，缺失时落工作区默认预设。 */
+export function resolveSessionPresetReference(
+  session: { presetReference?: PresetReference; presetId?: string } | undefined,
+  workspaceSlug: string | undefined,
+): PresetReference | undefined {
+  if (session?.presetReference?.presetId) return session.presetReference
+  if (session?.presetId?.trim()) return presetReferenceForId(workspaceSlug, session.presetId)
+  return resolveFallbackPresetReference(workspaceSlug)
 }
 
 function assertPresetRouting(channelId: string | null | undefined, modelId: string | null | undefined): void {
@@ -1521,7 +1562,8 @@ export function importAgentPresets(workspaceSlug: string | undefined, jsonText: 
  * 注意：不能用 shared 的 normalizePresetId——它只认内置 ID，自定义预设会被误回退。
  */
 export function normalizeSessionPresetId(workspaceSlug: string | undefined, presetId: string | undefined): string {
-  if (presetId === undefined) return DEFAULT_PRESET_ID
-  if (!presetId.trim()) return ''
+  // 空串与 undefined 都表示「渲染层没有明确选择」：按文档回退 standard，
+  // 不能把「没选」落成空 presetId，否则新会话创建后发送会被预设校验拦下。
+  if (presetId === undefined || !presetId.trim()) return DEFAULT_PRESET_ID
   return resolvePresetId(workspaceSlug, presetId)
 }

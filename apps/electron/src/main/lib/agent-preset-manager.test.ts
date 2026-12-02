@@ -1324,3 +1324,51 @@ describe('单工具裁剪（disabledTools）', () => {
     expect(filterDisabledTools(claudeTools, undefined)).toBe(claudeTools)
   })
 })
+
+describe('会话预设兜底（缺失引用不再拦死发送）', () => {
+  test('会话既无引用也无 presetId 时落到工作区默认预设，而不是抛空引用错误', async () => {
+    const { resolveSessionPresetReference, resolveFallbackPresetReference } = await import('./agent-preset-manager')
+    const reference = resolveSessionPresetReference({}, WS_A)
+    expect(reference?.presetId).toBe(DEFAULT_PRESET_ID)
+    expect(resolveFallbackPresetReference(WS_A)?.presetId).toBe(DEFAULT_PRESET_ID)
+  })
+
+  test('已有引用或裸 ID 时优先使用原值，不被兜底覆盖', async () => {
+    const { resolveSessionPresetReference } = await import('./agent-preset-manager')
+    const minimal = resolveSessionPresetReference({ presetId: BUILTIN_PRESET_MINIMAL }, WS_A)
+    expect(minimal?.presetId).toBe(BUILTIN_PRESET_MINIMAL)
+    const explicit: PresetReference = { presetId: BUILTIN_PRESET_STANDARD, presetScope: 'builtin-meta' }
+    expect(resolveSessionPresetReference({ presetReference: explicit }, WS_A)).toEqual(explicit)
+  })
+
+  test('工作区默认被清除时仍回落到首个可用预设', async () => {
+    const { resolveSessionPresetReference } = await import('./agent-preset-manager')
+    setDefaultPresetId(WS_A, '')
+    const reference = resolveSessionPresetReference(undefined, WS_A)
+    expect(reference?.presetId).toBeTruthy()
+  })
+})
+
+describe('内置预设不受历史 workspaceScopes 账本拦截', () => {
+  test('新工作区不在账本名单里时仍可使用内置预设并拿到默认引用', async () => {
+    writeFileSync(join(tmpDir, 'agent-presets.json'), JSON.stringify({
+      version: 1, presets: [],
+      // 历史账本把内置 ID 物化成了白名单，且新工作区不在其中
+      workspaceScopes: { standard: ['other-ws'], code: ['other-ws'], minimal: ['other-ws'] },
+    }))
+    const { resolveSessionPresetReference } = await import('./agent-preset-manager')
+    expect(listAgentPresets(WS_A).find((preset) => preset.id === DEFAULT_PRESET_ID)?.enabledInWorkspace).toBe(true)
+    expect(listGlobalAgentPresets(WS_A).find((preset) => preset.id === DEFAULT_PRESET_ID)?.enabledInWorkspace).toBe(true)
+    expect(resolveSessionPresetReference({}, WS_A)?.presetId).toBe(DEFAULT_PRESET_ID)
+  })
+
+  test('工作区显式禁用内置预设仍然生效', async () => {
+    writeFileSync(join(tmpDir, 'agent-presets.json'), JSON.stringify({
+      version: 1, presets: [], workspaceScopes: { standard: [WS_A] },
+    }))
+    // 直接写工作区配置：PresetStore 读取的路径
+    mkdirSync(join(tmpDir, WS_A), { recursive: true })
+    writeFileSync(join(tmpDir, WS_A, 'agent-presets.json'), JSON.stringify({ disabledGlobalPresetIds: [DEFAULT_PRESET_ID] }))
+    expect(listAgentPresets(WS_A).find((preset) => preset.id === DEFAULT_PRESET_ID)?.enabledInWorkspace).toBe(false)
+  })
+})

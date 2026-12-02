@@ -1,4 +1,4 @@
-/** 新核默认优先；仅显式重启到 legacy 模式时使用旧桌面执行链，不做故障自动回落。 */
-export function isLocalCoreEnabled(): boolean { return process.env.PROFER_LOCAL_CORE_MODE !== 'legacy' }
-
-export function isIndependentLocalCore(): boolean { return process.env.PROFER_LOCAL_CORE_MODE === 'independent' }
+/** 桌面主进程直接持有本地数据存储，不启动随包 Core 进程。 */
+export function isLocalCoreEnabled(): boolean { return false }
+/** 独立 Core 只能作为显式远程目标，绝不是 Electron 子进程。 */
+export function isIndependentLocalCore(): boolean { return false }

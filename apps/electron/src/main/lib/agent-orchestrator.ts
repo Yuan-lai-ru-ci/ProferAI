@@ -180,7 +180,7 @@ import { assembleAgentSystemPrompt, appendAgentTaskPrompt } from './agent-prompt
 import { resolveAgentSystemPromptPolicy } from './agent-system-prompt-policy'
 import { appendAgentBehaviorUserSteer, resolveAgentBehaviorRole } from './agent-behavior-recipe'
 import { injectPlanningMcpServer } from './planning-agent-tools'
-import { ensurePresetSystemReady, getAgentPresetByReference, presetReferenceForId } from './agent-preset-manager'
+import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPresetReference } from './agent-preset-manager'
 import type { PermissionResult, CanUseToolOptions } from './agent-permission-service'
 import type { ExitPlanPermissionResult } from './agent-exit-plan-service'
 import { createElectronPermissionPort } from './agent-runtime-permission-port'
@@ -1739,9 +1739,13 @@ export class AgentOrchestrator {
       // Agent 预设提前解析：MCP 白名单裁剪在构建时生效；提示词/权限/effort 注入在后面复用同一对象。
       ensurePresetSystemReady()
       const presetSessionMeta = this.sessionPort.getMeta(sessionId)
-      const sessionPreset = presetSessionMeta?.presetReference
-        ? getAgentPresetByReference(presetSessionMeta.presetReference, workspaceSlug)
-        : getAgentPresetByReference(presetReferenceForId(workspaceSlug, presetSessionMeta?.presetId), workspaceSlug)
+      const effectivePresetReference = resolveSessionPresetReference(presetSessionMeta, workspaceSlug)
+      if (!effectivePresetReference) throw new Error('AGENT_PRESET_REQUIRED: 当前工作区还没有可用预设，请先在设置中创建或启用一个 Agent 预设')
+      // 旧会话/导入会话缺字段时按兜底引用继续，并把自愈结果写回，避免每轮重复兜底。
+      if (!presetSessionMeta?.presetReference?.presetId) {
+        try { this.sessionPort.updateMeta(sessionId, { presetId: effectivePresetReference.presetId, presetReference: effectivePresetReference }) } catch { /* 会话可能正在删除 */ }
+      }
+      const sessionPreset = getAgentPresetByReference(effectivePresetReference, workspaceSlug)
       // 先把已解析预设转换为本轮冻结的有效策略；allowSubagents=false 等价禁用协作工具。
       const pptDecision = evaluatePptCapability({
         userMessage,
@@ -1770,8 +1774,7 @@ export class AgentOrchestrator {
             ...(userConfirmedPresetChange ? ['commit_change' as const] : []),
           ]
         : []
-      const currentPresetReference = presetSessionMeta?.presetReference
-        ?? presetReferenceForId(workspaceSlug, presetSessionMeta?.presetId)
+      const currentPresetReference = effectivePresetReference
       const presetPolicy = createEffectiveAgentPresetPolicy(
         sessionPreset,
         currentPresetReference,

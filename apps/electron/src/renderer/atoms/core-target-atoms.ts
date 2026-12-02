@@ -8,7 +8,7 @@ export interface CoreTargetsState {
   targets: CoreTargetSummary[]
 }
 
-export const coreTargetsAtom = atom<CoreTargetsSnapshot>({ currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机内核', kind: 'local', status: 'starting' }] })
+export const coreTargetsAtom = atom<CoreTargetsSnapshot>({ currentId: 'local', generation: 0, targets: [{ id: 'local', name: '本机', kind: 'local', status: 'starting' }] })
 
 /** 第一份真实目标快照到达之前，界面不得把默认值当成“已断开/未选择预设”。 */
 export const coreTargetsLoadedAtom = atom(false)
@@ -56,19 +56,18 @@ export async function loadCoreTargets(): Promise<CoreTargetsSnapshot> {
   return window.electronAPI.listCoreTargets()
 }
 
-/** 本机 Core 同样拥有 Chat 目录；旧桌面 local 不声明 chat 能力。 */
+/** 远程即使离线仍持有目录；本机直跑不因共享 runtime 的能力标签改变归属。 */
 export function ownsCoreChat(target: CoreTargetsSnapshot): boolean {
-  return target.currentId !== 'local' || Boolean(target.targets.find(item => item.id === target.currentId)?.capabilities?.includes('chat'))
+  if (target.currentId !== 'local') return true
+  const current = target.targets.find(item => item.id === target.currentId)
+  return current?.executionOwner !== 'legacy' && Boolean(current?.capabilities?.includes('chat'))
 }
 
-/** Core 接管（包括本机断连）后不得调用仅桌面实现的资源入口。 */
 export function ownsCoreResources(target: CoreTargetsSnapshot): boolean {
-  return target.currentId !== 'local' || target.targets.find(item => item.id === target.currentId)?.executionOwner === 'core'
-    || coreCapabilitiesOwnBusinessData(target.targets.find(item => item.id === target.currentId)?.capabilities)
-}
-
-export function usesIndependentLocalCore(target: CoreTargetsSnapshot): boolean {
-  return target.currentId === 'local' && target.targets.some(item => item.id === 'local' && item.independent)
+  if (target.currentId !== 'local') return true
+  const current = target.targets.find(item => item.id === target.currentId)
+  if (current?.executionOwner) return current.executionOwner === 'core'
+  return coreCapabilitiesOwnBusinessData(current?.capabilities)
 }
 
 export type CoreResourceAccess = 'legacy' | 'available' | 'disconnected' | 'owner-only' | 'unsupported'
