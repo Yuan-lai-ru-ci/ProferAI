@@ -1500,6 +1500,17 @@ export async function regenerateAgentTitle(
   }
   const title = await orchestrator.regenerateTitle(sessionId, resolvedChannelId, resolvedModelId)
   if (!title) throw new Error('重新生成标题失败：标题模型没有返回可用结果')
+  // 手动入口与自动命名链必须同源：只在调用窗口用 IPC 返回值更新，其它窗口的侧栏/Tab、
+  // 归档视图与 Pocket/桥接都会长期停在旧标题（自动链已由 publishTitleUpdateProjection 兜住）。
+  eventBus.emit(sessionId, {
+    kind: 'profer_event',
+    event: { type: 'title_updated', title },
+  })
+  const currentWc = sessionWebContents.get(sessionId)
+  if (currentWc && !currentWc.isDestroyed()) {
+    currentWc.send(AGENT_IPC_CHANNELS.TITLE_UPDATED, { sessionId, title })
+  }
+  publishTitleUpdateProjection(sessionId)
   const session = getAgentSessionMeta(sessionId)
   return session ? { title, session } : null
 }

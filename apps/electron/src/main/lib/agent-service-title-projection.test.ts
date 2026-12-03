@@ -31,11 +31,11 @@ describe('自动标题更新的 UI 投影', () => {
     expect(helper).toContain('if (meta)')
   })
 
-  test('Given 三条桌面链 When 标题写回 Then 都要补发投影（不依赖 sessionWebContents 绑定）', async () => {
+  test('Given 四条桌面链 When 标题写回 Then 都要补发投影（不依赖 sessionWebContents 绑定）', async () => {
     const source = await readAgentService()
     const callSites = source.match(/publishTitleUpdateProjection\((?:sessionId|input\.sessionId|runInput\.sessionId)\)/g) ?? []
-    // runtime 桌面链 + 旧编排链 + headless 链
-    expect(callSites).toHaveLength(3)
+    // runtime 桌面链 + 旧编排链 + headless 链 + 手动重新生成（与自动链同一出口）
+    expect(callSites).toHaveLength(4)
     expect(source).toContain('publishTitleUpdateProjection(sessionId)')
     expect(source).toContain('publishTitleUpdateProjection(input.sessionId)')
     expect(source).toContain('publishTitleUpdateProjection(runInput.sessionId)')

@@ -2678,7 +2678,8 @@ export function registerIpcHandlers(): void {
   // 手动重新生成 Agent 会话标题：绕过定稿锁定，用前几轮有效消息重命名并重新锁定
   ipcMain.handle(
     AGENT_IPC_CHANNELS.REGENERATE_TITLE,
-    async (_, id: string, channelId?: string, modelId?: string): Promise<AgentSessionMeta | null> => {
+    async (event, id: string, channelId?: string, modelId?: string): Promise<AgentSessionMeta | null> => {
+      assertSensitiveAgentIpcSender(event)
       const route = resolveSessionCoreRoute(id)
       if (route) {
         const session = await route.client.regenerateTitle(route.sessionId)
