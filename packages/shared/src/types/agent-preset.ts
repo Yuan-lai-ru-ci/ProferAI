@@ -238,6 +238,17 @@ export const AGENT_PRESET_CAPABILITY_GROUPS = [
     ],
   }),
   capabilityGroup({
+    id: 'computer', label: '桌面操作', hint: '系统级截图、窗口观察与鼠标键盘操作',
+    tools: [
+      capabilityTool('ComputerApps', '列出应用', '查看运行中与已安装的应用'),
+      capabilityTool('ComputerWindows', '列出窗口', '查看应用窗口与窗口标识'),
+      capabilityTool('ComputerObserve', '观察屏幕', '读取窗口的无障碍树与截图'),
+      capabilityTool('ComputerPermissions', '检查权限', '检查辅助功能与屏幕录制授权'),
+      capabilityTool('ComputerLaunch', '启动应用', '在后台启动应用', 'write'),
+      capabilityTool('ComputerAct', '操作界面', '点击、输入、滚动与快捷键批量执行', 'destructive'),
+    ],
+  }),
+  capabilityGroup({
     id: 'preview', label: '文件预览', hint: '通用文件预览与 PPTX 正式预览检查',
     tools: [
       capabilityTool('inspect_preview', '检查文件预览', '读取授权文件的内容或视觉预览'),
@@ -500,7 +511,9 @@ export const BUILTIN_AGENT_PRESETS: AgentPreset[] = [
     isBuiltin: true,
     scope: "builtin-meta",
     promptSections: STANDARD_PROMPT_SECTIONS,
-    version: "1.2.0",
+    // 桌面操作可控制整台电脑，属最高危能力组：默认关闭，需用户显式开启。
+    disabledToolGroups: ["computer"],
+    version: "1.3.0",
     createdAt: 0,
     updatedAt: 0,
   },
@@ -510,10 +523,10 @@ export const BUILTIN_AGENT_PRESETS: AgentPreset[] = [
     description: "严格研发模式：保留文件预览、网页检索和既有图片输出，关闭自动化、浏览器、剪贴板、PPT 交付与生图",
     isBuiltin: true,
     scope: "builtin-meta",
-    version: "1.5.0",
+    version: "1.6.0",
     effort: "high",
     promptSections: CODE_PROMPT_SECTIONS,
-    disabledToolGroups: ["automation", "browser", "clipboard", "ppt-materials"],
+    disabledToolGroups: ["automation", "browser", "clipboard", "ppt-materials", "computer"],
     // create_skin 虽属 image 能力组，但是独立工具：代码预设已在提示词里声明“AI 生图仍关闭”，
     // 若只禁 generate_image，create_skin 及其 SOP 会残留在代码会话，还会引导模型去调用被禁的生图工具。
     disabledTools: ["generate_image", "create_skin"],

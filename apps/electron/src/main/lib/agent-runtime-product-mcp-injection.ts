@@ -57,6 +57,7 @@ export type ProductMcpServerId =
   | 'ppt-delivery'
   | 'clipboard'
   | 'browser'
+  | 'computer'
 
 /** 旧编排层的注入顺序（逐条一致；顺序影响 `Object.keys(mcpServers)` 与提示词里的 MCP 名单）。 */
 export const PRODUCT_MCP_INJECTION_ORDER: readonly ProductMcpServerId[] = Object.freeze([
@@ -68,6 +69,7 @@ export const PRODUCT_MCP_INJECTION_ORDER: readonly ProductMcpServerId[] = Object
   'ppt-delivery',
   'clipboard',
   'browser',
+  'computer',
 ])
 
 /** 宿主能力 id：**按资源类型**划分（不是按服务器划分），宿主按自己实际拥有的资源提供。 */
@@ -84,6 +86,8 @@ export type ProductMcpCapabilityId =
   | 'clipboard'
   /** 受管浏览器：浏览器授权根（控制器由注入器模块自身持有）。 */
   | 'browser'
+  /** 系统级桌面操作：控制器与驱动进程由注入器模块自身持有，无负载。 */
+  | 'computer'
 
 /** 会话内可视化能力。 */
 export interface ProductVisualizationCapability {
@@ -142,6 +146,8 @@ export interface ProductMcpHostCapabilities {
   /** 无负载能力：宿主存在即代表本机可以用 Electron 剪贴板。 */
   clipboard?: true
   browser?: ProductBrowserCapability
+  /** 无负载能力：宿主存在且驱动可用即代表本机可以操作桌面。 */
+  computer?: true
 }
 
 /**
@@ -159,6 +165,7 @@ export const PRODUCT_MCP_REQUIRED_CAPABILITIES: Readonly<Record<ProductMcpServer
   'ppt-delivery': Object.freeze([] as const),
   clipboard: Object.freeze(['clipboard'] as const),
   browser: Object.freeze(['browser'] as const),
+  computer: Object.freeze(['computer'] as const),
 })
 
 /**
@@ -297,6 +304,11 @@ export function planProductMcpServers(input: ProductMcpPlanInput): readonly Prod
       'browser',
       standard && claude && !disabled.has('browser'),
       reasonOf('browser', false),
+    ),
+    computer: decide(
+      'computer',
+      standard && claude && !disabled.has('computer'),
+      reasonOf('computer', false),
     ),
   }
 
@@ -671,6 +683,9 @@ export async function buildProductMcpInjectorArgs(
     case 'clipboard':
       requireCapability(capabilities, 'clipboard')
       return [disabledTools]
+    case 'computer':
+      requireCapability(capabilities, 'computer')
+      return [disabledTools]
     case 'browser': {
       const capability = requireCapability(capabilities, 'browser')
       return [
@@ -702,7 +717,7 @@ export async function buildProductMcpInjectorArgs(
  * 调用期动态 import 在生产上总是安全的（入口已完整求值）。
  */
 async function loadDefaultProductInjectors(): Promise<Record<ProductMcpServerId, ProductMcpInjector>> {
-  const [visualization, preview, imageOutput, gptImage, skin, pptDelivery, clipboard, browser] = await Promise.all([
+  const [visualization, preview, imageOutput, gptImage, skin, pptDelivery, clipboard, browser, computer] = await Promise.all([
     import('./agent-visualization-tools'),
     import('./agent-preview-tools'),
     import('./agent-image-output-tools'),
@@ -711,6 +726,7 @@ async function loadDefaultProductInjectors(): Promise<Record<ProductMcpServerId,
     import('./ppt-delivery-agent-tools'),
     import('./claude-clipboard-tools'),
     import('./claude-browser-tools'),
+    import('./claude-computer-tools'),
   ])
 
   return {
@@ -758,6 +774,11 @@ async function loadDefaultProductInjectors(): Promise<Record<ProductMcpServerId,
       sdk,
       mcpServers,
       args[0] as Parameters<typeof browser.injectClaudeBrowserMcpServer>[2],
+    ),
+    computer: (sdk, mcpServers, ...args) => computer.injectClaudeComputerMcpServer(
+      sdk,
+      mcpServers,
+      args[0] as Parameters<typeof computer.injectClaudeComputerMcpServer>[2],
     ),
   }
 }

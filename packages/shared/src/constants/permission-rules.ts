@@ -41,6 +41,11 @@ export const SAFE_TOOLS: readonly string[] = [
   'BrowserNewTab',
   'BrowserSelectTab',
   'BrowserPreviewOpen',
+  // 桌面操作：观察类只读；ComputerAct / ComputerLaunch 需要询问，不在此列表。
+  'ComputerApps',
+  'ComputerWindows',
+  'ComputerObserve',
+  'ComputerPermissions',
   'TodoRead',        // Todo 列表读取
   'TodoWrite',       // Todo 列表写入（无安全风险）
   'TaskOutput',      // 后台任务输出

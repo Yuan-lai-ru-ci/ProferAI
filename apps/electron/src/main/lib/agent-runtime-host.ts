@@ -36,6 +36,7 @@ import { buildSkillCatalog } from './skill-routing'
 import { collectAttachedDirectories, collectProductArtifactDirectories } from './agent-directory-utils'
 import { agentSessionVisualizationsDir } from './config-paths'
 import { agentFilePreviewSessionManager } from './agent-file-preview-session'
+import { computerController } from './computer-controller'
 import { piBackgroundTaskManager } from './pi-background-task-manager'
 import { createElectronPermissionPort } from './agent-runtime-permission-port'
 import { agentRuntimePolicyRuns, filterPolicyMcpResources, filterPolicySkills, readAgentRuntimePolicySnapshot } from './agent-runtime-policy-snapshot'
@@ -591,6 +592,9 @@ export function createElectronProductMcpCapabilities(
 
     // 受管浏览器：控制器是模块单例，这里只需要授权根。
     capabilities.browser = { allowedRoots: composeBrowserAllowedRoots(roots) }
+
+    // 系统级桌面操作：驱动不可用时记为能力缺失，不注入一组每次调用都失败的工具。
+    if (computerController.availability().available) capabilities.computer = true
 
     return capabilities
   }
