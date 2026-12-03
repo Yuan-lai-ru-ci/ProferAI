@@ -29,7 +29,9 @@ import {
   waitForWorkspaceShadowIdle,
   type ShadowCaptureResult,
   type ShadowRoot,
+  type ShadowRootCapture,
   type ShadowTurnEvidenceItem,
+  type WorkspaceShadowRepository,
 } from '@profer/session-store'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { findGitPath } from './git-detector'
@@ -41,6 +43,7 @@ import {
   openWorkspaceShadowRepository,
   resolveWorkspaceShadowRoots,
 } from './workspace-shadow-git'
+import { mapEditFactsToShadowEdits, type ShadowEditFact } from './workspace-shadow-edits'
 
 function resolveWorkspace(workspaceId: string | undefined): AgentWorkspace | undefined {
   if (!workspaceId) return undefined
@@ -101,10 +104,13 @@ function baselineFromCapture(result: ShadowCaptureResult | null | undefined): Wo
  */
 export function beginWorkspaceShadowTurn(
   workspaceId: string | undefined,
-  options: { sessionAttachedDirectories?: string[] } = {},
+  options: { sessionAttachedDirectories?: string[]; editSet?: boolean } = {},
 ): Promise<WorkspaceShadowTurnBaseline> | undefined {
   const workspace = resolveWorkspace(workspaceId)
   if (!workspace) return undefined
+  // Pi 走编辑集：轮前不做任何全量采集。边界由轮末 captureEdits 直接产出
+  // （before/after 两份只含受控写入文件的树），首字不再等工作区枚举。
+  if (options.editSet) return undefined
   try {
     if (!hasBase(workspace)) {
       // 首次启用：把工作区现有内容导入基线。失败也只记日志，不阻断本轮。
@@ -151,6 +157,13 @@ export function beginWorkspaceShadowTurn(
 export interface ShadowTurnContext {
   /** 会话 id；缺省时不写归属记录（采集照做，只是没有可归属的对象）。 */
   sessionId?: string
+  /**
+   * 本轮走编辑集边界（Pi）：不做全量 walk，只提交 `edits` 里的受控写入。
+   * 没有编辑时也不产生 commit，记录里没有边界但不算异常。
+   */
+  editSet?: boolean
+  /** 本轮受控写入收集到的事实（绝对路径 + 前后字节）；仅 editSet 使用。 */
+  edits?: readonly ShadowEditFact[]
   /** turn 身份 = 触发本轮的用户消息 uuid；与 JSONL 消息一一对应，回退时按它定位。 */
   turnId?: string
   runtime?: string
@@ -200,7 +213,9 @@ export function endWorkspaceShadowTurn(workspaceId: string | undefined, context:
       ...(context.sessionAttachedDirectories ? { sessionAttachedDirectories: context.sessionAttachedDirectories } : {}),
     })
     if (roots.length === 0) return
-    const result = await repository.captureExclusive({ reason: 'turn-after', roots })
+    const result = context.editSet
+      ? await captureEditSetBoundary(repository, roots, context.edits ?? [])
+      : await repository.captureExclusive({ reason: 'turn-after', roots })
     const sessionId = context.sessionId
     // 没有会话身份就没有可归属的对象：采集照做（工作区历史仍需要这条边界），
     // 只是不写 turn 记录，避免造出一批「谁都不是」的假归属。
@@ -209,6 +224,54 @@ export function endWorkspaceShadowTurn(workspaceId: string | undefined, context:
   }).catch((error: unknown) => {
     console.warn('[Shadow Git] turn 结束采集失败:', error)
   })
+}
+
+/**
+ * 编辑集边界：只提交本轮受控写入触碰的文件（before/after 两棵树），不枚举目录。
+ *
+ * 返回值形状与全量采集对齐，归属记录仍走同一套 diff / 证据相交逻辑。
+ * 没有编辑时 `captureEdits` 不产生 commit，记录里如实没有边界（不算失败）。
+ */
+async function captureEditSetBoundary(
+  repository: WorkspaceShadowRepository,
+  roots: readonly ShadowRoot[],
+  facts: readonly ShadowEditFact[],
+): Promise<ShadowCaptureResult> {
+  const startedAt = Date.now()
+  const meta = {
+    workspaceId: repository.workspaceId,
+    captureId: `edit-set-${startedAt.toString(36)}`,
+    reason: 'turn-after' as const,
+    startedAt,
+  }
+  // 编辑集没有「整根都采过」的语义，partial 必须为 false：
+  // 回退时需要据此删除本轮新建的文件，而不是被整根 partial 挡掉。
+  const captures: ShadowRootCapture[] = roots.map(root => ({
+    rootId: root.rootId,
+    rootPath: root.rootPath,
+    kind: root.kind,
+    fileCount: 0,
+    treeSha: '',
+    failures: [],
+    skipped: [],
+    partial: false,
+  }))
+  const edits = mapEditFactsToShadowEdits(roots, facts)
+  const captured = await repository.captureEdits({ reason: 'turn-after', roots, edits })
+  const completedAt = Date.now()
+  if (!captured.ok) {
+    return { ok: false, ...meta, completedAt, treeSha: '', commitId: '', roots: captures, error: captured.error ?? '编辑集采集失败' }
+  }
+  return {
+    ok: true,
+    ...meta,
+    completedAt,
+    treeSha: captured.afterTreeSha ?? '',
+    commitId: captured.afterCommitId ?? '',
+    ...(captured.beforeCommitId ? { previousCommitId: captured.beforeCommitId } : {}),
+    ...(captured.beforeTreeSha ? { previousTreeSha: captured.beforeTreeSha } : {}),
+    roots: captures,
+  }
 }
 
 interface RecordTurnAttributionInput {
@@ -277,7 +340,8 @@ async function recordTurnAttribution(input: RecordTurnAttributionInput): Promise
   if (!result.ok) {
     note = result.error ?? '采集失败'
   } else if (!result.commitId) {
-    note = '缺少结束边界'
+    // 编辑集轮次没有受控写入时本来就没有边界，不是失败。
+    if (!context.editSet) note = '缺少结束边界'
   } else {
     const gitPath = findGitPath()
     if (!gitPath) {

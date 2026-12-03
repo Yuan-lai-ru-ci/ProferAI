@@ -79,6 +79,7 @@ import {
 import { runSessionTitleNaming } from './agent-session-title-naming'
 import { buildRewindNoticePrompt } from './agent-rewind-notice'
 import { beginWorkspaceShadowTurn, endWorkspaceShadowTurn } from './workspace-shadow-turns'
+import { createShadowEditSink } from './workspace-shadow-edits'
 import { fileWriteChips } from './agent-file-write-chips'
 import {
   createShadowEvidenceLedger,
@@ -155,6 +156,13 @@ export interface RuntimeEntryQueryOptions {
   promptOverride?: string
   /** 本轮 Shadow Git 写入证据账本（Pi 受控写入回调会往里记）。 */
   shadowLedger?: import('./workspace-shadow-write-evidence').ShadowEvidenceLedger
+  /**
+   * 本轮编辑集账本（Pi）：受控写入的前后字节在这里收口，轮末一次 captureEdits。
+   *
+   * 与 `shadowLedger` 分工：ledger 只记「谁写了哪个路径」用于归属，
+   * sink 记「写前/写后是什么字节」用于生成 before/after 边界树。
+   */
+  shadowEditSink?: import('./workspace-shadow-edits').ShadowEditSink
   /** 原生 session 持久化器；提供时经 providerInput 挂到 provider 回调上。 */
   persister?: ReturnType<typeof createNativeSessionPersister>
   /** 计划模式：提供时创建并注册本轮控制器。 */
@@ -230,6 +238,7 @@ export function createRuntimeEntryQuery(
     ...(options.promptPrefix ? { promptPrefix: options.promptPrefix } : {}),
     ...(options.promptOverride ? { promptOverride: options.promptOverride } : {}),
     ...(options.shadowLedger ? { shadowLedger: options.shadowLedger } : {}),
+    ...(options.shadowEditSink ? { shadowEditSink: options.shadowEditSink } : {}),
     toolAssemblyContext,
   })
   if (snapshot) query = attachAgentRuntimePolicyToQuery(query, snapshot)
@@ -423,10 +432,15 @@ async function runOwnedRuntimeHeadlessEntry(
   // 纯旁路：`beginWorkspaceShadowTurn` 内部已吞掉所有异常，不会阻断本轮。
   const shadowWorkspaceId = entryMeta?.workspaceId
   const shadowSessionAttached = entryMeta?.attachedDirectories
+  // Pi 每轮的「改了什么」由受控写入回调直接给出前后字节，不需要遍历工作区；
+  // 因此 Pi 的轮前不做全量基线，边界在轮末由编辑集生成。
+  const shadowEditSet = context.runtime === 'pi'
+  const shadowEditSink = shadowEditSet ? createShadowEditSink() : undefined
   // 会话级附加目录只对这个会话可见，采集与记录都要用它，
   // 否则 Agent 写到附加目录里的文件会被当成「工作区外」。
   const shadowBegin = beginWorkspaceShadowTurn(shadowWorkspaceId, {
     ...(shadowSessionAttached?.length ? { sessionAttachedDirectories: shadowSessionAttached } : {}),
+    ...(shadowEditSet ? { editSet: true } : {}),
   })
   // 本轮 before 边界：轮中任何外部采集都会把 turn-after 的 previousCommitId 推后，
   // 必须把 begin 采出来的基线显式带到 end。
@@ -451,6 +465,7 @@ async function runOwnedRuntimeHeadlessEntry(
       ...(noticePrefix ? { promptPrefix: noticePrefix } : {}),
       ...(params.promptOverride ? { promptOverride: params.promptOverride } : {}),
       shadowLedger,
+      ...(shadowEditSink ? { shadowEditSink } : {}),
       toolAssemblyContext: context.toolAssemblyContext,
       persister,
       planMode: {
@@ -731,6 +746,8 @@ async function runOwnedRuntimeHeadlessEntry(
         runtime: context.runtime,
         ...(startedAt !== undefined ? { startedAt } : {}),
         evidence: shadowLedger.list(),
+        ...(shadowEditSet ? { editSet: true } : {}),
+        ...(shadowEditSink ? { edits: shadowEditSink.list() } : {}),
         ...(shadowBaseline ? { baseline: shadowBaseline } : {}),
         ...(shadowSessionAttached?.length ? { sessionAttachedDirectories: shadowSessionAttached } : {}),
       })

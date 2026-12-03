@@ -1034,6 +1034,13 @@ export interface ElectronAgentRuntimeQueryOptions {
    * 通过 query metadata 传下去，避免为了一个回调再引入一份会话级全局表。
    */
   shadowLedger?: import('./workspace-shadow-write-evidence').ShadowEvidenceLedger
+  /**
+   * 本轮的编辑集账本（Pi）。
+   *
+   * 受控写入发生在 provider 层，轮末的边界提交在入口层；用一个只有记录的 sink 对象
+   * 经 metadata 传下去，避免把「本轮」变成模块级全局状态。
+   */
+  shadowEditSink?: import('./workspace-shadow-edits').ShadowEditSink
 }
 
 /**
@@ -1131,12 +1138,13 @@ export function createElectronAgentRuntimeQuery(input: AgentSendInput, options: 
     ...(runtimeSessionId ? { runtimeSessionId } : {}),
     ...(input.isolatedRuntimeSession !== undefined ? { isolatedRuntimeSession: input.isolatedRuntimeSession } : {}),
     ...(options.toolAssemblyContext !== undefined ? { deferredToolAssemblyContext: options.toolAssemblyContext } : {}),
-    ...(input.startedAt !== undefined || promptMode === 'light' || options.shadowLedger
+    ...(input.startedAt !== undefined || promptMode === 'light' || options.shadowLedger || options.shadowEditSink
       ? {
           metadata: {
             ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
             ...(promptMode === 'light' ? { promptMode } : {}),
             ...(options.shadowLedger ? { shadowLedger: options.shadowLedger } : {}),
+            ...(options.shadowEditSink ? { shadowEditSink: options.shadowEditSink } : {}),
           },
         }
       : {}),

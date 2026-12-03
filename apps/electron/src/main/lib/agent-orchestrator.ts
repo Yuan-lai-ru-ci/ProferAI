@@ -21,6 +21,7 @@ import { injectGoalProposalMcpServer } from './goal-proposal-tools'
 
 import { randomUUID } from 'node:crypto'
 import { beginWorkspaceShadowTurn, endWorkspaceShadowTurn, type WorkspaceShadowTurnBaseline } from './workspace-shadow-turns'
+import { createShadowEditSink } from './workspace-shadow-edits'
 import {
   createShadowEvidenceLedger,
   resolveWriteToolFact,
@@ -1337,9 +1338,13 @@ export class AgentOrchestrator {
     // 会话级附加目录只对这个会话可见，工作区配置里没有；采集与记录都要用它，
     // 否则 Agent 写到附加目录里的文件会被当成「工作区外」。
     const shadowSessionAttached = this.sessionPort.getMeta(sessionId)?.attachedDirectories
+    // Pi：受控写入回调已经给出前后字节，轮末直接提交编辑集，轮前不再全量扫工作区。
+    const shadowEditSet = agentRuntime === 'pi'
+    const shadowEditSink = shadowEditSet ? createShadowEditSink() : undefined
     // 常见路径返回 undefined（不引入微任务），只有首个基线或上一轮采集未落盘时才等待。
     const shadowBeginPending = beginWorkspaceShadowTurn(shadowWorkspaceId, {
       ...(shadowSessionAttached?.length ? { sessionAttachedDirectories: shadowSessionAttached } : {}),
+      ...(shadowEditSet ? { editSet: true } : {}),
     })
     // 本轮 before 边界：轮中任何外部采集都会把 turn-after 的 previousCommitId 推后，
     // 所以必须把 begin 采出来的基线显式带到 end。
@@ -2602,6 +2607,18 @@ export class AgentOrchestrator {
               ...(beforeBackup?.kind === 'file' && beforeBackup.contentRef ? { beforeRef: beforeBackup.contentRef } : {}),
               ...(afterBackup?.kind === 'file' && afterBackup.contentRef ? { afterRef: afterBackup.contentRef } : {}),
             })
+            // 编辑集只认受控写入的完整事实；草稿区（会话私有存储）不是用户要回退的改动。
+            if (shadowEditSet && evidence.status === 'complete' && !isPathInsideDirectory(evidence.path, draftDiscardRoot)) {
+              const before = evidence.before?.kind === 'file' ? evidence.beforeContent : undefined
+              const after = evidence.after?.kind === 'file' ? evidence.afterContent : undefined
+              if (before !== undefined || after !== undefined) {
+                shadowEditSink?.record({
+                  path: evidence.path,
+                  ...(before !== undefined ? { before } : {}),
+                  ...(after !== undefined ? { after } : {}),
+                })
+              }
+            }
             const tracker = await loadPiRewindTracker(join(createElectronSessionStorePaths().rewindDir, sessionId, 'pi-tracker.json'), sessionId)
             tracker.recordMutation(input.uuid ?? `turn-${Date.now()}`, {
               ...evidence,
@@ -4144,6 +4161,8 @@ export class AgentOrchestrator {
           runtime: agentRuntime,
           startedAt: streamStartedAt,
           evidence: shadowLedger.list(),
+          ...(shadowEditSet ? { editSet: true } : {}),
+          ...(shadowEditSink ? { edits: shadowEditSink.list() } : {}),
           ...(shadowBaseline ? { baseline: shadowBaseline } : {}),
           ...(shadowSessionAttached?.length ? { sessionAttachedDirectories: shadowSessionAttached } : {}),
         })

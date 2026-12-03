@@ -185,6 +185,9 @@ export function createElectronProviderQueryPreparation(
       const piSystemPrompt = promptFromPrepared(input, prepared, piTurnPrompt)
       // 受控写入继续补充 Shadow 证据，chip-only 观察与它严格分离。
       const piShadowLedger = input.metadata?.shadowLedger as ShadowEvidenceLedger | undefined
+      // 编辑集：受控写入的前后字节由 provider 给出，轮末直接生成 before/after 边界，
+      // 不再需要每轮 walk 整个工作区（本机 4.3 万文件 ≈ 2–4s）。
+      const piShadowEditSink = input.metadata?.shadowEditSink as import('./workspace-shadow-edits').ShadowEditSink | undefined
       return {
         ...providerInput,
         apiKey: credentials.apiKey,
@@ -228,6 +231,29 @@ export function createElectronProviderQueryPreparation(
         // 受控写入回调始终注册：消息气泡里的文件改动 chip 依赖它（旧链同一份事实）。
         // 草稿区（会话私有存储）不是用户要 review 的改动，chip 与归属都不该看到。
         onFileChangeObserved,
+        ...(piShadowEditSink
+          ? {
+              onFileMutation: (fact: import('@profer/agent-provider-pi').PiFileMutationFact) => {
+                // 只有受控写入完成时才有可信的前后字节；Bash/观察类事实不进编辑集。
+                if (fact.evidence !== 'controlled-write' || fact.status !== 'complete') return
+                if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
+                const before = fact.before?.kind === 'file' ? fact.beforeContent : undefined
+                const after = fact.after?.kind === 'file' ? fact.afterContent : undefined
+                if (before === undefined && after === undefined) return
+                piShadowEditSink.record({
+                  path: fact.path,
+                  ...(before !== undefined ? { before } : {}),
+                  ...(after !== undefined ? { after } : {}),
+                })
+                piShadowLedger?.push({
+                  toolUseId: fact.toolCallId,
+                  path: fact.path,
+                  source: fact.source === 'edit' ? 'edit' : fact.source === 'bash' ? 'bash' : 'write',
+                  ...(fact.before ? { beforeExisted: fact.before.kind === 'file' } : {}),
+                })
+              },
+            }
+          : {}),
         onFileWrite: (toolCallId: string, fact: { path: string; source: string }) => {
           if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
           onFileChangeObserved(toolCallId, fact)

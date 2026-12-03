@@ -163,6 +163,48 @@ describe('turn 归属记录（Phase 2）', () => {
   })
 })
 
+describe('Pi 编辑集边界', () => {
+  test('轮前不做全量采集；轮末只用受控写入生成 before/after', async () => {
+    // 轮前：没有底座也不采集，不建立 repo、不写 turn-before。
+    expect(shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID, { editSet: true })).toBeUndefined()
+    expect(journalReasons()).toEqual([])
+    expect(existsSync(join(root, 'workspace-shadow', WORKSPACE_ID, 'repo.git'))).toBe(false)
+
+    const target = join(projectRoot, 'src', 'app.ts')
+    shadowTurns.endWorkspaceShadowTurn(WORKSPACE_ID, {
+      sessionId: 'session-edit-set',
+      turnId: 'user-msg-edit-set',
+      runtime: 'pi',
+      editSet: true,
+      edits: [
+        { path: target, before: new TextEncoder().encode('export {}\n'), after: new TextEncoder().encode('export const a = 1\n') },
+      ],
+      evidence: [{ seq: 1, path: target, source: 'edit', toolName: 'Edit' }],
+    })
+    await waitForWorkspaceShadowIdle(WORKSPACE_ID)
+
+    // 边界 commit 落盘，但没有 turn-before / turn-after 的全量采集记录。
+    const reasons = journalReasons()
+    expect(reasons).not.toContain('turn-before')
+    expect(reasons).not.toContain('turn-after')
+
+    const [record] = readShadowTurnAttributions(shadowGit.getWorkspaceShadowDir(WORKSPACE_ID))
+    expect(record?.beforeCommitId).toBeTruthy()
+    expect(record?.afterCommitId).toBeTruthy()
+    expect(record?.partial).toBe(false)
+    expect(record?.changes.map(change => [change.path, change.status, change.attribution])).toEqual([
+      ['src/app.ts', 'modified', 'confirmed'],
+    ])
+  })
+
+  test('已有底座时 editSet 的轮前同样不采集', async () => {
+    await shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID)
+    const before = journalReasons().length
+    expect(shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID, { editSet: true })).toBeUndefined()
+    expect(journalReasons().length).toBe(before)
+  })
+})
+
 describe('turn 身份来源（Phase 2）', () => {
   test('没有用户消息 uuid 时用采集 id 兜底，并标记 turnIdSource=capture', async () => {
     await shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID)
