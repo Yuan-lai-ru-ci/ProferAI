@@ -1,4 +1,5 @@
 import { captureCoreDomainRoute, registerCoreDomainHandler } from './lib/core-domain-routing'
+import { logLifecycle } from './lib/lifecycle-diagnostics'
 import { isLocalCoreEnabled } from './lib/core-local-mode'
 import { routeCoreChatTools, routeCoreChatToolTest } from './lib/core-chat-tool-routing'
 import { localCoreOwnsBusinessData } from './lib/core-business-ownership'
@@ -3679,6 +3680,8 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.SEND_MESSAGE,
     async (event, input: AgentSendInput): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
+      // 首字延迟排查：从 IPC 收到发送到 run 启动、首 token 的分段计时写入 lifecycle 日志。
+      logLifecycle('agent.send.ipc', { sessionId: input.sessionId, at: Date.now(), runtime: input.agentRuntime })
       if (getCurrentCoreTargetId() !== 'local') {
         const client = getActiveCoreClient()
         if (!client) throw new Error('当前远程内核未连接')

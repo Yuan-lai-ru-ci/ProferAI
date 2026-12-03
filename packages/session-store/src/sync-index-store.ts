@@ -47,6 +47,13 @@ export interface SyncSessionIndexStoreOptions {
   writeMode?: 'immediate' | 'coalesced'
   /** coalesced 合并窗口，默认 400ms；定时器 unref，不阻止进程退出。 */
   flushDelayMs?: number
+  /**
+   * Pi 状态旁路文件（会话多时可达几十 MB）的最小落盘间隔，默认 0 = 不节流。
+   *
+   * 桌面端索引文件里有上千会话的 entryBindings，热路径每次元数据更新都会重写整个
+   * pi-state；间隔内的写只更新内存，到期补一次，`flushSync()` 始终强制落盘。
+   */
+  piStateMinIntervalMs?: number
   /** 索引成功落盘后的物化回调（项目镜像等派生物）；失败只记录，不回滚已落盘索引。 */
   onFlushed?: (index: AgentSessionsIndex) => void
 }
@@ -54,6 +61,7 @@ export interface SyncSessionIndexStoreOptions {
 export function createSyncSessionIndexStore(getPath: () => string, options: SyncSessionIndexStoreOptions = {}): SyncSessionIndexStore {
   const writeMode = options.writeMode ?? 'immediate'
   const flushDelayMs = Math.max(1, options.flushDelayMs ?? 400)
+  const piStateMinIntervalMs = Math.max(0, options.piStateMinIntervalMs ?? 0)
   /** 合并写失败后的重试间隔：指数退避，避免 ENOSPC/权限故障时每 400ms 敲盘刷日志。 */
   const MAX_FLUSH_RETRY_DELAY_MS = 30_000
   let retryDelayMs = flushDelayMs
@@ -65,6 +73,9 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     piSignature: FileSignature | null
   } | null = null
   let piReferences: PiReferenceSnapshot | null = null
+  /** 上次真正写入 pi-state 的时间；0 表示尚未写过，首次必须落盘。 */
+  let lastPiStateWriteAt = 0
+  let piStateTimer: ReturnType<typeof setTimeout> | undefined
 
   const getPiStatePath = (): string => resolvePiStatePath(getPath())
 
@@ -243,24 +254,53 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     return merged
   }
 
-  const persist = (index: AgentSessionsIndex): void => {
+  const persist = (index: AgentSessionsIndex, forcePi: boolean): void => {
     const { light, pi } = splitSessionIndex(index)
     const piChanged = piStateChanged(index)
+    const now = Date.now()
+    // Pi 旁路文件可能几十 MB：只有首次、到期或 flushSync（结构性变更/退出）才重写。
+    const piDue = piChanged && (forcePi || piStateMinIntervalMs === 0
+      || lastPiStateWriteAt === 0 || now - lastPiStateWriteAt >= piStateMinIntervalMs)
     // 先写旁路状态、再写索引：任一步失败都不会出现「索引已更新、状态没写」的单向丢失。
     // 反过来（先索引后状态）在多 store 实例交错时会让旧状态覆盖新状态。
-    if (piChanged) writePiState(pi)
+    if (piDue) {
+      writePiState(pi)
+      lastPiStateWriteAt = now
+      piReferences = snapshotPiReferences(index)
+    }
     writeAtomic(getPath(), light)
-    if (piChanged) piReferences = snapshotPiReferences(index)
     cacheIndex(index)
+    // 被节流的 Pi 状态在窗口到期后补一次：否则没有后续写入时会永远停在旧状态。
+    if (piChanged && !piDue) schedulePiStateFlush(piStateMinIntervalMs - (now - lastPiStateWriteAt))
   }
 
-  const flushSync = (): void => {
+  const schedulePiStateFlush = (delayMs: number): void => {
+    if (piStateTimer || delayMs <= 0) return
+    piStateTimer = setTimeout(() => {
+      piStateTimer = undefined
+      const data = cache?.data
+      if (!data) return
+      try {
+        // 只补 Pi 旁路文件；索引已在节流窗口内写过，不必重写。
+        const { pi } = splitSessionIndex(data)
+        writePiState(pi)
+        lastPiStateWriteAt = Date.now()
+        piReferences = snapshotPiReferences(data)
+        cacheIndex(data)
+      } catch (error) {
+        console.error('[session-store] Pi 状态延迟落盘失败：', error)
+      }
+    }, delayMs)
+    ;(piStateTimer as { unref?: () => void }).unref?.()
+  }
+
+  const flushInternal = (forcePi: boolean): void => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
     if (!dirty) return
     const data = cache?.data
     if (!data) { dirty = false; return }
     dirty = false
-    try { persist(data) }
+    try { persist(data, forcePi) }
     catch (error) {
       dirty = true
       // 持续失败时指数退避（下次 scheduleFlush 使用 retryDelayMs）；成功后复位。
@@ -274,14 +314,17 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     try { options.onFlushed?.(data) } catch (error) { console.error('[session-store] 物化回调失败：', error) }
   }
 
+  /** 显式落盘：结构性变更 / 退出前调用，Pi 旁路文件也强制写。 */
+  const flushSync = (): void => flushInternal(true)
+
   const scheduleFlush = (): void => {
     dirty = true
     if (writeMode !== 'coalesced' || flushTimer) return
     flushTimer = setTimeout(() => {
       flushTimer = undefined
-      try { flushSync() }
+      try { flushInternal(false) }
       catch (error) {
-        // flushSync 已按失败翻倍 retryDelayMs、保留 dirty；这里只负责下一窗口继续重试。
+        // flushInternal 已按失败翻倍 retryDelayMs、保留 dirty；这里只负责下一窗口继续重试。
         console.error('[session-store] 合并写盘失败，稍后重试：', error)
         scheduleFlush()
       }
@@ -304,7 +347,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
       scheduleFlush()
       return
     }
-    try { persist(index) }
+    try { persist(index, false) }
     catch (error) {
       cache = null
       throw new Error('写入 Agent 会话索引失败', { cause: error })

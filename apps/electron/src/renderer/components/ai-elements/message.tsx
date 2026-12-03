@@ -777,6 +777,9 @@ const MarkdownImage = React.memo(function MarkdownImage({ src, alt }: React.ImgH
     window.electronAPI.resolveFilePath(filePath, {
       sessionId,
       candidateBasePaths: basePaths,
+      // 消息里的图片只是展示，不能为每个图片触发跨工作区全局递归搜索；
+      // 直接命中或授权目录内浅层命中就够，找不到时保持空白，不阻塞主进程。
+      preflight: true,
     }).then((result) => {
       if (active) setResolvedSrc(result?.url)
     }).catch(() => {})

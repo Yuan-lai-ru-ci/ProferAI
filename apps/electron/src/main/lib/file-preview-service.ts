@@ -71,13 +71,27 @@ export function expandHomeDirectory(filePath: string): string {
 /**
  * 在目录中递归搜索指定文件名
  */
+/** 构建产物/历史归档目录名：全局 fallback 搜索不进入这些目录。 */
+const NON_SEARCHABLE_SEGMENTS = new Set(['artifacts', 'releases', 'out', 'out-commercial', 'coverage', 'Pods', 'DerivedData', 'vendor', '.turbo'])
+
+/** 路径本身或其任一祖先属于构建产物/包内容时，不再作为搜索根或递归目标。 */
+function isNonSearchablePath(filePath: string): boolean {
+  if (filePath.includes('.app/')) return true
+  return filePath.split(/[\\/]/).some(segment => NON_SEARCHABLE_SEGMENTS.has(segment))
+}
+
 function searchFileInDir(dir: string, targetName: string, maxDepth = 8): string | null {
-  const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.next', '__pycache__', '.venv', 'build', '.cache', 'target'])
+  const SKIP_DIRS = new Set([
+    'node_modules', '.git', 'dist', '.next', '__pycache__', '.venv', 'build', '.cache', 'target',
+    // 构建产物/历史归档：项目根下动辄几万文件，全局 fallback 扫它们只会把主进程打满。
+    'artifacts', 'releases', 'out', 'out-commercial', 'coverage', 'Pods', 'DerivedData', 'vendor', '.turbo',
+  ])
   let scanned = 0
-  const MAX_SCANNED = 500
+  const MAX_SCANNED = 200
 
   function walk(current: string, depth: number): string | null {
     if (depth > maxDepth || scanned > MAX_SCANNED) return null
+    if (depth > 0 && isNonSearchablePath(current)) return null
     try {
       const entries = readdirSync(current, { withFileTypes: true })
       for (const entry of entries) {
@@ -86,11 +100,13 @@ function searchFileInDir(dir: string, targetName: string, maxDepth = 8): string 
         }
       }
       for (const entry of entries) {
-        if (entry.isDirectory() && !SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-          scanned++
-          const found = walk(join(current, entry.name), depth + 1)
-          if (found) return found
-        }
+        if (!entry.isDirectory()) continue
+        // .app 包内部是 Electron 资源（Frameworks/Resources），不是用户文件。
+        if (entry.name.endsWith('.app')) continue
+        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+        scanned++
+        const found = walk(join(current, entry.name), depth + 1)
+        if (found) return found
       }
     } catch { /* permission denied etc */ }
     return null
@@ -115,6 +131,11 @@ function searchCommonDirs(filePath: string): string | null {
 }
 
 // ─── 全局目录收集（相对路径 fallback 用）───
+
+/** 相对路径全局 fallback 的结果缓存：消息重渲染会对同一路径反复解析，不能每次都扫目录。 */
+const globalResolveCache = new Map<string, { result: string | null; ts: number }>()
+const GLOBAL_RESOLVE_CACHE_TTL = 30_000
+const GLOBAL_RESOLVE_CACHE_MAX = 500
 
 /** 全局搜索目录缓存 */
 let _globalSearchDirsCache: { dirs: string[]; ts: number } | null = null
@@ -159,6 +180,7 @@ function collectWorkspaceSearchDirs(configDir: string): string[] {
       for (const child of readdirSync(root)) {
         if (child.startsWith('.')) continue
         const childPath = join(root, child)
+        if (isNonSearchablePath(childPath)) continue
         try {
           if (statSync(childPath).isDirectory()) dirs.push(childPath)
         } catch { /* skip */ }
@@ -169,7 +191,7 @@ function collectWorkspaceSearchDirs(configDir: string): string[] {
   for (const slug of slugs) {
     const location = resolveWorkspaceLocation(slug)
     if (location.mode === 'project') {
-      if (existsSync(location.rootPath)) dirs.push(location.rootPath)
+      if (existsSync(location.rootPath) && !isNonSearchablePath(location.rootPath)) dirs.push(location.rootPath)
       // 会话运行时目录：新布局在项目内 `.profer/sessions`，旧布局在中央 runtimeDir。
       // 两处都扫，保证迁移期的旧会话文件仍能被预览/相对路径解析找到。
       for (const sessionsDir of [join(location.configDir, 'sessions'), join(location.runtimeDir, 'sessions')]) {
@@ -178,7 +200,7 @@ function collectWorkspaceSearchDirs(configDir: string): string[] {
       continue
     }
     if (!existsSync(location.configDir)) continue
-    dirs.push(location.configDir)
+    if (!isNonSearchablePath(location.configDir)) dirs.push(location.configDir)
     pushChildDirs(location.configDir)
   }
 
@@ -232,7 +254,7 @@ function collectGlobalSearchDirs(): string[] {
     }
   } catch { /* 全局搜索目录收集失败时降级为空列表 */ }
 
-  const result = Array.from(dirs)
+  const result = Array.from(dirs).filter(dir => !isNonSearchablePath(dir))
   _globalSearchDirsCache = { dirs: result, ts: now }
   return result
 }
@@ -305,19 +327,32 @@ export function resolveTargetPath(filePath: string, basePaths?: string[], opts?:
         if (found) return found
       }
     } else {
+      // 全局 fallback 会扫多个工作区目录；同一路径在消息重渲染时会被反复解析，
+      // 用 30s 结果缓存（含未找到）把重复搜索压成一次。
+      const cacheKey = `rel\0${filePath}\0${basePaths.join('\0')}`
+      const cached = globalResolveCache.get(cacheKey)
+      if (cached && Date.now() - cached.ts < GLOBAL_RESOLVE_CACHE_TTL) {
+        return cached.result ?? resolve(basePaths[0]!, filePath)
+      }
       const globalDirs = collectGlobalSearchDirs()
       // 先尝试直接拼接（快路径）
+      let found: string | null = null
       for (const dir of globalDirs) {
         const candidate = resolve(dir, filePath)
-        if (existsSync(candidate)) return candidate
+        if (existsSync(candidate)) { found = candidate; break }
       }
       // 再尝试在全局目录中按文件名搜索（默认深度 8，与绝对路径分支/下方 264 行一致；
-      // 受 searchFileInDir 内 MAX_SCANNED=500 + 跳过 node_modules/.git 等硬上限约束，
+      // 受 searchFileInDir 内 MAX_SCANNED=200 + 跳过 node_modules/.git/构建产物等硬上限约束，
       // 深度 3 会漏掉 apps/electron/src/main/lib/xxx 这类第 5 层的裸文件名）
-      for (const dir of globalDirs) {
-        const foundInDir = searchFileInDir(dir, gName)
-        if (foundInDir) return foundInDir
+      if (!found) {
+        for (const dir of globalDirs) {
+          const foundInDir = searchFileInDir(dir, gName)
+          if (foundInDir) { found = foundInDir; break }
+        }
       }
+      if (globalResolveCache.size >= GLOBAL_RESOLVE_CACHE_MAX) globalResolveCache.clear()
+      globalResolveCache.set(cacheKey, { result: found, ts: Date.now() })
+      if (found) return found
     }
     return resolve(basePaths[0]!, filePath)
   }

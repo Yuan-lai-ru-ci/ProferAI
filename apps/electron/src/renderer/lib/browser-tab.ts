@@ -17,14 +17,18 @@ import {
   tabMruAtom,
   isBrowserTab,
   openTab,
+  sidebarCollapsedAtom,
   tabsAtom,
   type TabItem,
 } from '@/atoms/tab-atoms'
-import { findTabGroup, groupTabIds, planReplaceGroupMember, tabGroupsAtom } from '@/atoms/tab-group-atoms'
+import { findTabGroup, groupPaneCount, groupTabIds, planReplaceGroupMember, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { appModeAtom } from '@/atoms/app-mode'
 import { activeViewAtom } from '@/atoms/active-view'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
-import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { agentSidePanelOpenAtom, agentSidePanelWidthAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { windowWidthAtom } from '@/atoms/panel-layout-atoms'
+import { leftSidebarWidthAtom, leftSidebarOccupiedWidth } from '@/atoms/sidebar-atoms'
+import { equalSplitRightPanelWidth } from '@/lib/panel-layout'
 import type { BrowserViewState } from '@profer/shared'
 
 import { changeWorkSurface, forgetRightWorkTabs, isWorkTabVisible, rightWorkspaceSelectionAtom, selectRightWorkspace, showRightWorkTab, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
@@ -181,6 +185,21 @@ function revealedTabsFor(store: JotaiStore): Set<string> {
 }
 
 /**
+ * Agent 自动展示网页时，把右栏从“文件面板宽度”扩到与对话区等宽。
+ *
+ * 只放大不缩小：用户已经拖得更宽就保持；窗口不够（组合两栏 / 小窗口）时由
+ * equalSplitRightPanelWidth 收回预算上限，仍优先保住主区最小宽。
+ */
+function widenRightPanelForBrowser(store: JotaiStore): void {
+  const windowWidth = store.get(windowWidthAtom)
+  if (!(windowWidth > 0)) return
+  const sidebarWidth = leftSidebarOccupiedWidth(store.get(sidebarCollapsedAtom), store.get(leftSidebarWidthAtom))
+  const group = findTabGroup(store.get(tabGroupsAtom), store.get(activeTabIdAtom))
+  const target = equalSplitRightPanelWidth(windowWidth, sidebarWidth, groupPaneCount(group))
+  if (store.get(agentSidePanelWidthAtom) < target) store.set(agentSidePanelWidthAtom, target)
+}
+
+/**
  * 把 Agent 正在操作的页落到右栏并打开侧栏，让用户能看到网页。
  *
  * 只改右栏可见性与选中项，不动主区 activeTab：用户仍在对话里，网页并排展示。
@@ -198,6 +217,7 @@ function revealAgentBrowserPage(store: JotaiStore, sessionId: string, browserTab
   // 用户已经把该页放到主区并正在看：不要为了“打开侧栏”再把可见页搬走。
   if (isWorkTabVisible(store, target.id)) return true
   store.set(agentSidePanelOpenAtom, true)
+  widenRightPanelForBrowser(store)
   if (!showRightWorkTab(store, target)) selectRightWorkspace(store, target.id)
   return true
 }

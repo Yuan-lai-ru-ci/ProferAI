@@ -14,6 +14,16 @@ import {
 /** 侧边栏视图模式 */
 export type SidebarViewMode = 'active' | 'archived'
 
+/** 左侧栏常驻 rail 宽（展开态外壳宽 = 该值 + 列表宽） */
+export const LEFT_SIDEBAR_RAIL_WIDTH = 54
+/** 左侧栏收起态外壳宽（含可拖拽分隔带留白） */
+export const LEFT_SIDEBAR_COLLAPSED_WIDTH = 58
+
+/** 左侧栏实际占位宽（不含工作台卡片留白） */
+export function leftSidebarOccupiedWidth(collapsed: boolean, listWidth: number): number {
+  return collapsed ? LEFT_SIDEBAR_COLLAPSED_WIDTH : LEFT_SIDEBAR_RAIL_WIDTH + listWidth
+}
+
 /** 侧边栏视图模式（active = 显示活跃对话，archived = 显示已归档对话） */
 export const sidebarViewModeAtom = atom<SidebarViewMode>('active')
 

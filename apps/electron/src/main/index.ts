@@ -11,7 +11,7 @@ import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv, shoul
 import { stopAllSshEnvironments } from './lib/execution-environment-service'
 import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_DESKTOP_RUNTIME_READY, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
-import { flushSDKMessagePersistence } from './lib/agent-session-manager'
+import { flushAgentSessionIndex, flushSDKMessagePersistence } from './lib/agent-session-manager'
 import { flushAgentContextUsageWrites } from './lib/agent-context-usage-store'
 
 // 启动探针：只在发布前的启动冒烟里生效（PROFER_STARTUP_PROBE_FILE）。
@@ -1411,6 +1411,8 @@ app.on('before-quit', (event) => {
       const flushed = await flushSDKMessagePersistence(timeoutMs)
       if (!flushed) throw new Error('超过退出 flush 预算')
       await flushAgentContextUsageWrites()
+      // 会话索引是 coalesced 写入，退出前必须同步落盘。
+      flushAgentSessionIndex()
     })
     void awaitQuitCleanup(flushPromise, timeoutMs).then((result) => {
       persistenceExitPending = false

@@ -71,6 +71,32 @@ export function rightPanelWidthBudget(
   return windowWidth - leftSidebarWidth - mainAreaNeed(mainPaneCount) - edgeBudget
 }
 
+/** 工作台卡片左右留白合计（`main-area-glass-host` 的 p-1.5 ×2） */
+export const WORKBENCH_CARD_PADDING = 12
+/** 右栏绝对宽度上限（仍会再按主区最小宽收窄） */
+export const RIGHT_PANEL_MAX_WIDTH = 1200
+
+/**
+ * 自动展示浏览器时右栏的目标宽：与主区对话区等宽。
+ *
+ * 主区与右栏在同一张工作台卡片内，左右各半：
+ * 右栏 = (窗口宽 − 左侧栏占位 − 卡片留白) / 2。
+ * 右栏的 1px 左边线包含在自身 width 内（border-box），不需要额外扣减。
+ * 仍受「主区当前栏数最小宽」约束：窗口不够时优先保住主区（例如组合两栏需要 848），
+ * 右栏只拿到预算上限，不为了等宽把对话压到最小宽以下。
+ */
+export function equalSplitRightPanelWidth(
+  windowWidth: number,
+  leftSidebarWidth: number,
+  mainPaneCount: number,
+): number {
+  const budget = rightPanelWidthBudget(windowWidth, leftSidebarWidth, mainPaneCount, GAP_BUFFER)
+  const maxWidth = Math.max(FILE_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, budget))
+  const cardWidth = Math.max(0, windowWidth - leftSidebarWidth - WORKBENCH_CARD_PADDING)
+  const target = Math.round(cardWidth / 2)
+  return Math.max(FILE_PANEL_MIN_WIDTH, Math.min(maxWidth, target))
+}
+
 /**
  * 计算给定展开组合的最小所需窗口宽。
  * 例：单栏 + 侧栏 + 文件面板 = 420+300+300+16=1036；仅侧栏 736；仅对话 436。

@@ -6,7 +6,7 @@ import { appModeAtom } from '@/atoms/app-mode'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
-import { agentSidePanelOpenAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { agentSidePanelOpenAtom, agentSidePanelWidthAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
 import { tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
 import { changeWorkSurface, rightWorkspaceSelectionAtom, selectRightWorkspace } from './right-workspace'
@@ -185,6 +185,29 @@ test('Given Agent 首次推送 When 用户未打开浏览器 Then 右栏打开�
   expect(store.get(tabGroupsAtom)).toEqual([])
   expect(store.get(agentSidePanelOpenAtom)).toBe(true)
   expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe('__browser__:s1:t1')
+  // 自动打开浏览器时右栏扩到与对话区等宽（1600 − 左栏 300 − 12 留白 − 1 分隔线 → 644）
+  expect(store.get(agentSidePanelWidthAtom)).toBe(644)
+})
+
+test('Given 用户已把右栏拖得更宽 When Agent 自动展示网页 Then 不缩回等宽', () => {
+  const store = createStore()
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(tabsAtom, [agentTab('s1')])
+  store.set(activeTabIdAtom, 's1')
+  store.set(agentSidePanelOpenAtom, false)
+  store.set(agentSidePanelWidthAtom, 900)
+  store.set(windowWidthAtom, 1600)
+  store.set(panelVisibilityAtom, { filePanel: false })
+  publishBrowserState(store, state({
+    sessionId: 's1',
+    activeTabId: 't1',
+    agentTabId: 't1',
+    tabs: [{ ...page('t1', '工作页'), openedByAgent: true }],
+    activity: agentActivity('t1'),
+  }))
+  expect(store.get(agentSidePanelOpenAtom)).toBe(true)
+  expect(store.get(agentSidePanelWidthAtom)).toBe(900)
 })
 
 test('同一 Agent 页后续推送不抢回用户主动选回的文件视图', () => {

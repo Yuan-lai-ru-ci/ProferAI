@@ -36,10 +36,20 @@ const SKIP_DIRECTORIES = new Set([
   'build',
   '.cache',
   'target',
+  // 项目根下的构建产物/历史归档：动辄几万文件，@ 引用搜索不应该遍历它们。
+  'artifacts',
+  'releases',
+  'out',
+  'out-commercial',
+  'coverage',
+  'Pods',
+  'DerivedData',
+  'vendor',
+  '.turbo',
 ])
 /** 会话工作目录中的这些隐藏目录承载 Agent 上下文，允许按需搜索。 */
 const SEARCHABLE_HIDDEN_DIRECTORIES = new Set(['.claude', '.context'])
-const MAX_ENTRIES = 20_000
+const MAX_ENTRIES = 8_000
 const YIELD_EVERY = 64
 
 function normalizePath(filePath: string): string {
@@ -187,6 +197,7 @@ export async function searchFileCandidate(request: FileSearchRequest): Promise<F
     for (const entry of entries) {
       if (isCancelled(request.signal) || scannedEntries >= MAX_ENTRIES || matches.length >= maxResults) return
       if (!entry.isDirectory() || SKIP_DIRECTORIES.has(entry.name)) continue
+      if (entry.name.endsWith('.app')) continue
       if (entry.name.startsWith('.') && !SEARCHABLE_HIDDEN_DIRECTORIES.has(entry.name)) continue
       await walk(resolve(directory, entry.name), depth + 1)
     }

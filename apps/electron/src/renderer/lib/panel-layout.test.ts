@@ -7,6 +7,7 @@ import {
   HYSTERESIS,
   PANE_SPLIT_GAP,
   computeVisibility,
+  equalSplitRightPanelWidth,
   layoutNeed,
   mainAreaNeed,
   rightPanelWidthBudget,
@@ -108,6 +109,30 @@ describe('rightPanelWidthBudget 与显隐预算同源', () => {
 
   test('given 窗口不足 then 预算可为负，由调用方保底到面板最小宽', () => {
     expect(rightPanelWidthBudget(700, 300, 2, 16)).toBeLessThan(0)
+  })
+})
+
+describe('equalSplitRightPanelWidth 浏览器自动展示时与对话区等宽', () => {
+  test('given 宽窗口单栏 then 右栏取卡片一半且不超过预算', () => {
+    // 1600 − 左栏 300 − 卡片留白 12 − 分隔线 1 = 1287；一半四舍五入 644
+    expect(equalSplitRightPanelWidth(1600, 300, 1)).toBe(644)
+    // 预算上限 1600 − 300 − 420 − 16 = 864，等宽目标在预算内
+    expect(equalSplitRightPanelWidth(1600, 300, 1)).toBeLessThan(rightPanelWidthBudget(1600, 300, 1, GAP_BUFFER))
+  })
+
+  test('given 组合两栏 then 先保住主区最小宽，右栏只拿到预算上限', () => {
+    // 1600 − 300 − 848 − 16 = 436 < 等宽目标 644
+    expect(equalSplitRightPanelWidth(1600, 300, 2)).toBe(436)
+  })
+
+  test('given 小窗口 then 不低于右栏最小宽', () => {
+    // 等宽目标 ≈ 294，但预算只剩 164；两侧都保底到面板最小宽 300
+    expect(equalSplitRightPanelWidth(900, 300, 1)).toBe(FILE_PANEL_MIN_WIDTH)
+    expect(equalSplitRightPanelWidth(0, 300, 1)).toBe(FILE_PANEL_MIN_WIDTH)
+  })
+
+  test('given 绝对上限 then 不超过 1200', () => {
+    expect(equalSplitRightPanelWidth(4000, 0, 1)).toBe(1200)
   })
 })
 

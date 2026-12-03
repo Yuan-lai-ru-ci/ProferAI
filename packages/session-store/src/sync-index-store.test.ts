@@ -322,6 +322,31 @@ describe('sync session index store: Pi 状态拆分', () => {
     expect((await readJson(indexPath) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe('dirty')
   })
 
+  test('Pi 状态超过最小间隔时不随索引重写，窗口到期后补写', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      writeMode: 'coalesced',
+      flushDelayMs: 5,
+      piStateMinIntervalMs: 60,
+      onWrite: sample => samples.push(sample),
+    })
+    const piWrites = () => samples.filter(sample => sample.kind === 'pi-state').length
+
+    store.write({ version: 1, sessions: [meta('p', piFields)] })
+    store.flushSync()
+    expect(piWrites()).toBe(1)
+
+    // 间隔内的合并写只更新轻量索引，不重写 Pi 旁路文件。
+    store.write({ version: 1, sessions: [meta('p', { ...piFields, piEntryBindings: { a: 'b' } })] })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(piWrites()).toBe(1)
+
+    // 没有后续写入时，节流窗口到期也会把最新 Pi 状态补上。
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(piWrites()).toBe(2)
+  })
+
   test('合并写失败保留脏数据并可在故障恢复后重试落盘', async () => {
     await setup()
     // 把索引的父目录位置先占成一个普通文件：readSafe 视作空索引，persist 的写临时文件报 ENOTDIR。

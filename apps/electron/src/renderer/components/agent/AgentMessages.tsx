@@ -570,6 +570,12 @@ function AgentRunningIndicator({ startedAt }: { startedAt?: number }): React.Rea
   )
 }
 
+/** 给 SDKMessage 打稳定 key；持久化消息在流式期间不变，应该复用结果而不是每帧重算。 */
+function stampStableKey(message: SDKMessage): SDKMessage {
+  const key = getSDKMessageStableKey(message)
+  return { ...message, _proferStableKey: key } as SDKMessage
+}
+
 export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agentRuntime, messagesLoaded, persistedSDKMessages, streaming, observedActivity, runStartedAtFallback, streamState, runningDelegationCount = 0, liveMessages, sessionPath, draftRoot, attachedDirs, stoppedByUser, streamError, onRetry, onRetryInNewSession, onRegenerateLastTurn, onEditUserMessage, onSubmitEditUserMessage, onCancelEditUserMessage, editingUserMessageUuid, onFork, onExplore, onRewind, onCompact, imageGenerations, onLoadEarlierHistory, historyMoreAvailable, historyLoadingEarlier, explorationEnabled = true, hidden = false }: AgentMessagesProps): React.ReactElement {
   const store = useStore()
   const isRemoteSession = sessionId.startsWith('core:')
@@ -669,18 +675,18 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
   )
 
   // 合并持久化 + 实时 SDKMessage（供 ContentBlock 内查找工具结果）
+  // persisted 在流式期间不变；每帧重新 map 会创建几百个新对象，直接抬高 GC 压力。
+  const persistedStampedMessages = React.useMemo(
+    () => (persistedSDKMessages ?? []).map(stampStableKey),
+    [persistedSDKMessages],
+  )
+
   const allSDKMessagesMerged = React.useMemo(() => {
-    const persisted = persistedSDKMessages ?? []
-    const live = liveMessages ?? []
-    const stampStableKey = (message: SDKMessage): SDKMessage => {
-      const key = getSDKMessageStableKey(message)
-      return { ...message, _proferStableKey: key } as SDKMessage
-    }
     const keyOf = (message: SDKMessage): string =>
       (message as Record<string, unknown>)._proferStableKey as string
 
-    const persistedWithKeys = persisted.map(stampStableKey)
-    const liveWithKeys = live.map(stampStableKey)
+    const persistedWithKeys = persistedStampedMessages
+    const liveWithKeys = (liveMessages ?? []).map(stampStableKey)
     // UUID 是跨 persisted/live 生命周期的唯一身份（尤其是 /compact 的乐观气泡）。
     // 先合并同 UUID 消息，再处理无 UUID 消息的有序尾部重叠；否则切换会话后
     // 每次重新挂载都会把同一条 live 消息再叠加一份。
@@ -710,7 +716,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
       persistedWithKeys.slice(0, persistedWithKeys.length - overlap),
       liveWithKeys,
     )
-  }, [persistedSDKMessages, liveMessages, streaming])
+  }, [persistedStampedMessages, liveMessages, streaming])
 
   // 被外部化的消息在用户点击「加载全文」后会被换成完整版（见 resolvedBlobMessagesAtom）。
   // 覆盖只放在这一层：下游的 turn 分组、工具结果查找、任务映射都会自动看到完整内容，
@@ -805,11 +811,15 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     ? 0
     : (visibleGroupStart ?? Math.max(0, allGroups.length - HISTORY_GROUP_PAGE_SIZE))
   // 输入草稿/运行状态更新不改变消息窗口，保持导航与时间线的依赖引用稳定。
+  // 分页模式在流式期间也只挂载尾部窗口：AgentView 恒传 onLoadEarlierHistory，
+  // 否则 pagedMode 永远渲染全部历史，每个 chunk 都要 reconcile 几百个 group。
   const visibleGroups = React.useMemo(
     () => pagedMode
-      ? allGroups
+      ? (streaming && allGroups.length > HISTORY_GROUP_PAGE_SIZE
+        ? allGroups.slice(allGroups.length - HISTORY_GROUP_PAGE_SIZE)
+        : allGroups)
       : allGroups.slice(resolvedVisibleGroupStart, resolvedVisibleGroupStart + HISTORY_GROUP_PAGE_SIZE),
-    [allGroups, pagedMode, resolvedVisibleGroupStart],
+    [allGroups, pagedMode, resolvedVisibleGroupStart, streaming],
   )
   // When SDK history is paged, do not inject cards older than the loaded message tail;
   // they appear naturally after the user loads the corresponding older message page.

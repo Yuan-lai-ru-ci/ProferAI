@@ -438,6 +438,26 @@ export { buildClaudeInlineSdkSettings } from './agent-claude-inline-sdk-settings
  */
 // ===== AgentOrchestrator =====
 
+/**
+ * Shadow 采集是旁路事实记录，不能阻塞首字。
+ *
+ * 大会话工作区的 turn-before 实测可达 60s+（journal 里 60–70s）；它发生在构建
+ * prompt 与请求模型之前，会把首字拖到分钟级。超时后以空基线继续，本轮归属可能不准，
+ * 但对话与回退主路径不受影响（采集仍在后台完成）。
+ */
+const SHADOW_BEGIN_WAIT_MS = 2_000
+
+function withShadowBeginTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), SHADOW_BEGIN_WAIT_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      () => { clearTimeout(timer); resolve(fallback) },
+    )
+  })
+}
+
 export class AgentOrchestrator {
   private adapter: AgentProviderAdapter
   private eventBus: AgentEventBus
@@ -1324,7 +1344,7 @@ export class AgentOrchestrator {
     // 本轮 before 边界：轮中任何外部采集都会把 turn-after 的 previousCommitId 推后，
     // 所以必须把 begin 采出来的基线显式带到 end。
     let shadowBaseline: WorkspaceShadowTurnBaseline | undefined
-    if (shadowBeginPending) shadowBaseline = await shadowBeginPending
+    if (shadowBeginPending) shadowBaseline = await withShadowBeginTimeout(shadowBeginPending, {})
 
     try {
       if (this.runLedger) {

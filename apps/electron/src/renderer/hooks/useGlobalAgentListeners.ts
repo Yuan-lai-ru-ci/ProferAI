@@ -559,6 +559,16 @@ export function installGlobalAgentListeners(
      * SDK 消息可能在一个渲染帧内连续到达；按 session 合并写入，避免每条消息
      * 都唤醒完整 AgentMessages。终态入口会主动 flush，保证最后一帧不丢。
      */
+    /**
+     * 流式事件合并窗口。
+     *
+     * 默认 16ms 意味着每个动画帧都要重渲染整个 AgentView；大会话（500+ 条消息）下
+     * 仅 JSX 构建与 diff 就能把主线程持续占用 40%+，首字显示要排队。
+     * 50ms（20fps）对文字流式足够，重渲染次数降 3 倍。
+     */
+    const streamBatchOptions = {
+      schedule: (callback: () => void) => setTimeout(callback, 50) as unknown as number,
+    }
     const liveMessageBatcher = createSessionUpdateBatcher<SDKMessage>((sessionId, messages) => {
       store.set(liveMessagesMapAtom, (previous) => {
         let current = previous.get(sessionId) ?? []
@@ -571,7 +581,7 @@ export function installGlobalAgentListeners(
         next.set(sessionId, current)
         return next
       })
-    })
+    }, streamBatchOptions)
     const streamStateBatcher = createSessionUpdateBatcher<AgentEvent>((sessionId, events) => {
       store.set(agentStreamingStatesAtom, (previous) => {
         // TEMP 诊断：无状态会话被事件点亮成“运行中”，用于定位假运行态来源。
@@ -591,7 +601,7 @@ export function installGlobalAgentListeners(
         next.set(sessionId, nextState)
         return next
       })
-    })
+    }, streamBatchOptions)
 
     /** 构建导航到指定会话的回调 */
     const makeNavigateToSession = (sessionId: string, sessionTitle: string) => () => {

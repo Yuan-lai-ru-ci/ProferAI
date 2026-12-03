@@ -2387,6 +2387,14 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     })
   }, [attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
 
+  // 输入框用 memo 隔离流式重渲染；提交入口必须保持引用稳定，否则 memo 永远失效。
+  // 内部通过 ref 取最新 handleSend，旧闭包不会读到过期的 streaming/草稿状态。
+  const handleSendRef = React.useRef(handleSend)
+  handleSendRef.current = handleSend
+  const stableSubmit = React.useCallback((markdown?: string): void => {
+    void handleSendRef.current(markdown)
+  }, [])
+
   /** 经唯一入口请求停止；只有主进程 STREAM_COMPLETE 才能将 UI 收敛为空闲。 */
   const handleStop = React.useCallback((): void => {
     // 不再因 stopping 为真就拒绝点击：首次停止可能卡在 provider 清理上，
@@ -3333,7 +3341,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               value={inputContent}
               onChange={setInputContent}
               onDraftPresenceChange={setHasInputDraft}
-              onSubmit={handleSend}
+              onSubmit={stableSubmit}
               onPasteFiles={handlePasteFiles}
               onPasteLongText={handlePasteLongText}
               longTextPasteThreshold={longTextPasteAsAttachmentEnabled ? LONG_TEXT_ATTACHMENT_THRESHOLD : undefined}

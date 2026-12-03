@@ -2166,8 +2166,10 @@ function sameStringMap(previous: Map<string, string>, next: Map<string, string>)
 
 export const MessageGroupRenderer = React.memo(MessageGroupRendererView, (prev, next) => {
   if (!sameMessageGroup(prev.group, next.group)) return false
-  // 历史 turn 的工具结果都在 turnMessages 内；不因全局数组每个 chunk 换引用而重渲染。
-  if (prev.isStreaming || next.isStreaming) {
+  // 只有当前流式 turn 需要跟随全局消息尾部（工具结果查找）；历史 turn 的工具结果都在
+  // turnMessages 内，sameMessageGroup 已覆盖。若这里比较全局长度，每个 chunk 都会让
+  // 全部历史消息重渲染，大历史下直接把主线程占满。
+  if ((prev.isStreaming || next.isStreaming) && (prev.isLatestAssistantTurn || next.isLatestAssistantTurn)) {
     if (prev.allMessages.length !== next.allMessages.length) return false
     if (prev.allMessages.at(-1) !== next.allMessages.at(-1)) return false
   }

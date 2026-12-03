@@ -156,8 +156,19 @@ import {
 import { localCoreOwnsBusinessData } from './core-business-ownership'
 
 // 索引存储独立管理缓存与原子读写；manager 保留现有公开入口。
+//
+// 桌面端直接持有业务存储后，热路径（updatedAt / piEntryBindings）会频繁更新索引。
+// 采用与 Core 一致的合并写，避免每次事件都同步序列化整份索引；Pi 旁路文件在会话多时
+// 可达几十 MB，额外按 10s 节流，结构性变更与退出仍由 flushSync 强制落盘。
 const coreOwnsSessionStore = localCoreOwnsBusinessData
-const sessionIndex = createAgentSessionIndexStore(getAgentSessionsIndexPath, { readOnly: coreOwnsSessionStore })
+// 单测直接读索引文件断言写入结果；测试环境保持即时落盘，避免把测试时序问题混进业务。
+const SESSION_INDEX_WRITE_MODE = process.env.NODE_ENV === 'test' ? 'immediate' : 'coalesced'
+const sessionIndex = createAgentSessionIndexStore(getAgentSessionsIndexPath, {
+  readOnly: coreOwnsSessionStore,
+  writeMode: SESSION_INDEX_WRITE_MODE,
+  flushDelayMs: 500,
+  piStateMinIntervalMs: SESSION_INDEX_WRITE_MODE === 'coalesced' ? 10_000 : 0,
+})
 const coreReadIndex = createAgentSessionIndexStore(getAgentSessionsIndexPath, { readOnly: () => true })
 const readIndexRaw = () => coreOwnsSessionStore() ? coreReadIndex.read() : sessionIndex.read()
 /** Core 接管后桌面只读投影，业务修改必须经 Core 命令。 */
@@ -572,6 +583,17 @@ const writeIndex = (index: AgentSessionsIndex) => {
   assertDesktopSessionWriteAllowed()
   sessionIndex.write(index)
   mirrorProjectSessionIndexes(index)
+}
+
+/**
+ * 退出前把合并窗口内的会话索引强制落盘。
+ *
+ * coalesced 模式下热路径只改内存；进程直接退出会丢掉最后 500ms 的元数据更新，
+ * 所以 before-quit 必须同步调用一次。失败只记日志，不能阻止退出。
+ */
+export function flushAgentSessionIndex(): void {
+  if (coreOwnsSessionStore()) return
+  try { sessionIndex.flushSync() } catch (error) { console.error('[Agent 会话] 退出前索引落盘失败：', error) }
 }
 
 /**

@@ -14,7 +14,7 @@ import { observeEditorReadiness } from '@/lib/window-phase'
  * - 自动扩高
  */
 
-import { useState, useEffect, useRef, useMemo, useImperativeHandle, forwardRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useMemo, useImperativeHandle, forwardRef, useCallback, memo } from 'react'
 import { useAtomValue } from 'jotai'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
@@ -236,7 +236,7 @@ export interface RichTextInputHandle {
  * - 支持 Markdown 快捷输入
  * - 无工具栏，纯净输入体验
  */
-export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>(function RichTextInput({
+const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(function RichTextInput({
   value,
   onChange,
   onDraftPresenceChange,
@@ -381,6 +381,10 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   const editorReadyCallback = useRef(onEditorReady)
   editorReadyCallback.current = onEditorReady
   const editor = useEditor({
+    // TipTap v3 默认每次事务（按键）都重渲染组件；输入框组件体很大，
+    // 这会让每个字符都重跑一遍 hooks/JSX，中文输入法组合期间尤其容易掉字。
+    // 需要跟进的 UI 状态（空/非空、展开行数）已经由 onUpdate 手动 setState。
+    shouldRerenderOnTransaction: false,
     extensions: [
       StarterKit.configure({
         codeBlock: false, // 使用 CodeBlockLowlight 替代
@@ -736,9 +740,9 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
       },
     },
     onUpdate: ({ editor: ed }) => {
-      const html = ed.getHTML()
-      latestHtmlRef.current = html
-      const isEmpty = html === '<p></p>'
+      // 不在每个按键序列化整个文档（getHTML 是全文档遍历）；只记录空态，
+      // 正文 HTML 推迟到 180ms 落稿时统一取。
+      const isEmpty = ed.isEmpty
       if (draftPresenceRef.current !== !isEmpty) {
         draftPresenceRef.current = !isEmpty
         onDraftPresenceChangeRef.current?.(!isEmpty)
@@ -783,6 +787,10 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
     },
   }, [])
 
+  // 落稿时序列化正文需要最新编辑器实例；ref 避免把 editor 放进 flushDraft 的依赖里。
+  const editorRef = useRef(editor)
+  editorRef.current = editor
+
   // TipTap 会在构造后异步触发 create；仅在React提交挂载后通知父组件。
   useEffect(() => {
     if (!editor) return
@@ -791,7 +799,10 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
 
   const flushDraft = useCallback((): string => {
     if (!hasPendingLocalDraftRef.current) return lastSyncedValueRef.current
-    const html = latestHtmlRef.current
+    // 只在落稿时序列化一次正文；每键 getHTML 会让输入热路径随文档变大而变慢。
+    const ed = editorRef.current
+    const html = ed && !ed.isDestroyed ? ed.getHTML() : latestHtmlRef.current
+    latestHtmlRef.current = html
     const markdown = htmlToMarkdown(html, { skipMarkdownEscape: !richTextEnabledRef.current })
     hasPendingLocalDraftRef.current = false
     if (draftSyncTimerRef.current !== null) {
@@ -1367,3 +1378,28 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
     </div>
   )
 })
+
+/**
+ * 流式输出时 AgentView 每帧重渲染；输入框只在自身内容/占位/建议变化时才需要重渲染。
+ * 回调不参与比较：组件内部已用 ref 保存最新回调，外层只需保证 onSubmit 等入口稳定。
+ */
+export const RichTextInput = memo(RichTextInputView, (prev, next) => (
+  prev.value === next.value
+  && prev.htmlValue === next.htmlValue
+  && prev.disabled === next.disabled
+  && prev.placeholder === next.placeholder
+  && prev.suggestionActive === next.suggestionActive
+  && prev.suggestion === next.suggestion
+  && prev.autoFocusTrigger === next.autoFocusTrigger
+  && prev.collapsible === next.collapsible
+  && prev.enableMentions === next.enableMentions
+  && prev.workspacePath === next.workspacePath
+  && prev.workspaceId === next.workspaceId
+  && prev.workspaceSlug === next.workspaceSlug
+  && prev.sessionId === next.sessionId
+  && prev.attachedDirs === next.attachedDirs
+  && prev.sessionAttachedDirs === next.sessionAttachedDirs
+  && prev.sendWithCmdEnter === next.sendWithCmdEnter
+  && prev.longTextPasteThreshold === next.longTextPasteThreshold
+  && prev.className === next.className
+))

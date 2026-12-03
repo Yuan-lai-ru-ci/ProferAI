@@ -22,10 +22,10 @@ import { AppShellProvider, type AppShellContextType } from '@/contexts/AppShellC
 import { appModeAtom } from '@/atoms/app-mode'
 import { agentSidePanelOpenAtom, agentSidePanelWidthAtom, currentAgentSessionIdAtom, agentWorkspacesAtom, currentAgentWorkspaceIdAtom, agentDiffPanelTabAtom } from '@/atoms/agent-atoms'
 import { panelVisibilityAtom, windowWidthAtom } from '@/atoms/panel-layout-atoms'
-import { rightPanelWidthBudget } from '@/lib/panel-layout'
+import { FILE_PANEL_MIN_WIDTH, RIGHT_PANEL_MAX_WIDTH, rightPanelWidthBudget } from '@/lib/panel-layout'
 import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
-import { leftSidebarWidthAtom } from '@/atoms/sidebar-atoms'
+import { leftSidebarWidthAtom, LEFT_SIDEBAR_COLLAPSED_WIDTH, LEFT_SIDEBAR_RAIL_WIDTH } from '@/atoms/sidebar-atoms'
 import { activeTabIdAtom, sidebarCollapsedAtom } from '@/atoms/tab-atoms'
 import { findTabGroup, groupPaneCount, tabGroupsAtom } from '@/atoms/tab-group-atoms'
 import { detectIsWindows } from '@profer/ui'
@@ -33,9 +33,6 @@ import { interfaceVariantAtom } from '@/atoms/theme'
 import { usePanelAutoLayout } from '@/hooks/usePanelAutoLayout'
 import { cn } from '@/lib/utils'
 
-const MIN_RIGHT_PANEL_WIDTH = 300
-/** 宽屏下允许把右栏拖到的绝对上限（仍会再按主区最小宽收窄）。 */
-const MAX_RIGHT_PANEL_WIDE_WIDTH = 1200
 /** 窗口左右留白合计（6px × 2）+ 分隔线，避免面板贴边。 */
 const WINDOW_EDGE_BUDGET = 16
 
@@ -44,11 +41,9 @@ const WINDOW_EDGE_BUDGET = 16
 const MIN_LEFT_SIDEBAR_WIDTH = 230
 const MAX_LEFT_SIDEBAR_WIDTH = 360
 // 拖动分隔条进入收起区后，先保留可逆滑出预览，松手再吸附或回弹。
-const LEFT_SIDEBAR_COLLAPSED_WIDTH = 58
 const LEFT_SIDEBAR_COLLAPSE_SNAP_PROGRESS = 0.5
 const LEFT_SIDEBAR_COLLAPSE_SNAP_MS = 160
 const LEFT_SIDEBAR_COLLAPSE_RELEASE_MS = 200
-const LEFT_SIDEBAR_RAIL_WIDTH = 54
 
 function clampLeftSidebarWidth(width: number): number {
   return Math.max(MIN_LEFT_SIDEBAR_WIDTH, Math.min(MAX_LEFT_SIDEBAR_WIDTH, width))
@@ -156,7 +151,7 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
   // 右侧面板可拖拽宽度：上限随窗口放宽，允许把预览拖到「主区只剩当前栏数最小宽」的位置。
   const [rightPanelWidth, setRightPanelWidth] = useAtom(agentSidePanelWidthAtom)
   const dragging = React.useRef(false)
-  const rightPanelMinimumWidth = MIN_RIGHT_PANEL_WIDTH
+  const rightPanelMinimumWidth = FILE_PANEL_MIN_WIDTH
   const windowWidth = useAtomValue(windowWidthAtom)
   // 主区当前占几栏：分屏两栏时必须按 mainAreaNeed(2) 留宽，不能只留单栏 420，
   // 否则右栏拖到上限会把分屏压穿（与面板显隐预算同源，见 panel-layout.ts）。
@@ -171,8 +166,8 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
   )
   // 下限保证面板本身可用；上限让主区至少保留当前栏数所需的最小宽（分屏两栏 = 848）。
   const maxRightPanelWidth = Math.max(
-    MIN_RIGHT_PANEL_WIDTH,
-    Math.min(MAX_RIGHT_PANEL_WIDE_WIDTH, availableForRightPanel),
+    FILE_PANEL_MIN_WIDTH,
+    Math.min(RIGHT_PANEL_MAX_WIDTH, availableForRightPanel),
   )
   const clampCurrentRightPanelWidth = React.useCallback(
     (width: number) => Math.max(rightPanelMinimumWidth, Math.min(maxRightPanelWidth, width)),

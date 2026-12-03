@@ -46,6 +46,7 @@ import type {
 import type { AgentRuntimePlanModeEvent } from './agent-runtime-plan-mode'
 import type { RuntimeEntryRunContext, RuntimeEntryTitleNaming } from './agent-runtime-entry'
 import { runRuntimeHeadlessEntry } from './agent-runtime-entry'
+import { logLifecycle } from './lifecycle-diagnostics'
 import type { RuntimeTerminalFields } from './agent-runtime-terminal-projection'
 
 /** 请求方 webContents 的最小形态（避免把 Electron 类型带进可测试模块）。 */
@@ -171,6 +172,7 @@ export async function runDesktopRuntimeAgent(
 ): Promise<void> {
   const sessionId = input.sessionId
   const initiator = resolveDesktopRunInitiator(input)
+  logLifecycle('agent.run.enter', { sessionId, at: Date.now() })
 
   host.registerWebContents(sessionId, host.sender)
   // 被 active-run 并发保护拒绝的请求不能清空已有 run 的恢复记录。
@@ -239,6 +241,7 @@ export async function runDesktopRuntimeAgent(
         : {}),
       ...(host.titleNaming ? { titleNaming: host.titleNaming } : {}),
       onRunStarted: async (startedInput, _startedAt) => {
+        logLifecycle('agent.run.started', { sessionId: startedInput.sessionId, at: Date.now() })
         // 用户自己发出新一轮：旧未读随新 run 失效（与旧链 `runAgent.onRunStarted` 同序）。
         host.applyRunStartUnreadPolicy(startedInput.sessionId, initiator)
         const promotion = host.promoteDraftSession(startedInput.sessionId)
