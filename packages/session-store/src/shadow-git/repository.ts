@@ -51,8 +51,13 @@ export interface WorkspaceShadowRepositoryOptions {
   /** 增量清单路径；缺省为 `<repoDir>/../manifest.json`。 */
   manifestPath?: string
   limits?: Partial<ShadowLimits>
-  /** 返回绝对路径，遍历时跳过；每次采集重新调用。 */
-  excludeAbsolutePaths?: () => string[]
+  /**
+   * 按根返回绝对路径，遍历时跳过；每次采集、每个根重新调用。
+   *
+   * 排除规则本身就分根：managed 根要排会话工作台，附加根要排构建产物；
+   * 混成一份平铺列表会让每个根都拿别的根的排除项逐文件比对（真机 26s 的主因）。
+   */
+  excludeAbsolutePaths?: (root?: ShadowRoot) => string[]
   now?: () => number
   captureId?: () => string
 }
@@ -105,7 +110,7 @@ export class WorkspaceShadowRepository {
   private readonly manifest: ShadowManifest
   private readonly tempDir: string
   private readonly limits: Partial<ShadowLimits> | undefined
-  private readonly excludeAbsolutePaths: (() => string[]) | undefined
+  private readonly excludeAbsolutePaths: ((root?: ShadowRoot) => string[]) | undefined
   private readonly now: () => number
   private readonly nextCaptureId: () => string
 
@@ -304,8 +309,8 @@ export class WorkspaceShadowRepository {
     const treeInputs: ShadowTreeRootInput[] = []
     const walkedByRoot = new Map<string, ShadowWalkResult>()
     try {
-      const excludeAbsolutePaths = this.excludeAbsolutePathsResolved()
       for (const root of roots) {
+        const excludeAbsolutePaths = this.excludeAbsolutePathsResolved(root)
         const walked = await walkShadowRoot({
           root,
           ...(excludeAbsolutePaths.length === 0 ? {} : { excludeAbsolutePaths }),
@@ -536,10 +541,10 @@ export class WorkspaceShadowRepository {
   }
 
   /** 排除路径每次采集重新取：挂载点/临时目录可能在会话中途变化。 */
-  private excludeAbsolutePathsResolved(): string[] {
+  private excludeAbsolutePathsResolved(root: ShadowRoot): string[] {
     if (!this.excludeAbsolutePaths) return []
     try {
-      return this.excludeAbsolutePaths()
+      return this.excludeAbsolutePaths(root)
     } catch {
       // 排除规则是性能优化，取不到就退化为不排除，不能因此中断采集。
       return []

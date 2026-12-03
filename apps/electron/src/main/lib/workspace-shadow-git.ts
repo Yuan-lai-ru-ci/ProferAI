@@ -136,23 +136,27 @@ function safeCanonical(pathValue: string): string {
 }
 
 /**
- * 必须排除的绝对路径。
+ * 必须排除的绝对路径（按根计算）。
  *
- * 只排除 Profer 自己写的东西：shadow 仓库、项目内 `.profer/`（会话数据与配置）。
- * 用户项目根下的 `.git` 由目录名规则排除，不在这里列——列出它会掩盖误配置。
+ * 只排除 Profer 自己写的东西与已知生成物：shadow 仓库、项目内 `.profer/`（会话数据与配置）、
+ * 构建产物目录。用户项目根下的 `.git` 由目录名规则排除，不在这里列——列出它会掩盖误配置。
  */
-export function collectWorkspaceShadowExclusions(workspace: AgentWorkspace): string[] {
+export function collectWorkspaceShadowExclusions(workspace: AgentWorkspace, root?: ShadowRoot): string[] {
   const location = resolveWorkspaceLocation(workspace.slug)
   return [
     getWorkspaceShadowDir(workspace.id),
-    ...workspaceShadowExclusions({ storageMode: location.mode, rootPath: safeCanonical(location.rootPath) }),
+    ...workspaceShadowExclusions({
+      storageMode: location.mode,
+      rootPath: root?.rootPath ?? safeCanonical(location.rootPath),
+      ...(root ? { kind: root.kind } : {}),
+    }),
   ]
 }
 
 export interface OpenWorkspaceShadowInput {
   workspace: AgentWorkspace
-  /** 每次采集重新求值的排除路径；缺省用 collectWorkspaceShadowExclusions。 */
-  excludeAbsolutePaths?: () => string[]
+  /** 每次采集、每个根重新求值的排除路径；缺省用 collectWorkspaceShadowExclusions。 */
+  excludeAbsolutePaths?: (root?: ShadowRoot) => string[]
   limits?: { maxFileBytes?: number; maxTotalBytes?: number; maxEntries?: number }
 }
 
@@ -191,7 +195,7 @@ export async function openWorkspaceShadowRepository(
       gitPath,
       tempDir: join(dir, 'tmp'),
       limits: input.limits,
-      excludeAbsolutePaths: input.excludeAbsolutePaths ?? (() => collectWorkspaceShadowExclusions(workspace)),
+      excludeAbsolutePaths: input.excludeAbsolutePaths ?? ((root) => collectWorkspaceShadowExclusions(workspace, root)),
     })
   } catch (error) {
     console.warn('[Shadow Git] 工作区底座初始化失败:', error)

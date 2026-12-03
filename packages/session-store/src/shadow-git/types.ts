@@ -175,6 +175,13 @@ export interface ShadowJournalEntry {
   status: 'pending' | 'completed' | 'failed'
   startedAt: number
   completedAt?: number
+  /**
+   * 写入这条 pending 的进程 id。
+   *
+   * 只用于区分「本进程仍在跑的采集」与「上个进程被杀后留下的孤儿」：
+   * 后者永远不会自己结束，而 24h 保留期又太长，会一直占着恢复线索和裁剪位置。
+   */
+  ownerPid?: number
   commitId?: string
   treeSha?: string
   roots: ShadowJournalRoot[]

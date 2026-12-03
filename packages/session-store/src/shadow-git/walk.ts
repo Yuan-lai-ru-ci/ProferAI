@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path'
 import type { Dirent, Stats } from 'node:fs'
 import type { ShadowFileStat, ShadowLimits, ShadowRoot, ShadowSkipEntry, ShadowWalkResult } from './types'
 import {
-  isExcludedAbsolutePath,
+  createAbsolutePathExcluder,
   shouldSkipShadowDirectory,
   shouldSkipShadowFile,
 } from './exclusions'
@@ -84,6 +84,8 @@ export async function walkShadowRoot(input: {
     .filter((value) => typeof value === 'string' && value.length > 0)
     .map((value) => resolve(value))
     .filter((value) => !isSamePath(value, rootIdentity))
+  // 排除项收成祖先链查表：每个文件只走一遍路径深度，不再跟排除项数量相乘。
+  const isExcluded = createAbsolutePathExcluder(excludes)
 
   const files: string[] = []
   const skipped: ShadowSkipEntry[] = []
@@ -152,6 +154,8 @@ export async function walkShadowRoot(input: {
       if (entriesSeen > limits.maxEntries) {
         partial = true
         truncated = true
+        // 截断必须留下「从哪个目录开始没采」，否则缺失的子树在 tree 里没有任何痕迹。
+        skipped.push({ path: skipPath(root.rootId, current.relativePath), reason: 'entry-limit-exceeded' })
         break
       }
 
@@ -159,7 +163,7 @@ export async function walkShadowRoot(input: {
       const relativePath = current.relativePath ? `${current.relativePath}/${entry.name}` : entry.name
 
       // 排除根自身不跳过（调用方可能把整个工作区交给某个根），但其内部路径按规则排除。
-      if (isExcludedAbsolutePath(absolutePath, excludes)) continue
+      if (isExcluded(absolutePath)) continue
 
       if (entry.isSymbolicLink()) {
         skipped.push({ path: skipPath(root.rootId, relativePath), reason: 'symlink' })
@@ -229,6 +233,8 @@ export async function walkShadowRoot(input: {
       if (totalBytes + fileStat.size > limits.maxTotalBytes) {
         partial = true
         truncated = true
+        // 预算截断同理：把当前目录写进 skipped，明确「从这里往后的子树没进基线」。
+        skipped.push({ path: skipPath(root.rootId, current.relativePath), reason: 'budget-exceeded' })
         break
       }
       totalBytes += fileStat.size

@@ -54,21 +54,28 @@ export function coreWorkspaceShadowRoots(
 }
 
 /**
- * Core 侧工作区 shadow 的排除集合。
+ * Core 侧工作区 shadow 的排除集合（按根计算）。
  *
  * 与桌面共用 `workspaceShadowExclusions`，并只在配置根不属于主根时才排除整个配置根：
  * managed 工作区通常位于配置根内，整根排除会让 shadow 永远采不到任何文件。
+ * 传入 `root` 时按该根的路径与类型求值，附加根也会排除构建产物。
  */
 export function coreWorkspaceShadowExcludes(input: {
   configDir: string
   primary: string
   storageMode: AgentWorkspace['storageMode']
   shadowDir: string
+  root?: ShadowRoot
 }): string[] {
   const storageMode = input.storageMode === 'project' ? 'project' : 'managed'
+  const rootPath = input.root?.rootPath ?? input.primary
   return [
     input.shadowDir,
-    ...workspaceShadowExclusions({ storageMode, rootPath: input.primary }),
-    ...(isWithinPath(input.configDir, input.primary) ? [] : [input.configDir]),
+    ...workspaceShadowExclusions({
+      storageMode,
+      rootPath,
+      ...(input.root ? { kind: input.root.kind } : {}),
+    }),
+    ...(isWithinPath(input.configDir, rootPath) ? [] : [input.configDir]),
   ]
 }

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { MAX_JOURNAL_ENTRIES, STALE_PENDING_MS, ShadowJournal } from './journal'
+import { LEGACY_PENDING_MS, MAX_JOURNAL_ENTRIES, STALE_PENDING_MS, ShadowJournal } from './journal'
 import { WorkspaceTaskQueue } from './queue'
 import type { ShadowCaptureReason, ShadowJournalRoot } from './types'
 
@@ -53,6 +53,7 @@ describe('ShadowJournal', () => {
       reason: 'turn-before',
       status: 'pending',
       startedAt: 1_000,
+      ownerPid: process.pid,
       roots: [],
     })
     expect(journal.hasPending()).toBe(true)
@@ -381,5 +382,71 @@ describe('journal 过期 pending 收敛', () => {
     const reopened = ShadowJournal.open(path, 'workspace-1', now)
     expect(reopened.hasPending()).toBe(false)
     expect(reopened.latestCompleted()).toBeUndefined()
+  })
+})
+
+describe('journal 孤儿 pending 收敛', () => {
+  test('写入进程已退出时，open 立刻标为 failed（不等 24h）', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'orphan-1', reason: 'turn-after', startedAt: now })
+
+    // 模拟上个进程已退出：把 ownerPid 改成不会被分配的高位 pid。
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { entries: Array<Record<string, unknown>> }
+    raw.entries[0]!.ownerPid = 999_999_999
+    writeFileSync(path, JSON.stringify(raw))
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    const entry = reopened.list()[0]
+    expect(entry?.status).toBe('failed')
+    expect(entry?.error).toContain('stale-pending')
+    expect(entry?.error).toContain('进程已退出')
+    expect(reopened.hasPending()).toBe(false)
+  })
+
+  test('本进程写入的 pending 不会被自己收敛，活着的采集仍然是线索', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'alive-1', reason: 'turn-before', startedAt: now })
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    expect(reopened.list()[0]?.status).toBe('pending')
+    expect(reopened.hasPending()).toBe(true)
+  })
+
+  test('旧版本没记 ownerPid 的 pending 仍走 24h 保留期，不被立即判死', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'legacy-1', reason: 'turn-before', startedAt: now })
+
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { entries: Array<Record<string, unknown>> }
+    delete raw.entries[0]!.ownerPid
+    writeFileSync(path, JSON.stringify(raw))
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    expect(reopened.list()[0]?.status).toBe('pending')
+  })
+})
+
+describe('journal 旧版无 ownerPid 的 pending', () => {
+  test('超过 30 分钟仍 pending 视为遗留，open 时收敛', () => {
+    const path = journalPath()
+    const now = Date.now()
+    const journal = ShadowJournal.open(path, 'workspace-1', now)
+    journal.begin({ captureId: 'legacy-old', reason: 'turn-after', startedAt: now - LEGACY_PENDING_MS - 1000 })
+    journal.begin({ captureId: 'legacy-new', reason: 'turn-after', startedAt: now - 1000 })
+
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { entries: Array<Record<string, unknown>> }
+    for (const entry of raw.entries) delete entry.ownerPid
+    writeFileSync(path, JSON.stringify(raw))
+
+    const reopened = ShadowJournal.open(path, 'workspace-1', now)
+    const [old, fresh] = reopened.list()
+    expect(old?.status).toBe('failed')
+    expect(old?.error).toContain('stale-pending')
+    expect(fresh?.status).toBe('pending')
   })
 })

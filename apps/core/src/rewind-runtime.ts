@@ -81,7 +81,7 @@ export function createCoreRewindRuntime(config: CoreConfig, runtime: CoreAgentRu
       const roots = coreWorkspaceShadowRoots(config, workspace, session.attachedDirectories ?? [])
       const shadowDir = join(config.configDir, 'workspace-shadow', workspace.id)
       const repoDir = join(shadowDir, 'repo.git')
-      const repository = await WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir, journalPath: join(shadowDir, 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary, storageMode: workspace.storageMode, shadowDir }) })
+      const repository = await WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir, journalPath: join(shadowDir, 'journal.json'), gitPath: 'git', excludeAbsolutePaths: root => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary, storageMode: workspace.storageMode, shadowDir, ...(root ? { root } : {}) }) })
       const isPi = (session.agentRuntime ?? query.runtime) === 'pi'
       // Pi 走编辑集：轮次开始时不再全量扫描工作区；Claude 保留原有全量边界。
       const before = isPi ? undefined : await repository.capture({ reason: 'turn-before', roots })

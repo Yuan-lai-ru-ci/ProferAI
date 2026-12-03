@@ -216,3 +216,40 @@ test.skipIf(!gitPath)(
   },
   TEST_TIMEOUT_MS,
 )
+
+test.skipIf(!gitPath)(
+  '排除规则按根求值：只排除回调为该根返回的路径',
+  async () => {
+    const setup = createSetup()
+    const rootA = setup.rootPath
+    const rootB = join(setup.baseDir, 'root-b')
+    mkdirSync(join(rootB, 'generated'), { recursive: true })
+    writeFileSync(join(rootB, 'generated', 'out.js'), 'built\n', 'utf8')
+    writeFileSync(join(rootB, 'keep.ts'), 'export {}\n', 'utf8')
+
+    const repository = await WorkspaceShadowRepository.open({
+      workspaceId: WORKSPACE_ID,
+      repoDir: setup.repoDir,
+      journalPath: setup.journalPath,
+      gitPath: gitPath ?? '',
+      tempDir: join(setup.baseDir, 'shadow', 'tmp'),
+      excludeAbsolutePaths: (root) => (root?.rootPath === rootB ? [join(rootB, 'generated')] : []),
+    })
+
+    const result = await repository.capture({
+      reason: 'initial',
+      roots: [
+        { rootId: WORKSPACE_ID, rootPath: rootA, kind: 'project' },
+        { rootId: 'attached-root-b', rootPath: rootB, kind: 'attached' },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    const rootBResult = result.roots.find((root) => root.rootPath === rootB)
+    expect(rootBResult?.fileCount).toBe(1)
+    // 回调拿到的必须是当前根：A 根没有排除项，generated 不会因为 B 的规则被误排。
+    const rootAResult = result.roots.find((root) => root.rootPath === rootA)
+    expect(rootAResult?.fileCount).toBe(2)
+  },
+  TEST_TIMEOUT_MS,
+)

@@ -27,7 +27,18 @@ export const MAX_JOURNAL_ENTRIES = 200
 /** 超过这个时长仍 pending 的采集视为无法再恢复，收敛成 failed。 */
 export const STALE_PENDING_MS = 24 * 60 * 60 * 1000
 
+/**
+ * 旧版本 journal 没有 ownerPid，无法按进程判活。
+ *
+ * 采集本身最多几分钟，30 分钟仍未完成的必然是遗留记录；保留期不能沿用 24h，
+ * 否则升级后旧的孤儿要再占一天恢复线索。
+ */
+export const LEGACY_PENDING_MS = 30 * 60 * 1000
+
 const STALE_PENDING_ERROR = 'stale-pending: 采集超时未完成，已放弃恢复线索'
+
+/** 写入 pending 的进程已经退出：采集不可能再完成，直接收敛。 */
+const ORPHANED_PENDING_ERROR = 'stale-pending: 采集进程已退出，已放弃恢复线索'
 
 const SCHEMA_VERSION = 1 as const
 
@@ -78,19 +89,43 @@ export class ShadowJournal {
   /**
    * 读取（或初始化）journal。绝不 throw：坏文件留证后按空 journal 启动。
    *
-   * 打开时顺便收敛过期 pending：崩溃/被杀留下的 pending 永远不会自己结束，
-   * 而裁剪规则又保留 pending，长期会无限堆积（已见 9 条、最早跨 12 天）。
-   * 超过保留期的 pending 已无恢复意义（latestCompleted 就是兜底），
-   * 标为 failed 并写原因，既保留诊断又能被裁剪。
+   * 打开时顺便收敛两类不可能再完成的 pending：
+   * - 写入进程已退出的孤儿（崩溃、热重载、被 kill）——pid 还在就不动，避免误伤仍在跑的采集；
+   * - 超过保留期的历史 pending（旧版本没记录 pid 的降级路径）。
+   * 两者都标为 failed 并写原因，既保留诊断又能被裁剪。
    */
   static open(path: string, workspaceId: string, now = Date.now()): ShadowJournal {
     const journal = new ShadowJournal(path, workspaceId, loadEntries(path, workspaceId))
+    journal.#expireOrphanedPending(now)
     journal.#expireStalePending(now)
     return journal
   }
 
+  /** 只收敛「ownerPid 已不存在」的 pending；本进程或活着的其他进程一律保留。 */
+  #expireOrphanedPending(now: number): void {
+    const orphans = this.#entries.filter(entry =>
+      entry.status === 'pending' &&
+      typeof entry.ownerPid === 'number' &&
+      entry.ownerPid !== process.pid &&
+      !isProcessAlive(entry.ownerPid))
+    if (orphans.length === 0) return
+    const captureIds = new Set(orphans.map(entry => entry.captureId))
+    const next = this.#entries.map((entry): ShadowJournalEntry => captureIds.has(entry.captureId) && entry.status === 'pending'
+      ? { ...entry, status: 'failed', completedAt: now, error: ORPHANED_PENDING_ERROR }
+      : entry)
+    try {
+      this.#commit(next)
+    } catch {
+      /* 收敛失败不能阻止仓库打开：下次 open 还会重试 */
+    }
+  }
+
   #expireStalePending(now: number): void {
-    const stale = this.#entries.filter(entry => entry.status === 'pending' && now - entry.startedAt > STALE_PENDING_MS)
+    const stale = this.#entries.filter(entry => {
+      if (entry.status !== 'pending') return false
+      const limit = entry.ownerPid === undefined ? LEGACY_PENDING_MS : STALE_PENDING_MS
+      return now - entry.startedAt > limit
+    })
     if (stale.length === 0) return
     const captureIds = new Set(stale.map(entry => entry.captureId))
     const next = this.#entries.map((entry): ShadowJournalEntry => captureIds.has(entry.captureId) && entry.status === 'pending'
@@ -112,6 +147,7 @@ export class ShadowJournal {
       reason: input.reason,
       status: 'pending',
       startedAt: input.startedAt,
+      ownerPid: process.pid,
       roots: [],
     }
     this.#commit([...this.#entries, entry])
@@ -221,6 +257,16 @@ function trimEntries(entries: ShadowJournalEntry[]): ShadowJournalEntry[] {
   return kept
 }
 
+/** 进程是否仍在：EPERM 说明存在但不归当前用户，按活着处理。 */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === 'EPERM'
+  }
+}
+
 /** 同一 captureId 可能被重复 begin；complete/fail 只认最近一条 pending。 */
 function findPendingIndex(entries: readonly ShadowJournalEntry[], captureId: string): number {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
@@ -307,6 +353,8 @@ function readEntry(value: unknown, workspaceId: string): ShadowJournalEntry | un
   if (treeSha !== undefined && typeof treeSha !== 'string') return undefined
   const error = candidate.error
   if (error !== undefined && typeof error !== 'string') return undefined
+  const ownerPid = candidate.ownerPid
+  if (ownerPid !== undefined && (!isFiniteNumber(ownerPid) || ownerPid <= 0)) return undefined
 
   if (!Array.isArray(candidate.roots)) return undefined
   const roots: ShadowJournalRoot[] = []
@@ -333,6 +381,7 @@ function readEntry(value: unknown, workspaceId: string): ShadowJournalEntry | un
     status,
     startedAt: candidate.startedAt,
     ...(completedAt === undefined ? {} : { completedAt }),
+    ...(ownerPid === undefined ? {} : { ownerPid: Math.floor(ownerPid) }),
     ...(commitId === undefined ? {} : { commitId }),
     ...(treeSha === undefined ? {} : { treeSha }),
     roots,
@@ -382,6 +431,7 @@ function cloneEntry(entry: ShadowJournalEntry): ShadowJournalEntry {
     status: entry.status,
     startedAt: entry.startedAt,
     ...(entry.completedAt === undefined ? {} : { completedAt: entry.completedAt }),
+    ...(entry.ownerPid === undefined ? {} : { ownerPid: entry.ownerPid }),
     ...(entry.commitId === undefined ? {} : { commitId: entry.commitId }),
     ...(entry.treeSha === undefined ? {} : { treeSha: entry.treeSha }),
     roots: entry.roots.map(cloneRoot),

@@ -24,6 +24,7 @@ import {
 } from './roots'
 import {
   SHADOW_NEVER_ENTER_DIRS,
+  createAbsolutePathExcluder,
   isExcludedAbsolutePath,
   isWithinPath,
   shouldSkipShadowDirectory,
@@ -321,5 +322,57 @@ describe('walk', () => {
 
     expect(result.files).toEqual(['keep.md'])
     expect(result.skipped).toEqual([])
+  })
+})
+
+describe('绝对路径排除的祖先链匹配', () => {
+  test('命中排除项自身、子路径与深层子路径，不命中兄弟目录', () => {
+    const isExcluded = createAbsolutePathExcluder([
+      '/work/app/generated',
+      '/work/app/dist',
+      'relative/ignored',
+    ])
+    expect(isExcluded('/work/app/generated')).toBe(true)
+    expect(isExcluded('/work/app/generated/out.js')).toBe(true)
+    expect(isExcluded('/work/app/generated/nested/deep.js')).toBe(true)
+    expect(isExcluded('/work/app/dist')).toBe(true)
+    expect(isExcluded('/work/app/generated-other/out.js')).toBe(false)
+    expect(isExcluded('/work/app/src/app.ts')).toBe(false)
+    // 相对项没有一个可靠基准，必须当作无效规则。
+    expect(isExcluded('/work/relative/ignored')).toBe(false)
+  })
+
+  test('空列表不排除任何路径', () => {
+    expect(createAbsolutePathExcluder([])('/work/app/src/app.ts')).toBe(false)
+    expect(createAbsolutePathExcluder(undefined)('/work/app/src/app.ts')).toBe(false)
+  })
+})
+
+describe('截断时的可解释记录', () => {
+  test('总量上限截断时记录当前目录，说明从哪里开始没采', async () => {
+    const rootPath = await makeTempDir('profer-shadow-walk-budget-')
+    await writeFiles(rootPath, { 'a.txt': 'aaaa', 'b.txt': 'bbbb' })
+
+    const result = await walkShadowRoot({
+      root: makeRoot('ws-test', rootPath),
+      limits: { maxTotalBytes: 4 },
+    })
+
+    expect(result.partial).toBe(true)
+    expect(result.files).toEqual(['a.txt'])
+    expect(result.skipped.some(entry => entry.reason === 'budget-exceeded')).toBe(true)
+  })
+
+  test('条目上限截断时记录当前目录，避免缺失子树没有痕迹', async () => {
+    const rootPath = await makeTempDir('profer-shadow-walk-entries-skip-')
+    await writeFiles(rootPath, { 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' })
+
+    const result = await walkShadowRoot({
+      root: makeRoot('ws-test', rootPath),
+      limits: { maxEntries: 2 },
+    })
+
+    expect(result.files).toEqual(['a.txt', 'b.txt'])
+    expect(result.skipped.some(entry => entry.reason === 'entry-limit-exceeded')).toBe(true)
   })
 })

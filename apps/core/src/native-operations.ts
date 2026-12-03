@@ -50,7 +50,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
   const shadow: CoreShadowPorts = {
     getMeta: id => runtime.sessions.getMeta(id), workspace: id => runtime.workspaces.list().find(w => w.id === id), shadowDir, gitPath: 'git',
     roots: (workspace, sessionId) => coreWorkspaceShadowRoots(config, workspace, (sessionId ? runtime.sessions.getMeta(sessionId)?.attachedDirectories : undefined) ?? []),
-    open: workspace => WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir: join(shadowDir(workspace.id), 'repo.git'), journalPath: join(shadowDir(workspace.id), 'journal.json'), gitPath: 'git', excludeAbsolutePaths: () => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary: coreWorkspacePrimaryRoot(config, workspace), storageMode: workspace.storageMode, shadowDir: shadowDir(workspace.id) }) }),
+    open: workspace => WorkspaceShadowRepository.open({ workspaceId: workspace.id, repoDir: join(shadowDir(workspace.id), 'repo.git'), journalPath: join(shadowDir(workspace.id), 'journal.json'), gitPath: 'git', excludeAbsolutePaths: root => coreWorkspaceShadowExcludes({ configDir: config.configDir, primary: coreWorkspacePrimaryRoot(config, workspace), storageMode: workspace.storageMode, shadowDir: shadowDir(workspace.id), ...(root ? { root } : {}) }) }),
   }
   const backupFile = (id: string) => join(paths.rewindDir, id, 'native-full-backup.json')
   const writeConversation = async (id: string, value: { messages: string[]; nativeResume: string }) => {

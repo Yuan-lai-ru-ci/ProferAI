@@ -13,7 +13,8 @@
  */
 
 import { readdirSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { ShadowRootKind } from './types'
 
 /**
  * 永不进入的目录：版本库自身、依赖树、Profer/Agent 私有目录、构建与缓存产物。
@@ -36,6 +37,7 @@ export const SHADOW_NEVER_ENTER_DIRS: ReadonlySet<string> = new Set([
   'dist',
   'build',
   'out',
+  'out-commercial',
   'coverage',
   '.next',
   '.turbo',
@@ -127,6 +129,8 @@ export function isWithinPath(parent: string, candidate: string): boolean {
 /**
  * candidate 是否落在任一排除路径内。
  *
+ * 逐项比对，O(排除项数)；批量枚举请用 createAbsolutePathExcluder（祖先链查表）。
+ *
  * 相对路径的排除项直接忽略：采集器只处理绝对路径，相对项的基准（cwd）在 Electron 主进程里
  * 不可靠，按它解释等于随机排除；宁可当作「这条规则无效」，也不要排除错东西。
  */
@@ -137,6 +141,39 @@ export function isExcludedAbsolutePath(candidate: string, excludes: readonly str
     if (isWithinPath(exclude, candidate)) return true
   }
   return false
+}
+
+/**
+ * 候选路径是否落在任一排除项内。
+ *
+ * 逐项 isWithinPath 是 O(排除项数)；一次采集里每个文件都要问一遍，排除项上千时
+ * 会把枚举拖成分钟级（真机：1530 条 × 1.1 万文件 ≈ 26s）。这里把排除项收成集合，
+ * 改为沿候选路径的祖先链查表：代价只跟路径深度有关，与排除项数量无关。
+ *
+ * 语义与逐项 isWithinPath 等价：路径等于排除项、或位于其内部都算命中。
+ */
+export function createAbsolutePathExcluder(
+  excludes: readonly string[] | undefined,
+): (candidate: string) => boolean {
+  const exact = new Set<string>()
+  for (const value of excludes ?? []) {
+    if (typeof value !== 'string' || value.length === 0) continue
+    // 相对路径的排除项直接忽略：采集器只处理绝对路径，相对项的基准（cwd）在 Electron 主进程里
+    // 不可靠，按它解释等于随机排除；宁可当作「这条规则无效」，也不要排除错东西。
+    if (!isAbsolute(value)) continue
+    exact.add(comparablePath(value))
+  }
+  if (exact.size === 0) return () => false
+  return (candidate: string): boolean => {
+    if (!candidate) return false
+    let current = comparablePath(candidate)
+    for (;;) {
+      if (exact.has(current)) return true
+      const parent = dirname(current)
+      if (parent === current) return false
+      current = parent
+    }
+  }
 }
 
 /** managed 工作区根下由 Profer 自己维护、不属于用户内容的文件。 */
@@ -150,6 +187,19 @@ const MANAGED_ROOT_FILES = [
 
 /** managed 根下由 Profer 按 sessionId 创建、不属于用户内容的目录。 */
 const MANAGED_ROOT_DIRS = ['skills', 'skills-inactive', 'workspace-files', 'sessions', 'attachments'] as const
+
+/**
+ * 项目根/附加根下的构建产物、历史归档与依赖目录。
+ *
+ * 这些目录动辄几万文件（本机 profer 工作区的 artifacts 就有多个 .app 包），
+ * 纳入 shadow git 会让每轮 turn-before 变成分钟级全量扫描；更糟的是它们会先吃满
+ * 单根字节预算，把排在后面的源码目录整棵挤出快照。用户也不会回退构建产物。
+ * 只按目录名排除，且仅限根的直接子目录。
+ */
+const BUILD_OUTPUT_DIRS = [
+  'artifacts', 'releases', 'out', 'out-commercial', 'coverage',
+  'Pods', 'DerivedData', 'vendor', '.turbo', 'node_modules', 'dist', 'build', '.next', 'target', '__pycache__', '.venv', '.cache',
+] as const
 
 /** Agent 会话工作台目录名：`<workspace>/<sessionId>`，UUID 形状。 */
 const SESSION_DIR_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -183,8 +233,25 @@ function managedSessionDirectories(rootPath: string): string[] {
 export function workspaceShadowExclusions(input: {
   storageMode: 'managed' | 'project'
   rootPath: string
+  /**
+   * 根的来源；缺省按 storageMode 推断主根。
+   *
+   * 附加根通常是「放多个项目的外层目录」，构建产物同样不该进基线：
+   * 本机 `/Users/mac/profer` 作为附加根时，`artifacts` 一个目录就占掉 8000 文件 / 700MB，
+   * 直接把字节预算吃满，后面的 `profer-main` 整棵没被采进来。
+   */
+  kind?: ShadowRootKind
 }): string[] {
-  if (input.storageMode === 'project') return [join(input.rootPath, '.profer')]
+  const kind = input.kind ?? (input.storageMode === 'project' ? 'project' : 'managed')
+  if (kind === 'project') {
+    return [
+      join(input.rootPath, '.profer'),
+      ...BUILD_OUTPUT_DIRS.map((name) => join(input.rootPath, name)),
+    ]
+  }
+  if (kind === 'attached') {
+    return BUILD_OUTPUT_DIRS.map((name) => join(input.rootPath, name))
+  }
   return [
     ...MANAGED_ROOT_FILES.map((name) => join(input.rootPath, name)),
     ...MANAGED_ROOT_DIRS.map((name) => join(input.rootPath, name)),
