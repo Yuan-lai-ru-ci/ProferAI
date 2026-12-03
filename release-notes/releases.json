@@ -1,14 +1,25 @@
 [
   {
-    "id": "RE_kwDOTfo-884bN6Su",
-    "tag_name": "v0.17.2",
-    "name": "Profer v0.17.2",
-    "body": "# Profer v0.17.2\n\n## 独立 Core 与跨设备连接\n\n- 本机 Core 默认运行，桌面与独立 Headless 共用执行内核；保留显式 legacy 启动入口。\n- 支持一次性邀请、持久 TLS 身份、局域网发现和离线目标保留，各 Core 分别维护会话与导航。\n- Core 与旧桌面共用执行锁，升级后接续已有会话与工作区；修复预览命名空间和共享快照宿主绑定。\n- 商业版 Core 管理商业账号、续期与官方模型目录；开源版 Core 排除商业账号与代管路由实现。\n- 新建本机 Core 配置目录使用 0700，修复 Linux 组可写 umask 下首次启动失败。\n\n## 多窗口与界面\n\n- 支持会话拆窗的确认交接与失败恢复，窗口分别保留 Core 连接、会话与草稿。\n- 主页面关闭后由剩余完整窗口接任；接任时保留其他 Core 的最新历史。\n- 收敛设置导航、Tab、共享滚动和空状态，增加 Skill 路由卡缺失提醒。\n- 更新模型目录、推理参数适配和上下文用量展示。\n- 修复后台索引镜像可能重建已删除项目根的问题。\n\n## 下载\n\nGitHub Assets 提供开源版；商业版使用独立更新目录，两个发行版均为稳定版 0.17.2。\n\n| 平台 | 开源版 | 商业版 |\n| --- | --- | --- |\n| macOS arm64 | [DMG](https://profer.cn/profer-updates/oss/Profer-0.17.2-arm64.dmg) | [DMG](https://profer.cn/profer-updates/Profer-Commercial-0.17.2-arm64.dmg) |\n| Windows x64 | [安装包](https://profer.cn/profer-updates/oss/Profer-Setup-0.17.2.exe) | [安装包](https://profer.cn/profer-updates/Profer-Commercial-Setup-0.17.2.exe) |\n| Linux x64 | [AppImage](https://profer.cn/profer-updates/oss/Profer-0.17.2-linux-x86_64.AppImage) · [deb](https://profer.cn/profer-updates/oss/Profer-0.17.2-linux-amd64.deb) | [AppImage](https://profer.cn/profer-updates/Profer-Commercial-0.17.2-linux-x86_64.AppImage) · [deb](https://profer.cn/profer-updates/Profer-Commercial-0.17.2-linux-amd64.deb) |\n| Linux Headless Core | [tar.gz](https://profer.cn/profer-updates/oss/Profer-Core-0.17.2-linux-x64.tar.gz) | [tar.gz](https://profer.cn/profer-updates/Profer-Commercial-Core-0.17.2-linux-x64.tar.gz) |\n\n桌面两版共享 appId，不能并存安装。Headless Core 版本为 0.1.7，解压后须保留完整运行目录，按包内 README 启动。\n\nmacOS 采用 ad-hoc 签名，未做 Developer ID 公证；Windows 安装包未签名。各平台均验证包内 Core 与真实窗口创建；完整 GUI 操作、安装/卸载以及真实账号、真实模型调用未作为本轮自动化验收。Linux 验收保留 Chromium sandbox，并在宿主配置标准 sandbox helper 权限。\n",
+    "id": "RE_kwDOTfo-884b2unM",
+    "tag_name": "v0.17.34",
+    "name": "Profer v0.17.34",
+    "body": "# Profer v0.17.34\n\n## 独立 Core 拆分与回合结束输入建议\n\n- 桌面端直接持有本地业务存储，移除随包 Core 子进程、旧管道传输与生命周期链路；启动不再等待本机 Core 握手，本机直跑无需授权轮询。\n- 新增回合结束输入建议：模型生成、Tab 接受、Esc 忽略、按会话持久化。\n- Pi 回退改用编辑集：只记录本轮受控写入触碰的文件，不再每轮全量扫描工作区；managed 根下的会话工作台目录与 `.gradle` 不再进入基线。\n- 修复：配对只读连接不再请求工作区记忆；Core 切换作废的过期请求不再刷控制台；本机管道请求区分未发送与已发送未确认；拖拽分隔条时侧栏与主区不再整棵重渲染；未配置重试策略时回到默认重试次数。\n- 内置 Core 版本 0.1.26；无数据迁移，已有会话、工作区与 Core 绑定继续有效。\n\n## 发行版说明\n\n- 账户体系只存在于商业版构建；开源版按设计整组隐藏账户入口，看不到登录入口属于预期行为。\n- 商业版未登录时只保留「账户与资料」作为登录入口，额度与用量、订阅方案、团队在登录后出现。\n\n## 平台与验收\n\n- macOS arm64：商业版与开源版各一套 DMG/ZIP，ad-hoc 签名、未公证；包校验、签名与 DR、更新元数据、包内 Core、启动冒烟。\n- Windows x64：商业版与开源版各一套 NSIS 安装包，未签名（安装时会有 SmartScreen 提示）；afterPack 图标与版本写入自校验、Pi runtime 探针、启动冒烟。\n\n## 升级提示\n\n- 无数据迁移；已有会话、工作区、Core 绑定继续有效。\n- 开源版与商业版更新源相互独立，共用应用身份，不能并存。\n",
     "draft": false,
     "prerelease": false,
-    "created_at": "2026-11-24T10:52:40Z",
-    "published_at": "2026-11-24T11:09:10Z",
-    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.2"
+    "created_at": "2026-12-03T06:18:16Z",
+    "published_at": "2026-12-03T06:34:54Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.34"
+  },
+  {
+    "id": "RE_kwDOTfo-884bq0sv",
+    "tag_name": "v0.17.33",
+    "name": "Profer v0.17.33",
+    "body": "# Profer v0.17.33\n\n## 版本对齐重发\n\n- 本版与 0.17.32 代码一致，仅推进版本号，用于把 macOS 商业版、macOS 开源版、Linux 商业版、Windows 商业版统一到同一版本，便于跨机器核对版本与发行版差异。\n- 内置 Core 版本 0.1.26；Core 身份、证书与已有配对绑定不受升级影响。\n\n## 发行版说明\n\n- 账户体系（账户与资料、额度与用量、订阅方案、团队）**只存在于商业版构建**：开源版按设计把这些入口整组隐藏，因此开源版看不到登录入口属于预期行为，不是回归。\n- 商业版未登录时只保留「账户与资料」作为登录入口，额度与用量、订阅方案、侧栏余额条在登录后才出现。\n\n## 平台与验收\n\n- macOS arm64：商业版与开源版各一套 DMG/ZIP，ad-hoc 签名、未公证；包校验、签名与 DR、更新元数据、包内 Core、启动冒烟全部通过。\n- Linux x64：商业版 DEB/AppImage；闭包校验、包内 Core、启动冒烟通过（宿主需保证 chrome-sandbox 为 root:root 4755）。\n- Windows x64：商业版 NSIS 安装包，未签名（安装时会有 SmartScreen 提示）；afterPack 图标与版本写入自校验、Pi runtime 探针、启动冒烟通过。\n- Linux Headless Core：商业版与开源版各一份 tar.gz，解压后须保留完整运行目录，按包内 README 启动。\n\n## 升级提示\n\n- 无数据迁移；已有会话、工作区、Core 绑定继续有效。\n- 开源版更新源与商业版更新源相互独立，切勿交叉安装：两个发行版共用应用身份，不能并存。\n",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-01T01:51:03Z",
+    "published_at": "2026-12-01T03:14:45Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.33"
   },
   {
     "id": "RE_kwDOTfo-884a2END",
