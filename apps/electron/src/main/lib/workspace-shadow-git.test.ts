@@ -228,7 +228,7 @@ test.skipIf(!gitPath)(
 )
 
 test.skipIf(!gitPath)(
-  'managed 工作区：Profer 配置与技能目录不进基线，会话目录里的工作文件要进',
+  'managed 工作区：Profer 配置、技能目录与会话工作台不进基线，根下用户文件仍要进',
   async () => {
     const slug = 'managed-delta'
     const workspace: AgentWorkspace = {
@@ -250,6 +250,7 @@ test.skipIf(!gitPath)(
     mkdirSync(join(root, 'workspace-files', '.context'), { recursive: true })
     mkdirSync(join(root, '11111111-1111-4111-8111-111111111111', 'src'), { recursive: true })
     writeFileSync(join(root, 'mcp.json'), '{"servers":{}}', 'utf8')
+    writeFileSync(join(root, 'notes.md'), '# 用户文件\n', 'utf8')
     writeFileSync(join(root, 'skills', 'demo', 'SKILL.md'), '# skill', 'utf8')
     writeFileSync(join(root, 'workspace-files', '.context', 'note.md'), 'note', 'utf8')
     writeFileSync(join(root, '11111111-1111-4111-8111-111111111111', 'src', 'main.ts'), 'export {}\n', 'utf8')
@@ -262,7 +263,10 @@ test.skipIf(!gitPath)(
       gitDir: getWorkspaceShadowRepoDir(workspace.id),
     })
     const paths = tree.stdout.split('\n').filter(Boolean).map((path) => path.replace(`roots/${workspace.id}/`, ''))
-    expect(paths).toContain('11111111-1111-4111-8111-111111111111/src/main.ts')
+    // 会话工作台是 Agent 运行现场（工具产物、附件、日志），每轮都在变；
+    // 纳入全量采集会挤占预算并让用户文件的 diff 淹没在噪声里。
+    expect(paths.some((path) => path.startsWith('11111111-1111-4111-8111-111111111111/'))).toBe(false)
+    expect(paths).toContain('notes.md')
     expect(paths).not.toContain('mcp.json')
     expect(paths.some((path) => path.startsWith('skills/'))).toBe(false)
     expect(paths.some((path) => path.startsWith('workspace-files/'))).toBe(false)
