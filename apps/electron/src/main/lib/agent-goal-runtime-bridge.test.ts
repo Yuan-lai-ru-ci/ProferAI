@@ -15,6 +15,7 @@ import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-er
 import { normalizeHeadlessSendInput } from './agent-input-origin'
 import { forwardHeadlessAgentCompletion, getAgentStopCompletionOptions } from './agent-headless-runner-registry'
 import { createShadowEvidenceLedger, resolveWriteToolFact, sameEvidencePath } from './workspace-shadow-write-evidence'
+import { createShadowEditSink } from './workspace-shadow-edits'
 
 // 本文件验证的是**旧路径**的拒绝语义（runtime 与渠道不匹配等）。
 // 新链已默认开启，这里显式关掉，避免用例静默切到另一条分支。
@@ -227,6 +228,16 @@ function ownerFixture(
     // S2：证据采集规则已抽到 workspace-shadow-write-evidence.ts，编译 sendMessage 时必须注入。
     createShadowEvidenceLedger,
     resolveWriteToolFact,
+    createShadowEditSink,
+    // 与 agent-orchestrator 的 SHADOW_BEGIN_WAIT_MS 同语义：超时后以空基线继续，不拖住首字。
+    withShadowBeginTimeout: (promise: Promise<unknown>, fallback: unknown) => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(fallback), 2000)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      promise.then(
+        (value) => { clearTimeout(timer); resolve(value) },
+        () => { clearTimeout(timer); resolve(fallback) },
+      )
+    }),
     console: quietConsole,
   })
   // 只触发本测试覆盖的 preflight/stop 边界，adapter.query 不会执行。

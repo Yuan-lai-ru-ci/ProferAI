@@ -90,7 +90,7 @@ describe('Pi Profer in-process tool bridges', () => {
     const sdk = await import('@earendil-works/pi-coding-agent')
     const context: PiBuiltinToolsContext = {
       sessionId: 'prepared-sdk-probe', channelId: 'fixture', agentRuntime: 'pi',
-      disabledToolGroups: ['task-graph', 'memory', 'collaboration', 'automation', 'browser', 'clipboard', 'preview', 'image', 'web', 'ppt-materials', 'mcp'],
+      disabledToolGroups: ['task-graph', 'memory', 'collaboration', 'automation', 'browser', 'clipboard', 'computer', 'preview', 'image', 'web', 'ppt-materials', 'mcp'],
       allowedPresetOperations: [],
     }
     let invoked = false

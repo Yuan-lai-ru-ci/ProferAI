@@ -37,6 +37,7 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
       registerWebContents() {}, randomUUID: () => 'fixture-uuid',
       startCoreSessionMirror: async () => {},
       createAgentRunContext: () => ({ traceId: 'fixture' }),
+      logLifecycle() {},
       ipcMain: { handle: (_channel: string, callback: typeof invoke) => { invoke = callback } },
     }
     new Function(...Object.keys(dependencies), js)(...Object.values(dependencies))
@@ -72,6 +73,7 @@ test('本机直跑发送保留本机会话 ID，走桌面协调链而非 Core', 
     updateAgentSessionUiMeta: () => {},
     getAgentPresetByReference: () => ({}),
     feishuBridgeManager: { startSessionMirrorRun: async () => {} },
+    logLifecycle() {},
     async runAgent(value: object, owner: object) {
       expect(value).toMatchObject(input)
       expect((value as { goalProposal?: unknown }).goalProposal).toBeUndefined()

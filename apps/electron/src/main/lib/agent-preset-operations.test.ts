@@ -212,7 +212,8 @@ describe('Agent preset creation operations', () => {
       standard,
       { presetId: 'standard', presetScope: 'builtin-meta' },
     )
-    expect(elevated.enabledToolGroups).toEqual([...AGENT_PRESET_TOOL_GROUPS])
+    // standard 默认关闭 computer（最高危能力组），其余能力组相对 minimal 全部提升。
+    expect(elevated.enabledToolGroups).toEqual(AGENT_PRESET_TOOL_GROUPS.filter((group) => group !== 'computer'))
     expect(elevated.elevatesCapabilities).toBe(true)
     expect(elevated.subagentsEnabled).toBe(true)
 
@@ -222,7 +223,8 @@ describe('Agent preset creation operations', () => {
       minimal,
       { presetId: 'minimal', presetScope: 'builtin-meta' },
     )
-    expect(restricted.disabledToolGroups).toEqual([...AGENT_PRESET_TOOL_GROUPS])
+    // standard 已默认禁用 computer，切到 minimal 时 computer 不是「新增限制」。
+    expect(restricted.disabledToolGroups).toEqual(AGENT_PRESET_TOOL_GROUPS.filter((group) => group !== 'computer'))
     expect(restricted.enabledToolGroups).toEqual([])
     expect(restricted.elevatesCapabilities).toBe(false)
   })

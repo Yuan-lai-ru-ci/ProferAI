@@ -685,7 +685,7 @@ export async function buildProductMcpInjectorArgs(
       return [disabledTools]
     case 'computer':
       requireCapability(capabilities, 'computer')
-      return [disabledTools]
+      return [{ sessionId: ctx.sessionId, disabledTools }]
     case 'browser': {
       const capability = requireCapability(capabilities, 'browser')
       return [

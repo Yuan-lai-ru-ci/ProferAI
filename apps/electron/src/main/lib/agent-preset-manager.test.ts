@@ -120,10 +120,11 @@ describe('listAgentPresets', () => {
   test('内置预设的能力、提示词与版本和当前运行时契约一致', () => {
     const presets = listAgentPresets(WS_A)
     const standard = presets.find((p) => p.id === BUILTIN_PRESET_STANDARD)!
-    expect(standard.version).toBe('1.2.0')
+    expect(standard.version).toBe('1.3.0')
     expect(standard.description).toContain('完整能力')
     expect(standard.promptSections?.[0]).toContain('不要因为能力可用就主动扩大任务范围')
-    expect(standard.disabledToolGroups).toBeUndefined()
+    // 桌面操作可控制整台电脑：standard 默认关闭，需用户显式开启。
+    expect(standard.disabledToolGroups).toEqual(['computer'])
     expect(standard.disabledTools).toBeUndefined()
     expect(standard.skillSlugs).toBeUndefined()
     expect(standard.mcpServerNames).toBeUndefined()
@@ -131,10 +132,10 @@ describe('listAgentPresets', () => {
     expect(standard.permissionMode).toBeUndefined()
 
     const code = presets.find((p) => p.id === BUILTIN_PRESET_CODE)!
-    expect(code.version).toBe('1.5.0')
+    expect(code.version).toBe('1.6.0')
     expect(code.description).toContain('既有图片输出')
     expect(code.effort).toBe('high')
-    expect(code.disabledToolGroups).toEqual(['automation', 'browser', 'clipboard', 'ppt-materials'])
+    expect(code.disabledToolGroups).toEqual(['automation', 'browser', 'clipboard', 'ppt-materials', 'computer'])
     expect(code.disabledTools).toEqual(['generate_image', 'create_skin'])
     expect(code.skillSlugs).toBeUndefined()
     expect(code.mcpServerNames).toBeUndefined()
@@ -1143,7 +1144,7 @@ describe('派生预设（basePresetId）', () => {
       presetId: BUILTIN_PRESET_CODE,
       presetScope: 'builtin-meta',
       presetVersion: '1.0.0',
-    }, WS_A).version).toBe('1.5.0')
+    }, WS_A).version).toBe('1.6.0')
   })
 
   test('基于代码元预设的岗位会跟随基座 Prompt 变化，但保留自己的描述和追加段', () => {

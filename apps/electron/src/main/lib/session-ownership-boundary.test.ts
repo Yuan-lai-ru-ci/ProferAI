@@ -14,7 +14,7 @@ describe('桌面会话持久化写权边界', () => {
     expect(guard - start).toBeLessThan(2500)
   })
   test('索引实例只读、写边界保护及 shutdown 不刷回 Core 数据', () => {
-    expect(source).toContain('{ readOnly: coreOwnsSessionStore }')
+    expect(source).toContain('readOnly: coreOwnsSessionStore,')
     expect(source).toContain('const writeIndex = (index: AgentSessionsIndex) => {\n  assertDesktopSessionWriteAllowed()')
     expect(source).toContain('if (coreOwnsSessionStore()) {\n    persistenceQueue.dispose()')
   })

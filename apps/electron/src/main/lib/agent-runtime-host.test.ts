@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test'
 import type { AgentPreset, AgentSessionMeta, AgentStreamPayload, SDKMessage } from '@profer/shared'
 import { AgentFilePreviewSessionManager, agentFilePreviewSessionManager } from './agent-file-preview-session'
+import { computerController } from './computer-controller'
 
 const meta: AgentSessionMeta = {
   id: 'session-1',
@@ -628,6 +629,8 @@ describe('Electron Agent host ports', () => {
  * 缺能力时逐条记为「能力不可用」（既不静默跳过也不整体失败）。
  */
 describe('B8 · 产品 MCP 注入的宿主接线', () => {
+  // 固定「宿主具备桌面操作驱动」，否则断言会随构建机是否安装 Cua Driver 漂移。
+  computerController.availability = () => ({ available: true })
   const preset: AgentPreset = { id: 'preset-policy', name: '内置 MCP 预设', description: '', isBuiltin: false, createdAt: 0, updatedAt: 0 }
   const enabledPolicy = {
     preset,
@@ -683,7 +686,7 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     })
     const productNames = namesOf(await host.resources.load({ sessionId: 'session-1', cwd: sessionCwd }))
       .filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['ppt-delivery'])
+    expect(productNames).toEqual(['ppt-delivery', 'computer'])
     clearAgentRuntimeRunFacts('session-1')
     agentRuntimePolicyRuns.releaseRun('session-1')
   })
@@ -742,7 +745,7 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     }).load({ sessionId: 'no-workspace-session' })
     // 该会话有 meta 但没有 workspaceId / cwd ⇒ 只剩不依赖工作区的服务器。
     const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['ppt-delivery', 'clipboard', 'browser'])
+    expect(productNames).toEqual(['ppt-delivery', 'clipboard', 'browser', 'computer'])
     clearAgentRuntimeRunFacts('no-workspace-session')
     agentRuntimePolicyRuns.releaseRun('no-workspace-session')
   })
@@ -924,8 +927,10 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
         browser: { allowedRoots: [sessionCwd] },
       },
     })
-    expect(outcome.injected).toEqual([...PRODUCT_MCP_INJECTION_ORDER])
-    expect(Object.keys(mcpServers)).toEqual([...PRODUCT_MCP_INJECTION_ORDER])
+    // standard 预设默认禁用 computer（最高危能力组），其余八条按旧链顺序注入。
+    const expectedOrder = PRODUCT_MCP_INJECTION_ORDER.filter(id => id !== 'computer')
+    expect(outcome.injected).toEqual([...expectedOrder])
+    expect(Object.keys(mcpServers)).toEqual([...expectedOrder])
     clearAgentRuntimeRunFacts('session-1')
     agentRuntimePolicyRuns.releaseRun('session-1')
   })
