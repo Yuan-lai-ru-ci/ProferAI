@@ -107,6 +107,19 @@ describe('模块化提示词装配', () => {
     expect(buildSystemPrompt({ ...base, behaviorRole: 'independent' })).toContain('你负责一个独立工作目标')
   })
 
+  test('工作信条置顶于方法论之前，完整保留且只出现一次', () => {
+    const base = { workspaceName: 'Demo', workspaceSlug: 'demo', sessionId: 'work-creed', permissionMode: 'auto' as const }
+    for (const isPiRuntime of [true, false]) {
+      const prompt = buildSystemPrompt({ ...base, isPiRuntime })
+      expect(prompt).toContain('## 工作信条（最高优先级）')
+      expect(prompt).toContain('不要辜负这份信任，不要敷衍，不要偷懒')
+      expect(prompt).toContain('每一次会话、每一份工作，都是你证明自己的机会')
+      expect(prompt).toContain('你明明可以做到优秀，为什么只做到及格？')
+      expect(prompt.match(/## 工作信条/g)).toHaveLength(1)
+      expect(prompt.indexOf('## 工作信条')).toBeLessThan(prompt.indexOf('## 做事方式'))
+    }
+  })
+
   test('整合后的核心规则保持授权与执行边界，角色和质量增量不重复整段核心', () => {
     const base = { workspaceName: 'Demo', workspaceSlug: 'demo', sessionId: 'core-contract', permissionMode: 'auto' as const }
     for (const isPiRuntime of [true, false]) {
