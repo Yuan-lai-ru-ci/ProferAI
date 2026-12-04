@@ -23,6 +23,7 @@ import { coreTargetsAtom, coreTargetsLoadedAtom, coreCatalogCacheWorkspacesAtom,
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
 import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
+import { SessionIndexGuard } from './components/app-shell/SessionIndexRepairDialog'
 import { SmoothWheelInitializer } from './hooks/useSmoothWheel'
 import {
   themeModeAtom,
@@ -1262,6 +1263,7 @@ if (isQuickTaskWindow) {
     <React.StrictMode>
       <ThemeInitializer />
       <CoreCatalogCacheInitializer />
+      <SessionIndexGuard />
       <CoreStartupGate>
         <AgentSettingsInitializer />
       <NotificationsInitializer />

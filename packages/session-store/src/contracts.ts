@@ -1,6 +1,8 @@
 import type { SessionPayloadCodec, PayloadIssue, PayloadWriteContext } from './payload-codec'
 import type { SessionBlobRef } from '../../shared/src/constants/session-storage'
-import type { AgentMessage, AgentRuntime, AgentSessionMeta, SDKMessage } from '@profer/shared'
+import type { AgentMessage, AgentRuntime, AgentSessionMeta, SDKMessage, SessionIndexBackupCandidate, SessionIndexRepairInput, SessionIndexRepairResult, SessionIndexStatus, SessionIndexStatusKind } from '@profer/shared'
+
+export type { SessionIndexBackupCandidate, SessionIndexRepairInput, SessionIndexRepairResult, SessionIndexStatus, SessionIndexStatusKind } from '@profer/shared'
 
 export interface AgentSessionsIndex {
   version: number
@@ -34,6 +36,12 @@ export interface SyncSessionIndexStore {
   write(index: AgentSessionsIndex): void
   /** 立即写完合并窗口内的待落盘更新；immediate 模式为空操作。 */
   flushSync(): void
+  /** 当前索引健康状态与可恢复备份；损坏时不抛错。 */
+  getStatus(): SessionIndexStatus
+  /** 是否处于损坏保护态（读降级、写拒绝）。 */
+  isCorrupted(): boolean
+  /** 从备份恢复或从 jsonl 重建；成功后可继续正常读写。 */
+  repair(input: SessionIndexRepairInput): SessionIndexRepairResult
   list(includeArchived?: boolean): AgentSessionMeta[]
   countArchived(): number
   get(sessionId: string): AgentSessionMeta | undefined

@@ -92,6 +92,9 @@ import type {
   MessageSearchResult,
   BranchTreeSnapshot,
   AgentSessionMeta,
+  SessionIndexRepairInput,
+  SessionIndexRepairResult,
+  SessionIndexStatus,
   AgentSessionHandoffRequest,
   AgentSessionHandoffResult,
   AgentRuntime,
@@ -876,6 +879,12 @@ export interface ElectronAPI {
 
   /** 获取 Agent 会话列表（includeArchived=true 时包含已归档会话） */
   listAgentSessions: (includeArchived?: boolean) => Promise<AgentSessionMeta[]>
+
+  /** 读取会话索引健康状态与可恢复备份；损坏时列表降级为空，UI 据此展示修复入口 */
+  getSessionIndexStatus: () => Promise<SessionIndexStatus>
+
+  /** 修复会话索引：从备份恢复或从 jsonl 重建 */
+  repairSessionIndex: (input: SessionIndexRepairInput) => Promise<SessionIndexRepairResult>
 
   /** 获取单个 Agent 会话 meta（归档会话兜底读取；不存在返回 null） */
   getAgentSessionMeta: (id: string) => Promise<AgentSessionMeta | null>
@@ -2745,6 +2754,14 @@ const electronAPI: ElectronAPI = {
   // Agent 会话管理
   listAgentSessions: (includeArchived?: boolean) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_SESSIONS, includeArchived)
+  },
+
+  getSessionIndexStatus: () => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_SESSION_INDEX_STATUS)
+  },
+
+  repairSessionIndex: (input: SessionIndexRepairInput) => {
+    return ipcRenderer.invoke(AGENT_IPC_CHANNELS.REPAIR_SESSION_INDEX, input)
   },
 
   getAgentSessionMeta: (id: string) => {

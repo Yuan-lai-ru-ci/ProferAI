@@ -11,7 +11,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, rmSync, renameSync, readdirSync, cpSync, copyFileSync, createReadStream, createWriteStream, type WriteStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { rm as rmAsync, copyFile as copyFileAsync, mkdir as mkdirAsync, rename as renameAsync, unlink as unlinkAsync } from 'node:fs/promises'
-import { createAgentSessionIndexStore } from './agent-session-index'
+import { createAgentSessionIndexStore, SessionIndexCorruptedError, type SessionIndexRepairInput, type SessionIndexRepairResult, type SessionIndexStatus } from './agent-session-index'
 import { createSyncSessionMessageStore, type AgentSessionsIndex } from '@profer/session-store'
 import { SessionPersistenceQueue, type PersistenceReceipt } from './session-persistence-queue'
 import { deleteAgentContextUsageSnapshot } from './agent-context-usage-store'
@@ -571,6 +571,8 @@ export function reconcileProjectSessionIndexesNow(): void {
  */
 const readIndex = () => {
   const index = readIndexRaw()
+  // 损坏时 read 已降级为空索引；不能拿空索引去对账/回写，否则会覆盖待恢复的历史数据。
+  if (!coreOwnsSessionStore() && sessionIndex.isCorrupted()) return index
   if (!coreOwnsSessionStore() && reconcileProjectSessionIndexes(index)) sessionIndex.write(index)
   if (index !== lastLayoutSyncIndex) {
     lastLayoutSyncIndex = index
@@ -805,6 +807,24 @@ export function toAgentSessionSummary(meta: AgentSessionMeta): AgentSessionMeta 
   if (meta.piFileCheckpoints === undefined && meta.piEntryBindings === undefined) return meta
   const { piFileCheckpoints: _fileCheckpoints, piEntryBindings: _entryBindings, ...rest } = meta
   return rest
+}
+
+/** 会话索引健康状态与可恢复备份；损坏时不抛错，供修复入口展示。 */
+export function getAgentSessionIndexStatus(): SessionIndexStatus {
+  if (coreOwnsSessionStore()) {
+    return { status: 'ok', path: getAgentSessionsIndexPath(), backups: [] }
+  }
+  return sessionIndex.getStatus()
+}
+
+/** 从备份恢复或从 jsonl 重建会话索引；修复后刷新布局注册表与项目镜像。 */
+export function repairAgentSessionIndex(input: SessionIndexRepairInput): SessionIndexRepairResult {
+  if (coreOwnsSessionStore()) throw new Error('会话索引由本机 Core 管理，请在 Core 侧修复')
+  const result = sessionIndex.repair(input)
+  const index = sessionIndex.read()
+  syncSessionStorageLayouts(index.sessions)
+  mirrorProjectSessionIndexes(index)
+  return result
 }
 
 export function listAgentSessions(includeArchived = false): AgentSessionMeta[] {

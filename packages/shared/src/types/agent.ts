@@ -2514,6 +2514,39 @@ export interface AgentNavigationIndexPayload {
   total: number
 }
 
+// ===== 会话索引健康与修复 =====
+
+export type SessionIndexStatusKind = 'ok' | 'missing' | 'corrupted'
+
+export interface SessionIndexBackupCandidate {
+  path: string
+  mtimeMs: number
+  size: number
+  /** 能解析出的会话数；null 表示文件不是有效索引。 */
+  sessions: number | null
+}
+
+export interface SessionIndexStatus {
+  status: SessionIndexStatusKind
+  path: string
+  error?: string
+  backups: SessionIndexBackupCandidate[]
+}
+
+export type SessionIndexRepairStrategy = 'restore-backup' | 'rebuild-from-jsonl'
+
+export interface SessionIndexRepairInput {
+  strategy: SessionIndexRepairStrategy
+  /** restore-backup 时必填；必须是索引同目录下的备份文件。 */
+  backupPath?: string
+}
+
+export interface SessionIndexRepairResult {
+  status: 'ok'
+  sessions: number
+  source: string
+}
+
 // ===== IPC 通道常量 =====
 
 /**
@@ -2523,6 +2556,10 @@ export const AGENT_IPC_CHANNELS = {
   // 会话管理
   /** 获取会话列表 */
   LIST_SESSIONS: 'agent:list-sessions',
+  /** 读取会话索引健康状态与可恢复备份 */
+  GET_SESSION_INDEX_STATUS: 'agent:get-session-index-status',
+  /** 修复会话索引：从备份恢复或从 jsonl 重建 */
+  REPAIR_SESSION_INDEX: 'agent:repair-session-index',
   /** 获取单个会话 meta（归档会话兜底读取；不存在返回 null） */
   GET_SESSION_META: 'agent:get-session-meta',
   /** 读取某会话持久化的回合结束输入建议（重启后恢复） */

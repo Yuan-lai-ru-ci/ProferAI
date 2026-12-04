@@ -240,9 +240,12 @@ import {
   snapshotAgentRuntimeMeta,
   restoreAgentRuntimeMeta,
   countArchivedAgentSessions,
+  getAgentSessionIndexStatus,
+  repairAgentSessionIndex,
 } from './lib/agent-session-manager'
 import { listAgentPresets, listGlobalAgentPresets, getDefaultPresetId, setDefaultPresetId, setDefaultPresetReference, enableGlobalPresetInWorkspace, disableGlobalPresetInWorkspace, rebindAndDisableGlobalPresetScope, setWorkspacePresetEnabled, rebindAgentSessionPreset, rebindAutomationPreset, createAgentPreset, createGlobalAgentPreset, promoteWorkspacePresetToGlobal, copyAgentPreset, copyPresetToWorkspace, updateAgentPreset, updateGlobalAgentPreset, deleteAgentPreset, deleteGlobalAgentPreset, getAgentPreset, getPresetReferenceReport, serializeAgentPresetsForExport, importAgentPresets } from './lib/agent-preset-manager'
 import { getAgentSessionNavigationIndex } from './lib/agent-navigation-index'
+import type { SessionIndexRepairInput, SessionIndexStatus } from './lib/agent-session-index'
 import { createHandoffSession } from './lib/session-handoff-service'
 import { getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
 import { registerTurnSuggestionService, getPersistedTurnSuggestion, clearPersistedTurnSuggestion } from './lib/turn-suggestion-service'
@@ -2102,6 +2105,21 @@ export function registerIpcHandlers(): void {
       }
       return sessions
     }
+  )
+
+  // 会话索引健康状态：损坏时列表已降级为空，UI 据此展示修复入口。
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.GET_SESSION_INDEX_STATUS,
+    async (): Promise<SessionIndexStatus> => getAgentSessionIndexStatus(),
+  )
+
+  // 修复会话索引：从同目录备份恢复，或从 agent-sessions/*.jsonl 重建。
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.REPAIR_SESSION_INDEX,
+    async (event, input: SessionIndexRepairInput) => {
+      assertMainWindowSender(event, getMainWindow)
+      return repairAgentSessionIndex(input)
+    },
   )
 
   // 轻量：对话 + Agent 会话的归档计数（不传输 meta 列表）

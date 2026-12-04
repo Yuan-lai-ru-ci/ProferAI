@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSyncSessionIndexStore } from './sync-index-store'
+import { createSyncSessionIndexStore, SessionIndexCorruptedError } from './sync-index-store'
 import type { AgentSessionsIndex } from './contracts'
 import type { SessionStoreWriteSample } from './write-observer'
 
@@ -103,10 +103,60 @@ describe('sync session index store: 索引恢复保护', () => {
     const pi = JSON.stringify({ version: 1, states: { old: piFields } })
     await writeFile(piStatePath, pi, 'utf8')
     const store = createSyncSessionIndexStore(() => indexPath)
-    expect(() => store.read()).toThrow('会话索引')
-    expect(() => store.write({ version: 1, sessions: [meta('new')] })).toThrow('会话索引')
+    // 损坏时读降级为空索引，状态标记为 corrupted；写入仍被拒绝，避免覆盖原始数据。
+    expect(store.read().sessions).toEqual([])
+    expect(store.getStatus().status).toBe('corrupted')
+    expect(() => store.write({ version: 1, sessions: [meta('new')] })).toThrow(SessionIndexCorruptedError)
     expect(await readFile(indexPath, 'utf8')).toBe('{invalid')
     expect(await readFile(piStatePath, 'utf8')).toBe(pi)
+  })
+
+  test('损坏且无默认备份时给出状态与可恢复的历史备份', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, '{invalid', 'utf8')
+    const legacy = JSON.stringify({ version: 1, sessions: [meta('legacy')] })
+    await writeFile(`${indexPath}.pre-snow-migration-20261117.bak`, legacy, 'utf8')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    const status = store.getStatus()
+    expect(status.status).toBe('corrupted')
+    expect(status.backups.some(backup => backup.path.endsWith('.pre-snow-migration-20261117.bak') && backup.sessions === 1)).toBe(true)
+  })
+
+  test('从历史备份恢复后状态回到 ok，写入恢复', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, '{invalid', 'utf8')
+    const backupPath = `${indexPath}.pre-snow-migration-20261117.bak`
+    await writeFile(backupPath, JSON.stringify({ version: 1, sessions: [meta('legacy')] }), 'utf8')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    expect(store.getStatus().status).toBe('corrupted')
+    const result = store.repair({ strategy: 'restore-backup', backupPath })
+    expect(result.sessions).toBe(1)
+    expect(store.getStatus().status).toBe('ok')
+    expect(store.get('legacy')?.id).toBe('legacy')
+    store.write({ version: 1, sessions: [meta('next')] })
+    expect(store.get('next')?.id).toBe('next')
+  })
+
+  test('从 jsonl 重建索引：标题取首条用户消息，Pi 会话按 harness 文件识别', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, '{invalid', 'utf8')
+    const dir = join(root, 'agent-sessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'claude-1.jsonl'), JSON.stringify({ type: 'user', message: { content: '修复 Windows 索引' }, _createdAt: 1700000000000 }) + '\n')
+    await writeFile(join(dir, 'pi-1.jsonl'), JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'Pi 会话标题' }] } }) + '\n')
+    await writeFile(join(dir, 'pi-1-pi-harness.jsonl'), '{}\n')
+    await writeFile(join(dir, 'graph-1-graph.jsonl'), '{}\n')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    const result = store.repair({ strategy: 'rebuild-from-jsonl' })
+    expect(result.sessions).toBe(2)
+    const sessions = store.list(true)
+    const claude = sessions.find(session => session.id === 'claude-1')
+    const pi = sessions.find(session => session.id === 'pi-1')
+    expect(claude?.title).toBe('修复 Windows 索引')
+    expect(claude?.agentRuntime).toBe('claude')
+    expect(pi?.title).toBe('Pi 会话标题')
+    expect(pi?.agentRuntime).toBe('pi')
+    expect(sessions.some(session => session.id === 'graph-1')).toBe(false)
   })
 
   test('索引缺失但消息存在时不能当新安装写入空索引', async () => {
@@ -114,8 +164,9 @@ describe('sync session index store: 索引恢复保护', () => {
     await mkdir(join(root, 'agent-sessions'))
     await writeFile(join(root, 'agent-sessions', 'old.jsonl'), '{"type":"user"}\n')
     const store = createSyncSessionIndexStore(() => indexPath)
-    expect(() => store.read()).toThrow('会话索引')
-    expect(() => store.write({ version: 1, sessions: [meta('new')] })).toThrow('会话索引')
+    expect(store.read().sessions).toEqual([])
+    expect(store.getStatus().status).toBe('corrupted')
+    expect(() => store.write({ version: 1, sessions: [meta('new')] })).toThrow(SessionIndexCorruptedError)
     expect(await readFile(join(root, 'agent-sessions', 'old.jsonl'), 'utf8')).toBe('{"type":"user"}\n')
   })
 
