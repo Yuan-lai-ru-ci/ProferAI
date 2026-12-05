@@ -23,8 +23,8 @@ interface Runtime {
   sessions: { create(input: { workspaceId: string; title: string; runtime: 'pi' }): AgentSessionMeta; appendMessages(id: string, messages: unknown[]): void }
   shutdown(): Promise<void>
 }
-const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).pathname
-const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).pathname
+const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).href
+const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).href
 const { createCoreAgentRuntime } = await import(runtimePath) as { createCoreAgentRuntime(input: { host: string; port: number; configDir: string; workspaceRoot: string; mockAgent: boolean }): Runtime }
 const { createCoreServer, listenCoreServer, closeCoreServer } = await import(serverPath) as {
   createCoreServer(input: { runtime: Runtime; version: string; apiKey?: string; authorizeRequest?: () => boolean }): Server

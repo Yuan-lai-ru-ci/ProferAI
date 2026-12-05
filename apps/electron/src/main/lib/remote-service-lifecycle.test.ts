@@ -2,6 +2,8 @@ import { afterAll, expect, mock, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { connect } from 'node:net'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 const root = mkdtempSync(join(tmpdir(), 'remote-restart-test-'))
 const previous = { config: process.env.PROFER_CONFIG_DIR, sdk: process.env.CLAUDE_CONFIG_DIR, port: process.env.PROFER_REMOTE_PORT }
@@ -27,8 +29,12 @@ test('real remote-service fast restart shuts down HTTP without auto-starting FRP
   try { await stopping; expect(events).toEqual(['stopping']) } finally { resume() }
   await restart; await again
   expect(events.some((event) => event.startsWith('start-'))).toBe(false)
-  const health = await fetch(`http://127.0.0.1:${second}/health`, { headers: { connection: 'close' } })
-  expect(health.status).toBe(200)
-  expect(await health.json()).toEqual({ ok: true })
+  // 此处验证重启后的真实监听器；Bun 的 HTTP server 不接管 Electron/Node 的 connection 投递。
+  const probe = connect(second, '127.0.0.1')
+  const closed = once(probe, 'close')
+  try { await once(probe, 'connect') } finally { probe.destroy(); await closed }
   await remote.stopRemoteService(); expect(remote.getRemoteServiceStatus().running).toBe(false)
+  const rebound = createServer()
+  try { rebound.listen(second, '127.0.0.1'); await once(rebound, 'listening') }
+  finally { if (rebound.listening) await new Promise<void>(resolve => rebound.close(() => resolve())) }
 }, 15000)

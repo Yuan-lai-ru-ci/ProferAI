@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, existsSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { acquireCoreExecutionLock } from './execution-lock'
 import { holdWindowsCoreOwner, requestWindowsOwner, resolveWindowsOwnerHelper } from './windows-core-owner'
@@ -9,8 +8,17 @@ import { holdWindowsCoreOwner, requestWindowsOwner, resolveWindowsOwnerHelper } 
 const runtimeDir = process.env.PROFER_TEST_CORE_RUNTIME_DIR
 const native = process.platform === 'win32' && Boolean(runtimeDir)
 
+// TEMP、USERPROFILE、LOCALAPPDATA 可能全部被验收脚本重定向到共享盘。
+function privateTemporary(prefix: string) {
+  const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const folder = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; (Get-ItemProperty -LiteralPath (Join-Path 'HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion/ProfileList' $sid)).ProfileImagePath"], { encoding: 'utf8' })
+  if (folder.status !== 0 || !folder.stdout.trim()) throw new Error(folder.stderr || '无法定位用户私有目录')
+  return mkdtempSync(join(folder.stdout.trim(), prefix))
+}
+
 test.skipIf(!native)('Given Windows 原生成品 helper When TS 控制流持锁发布读取释放 Then 与旧 writer 互斥且不泄露凭据', async () => {
-  const temporary = mkdtempSync(join(tmpdir(), 'core-owner-adapter-'))
+  const temporary = privateTemporary('core-owner-adapter-')
   const root = join(temporary, 'private-root')
   const endpoint = { version: 1 as const, pid: process.pid, port: 4242, coreId: 'fixture-core', token: 'fixture-not-a-real-credential' }
   let lost = 0
@@ -40,7 +48,7 @@ test.skipIf(!native)('Given Windows 原生成品 helper When TS 控制流持锁�
 }, 30_000)
 
 test.skipIf(!native)('Given release 原生收尾失败 When helper 已关闭写锁句柄 Then TS 必须视为失锁而非继续写入', async () => {
-  const temporary = mkdtempSync(join(tmpdir(), 'core-owner-release-failure-'))
+  const temporary = privateTemporary('core-owner-release-failure-')
   const root = join(temporary, 'private-root')
   let lost = 0
   const lease = await holdWindowsCoreOwner(runtimeDir!, root, () => { lost++ })
@@ -58,7 +66,7 @@ test.skipIf(!native)('Given release 原生收尾失败 When helper 已关闭写�
 }, 30_000)
 
 test.skipIf(!native)('Given 持锁 helper 意外退出 When Windows 进程结束 Then TS 必须触发失锁回调且拒绝后续写入', async () => {
-  const temporary = mkdtempSync(join(tmpdir(), 'core-owner-loss-'))
+  const temporary = privateTemporary('core-owner-loss-')
   const root = join(temporary, 'private-root')
   let lost = 0
   const lease = await holdWindowsCoreOwner(runtimeDir!, root, () => { lost++ })

@@ -53,15 +53,16 @@ describe('流式 ZIP 读写', () => {
   test('Given 条目数超过 65535 When 读取 Then 走 zip64 目录结尾且条目完整', async () => {
     const zipPath = join(root, 'many.zip')
     const writer = new ZipStreamWriter(zipPath)
+    // 此用例验证条目数溢出；使用 STORE，避免为六万多个微小条目重复初始化 deflate。
     const total = 65546
     for (let index = 0; index < total; index++) {
-      await writer.addBuffer(`file-${index}`, `many/${index}.txt`)
+      await writer.addBuffer(`file-${index}`, `many/${index}.png`)
     }
     await writer.finalize()
 
     const entries = await readZipEntries(zipPath)
     expect(entries.length).toBe(total)
-    expect(entries[total - 1]!.name).toBe(`many/${total - 1}.txt`)
+    expect(entries[total - 1]!.name).toBe(`many/${total - 1}.png`)
   }, 120_000)
 
   test('Given adm-zip 写出的旧备份 When 读取 Then 兼容', async () => {

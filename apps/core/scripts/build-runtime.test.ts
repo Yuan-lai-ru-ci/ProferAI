@@ -18,12 +18,16 @@ test('Core磁盘bundle清除解释器专用环境，子进程不继承BUN_BE_BUN
 })
 
 test.each(['oss', 'commercial'] as const)('Core %s 实际bundle保留对应发行版实现', async edition => {
-  const result = await Bun.build({ entrypoints: [join(import.meta.dir, '../src/index.ts')], target: 'bun', external: coreBuildPlan('/tmp/core-edition').external,
-    define: coreBuildDefines(edition), minify: { syntax: true, whitespace: false, identifiers: false } })
-  expect(result.success).toBe(true)
-  const text = await result.outputs[0]!.text()
-  for (const signature of ['verifyRegistrationOtp', '/v1/proxy/messages', '/v1/proxy/chat', 'account-service.ts']) expect(text.includes(signature)).toBe(edition === 'commercial')
-})
+  const root = mkdtempSync(join(tmpdir(), 'core-edition-'))
+  try {
+    const options = { entrypoints: [join(import.meta.dir, '../src/index.ts')], outdir: root, naming: 'core.js', target: 'bun', external: coreBuildPlan('/tmp/core-edition').external,
+      define: coreBuildDefines(edition), minify: { syntax: true, whitespace: false, identifiers: false } }
+    const child = Bun.spawnSync([process.execPath, '-e', `await Bun.build(${JSON.stringify(options)})`])
+    expect(child.exitCode, child.stderr.toString()).toBe(0)
+    const text = await Bun.file(join(root, 'core.js')).text()
+    for (const signature of ['verifyRegistrationOtp', '/v1/proxy/messages', '/v1/proxy/chat', 'account-service.ts']) expect(text.includes(signature)).toBe(edition === 'commercial')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}, 30000)
 
 test('宿主目录保留 external Pi 与目标 Claude native', () => {
   const plan = coreBuildPlan('/tmp/core-output', 'darwin', 'arm64')

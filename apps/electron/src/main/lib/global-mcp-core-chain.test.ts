@@ -37,8 +37,8 @@ interface CoreFixture {
 }
 // Nonliteral acceptance imports avoid expanding Electron tsc into the separate Core
 // app's incompatible ws ambient declarations. This remains a real module import.
-const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).pathname
-const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).pathname
+const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).href
+const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).href
 const { createCoreAgentRuntime } = await import(runtimePath) as {
   createCoreAgentRuntime(config: { host: string; port: number; configDir: string; workspaceRoot: string }): RuntimeFixture
 }

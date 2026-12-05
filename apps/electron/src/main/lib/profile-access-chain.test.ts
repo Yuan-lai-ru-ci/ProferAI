@@ -29,8 +29,8 @@ const getTargets = spyOn(targets, 'listCoreTargets').mockImplementation(() => st
 const getClient = spyOn(targets, 'getActiveCoreClient').mockImplementation(() => currentClient)
 
 // 真实 Core：owner server 与本机/远程一致走 apiKey；paired server 通过 authorizeRequest 授予配对身份。
-const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).pathname
-const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).pathname
+const runtimePath = new URL('../../../../core/src/runtime.ts', import.meta.url).href
+const serverPath = new URL('../../../../core/src/server.ts', import.meta.url).href
 const { createCoreAgentRuntime } = await import(runtimePath) as {
   createCoreAgentRuntime(config: { host: string; port: number; configDir: string; workspaceRoot: string; mockAgent: boolean }): { shutdown(): Promise<void> }
 }
