@@ -116,8 +116,8 @@ try {
 }
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-// DOM 就绪后再加载 react-dom，确保其 canUseDOM 探测为真。
-const { createRoot } = await import('react-dom/client')
+// 安装 DOM 后同步加载：既保留 canUseDOM 探测，也让所有测试在宿主初始化完成后再挂载。
+const { createRoot } = require('react-dom/client') as typeof import('react-dom/client')
 
 const recordingBuffer: React.ReactElement[] = []
 let committedElements: React.ReactElement[] = []
