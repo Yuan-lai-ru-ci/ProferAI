@@ -1,4 +1,8 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as skillManager from './global-skill-manager'
 import type { AgentPreset, AgentSessionMeta, AgentStreamPayload, SDKMessage } from '@profer/shared'
 import { AgentFilePreviewSessionManager, agentFilePreviewSessionManager } from './agent-file-preview-session'
 import { computerController } from './computer-controller'
@@ -661,7 +665,22 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
         isRuntimeRunActive: () => true,
       },
     })
-    const names = namesOf(await host.resources.load({ sessionId: 'session-1', cwd: sessionCwd }))
+    // 完整能力用例自带可读制作 Skill，不依赖构建用户安装的 Skill。
+    const root = mkdtempSync(join(tmpdir(), 'profer-host-skills-'))
+    const slug = 'profer-theme-authoring'
+    const path = join(root, 'skills', slug)
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'SKILL.md'), `---\nname: ${slug}\ndescription: Test theme authoring\n---\n`)
+    const projection = spyOn(skillManager, 'prepareRuntimeSkills').mockReturnValue({
+      path: root, diagnostics: [], skills: [{ slug, name: slug, path, scope: 'workspace', actualSource: 'workspace' }],
+    })
+    let names: string[]
+    try {
+      names = namesOf(await host.resources.load({ sessionId: 'session-1', cwd: sessionCwd }))
+    } finally {
+      projection.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
     const productNames = names.filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
     expect(names[0]).toBe('fixture')
     // 内置：meta 无 agentRuntime ⇒ claude，goal 因无报告回调不注入。

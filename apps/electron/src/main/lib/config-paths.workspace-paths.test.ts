@@ -11,6 +11,7 @@
  * 这里的期望值全部写成硬编码字面量（只跟随临时夹具根），不从被测函数推导。
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -78,14 +79,14 @@ describe('managed 快照（改造前行为逐字不变）', () => {
 
     expect(getAgentWorkspacePath(SLUG)).toBe(workspaceDir)
     expect(getWorkspaceRootPath(SLUG)).toBe(workspaceDir)
-    expect(getWorkspaceMcpPath(SLUG)).toBe(`${workspaceDir}/mcp.json`)
-    expect(getWorkspaceAgentPresetsPath(SLUG)).toBe(`${workspaceDir}/agent-presets.json`)
-    expect(getWorkspaceSkillsDir(SLUG)).toBe(`${workspaceDir}/skills`)
-    expect(getWorkspaceFilesDir(SLUG)).toBe(`${workspaceDir}/workspace-files`)
-    expect(resolveWorkspaceFilesDir(SLUG)).toBe(`${workspaceDir}/workspace-files`)
-    expect(getInactiveSkillsDir(SLUG)).toBe(`${workspaceDir}/skills-inactive`)
-    expect(getAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(`${workspaceDir}/${SESSION_ID}`)
-    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(`${workspaceDir}/${SESSION_ID}`)
+    expect(getWorkspaceMcpPath(SLUG)).toBe(join(workspaceDir, 'mcp.json'))
+    expect(getWorkspaceAgentPresetsPath(SLUG)).toBe(join(workspaceDir, 'agent-presets.json'))
+    expect(getWorkspaceSkillsDir(SLUG)).toBe(join(workspaceDir, 'skills'))
+    expect(getWorkspaceFilesDir(SLUG)).toBe(join(workspaceDir, 'workspace-files'))
+    expect(resolveWorkspaceFilesDir(SLUG)).toBe(join(workspaceDir, 'workspace-files'))
+    expect(getInactiveSkillsDir(SLUG)).toBe(join(workspaceDir, 'skills-inactive'))
+    expect(getAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(join(workspaceDir, SESSION_ID))
+    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(join(workspaceDir, SESSION_ID))
   })
 
   test('Given managed When 取会话 cwd 与 storageDir Then 两者相同（改造前的语义合并）', () => {
@@ -108,12 +109,12 @@ describe('project 模式路径', () => {
     expect(getWorkspaceRootPath(SLUG)).toBe(projectRoot)
     expect(getAgentWorkspacePath(SLUG)).toBe(proferDir)
     expect(existsSync(proferDir)).toBe(true)
-    expect(getWorkspaceMcpPath(SLUG)).toBe(`${proferDir}/mcp.json`)
-    expect(getWorkspaceAgentPresetsPath(SLUG)).toBe(`${proferDir}/agent-presets.json`)
-    expect(getWorkspaceSkillsDir(SLUG)).toBe(`${proferDir}/skills`)
-    expect(getWorkspaceFilesDir(SLUG)).toBe(`${proferDir}/workspace-files`)
-    expect(resolveWorkspaceFilesDir(SLUG)).toBe(`${proferDir}/workspace-files`)
-    expect(getInactiveSkillsDir(SLUG)).toBe(`${proferDir}/skills-inactive`)
+    expect(getWorkspaceMcpPath(SLUG)).toBe(join(proferDir, 'mcp.json'))
+    expect(getWorkspaceAgentPresetsPath(SLUG)).toBe(join(proferDir, 'agent-presets.json'))
+    expect(getWorkspaceSkillsDir(SLUG)).toBe(join(proferDir, 'skills'))
+    expect(getWorkspaceFilesDir(SLUG)).toBe(join(proferDir, 'workspace-files'))
+    expect(resolveWorkspaceFilesDir(SLUG)).toBe(join(proferDir, 'workspace-files'))
+    expect(getInactiveSkillsDir(SLUG)).toBe(join(proferDir, 'skills-inactive'))
   })
 
   test('Given project When 取会话 cwd 与 storageDir Then cwd=rootPath、storageDir 在项目内 .profer/sessions', () => {
@@ -126,9 +127,9 @@ describe('project 模式路径', () => {
     const storageDir = getAgentSessionStorageDir(SLUG, SESSION_ID)
 
     expect(cwd).toBe(projectRoot)
-    expect(storageDir).toBe(`${projectRoot}/.profer/sessions/${SESSION_ID}`)
+    expect(storageDir).toBe(join(projectRoot, '.profer', 'sessions', SESSION_ID))
     expect(storageDir).not.toBe(projectRoot)
-    expect(storageDir.startsWith(`${projectRoot}/.profer/sessions`)).toBe(true)
+    expect(storageDir.startsWith(join(projectRoot, '.profer', 'sessions'))).toBe(true)
     expect(storageDir.startsWith(configRoot)).toBe(false)
     expect(existsSync(storageDir)).toBe(true)
   })
@@ -154,7 +155,7 @@ describe('project 模式路径', () => {
     const projectRoot = realpathSync(projectDir)
     writeProjectIndex(projectDir)
 
-    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(`${projectRoot}/.profer/sessions/${SESSION_ID}`)
+    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(join(projectRoot, '.profer', 'sessions', SESSION_ID))
   })
 
   test('Given project 目录不可写 When 取 storageDir Then 自动回退中央 runtimeDir', () => {
@@ -167,13 +168,18 @@ describe('project 模式路径', () => {
     writeProjectIndex(projectDir)
     const proferDir = join(projectRoot, '.profer')
     mkdirSync(proferDir, { recursive: true })
-    chmodSync(proferDir, 0o555)
+    // 仅拒绝在临时目录中创建子目录；Windows 的 chmod 不设置此权限。
+    const windowsUser = process.platform === 'win32' ? execFileSync('whoami.exe', { encoding: 'utf8' }).trim() : undefined
+    if (windowsUser) execFileSync('icacls.exe', [proferDir, '/deny', `${windowsUser}:(AD)`])
+    else chmodSync(proferDir, 0o555)
     try {
+      expect(() => mkdirSync(join(proferDir, 'probe'))).toThrow()
       const storageDir = getAgentSessionStorageDir(SLUG, SESSION_ID)
       expect(storageDir).toBe(join(configRoot, 'agent-workspaces', SLUG, 'sessions', SESSION_ID))
       expect(existsSync(storageDir)).toBe(true)
     } finally {
-      chmodSync(proferDir, 0o755)
+      if (windowsUser) execFileSync('icacls.exe', [proferDir, '/remove:d', windowsUser])
+      else chmodSync(proferDir, 0o755)
     }
   })
 
@@ -183,8 +189,8 @@ describe('project 模式路径', () => {
     const projectRoot = realpathSync(projectDir)
     writeProjectIndex(projectDir)
 
-    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(`${projectRoot}/.profer/sessions/${SESSION_ID}`)
-    expect(resolveWorkspaceFilesDir(SLUG)).toBe(`${projectRoot}/.profer/workspace-files`)
+    expect(resolveAgentSessionWorkspacePath(SLUG, SESSION_ID)).toBe(join(projectRoot, '.profer', 'sessions', SESSION_ID))
+    expect(resolveWorkspaceFilesDir(SLUG)).toBe(join(projectRoot, '.profer', 'workspace-files'))
     expect(getWorkspaceRootPath(SLUG)).toBe(projectRoot)
 
     expect(existsSync(join(projectRoot, '.profer'))).toBe(false)

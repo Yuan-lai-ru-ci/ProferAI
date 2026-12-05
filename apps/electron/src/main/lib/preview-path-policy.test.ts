@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { getConfigDir } from './config-paths'
@@ -38,8 +38,12 @@ describe('isReadOnlyPreviewPathAllowed', () => {
   })
 
   test('系统敏感位置拒绝', () => {
-    expect(isReadOnlyPreviewPathAllowed('/etc/hosts')).toBe(false)
-    expect(isSystemSensitivePath('/etc')).toBe(true)
+    const windows = process.platform === 'win32'
+    const root = windows ? process.env.SystemRoot! : '/etc'
+    const file = windows ? join(root, 'System32', 'cmd.exe') : join(root, 'hosts')
+    expect(existsSync(file)).toBe(true)
+    expect(isReadOnlyPreviewPathAllowed(file)).toBe(false)
+    expect(isSystemSensitivePath(root)).toBe(true)
   })
 
   test('凭据目录拒绝', () => {
