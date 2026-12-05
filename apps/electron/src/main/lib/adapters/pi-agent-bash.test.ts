@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { buildWslBashArgs, ensureBashWorkingDirectory, executeLocalBashCommand, executeWslBashCommand, requireLocalBashShellPath, waitForLocalBashProcess, windowsPathToWslPath } from './pi-agent-adapter'
@@ -309,21 +309,25 @@ describe('Pi WSL Bash', () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
     })
-    const startedAt = Date.now()
-    const pending = waitForLocalBashProcess(child as never, 25, 80)
-    child.emit('exit', 0, null)
-
-    const outputInterval = setInterval(() => child.stdout.write('still running\n'), 5)
-    const safetyTimer = setTimeout(() => clearInterval(outputInterval), 300)
+    // 直接推进已注册的绝对截止回调，避免把 Windows 调度延迟误判为实现超时。
+    const timers = spyOn(globalThis, 'setTimeout')
+    const cleared = spyOn(globalThis, 'clearTimeout')
     try {
+      const pending = waitForLocalBashProcess(child as never, 25, 80)
+      child.emit('exit', 0, null)
+      child.stdout.write('still running\n')
+      child.stderr.write('more output\n')
+      expect(timers.mock.calls.map(([, delay]) => delay)).toEqual([25, 80, 25, 25])
+      const deadline = timers.mock.results[1]!.value
+      expect(cleared.mock.calls.some(([handle]) => handle === deadline)).toBe(false)
+      expect(child.stdout.destroyed).toBe(false)
+      const expire = timers.mock.calls[1]![0] as () => void
+      expire()
       await expect(pending).resolves.toBe(0)
+      expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true)
     } finally {
-      clearInterval(outputInterval)
-      clearTimeout(safetyTimer)
+      timers.mockRestore()
+      cleared.mockRestore()
     }
-
-    const elapsedMs = Date.now() - startedAt
-    expect(elapsedMs).toBeGreaterThanOrEqual(60)
-    expect(elapsedMs).toBeLessThan(200)
   })
 })
