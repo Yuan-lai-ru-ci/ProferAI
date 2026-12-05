@@ -25,7 +25,7 @@ function assistantMessage(sessionId: string, messageId: string, text: string, pa
   } as SDKMessage
 }
 
-export function createMockAgentAdapter(): AgentRuntimeAdapter {
+export function createMockAgentAdapter(wait = sleep): AgentRuntimeAdapter {
   const stopped = new Set<string>()
   return {
     runtime: 'pi',
@@ -55,12 +55,12 @@ export function createMockAgentAdapter(): AgentRuntimeAdapter {
       ]
       let streamed = '正在生成调试回复…'
       for (const step of steps) {
-        await sleep(1200)
+        await wait(1200)
         if (stopped.has(sessionId)) return
         streamed += `\n\n${step}`
         yield assistantMessage(sessionId, messageId, streamed, true)
       }
-      await sleep(400)
+      await wait(400)
       if (stopped.has(sessionId)) return
       yield assistantMessage(sessionId, messageId, reply, false)
       yield {

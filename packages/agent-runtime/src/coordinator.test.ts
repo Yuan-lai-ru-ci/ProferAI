@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError } from '@profer/shared'
 import type { AgentRuntimeAdapter, AgentRuntimeCallbacks, AgentRuntimeQuery } from './contract'
 import type { AgentRunOutcome } from './events'
@@ -1537,15 +1537,19 @@ for (const method of ['stopAndWait', 'stopAll'] as const) {
    let ready!: () => void
    const started = new Promise<void>(resolve => { ready = resolve })
    const pending = new Promise<void>(resolve => { release = resolve })
-   const coordinator = new AgentRuntimeCoordinator({ stopDeadlineMs: 25, adapters: { pi: adapter(async () => { ready(); await pending; return { status: 'completed' } }, () => new Promise<void>(() => {})) } })
+   let finishStop!: () => void
+   const stopping = new Promise<void>(resolve => { finishStop = resolve })
+   const coordinator = new AgentRuntimeCoordinator({ stopDeadlineMs: 25, adapters: { pi: adapter(async () => { ready(); await pending; return { status: 'completed' } }, () => stopping) } })
    const handle = coordinator.run(query)
    await started
-   const began = Date.now()
+   const timers = spyOn(globalThis, 'setTimeout')
    try {
-     await expect(coordinator.stopAndWait(query.sessionId)).rejects.toMatchObject({ code: 'AGENT_RUNTIME_STOP_TIMEOUT' })
-     expect(Date.now() - began).toBeLessThan(60)
+     const outcome = coordinator.stopAndWait(query.sessionId).catch((error: unknown) => error)
+     finishStop()
+     expect(await outcome).toMatchObject({ code: 'AGENT_RUNTIME_STOP_TIMEOUT' })
+     expect(timers).toHaveBeenCalledTimes(1)
      expect(coordinator.ownership.ownerCount()).toBe(1)
-   } finally { release() }
+   } finally { timers.mockRestore(); release() }
    await handle.promise
  })
 

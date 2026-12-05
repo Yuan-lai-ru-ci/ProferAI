@@ -47,7 +47,9 @@ test('Core 本地图片输出把授权图片复制到会话存储根', async () 
 test('Core 本地图片输出拒绝越界路径与非图片内容', async () => {
   const { root, context } = fixture()
   try {
-    await expect(execute(context(), '/etc/hosts')).rejects.toThrow('不在当前会话或用户已授权目录内')
+    const outside = join(root, 'outside.png')
+    writeFileSync(outside, png)
+    await expect(execute(context(), outside)).rejects.toThrow('不在当前会话或用户已授权目录内')
     await expect(execute(context(), 'notes.txt')).rejects.toThrow('不支持的图片格式')
     await expect(execute(context(), '../escape.png')).rejects.toThrow('图片文件不存在或无法访问')
   } finally {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createBashToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createControlledLocalBashOperations, wrapToolWithPermission } from './adapters/pi-agent-adapter'
+import { detectGitBash } from './git-bash-detector'
 import { createToolFact } from './pi-harness/tool-facts'
 import { createCommandExecutionLedger } from './pi-execution-ledger'
 
@@ -20,9 +21,11 @@ const executionTemplate = {
 describe('Pi execution correlation integration', () => {
   test('keeps two wrapped Bash toolCallIds separate through execution ledger and Harness facts', async () => {
     const ledger = createCommandExecutionLedger()
+    const shell = process.platform === 'win32' ? (await detectGitBash()).path : '/bin/bash'
+    if (!shell) throw new Error('Integration test requires Git Bash')
     const operations = createControlledLocalBashOperations(
       'pi-execution-correlation-test',
-      '/bin/bash',
+      shell,
       (toolCallId, result) => ledger.set(toolCallId, result),
     )
     const rawTool = createBashToolDefinition(process.cwd(), { operations })
@@ -43,8 +46,8 @@ describe('Pi execution correlation integration', () => {
 
     const firstExecution = ledger.get('tool-first')
     const secondExecution = ledger.get('tool-second')
-    expect(firstExecution).toMatchObject({ stdout: 'first', exitCode: 3, shell: '/bin/bash' })
-    expect(secondExecution).toMatchObject({ stdout: 'second', exitCode: 0, shell: '/bin/bash' })
+    expect(firstExecution).toMatchObject({ stdout: 'first', exitCode: 3, shell })
+    expect(secondExecution).toMatchObject({ stdout: 'second', exitCode: 0, shell })
     expect(ledger.get('tool-missing')).toBeUndefined()
 
     const firstFact = createToolFact(

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
+import { fork } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,36 +12,22 @@ import { Client } from '../../../packages/agent-provider-pi/node_modules/@modelc
 import { StreamableHTTPClientTransport } from '../../../packages/agent-provider-pi/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js'
 
 const pause = (ms = 150) => new Promise<void>(resolve => setTimeout(resolve, ms))
-async function endpoint(stage: 'initialize' | 'notifications/initialized' | 'tools/list') {
+async function endpoint(stage: 'sse' | 'initialize' | 'notifications/initialized' | 'tools/list') {
   const methods: string[] = []
-  let entered!: () => void, release!: () => void
-  const started = new Promise<void>(resolve => { entered = resolve })
-  const gate = new Promise<void>(resolve => { release = resolve })
-  let held = false, heldStreamClosed = false
-  const server = createServer(async (req, res) => {
-    if (req.method !== 'POST') { res.writeHead(405).end(); return }
-    let text = ''; for await (const chunk of req) text += chunk
-    const body = JSON.parse(text); methods.push(body.method)
-    if (body.method === stage && body.id === undefined && !held) {
-      held = true
-      res.once('close', () => { heldStreamClosed = true })
-      entered(); await gate
-      if (!res.destroyed) res.writeHead(202).end()
-      return
-    }
-    if (body.id === undefined) { res.writeHead(202).end(); return }
-    const result = body.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'preparation-cancel', version: '1' } } : body.method === 'tools/call' ? { content: [{ type: 'text', text: 'EXECUTION_SIGNAL_OK' }] } : { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }
-    if (body.method === stage && !held) {
-      held = true
-      res.once('close', () => { heldStreamClosed = true })
-      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': pending\n\n')
-      entered(); await gate
-      if (!res.destroyed) res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result })}\n\n`)
-    } else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
+  const started = Promise.withResolvers<void>(), ready = Promise.withResolvers<number>()
+  let closed = false
+  const child = fork(join(import.meta.dir, 'test-fixtures/mcp-held-http.cjs'), [stage], { execPath: 'node', execArgv: [], serialization: 'json' })
+  const exited = new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('exit', () => resolve()) })
+  child.on('message', (message: { port?: number; method?: string } | string) => {
+    if (message === 'entered') started.resolve()
+    else if (message === 'closed') closed = true
+    else if (typeof message === 'object' && message.port) ready.resolve(message.port)
+    else if (typeof message === 'object' && message.method) methods.push(message.method)
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { methods, started, release, heldStreamClosed: () => heldStreamClosed, servers: { demo: { type: 'http', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp` } },
-    async close() { release(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) } }
+  const port = await Promise.race([ready.promise, exited.then(() => { throw new Error('MCP fixture exited before listen') })])
+  return { methods, started: started.promise, release: () => child.send('release'), heldStreamClosed: () => closed,
+    servers: { demo: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } },
+    async close() { child.disconnect(); await exited } }
 }
 
 test.each(['initialize', 'notifications/initialized', 'tools/list'] as const)('preparation %s cancels SDK request promptly, never publishes late inventory, and next discovery works', async stage => {
@@ -120,23 +107,17 @@ test.each(['initialize', 'notifications/initialized', 'tools/list'] as const)('C
 })
 
 test('cancel final waiter while SSE endpoint handshake is pending closes actual stream before initialize', async () => {
-  let opened!: () => void, closed = false
-  const started = new Promise<void>(resolve => { opened = resolve })
-  const server = createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': no endpoint yet\n\n')
-    res.once('close', () => { closed = true }); opened()
-  })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const e = await endpoint('sse')
   const manager = new PiMcpClientManager(), controller = new AbortController()
   let settled = false
-  const pending = discoverExternalMcpTools({ sse: { type: 'sse', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/sse` } }, { manager, strict: true, workspaceSlug: 'sse-scope', signal: controller.signal }).then(value => ({ value }), error => ({ error })).finally(() => { settled = true })
+  const pending = discoverExternalMcpTools({ sse: { type: 'sse', url: e.servers.demo.url } }, { manager, strict: true, workspaceSlug: 'sse-scope', signal: controller.signal }).then(value => ({ value }), error => ({ error })).finally(() => { settled = true })
   try {
-    await started; controller.abort(); await pause()
+    await e.started; controller.abort(); await pause()
     expect(settled).toBe(true)
-    expect(closed).toBe(true)
+    expect(e.heldStreamClosed()).toBe(true)
     expect(manager.snapshots()).toEqual([])
     expect(await pending).toHaveProperty('error')
-  } finally { server.closeAllConnections(); await pending; await manager.dispose(); await new Promise<void>(resolve => server.close(() => resolve())) }
+  } finally { await pending; await manager.dispose(); await e.close() }
 })
 
 test('already aborted preparation never connects; execution uses its own signal rather than stale preparation signal', async () => {

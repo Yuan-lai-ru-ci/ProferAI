@@ -34,10 +34,10 @@ async function bounded<T>(promise: Promise<T>, milliseconds = 5000): Promise<T> 
 
 function spawnMockCore(fixture: ReturnType<typeof createCoreTestFixture>, port: number | undefined, ...args: string[]) {
   const { root } = fixture
-  return Bun.spawn([process.execPath, '--no-env-file', join(import.meta.dir, 'index.ts'), ...(port === undefined ? [] : ['--listen', `127.0.0.1:${port}`]), '--config-dir', root, '--mock-agent', ...args], {
+  return Bun.spawn([process.execPath, '--no-env-file', ...(process.platform === 'win32' ? ['--preload', join(import.meta.dir, 'test-fixtures/windows-shutdown-input.ts')] : []), join(import.meta.dir, 'index.ts'), ...(port === undefined ? [] : ['--listen', `127.0.0.1:${port}`]), '--config-dir', root, '--mock-agent', ...args], {
     cwd: root,
     env: fixture.env({ PROFER_CORE_API_KEY: 'shutdown-fixture', PROFER_CORE_WORKSPACE_ROOT: join(root, 'workspaces') }),
-    stdout: 'pipe', stderr: 'pipe',
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
 }
 
@@ -61,7 +61,7 @@ test('Given Core已监听 When 重复关闭 Then 共享同一关闭等待且可�
   expect(server.listening).toBe(false)
 })
 
-test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常退出且重启不自动重放', async () => {
+test('Given 临时mock Core有WebSocket和HTTP长连接 When 宿主请求关闭 Then 正常退出且重启不自动重放', async () => {
   const fixture = createCoreTestFixture('core-shutdown-')
   const children: ReturnType<typeof Bun.spawn>[] = []
   const sockets: WebSocket[] = []
@@ -102,7 +102,11 @@ test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常
     await post(`/sessions/${session.id}/messages`, { prompt: '退出持久化哨兵' })
     const messagesBefore = await (await fetch(`${base}/sessions/${session.id}/messages`, { headers })).json()
     expect(JSON.stringify(messagesBefore)).toContain('退出持久化哨兵')
-    child.kill('SIGTERM')
+    const stop = (child: ReturnType<typeof spawnMockCore>) => {
+      if (process.platform !== 'win32') child.kill('SIGTERM')
+      else { child.stdin.write('shutdown\n'); child.stdin.end() }
+    }
+    stop(child)
     // mock 正在运行中；必须等待停止与落盘，而不是直接退出。
     expect(await bounded(child.exited)).toBe(0)
     const restarted = await launch()
@@ -114,7 +118,7 @@ test('Given 临时mock Core有WebSocket和HTTP长连接 When SIGTERM Then 正常
     await Bun.sleep(100)
     expect(connected.frames).toHaveLength(1)
     expect(connected.frames[0]).toMatchObject({ kind: 'hello' })
-    restarted.kill('SIGTERM')
+    stop(restarted)
     expect(await bounded(restarted.exited)).toBe(0)
   } finally {
     agent.destroy()

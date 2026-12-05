@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { get } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { WebSocket } from 'ws'
 import { CHAT_IPC_CHANNELS as C } from '@profer/shared'
@@ -59,9 +60,14 @@ describe('Core Chat HTTP / WS', () => {
       expect((await call(C.READ_ATTACHMENT, ['/etc/passwd'])).status).toBe(400)
       const huge = await fetch(`${base}/chat/operations`, { method: 'POST', headers: { authorization: 'Bearer secret', 'content-type': 'application/json' }, body: JSON.stringify({ operation: C.CREATE_CONVERSATION, args: ['x'.repeat(15 * 1024 * 1024)] }) })
       expect(huge.status).toBe(413)
-      const rejected = new WebSocket(`ws://127.0.0.1:${port}/ws?token=wrong`)
-      const unauthorized = await new Promise<string>(resolve => { rejected.once('unexpected-response', (_request, response) => { response.resume(); rejected.terminate(); resolve(String(response.statusCode)) }); rejected.once('error', () => {}) })
-      expect(unauthorized).toBe('401')
+      const unauthorized = await new Promise<number | undefined>((resolve, reject) => {
+        const request = get(`http://127.0.0.1:${port}/ws?token=wrong`, { headers: {
+          Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': Buffer.alloc(16).toString('base64'),
+        } }, response => { response.resume(); resolve(response.statusCode) })
+        request.on('upgrade', (_response, socket) => { socket.destroy(); reject(new Error('unexpected upgrade')) })
+        request.on('error', reject)
+      })
+      expect(unauthorized).toBe(401)
     } finally {
       ws.terminate(); await runtime.chat.shutdown(); runtime.chat = originalChat
       await closeCoreServer(server); await runtime.shutdown(); rmSync(configDir, { recursive: true, force: true })

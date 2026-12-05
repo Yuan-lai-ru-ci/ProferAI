@@ -48,6 +48,7 @@
     "verify:update-metadata": "node scripts/verify-update-metadata.cjs",
     "verify:packaged-pi-runtime": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-packaged-pi-runtime.ps1",
     "release:verify:windows": "bun run verify:packaging-host:win && bun run build:github && bun run sync:runtime-deps && bun run ensure:node-pty-helper && node scripts/run-electron-builder.cjs --win --x64 --publish never && bun run sign:update-metadata && bun run verify:release-assets && bun run verify:packaged-pi-runtime && bun run verify:startup",
+    "dev:verify:windows:oss:fast": "ELECTRON_BUILDER_COMPRESSION_LEVEL=1 bun run release:verify:windows:unsigned",
     "release:verify:windows:unsigned": "bun run verify:packaging-host:win && bun run build:github && bun run sync:runtime-deps && bun run ensure:node-pty-helper && node scripts/run-electron-builder.cjs --win --x64 --publish never && bun run verify:release-assets:unsigned && bun run verify:packaged-pi-runtime && bun run verify:startup",
     "verify:release-assets:unsigned": "node scripts/verify-release-assets-unsigned.cjs",
     "verify:release-assets:commercial": "node scripts/verify-release-assets.cjs --edition commercial --unsigned",

@@ -253,7 +253,8 @@ export class PiExecutorAdapter implements AgentProviderAdapter {
       const text = String(chunk).trim()
       if (text) console.warn(`[Core][PiExecutor] ${text.slice(0, 500)}`)
     })
-    child.on('exit', (code, signal) => {
+    // exit can precede delivery of the terminal frame; close follows stdio drainage.
+    child.once('close', (code, signal) => {
       if (session.stopped) return
       finish(new Error(`Pi 执行器退出（${signal ?? code ?? 'unknown'}）`))
     })

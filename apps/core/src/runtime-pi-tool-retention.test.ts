@@ -61,7 +61,7 @@ test('createCoreAgentRuntime persists Pi tool results with retention pins across
     expect(transport.calls).toHaveLength(1)
     const sentContext = seenContexts.at(-1) ?? ''
     expect(sentContext).toContain('[Profer context budget: 完整输出')
-    for (const object of saved) expect(sentContext).toContain(object.path)
+    for (const object of saved) expect(sentContext).toContain(JSON.stringify(object.path).slice(1, -1))
     const afterRestartPins = JSON.parse(await readFile(pinPath, 'utf8')).pins as Array<{ pinId: string }>
     for (const pin of toolPins) expect(afterRestartPins.some(restoredPin => restoredPin.pinId === pin.pinId)).toBe(true)
   } finally {

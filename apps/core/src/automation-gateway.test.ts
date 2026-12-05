@@ -11,7 +11,7 @@ import type { Automation } from '@profer/shared'
 test('Core真实鉴权WebSocket CRUD/运行与Automation事件，重连读取权威快照', async () => {
   const root = await mkdtemp(join(tmpdir(), 'profer-core-automation-ws-'))
   const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true,
-    channels: [{ id: 'offline', name: 'fixture', provider: 'anthropic', apiKey: 'unused' }] })
+    channels: [{ id: 'offline', name: 'fixture', provider: 'anthropic', apiKey: 'unused' }] }, { mockAgentDelay: async () => {} })
   const server = createCoreServer({ version: 'test', runtime, apiKey: 'test-only' })
   await listenCoreServer(server, '127.0.0.1', 0)
   const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { BackgroundTaskManager } from './background-task-manager'
 import type { ClaudeAgentQueryOptions } from './claude-agent-adapter'
 import type { ClaudeRewindEvidenceCaptureInput, ClaudeRewindToolEvidence } from './rewind-evidence'
@@ -163,8 +163,8 @@ describe('Claude provider：SDK 查询选项透传', () => {
       await hook({ ...context, tool_name: 'Write', tool_input: { file_path: 'no-id.ts' } })
       await hook({ ...context, tool_name: 'Write', tool_use_id: 'empty', tool_input: { file_path: '' } })
       expect(observed).toEqual([
-        { id: 'w1', path: '/fixture/cwd/a.ts', source: 'write' },
-        { id: 'e1', path: '/other/b.ts', source: 'edit' },
+        { id: 'w1', path: resolve('/fixture/cwd/a.ts'), source: 'write' },
+        { id: 'e1', path: resolve('/other/b.ts'), source: 'edit' },
       ])
       expect(hooks.PostToolUseFailure).toBeUndefined()
       harness.double.push({ type: 'result', subtype: 'success', session_id: 's', terminal_reason: 'completed' })
@@ -241,7 +241,7 @@ describe('Claude provider：SDK 查询选项透传', () => {
           tool_input: { file_path: 'tracked.txt' }, tool_response: 'ok',
         }, 'write-1', { signal: new AbortController().signal })
       }
-      expect(chipPaths).toEqual(['/fixture/cwd/tracked.txt'])
+      expect(chipPaths).toEqual([resolve('/fixture/cwd/tracked.txt')])
       expect(captures.map(item => item.phase)).toEqual(['before', 'after'])
       expect(records).toMatchObject([{ toolUseId: 'write-1', status: 'complete' }])
       harness.double.push({ type: 'result', subtype: 'success', session_id: 'native', terminal_reason: 'completed' })

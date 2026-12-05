@@ -54,9 +54,9 @@ test('project 工作区位于配置根外时，仍排除整个配置根与项目
 
 test('附加目录配置位置与 project-context 同源：managed 在根下，project 在 .profer 下', () => {
   const managed = workspace()
-  expect(coreWorkspaceSettingsPath(managed, '/work/demo')).toBe('/work/demo/config.json')
+  expect(coreWorkspaceSettingsPath(managed, '/work/demo')).toBe(join('/work/demo', 'config.json'))
   const project = workspace({ storageMode: 'project', rootPath: '/work/project' })
-  expect(coreWorkspaceSettingsPath(project, '/work/project')).toBe('/work/project/.profer/config.json')
+  expect(coreWorkspaceSettingsPath(project, '/work/project')).toBe(join('/work/project', '.profer', 'config.json'))
 })
 
 test('回归：managed 根下的 config.json 附加目录必须进入 shadow roots（此前读错路径导致 agent 改动不采集）', () => {

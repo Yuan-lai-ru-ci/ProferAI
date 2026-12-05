@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRetentionCoordinator, createRetentionPinStore, RetentionError } from './retention-coordinator'
 
@@ -30,7 +30,7 @@ test('Given durable pin When restart/未验证转移/损坏 Then 保留保护且
   try {
     const c = createRetentionCoordinator(['upload']); c.registerWriter('upload')
     let evidenceValid = false
-    const options = { directory, coordinator: c, assertOwnedObject: (object: { path: string }) => { if (!object.path.startsWith(directory + '/')) throw new Error('outside') }, verifyTransfer: () => evidenceValid }
+    const options = { directory, coordinator: c, assertOwnedObject: (object: { path: string }) => { if (!object.path.startsWith(directory + sep)) throw new Error('outside') }, verifyTransfer: () => evidenceValid }
     const pins = createRetentionPinStore(options); const lease = c.enterWriter('upload')
     const pin = pins.create({ owner: { kind: 'chat', id: 'owner' }, writerId: 'upload', objects: [{ objectId: 'attachment', path: join(directory, 'bytes') }] }, lease.token)
     expect(readFileSync(join(directory, 'retention-pins.json'), 'utf8')).toContain(pin.pinId)

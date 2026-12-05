@@ -15,7 +15,7 @@ async function waitFor(check: () => boolean) {
 async function fixture(run: (runtime: CoreAgentRuntime, root: string) => Promise<void>, mockAgent = true) {
   const root = await mkdtemp(join(tmpdir(), 'profer-core-automation-'))
   const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent,
-    channels: [{ id: 'fixture', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com', models: [{ id: 'claude-sonnet-4-5', name: 'fixture', enabled: true }] }] })
+    channels: [{ id: 'fixture', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com', models: [{ id: 'claude-sonnet-4-5', name: 'fixture', enabled: true }] }] }, { mockAgentDelay: async () => {} })
   try { await run(runtime, root) } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
 }
 function definition(runtime: CoreAgentRuntime) {
@@ -75,7 +75,7 @@ test('Core Automation绑定会话auto模式明确blocked而不静默提权或回
 test('Core Automation重启：已完成Run补结算一次；派发窗口无Run不重放', async () => {
   const root = await mkdtemp(join(tmpdir(), 'profer-core-automation-restart-'))
   const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true, channels: [{ id: 'fixture', name: 'offline', provider: 'anthropic' as const, apiKey: 'unused' }] }
-  let runtime = createCoreAgentRuntime(config)
+  let runtime = createCoreAgentRuntime(config, { mockAgentDelay: async () => {} })
   try {
     const task = runtime.automations.create(definition(runtime))
     runtime.automations.runNow(task.id)

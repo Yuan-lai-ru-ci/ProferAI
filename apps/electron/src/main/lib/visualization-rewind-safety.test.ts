@@ -47,7 +47,7 @@ describe('快照回退与可视化记录隔离', () => {
     const restored = restorePiFileCheckpoint(loadPiFileCheckpoint(checkpoint.path), f.sessionCwd)
 
     // 回退确实干活了：基线之后新增的工作区文件被删掉
-    expect(restored.changed).toContain('.context/tabs.html')
+    expect(restored.changed).toContain(join('.context', 'tabs.html'))
     expect(existsSync(source)).toBe(false)
 
     // 但可视化记录完全不受影响

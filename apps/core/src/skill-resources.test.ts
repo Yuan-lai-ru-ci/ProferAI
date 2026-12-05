@@ -56,8 +56,9 @@ test('同一会话跨Run的Skill投影与system prompt完全稳定，不破坏pr
 test('Claude Core同一共享Skill路由进入实际adapter的SDK查询', async () => {
   const f = await fixture()
   const sdk = createClaudeSdkDouble()
+  const { promise: queryStarted, resolve: markQueryStarted } = Promise.withResolvers<void>()
   const runtime = createCoreAgentRuntime({ ...f.config, channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com' }] },
-    { claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } })
+    { claude: { sdkLoader: async () => ({ ...sdk.module, query(input) { const result = sdk.module.query(input); markQueryStarted(); return result } }), spawnProcess: sdk.spawnProcess } })
   try {
     const project = join(f.root, 'claude-project')
     await mkdir(join(project, '.profer', 'skills', 'fixture-skill'), { recursive: true })
@@ -65,8 +66,7 @@ test('Claude Core同一共享Skill路由进入实际adapter的SDK查询', async 
     const workspace = runtime.workspaces.bindProject({ rootPath: project }).workspace
     const session = runtime.sessions.create({ title: 'Claude skills', runtime: 'claude', workspaceId: workspace.id, channelId: 'offline', permissionMode: 'auto' })
     const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill inspect fixture'))
-    const deadline = Date.now() + 2500
-    while (!sdk.state.options && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+    await Promise.race([queryStarted, handle.promise.then(result => { throw new Error(`Claude query ended before SDK entry: ${result.status}`) })])
     expect(sdk.state.options?.systemPrompt).toContain('<skill_catalog>')
     expect(sdk.state.options?.skills).toEqual([])
     expect(sdk.state.options?.plugins).toEqual([])

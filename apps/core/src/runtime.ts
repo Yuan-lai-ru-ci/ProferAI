@@ -473,7 +473,7 @@ function channelFor(channels: readonly CoreChannelConfig[], channelId: string | 
   return (channelId ? channels.find(channel => channel.id === channelId) : undefined) ?? channels[0]
 }
 
-export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; claude?: ConstructorParameters<typeof ClaudeAgentAdapter>[0]; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
+export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; mockAgentDelay?: (ms: number) => Promise<void>; claude?: ConstructorParameters<typeof ClaudeAgentAdapter>[0]; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
   const ownedChannels = readCoreChannelStore(config.configDir, config.channels ?? [])
   const listeners = new Set<(event: CoreEvent) => void>()
   const publish = (event: CoreEvent): void => { for (const listener of listeners) listener(event) }
@@ -1366,7 +1366,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     adapters: {
       claude: withEvidenceFinalizer(createAgentRuntimeProviderAdapter('claude', claude)),
       pi: config.mockAgent
-        ? createMockAgentAdapter()
+        ? createMockAgentAdapter(dependencies.mockAgentDelay)
         : withEvidenceFinalizer(createAgentRuntimeProviderAdapter('pi', pi, {
             mapInput: (_input, base) => ({
               ...base,

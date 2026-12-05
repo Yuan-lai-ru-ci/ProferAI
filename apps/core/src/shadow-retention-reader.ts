@@ -25,7 +25,9 @@ export function readCoreShadowObjects(repo: string, visit: (text: string) => voi
     env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' },
   })
   const keys = git(['config', '--file', join(repo, 'config'), '--no-includes', '--null', '--name-only', '--list']).toString('utf8').split('\0')
-  if (keys.some(key => key && !['core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.ignorecase', 'core.precomposeunicode', 'core.excludesfile', 'core.autocrlf', 'core.safecrlf', 'core.longpaths', 'gc.auto', 'extensions.objectformat'].includes(key))) throw new Error('SHADOW_REPO_CONFIG_UNSUPPORTED')
+  // Git for Windows initializes bare repositories with core.symlinks=false; accept only that value.
+  if (keys.includes('core.symlinks') && git(['config', '--file', join(repo, 'config'), '--no-includes', '--get-all', 'core.symlinks']).toString('utf8').trim() !== 'false') throw new Error('SHADOW_REPO_CONFIG_UNSUPPORTED')
+  if (keys.some(key => key && !['core.symlinks', 'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.ignorecase', 'core.precomposeunicode', 'core.excludesfile', 'core.autocrlf', 'core.safecrlf', 'core.longpaths', 'gc.auto', 'extensions.objectformat'].includes(key))) throw new Error('SHADOW_REPO_CONFIG_UNSUPPORTED')
   const rows = git(['cat-file', '--batch-all-objects', '--batch-check=%(objectname) %(objecttype) %(objectsize)']).toString('ascii').trim().split('\n').filter(Boolean)
   if (rows.length > MAX_OBJECTS) throw new Error('SHADOW_OBJECT_COUNT_LIMIT')
   let bytes = 0

@@ -1,11 +1,17 @@
-import { afterEach, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 mock.module('electron', () => ({ app: { isPackaged: false }, BrowserWindow: { getAllWindows: () => [] } }))
 const { previewAgentSessionCompaction } = await import('./agent-session-compaction')
 const roots: string[] = []
-afterEach(() => { delete process.env.PROFER_CONFIG_DIR; for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+let previousConfigDir: string | undefined
+beforeEach(() => { previousConfigDir = process.env.PROFER_CONFIG_DIR })
+afterEach(() => {
+  if (previousConfigDir === undefined) delete process.env.PROFER_CONFIG_DIR
+  else process.env.PROFER_CONFIG_DIR = previousConfigDir
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
 function fixture(): string { const root = mkdtempSync(join(tmpdir(), 'session-enumeration-readonly-')); roots.push(root); return root }
 function tree(path: string): unknown {
   if (!existsSync(path)) return null
@@ -50,9 +56,10 @@ test('pure root resolution never initializes; normal getConfigDir still creates 
   if (process.platform !== 'win32') expect(lstatSync(config).mode & 0o777).toBe(0o700)
   const preexisting = join(root, 'preexisting')
   mkdirSync(preexisting); chmodSync(preexisting, 0o755)
+  const originalMode = lstatSync(preexisting).mode
   process.env.PROFER_CONFIG_DIR = preexisting
   expect(resolveConfigDirReadOnly()).toBe(preexisting)
-  expect(lstatSync(preexisting).mode & 0o777).toBe(0o755)
+  expect(lstatSync(preexisting).mode).toBe(originalMode)
   getConfigDir()
   if (process.platform !== 'win32') expect(lstatSync(preexisting).mode & 0o777).toBe(0o700)
 })

@@ -42,7 +42,8 @@ describe('Core Chat 工具凭据', () => {
     expect(list[0]!.available).toBe(true)
     const file = join(configDir, 'web-search.json')
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ apiKey: 'tvly-test-key' })
-    expect(statSync(file).mode & 0o777).toBe(0o600)
+    // Windows 的 stat mode 不表示 NTFS ACL。
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   })
 
   test('Given Core 已禁用服务 When 只换凭据 Then 保留 enabled:false', async () => {

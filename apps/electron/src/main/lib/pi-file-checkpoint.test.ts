@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,7 +85,7 @@ for (const engine of ENGINES) {
 
       const checkpoint = createPiFileCheckpoint('session', cwd, checkpointRoot, { mode: engine })
 
-      expect(checkpoint.files).toEqual(['.context/evidence/report.md'])
+      expect(checkpoint.files).toEqual([engine === 'git' ? '.context/evidence/report.md' : join('.context', 'evidence', 'report.md')])
       // 被排除的内容属于「静默排除」，不该以 skipped 形式污染回退提示
       expect(checkpoint.skipped).toEqual([])
 
@@ -94,11 +94,11 @@ for (const engine of ENGINES) {
       expect(existsSync(cookies)).toBe(true)
       expect(existsSync(join(cwd, 'node_modules', 'left-pad', 'index.js'))).toBe(true)
       expect(existsSync(join(cwd, 'dist', 'bundle.js'))).toBe(true)
-      expect(restored.changed).not.toContain('node_modules/left-pad/index.js')
-      expect(restored.changed).not.toContain('dist/bundle.js')
+      expect(restored.changed).not.toContain(join('node_modules', 'left-pad', 'index.js'))
+      expect(restored.changed).not.toContain(join('dist', 'bundle.js'))
       expect(restored.changed).not.toContain('LOCK')
       // git 引擎按 tree diff 精确报告（无改动即空），copy 引擎会重写全部基线文件
-      expect(restored.changed).toEqual(engine === 'git' ? [] : ['.context/evidence/report.md'])
+      expect(restored.changed).toEqual(engine === 'git' ? [] : [join('.context', 'evidence', 'report.md')])
     })
 
     test('Given a baseline file is too large to snapshot When the turn runs Then the turn still succeeds and the file survives the rewind', () => {
@@ -149,7 +149,9 @@ for (const engine of ENGINES) {
       const blockedDir = join(cwd, 'blocked')
       mkdirSync(blockedDir, { recursive: true })
       writeFileSync(join(blockedDir, 'secret.txt'), 'cannot read')
-      chmodSync(blockedDir, 0o000)
+      const account = process.platform === 'win32' ? execFileSync('whoami.exe', { encoding: 'utf8' }).trim() : undefined
+      if (account) execFileSync('icacls.exe', [blockedDir, '/deny', `${account}:(RD)`])
+      else chmodSync(blockedDir, 0o000)
 
       try {
         const checkpoint = createPiFileCheckpoint('session', cwd, checkpointRoot, { mode: engine })
@@ -158,11 +160,11 @@ for (const engine of ENGINES) {
 
         // 目录级跳过保护整棵子树：其中文件不得在回退时被删除
         restorePiFileCheckpoint(loadPiFileCheckpoint(checkpoint.path), cwd)
-        chmodSync(blockedDir, 0o700)
-        expect(readFileSync(join(blockedDir, 'secret.txt'), 'utf8')).toBe('cannot read')
       } finally {
-        chmodSync(blockedDir, 0o700)
+        if (account) execFileSync('icacls.exe', [blockedDir, '/remove:d', account])
+        else chmodSync(blockedDir, 0o700)
       }
+      expect(readFileSync(join(blockedDir, 'secret.txt'), 'utf8')).toBe('cannot read')
     })
 
     test('Given the turn deletes a whole directory When restoring Then its files come back', () => {
@@ -522,8 +524,8 @@ describe('分叉会话的基线迁移', () => {
     })
     expect(failed).toEqual([])
     const targetManifest = JSON.parse(readFileSync(adopted[first.path]!, 'utf8')) as { dir: string; commitSha: string }
-    expect(sh(`git --git-dir "${targetManifest.dir}" cat-file -e ${targetManifest.commitSha}^{commit}`, cwd)).toBe('')
-    expect(() => sh(`git --git-dir "${targetManifest.dir}" cat-file -e ${laterManifest.commitSha}^{commit}`, cwd)).toThrow()
+    expect(execFileSync('git', ['--git-dir', targetManifest.dir, 'cat-file', '-e', `${targetManifest.commitSha}^{commit}`], { cwd, encoding: 'utf8' })).toBe('')
+    expect(() => execFileSync('git', ['--git-dir', targetManifest.dir, 'cat-file', '-e', `${laterManifest.commitSha}^{commit}`], { cwd, encoding: 'utf8' })).toThrow()
   })
 
   test('Given a baseline is already gone When adopting Then it is reported as failed instead of silently dropped', () => {

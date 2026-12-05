@@ -63,19 +63,23 @@ test('Core 代理维持连接池并经受中继双向转发', async () => {
 })
 
 test('stop 后不再补充连接', async () => {
-  const events: RelayEvent[] = []
-  relay = await startRelayServer({ publicPorts: new Map([['core-token', await freePort()]]), onEvent: event => events.push(event) })
-  echo = createServer(socket => socket.on('data', chunk => socket.write(chunk)))
-  const localPort = await listen(echo)
-  agent = startCoreRelayAgent({ relayHost: '127.0.0.1', relayPort: relay.dataPort, token: 'core-token', localPort, poolSize: 1 })
-  await waitFor(() => events.some(event => event.type === 'agent_registered'))
-  agent.stop()
-  const before = events.filter(event => event.type === 'agent_closed').length
-  await Bun.sleep(800)
-  const after = events.filter(event => event.type === 'agent_closed').length
-  expect(after).toBeGreaterThan(before)
-  await Bun.sleep(300)
-  expect(events.filter(event => event.type === 'agent_registered')).toHaveLength(1)
+  // 对端持续读取注册行，能观测到 FIN；暂停读取的中继空闲池不是可靠的关闭探针。
+  let registered = 0, closed = 0
+  const peer = createServer(socket => {
+    let registration = ''
+    socket.setEncoding('utf8')
+    socket.on('data', chunk => { registration += chunk; if (registration.endsWith('\n')) registered++ })
+    socket.once('close', () => { closed++ })
+  })
+  const relayPort = await listen(peer)
+  try {
+    agent = startCoreRelayAgent({ relayHost: '127.0.0.1', relayPort, token: 'core-token', localPort: relayPort, poolSize: 1 })
+    await waitFor(() => registered === 1)
+    agent.stop()
+    await waitFor(() => closed === 1, 800)
+    await Bun.sleep(800)
+    expect(registered).toBe(1)
+  } finally { agent?.stop(); await new Promise<void>(resolve => peer.close(() => resolve())) }
 })
 
 test('空闲隧道不连接本机 TLS 端口，配对并收到首个字节后才建立', async () => {

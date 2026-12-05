@@ -36,7 +36,7 @@ async function ledgerRuns(root: string): Promise<number> {
 
 test('embedded profile 启动零执行：到期任务不自动派发，手动运行仍可用', async () => {
   const root = await mkdtemp(join(tmpdir(), 'core-profile-embedded-'))
-  const runtime = createCoreAgentRuntime(config(root, 'embedded'))
+  const runtime = createCoreAgentRuntime(config(root, 'embedded'), { mockAgentDelay: async () => {} })
   try {
     const task = runtime.automations.create(definition(runtime))
     runtime.automations.manager.setNextRunAt(task.id, Date.now() - 1_000)
@@ -56,7 +56,7 @@ test('embedded profile 启动零执行：到期任务不自动派发，手动运
 
 test('independent profile 保持自动派发', async () => {
   const root = await mkdtemp(join(tmpdir(), 'core-profile-independent-'))
-  const runtime = createCoreAgentRuntime(config(root, 'independent'))
+  const runtime = createCoreAgentRuntime(config(root, 'independent'), { mockAgentDelay: async () => {} })
   try {
     const task = runtime.automations.create(definition(runtime))
     runtime.automations.manager.setNextRunAt(task.id, Date.now() - 1_000)
@@ -66,7 +66,7 @@ test('independent profile 保持自动派发', async () => {
 
 test('embedded + 显式开关时恢复自动派发（默认仍为关闭）', async () => {
   const root = await mkdtemp(join(tmpdir(), 'core-profile-embedded-auto-'))
-  const runtime = createCoreAgentRuntime(config(root, 'embedded', { automationScheduling: true }))
+  const runtime = createCoreAgentRuntime(config(root, 'embedded', { automationScheduling: true }), { mockAgentDelay: async () => {} })
   try {
     const task = runtime.automations.create(definition(runtime))
     runtime.automations.manager.setNextRunAt(task.id, Date.now() - 1_000)

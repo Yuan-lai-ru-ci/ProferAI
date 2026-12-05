@@ -289,6 +289,8 @@ bun run verify:packaging-host:win
 bun run release:verify:windows:unsigned
 ```
 
+开发迭代只验收 Windows OSS 时，可在**独立验收工作树**的 `apps\electron` 下执行 `bun run dev:verify:windows:oss:fast`。不要在有正式产物的工作树运行：它仍写入 `out`。该入口仅对子进程降低 NSIS 载荷压缩级别，沿用无签名入口的完整门禁；代价是包更大。**此包不发布**，不要上传安装包、blockmap 或更新元数据。正式出包仍使用原发行流程。
+
 重点确认：打包应用能启动、Pi SDK native runtime 存在、Pi Bash/PowerShell/后台任务可用、snapshot 写入正确配置目录。未实际执行打包版时，不要在报告中写“打包版通过”。
 
 ## 8. 报告模板

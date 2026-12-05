@@ -94,7 +94,7 @@ for (const remote of [false, true]) for (const project of [false, true]) {
       const uploaded = await call('SAVE_FILES_TO_SESSION', { workspaceSlug: workspace.slug, sessionId: id,
         files: [{ filename: 'input.txt', data: Buffer.from('用户附件').toString('base64') }] }) as Array<{ filename: string; targetPath: string }>
       expect(uploaded).toHaveLength(1)
-      expect(uploaded[0]!.targetPath.startsWith(join(roots.workbench, 'attachments') + '/')).toBe(true)
+      expect(uploaded[0]!.targetPath.startsWith(join(roots.workbench, 'attachments') + sep)).toBe(true)
       expect(readFileSync(uploaded[0]!.targetPath, 'utf8')).toBe('用户附件')
       if (!remote) {
         const shell = shellAccess(config.configDir, deps.captureCoreNativeRoute)

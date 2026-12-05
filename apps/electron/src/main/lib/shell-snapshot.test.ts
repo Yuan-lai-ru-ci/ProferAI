@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureShellSnapshot, getOrCreateShellSnapshot, sanitizeShellEnvironment } from './shell-snapshot'
@@ -8,13 +8,16 @@ describe('ShellSnapshot', () => {
   test('Given a session cwd When capturing twice Then the persisted snapshot is reused with a stable hash', async () => {
     const root = mkdtempSync(join(tmpdir(), 'profer-shell-snapshot-'))
     try {
+      const platform = process.platform
+      const bash = join(root, platform === 'win32' ? 'bash.exe' : 'bash')
+      writeFileSync(bash, '', { mode: 0o700 })
       const options = {
         sessionId: 'session-1',
         cwd: '/tmp/profer-session',
-        platform: 'darwin' as const,
+        platform,
         snapshotRoot: root,
-        processEnv: { PATH: '/usr/bin:/bin', SHELL: '/bin/bash', API_KEY: 'do-not-persist' },
-        getLoginEnv: async () => ({ PATH: '/usr/bin:/bin', SHELL: '/bin/bash', BUN_VERSION: '1' }),
+        processEnv: { PATH: root, SHELL: bash, API_KEY: 'do-not-persist' },
+        getLoginEnv: async () => ({ PATH: root, SHELL: bash, BUN_VERSION: '1' }),
       }
       const first = await getOrCreateShellSnapshot(options)
       const second = await getOrCreateShellSnapshot(options)
@@ -22,9 +25,9 @@ describe('ShellSnapshot', () => {
       expect(first).toBeDefined()
       expect(second?.envHash).toBe(first?.envHash)
       expect(second?.id).toBe(first?.id)
-      expect(second?.source).toBe('login-shell')
+      expect(second?.source).toBe(platform === 'win32' ? 'runtime-status' : 'login-shell')
       const bashPath = second?.commandPaths.bash
-      expect(bashPath === '/bin/bash' || bashPath === '/usr/bin/bash').toBe(true)
+      expect(bashPath).toBe(bash)
       expect(second?.env.API_KEY).toBeUndefined()
     } finally {
       rmSync(root, { recursive: true, force: true })

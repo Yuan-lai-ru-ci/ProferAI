@@ -58,6 +58,10 @@ function isRunCompletedFrame(value: unknown): value is { kind: 'profer_event'; e
 export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSocketServer {
   const wss = new WebSocketServer({
     noServer: true,
+    verifyClient: ({ req }: { req: IncomingMessage }) => {
+      const token = tokenFromUpgrade(req)
+      return options.authenticate ? options.authenticate(token) : token === options.token
+    },
     handleProtocols: protocols => [...protocols].find(protocol => protocol.startsWith('profer.')) ?? false,
   })
   const clients = new Set<WebSocket>()
@@ -134,7 +138,6 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
   options.server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (url.pathname !== '/ws') { socket.destroy(); return }
-    if (!(options.authenticate ? options.authenticate(tokenFromUpgrade(request)) : tokenFromUpgrade(request) === options.token)) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request))
   })
   wss.on('connection', ws => {

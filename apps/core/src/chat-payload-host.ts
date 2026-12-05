@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { ChatMessage } from '@profer/shared'
 import { CHAT_INLINE_PAYLOAD_MAX_LENGTH, validateSessionBlobRefs, parseSessionBlobPath } from '@profer/shared'
 import { createChatPayloadCodec, type PayloadWriteContext, type SessionPayloadCodec } from '../../../packages/session-store/src/payload-codec'
@@ -223,17 +223,18 @@ export function createCoreChatPayloadHost(options: {
 function assertRegularNoSymlink(root: string, path: string): void {
   if (lstatSync(root).isSymbolicLink()) throw new RetentionError('PIN_BLOCKED', 'Chat config root is a symlink')
   const absolute = resolve(path)
-  if (absolute !== root && !absolute.startsWith(`${root}/`)) throw new RetentionError('PIN_BLOCKED', 'Chat source path is outside config root')
-  const relative = absolute.slice(root.length).split(/[\\/]/).filter(Boolean)
+  const rel = relative(root, absolute)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RetentionError('PIN_BLOCKED', 'Chat source path is outside config root')
+  const segments = rel.split(sep).filter(Boolean)
   let current = root
-  for (const segment of relative) {
+  for (const segment of segments) {
     current = join(current, segment)
     const stat = lstatSync(current)
     if (stat.isSymbolicLink()) throw new RetentionError('PIN_BLOCKED', 'Chat source path contains symlink')
   }
   if (!lstatSync(absolute).isFile()) throw new RetentionError('PIN_BLOCKED', 'Chat source is not a regular file')
   const canonicalRoot = realpathSync(root)
-  if (realpathSync(absolute) !== join(canonicalRoot, ...relative)) throw new RetentionError('PIN_BLOCKED', 'Chat source is not a regular host file')
+  if (realpathSync(absolute) !== join(canonicalRoot, ...segments)) throw new RetentionError('PIN_BLOCKED', 'Chat source is not a regular host file')
 }
 
 export function chatPayloadRevision(bytes: string): string { return digest(bytes) }
