@@ -29,5 +29,5 @@ const server = createServer(async (req, res) => {
   } else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
 })
 server.listen(0, '127.0.0.1', () => process.send({ port: server.address().port }))
-process.on('message', message => { if (message === 'release') release() })
+process.on('message', message => { if (message === 'release') release(); else if (message === 'flush') process.send('flushed') })
 process.on('disconnect', () => { release(); server.closeAllConnections(); server.close() })

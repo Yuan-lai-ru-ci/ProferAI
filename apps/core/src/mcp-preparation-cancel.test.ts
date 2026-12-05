@@ -15,18 +15,22 @@ const pause = (ms = 150) => new Promise<void>(resolve => setTimeout(resolve, ms)
 async function endpoint(stage: 'sse' | 'initialize' | 'notifications/initialized' | 'tools/list') {
   const methods: string[] = []
   const started = Promise.withResolvers<void>(), ready = Promise.withResolvers<number>()
+  let flushed: (() => void) | undefined
   let closed = false
   const child = fork(join(import.meta.dir, 'test-fixtures/mcp-held-http.cjs'), [stage], { execPath: 'node', execArgv: [], serialization: 'json' })
   const exited = new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('exit', () => resolve()) })
   child.on('message', (message: { port?: number; method?: string } | string) => {
     if (message === 'entered') started.resolve()
     else if (message === 'closed') closed = true
+    else if (message === 'flushed') flushed?.()
     else if (typeof message === 'object' && message.port) ready.resolve(message.port)
     else if (typeof message === 'object' && message.method) methods.push(message.method)
   })
   const port = await Promise.race([ready.promise, exited.then(() => { throw new Error('MCP fixture exited before listen') })])
   return { methods, started: started.promise, release: () => child.send('release'), heldStreamClosed: () => closed,
     servers: { demo: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } },
+    // HTTP 回复和夹具观测走两条通道；等 IPC 上先前的方法通知全部到达后再读计数。
+    flushEvents: () => new Promise<void>(resolve => { flushed = resolve; child.send('flush') }),
     async close() { child.disconnect(); await exited } }
 }
 
@@ -47,6 +51,7 @@ test.each(['initialize', 'notifications/initialized', 'tools/list'] as const)('p
     expect(manager.snapshots().every(snapshot => snapshot.toolCount === 0)).toBe(true)
     const inventory = await discoverExternalMcpTools(e.servers, { manager, strict: true, workspaceSlug: 'owned:one' })
     expect(inventory.map(item => item.tool.name)).toEqual(['echo'])
+    await e.flushEvents()
     expect(e.methods.filter(method => method === stage)).toHaveLength(2)
     expect(e.methods).not.toContain('tools/call')
   } finally { e.release(); await pending; await manager.dispose(); await e.close() }
