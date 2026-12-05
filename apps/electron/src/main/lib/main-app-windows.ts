@@ -304,6 +304,7 @@ export function buildSessionTitleBarOptions(platform: NodeJS.Platform = process.
     // 完整 App 使用自绘交通灯，hiddenInset 会拦截自绘按钮的点击区域。
     return {
       titleBarStyle: 'hidden',
+      acceptFirstMouse: true,
       trafficLightPosition: DEFAULT_TRAFFIC_LIGHT_POSITION,
       vibrancy: 'under-window',
       visualEffectState: 'followWindow',

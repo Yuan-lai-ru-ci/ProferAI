@@ -30,6 +30,8 @@ interface ProcessBlockGroupProps {
   onContentVisibilityChange?: (visible: boolean) => void
   /** 用于摘要与工具图标的完整过程块；未传时退化为当前可见 blocks。 */
   summaryBlocks?: SDKContentBlock[]
+  /** 本轮所有过程组的完整块集合，避免窗口裁剪导致运行步数少算。 */
+  progressBlocks?: SDKContentBlock[]
   /** 本轮运行的绝对开始时间戳（epoch ms）。用于「持续 X 秒」计时跨会话切换/重挂载保持连续。 */
   startedAt?: number
   /**
@@ -46,6 +48,11 @@ const PROCESS_GROUP_COLLAPSE_DURATION_MS = 220
 
 export { buildAssistantTurnRenderItems, buildCompletedToolResultIds } from './render-block-derivation'
 export type { AssistantTurnRenderItem, IndexedContentBlock } from './render-block-derivation'
+
+export function countCompletedProcessSteps(blocks: readonly SDKContentBlock[], hasCurrentActivity: boolean): number {
+  const stepCount = blocks.filter(block => block.type === 'tool_use' || block.type === 'thinking').length
+  return Math.max(0, stepCount - (hasCurrentActivity ? 1 : 0))
+}
 
 export function buildProcessGroupSummary(blocks: SDKContentBlock[]): string {
   let toolCount = 0
@@ -161,7 +168,7 @@ export function selectVisibleToolBadges(
   return { visible, hidden: badges.length - visible.length }
 }
 
-export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExpandedAfterComplete, isMessageTail = false, onContentVisibilityChange, summaryBlocks, startedAt, showLiveStatus = true, children }: ProcessBlockGroupProps): React.ReactElement {
+export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExpandedAfterComplete, isMessageTail = false, onContentVisibilityChange, summaryBlocks, progressBlocks, startedAt, showLiveStatus = true, children }: ProcessBlockGroupProps): React.ReactElement {
   // 折叠只由显式意图驱动：默认态取「保持展开」偏好，之后只响应用户手动展开/收起。
   // 旧的「流式自动展开 + 完成后倒计时自动收起」已弃置——一行摘要体系下，
   // 过程中或完成后自动收起会在阅读时把内容抽走，收益为零。
@@ -256,11 +263,10 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
     const tool = currentBlock as SDKToolUseBlock
     return { icon: getToolIcon(tool.name), label: getToolPhrase(tool.name, tool.input ?? {}).loadingLabel }
   }, [currentBlock])
-  const stepCount = React.useMemo(
-    () => blocks.filter(block => block.type === 'tool_use' || block.type === 'thinking').length,
-    [blocks],
+  const completedSteps = React.useMemo(
+    () => countCompletedProcessSteps(progressBlocks ?? blocks, !!currentActivity),
+    [progressBlocks, blocks, currentActivity],
   )
-  const completedSteps = Math.max(0, stepCount - (currentActivity ? 1 : 0))
   const toggleExpanded = (): void => {
     userToggledRef.current = true
     setExpanded((prev) => !prev)

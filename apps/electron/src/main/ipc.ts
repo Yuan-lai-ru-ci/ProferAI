@@ -274,6 +274,7 @@ import { registerVisualizationIpc } from './lib/visualization-ipc'
 import { createVisualizationCoreRoute } from './lib/visualization-core-routing'
 import { registerAutomationIpc } from './lib/automation-ipc'
 import { registerSettingsIpc } from './lib/settings-ipc'
+import { registerComputerIpc } from './lib/computer-ipc'
 import { getLocalCoreClient, getLocalCoreStartFailure } from './lib/core-local-bridge'
 import { readCatalogPresets, saveCatalogPresets, saveCatalogSessions, saveCatalogWorkspaces } from './lib/core-catalog-cache'
 import { ensureCoreSessionMirror, startCoreSessionMirror, stopCoreSessionMirror } from './lib/core-session-mirror'
@@ -2017,6 +2018,7 @@ export function registerIpcHandlers(): void {
   registerCoreTargetIpc(assertSensitiveAgentIpcSender)
   registerExecutionEnvironmentIpc(assertSensitiveAgentIpcSender)
   registerSettingsIpc()
+  registerComputerIpc(assertSensitiveAgentIpcSender)
 
   // ===== 远程连接（配对 / FRP）相关 =====
   ipcMain.handle('remote:pairing-qr', async () => getRemotePairingQr())

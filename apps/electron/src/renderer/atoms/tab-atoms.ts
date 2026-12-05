@@ -187,14 +187,17 @@ export const activeTabAtom = atom<TabItem | null>((get) => {
 
 /**
  * 当前活跃标签所属的会话 ID。
- * 预览 Tab 归一化为其 owner 会话的 sessionId，使"会话高亮"与"Ctrl+Tab 定位"
- * 都把预览 Tab 视为所属会话的一部分（preview tab 的 id 自身不参与这些判定）。
+ * 预览 Tab 归一化为其 owner 会话的 sessionId，草稿沿用来源 Tab 的会话，
+ * 使"会话高亮"与"Ctrl+Tab 定位"都保持当前上下文。
  */
 export const activeSessionIdAtom = atom<string | null>((get) => {
   const activeTab = get(activeTabAtom)
-  if (!activeTab) return null
-  if (activeTab.type === 'plugin' && activeTab.pluginScope !== 'session') return null
-  return activeTab.sessionId
+  const contextTab = activeTab?.type === 'scratch'
+    ? get(tabsAtom).find(tab => tab.id === get(scratchPadOriginTabIdAtom))
+    : activeTab
+  if (!contextTab || contextTab.type === 'scratch') return null
+  if (contextTab.type === 'plugin' && contextTab.pluginScope !== 'session') return null
+  return contextTab.sessionId
 })
 
 /** 标签是否在流式输出中（派生，从现有流式 atoms 计算） */

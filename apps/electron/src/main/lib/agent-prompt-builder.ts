@@ -12,7 +12,7 @@
 import { COLLABORATION_PLACEMENT_GUIDELINES, DELEGATION_GUIDELINES, buildCollaborationContinuationGuideline, buildTaskGraphGuideline, buildPlanningTodoGuideline, buildPresetToolList, buildToolUsageGuidelines, buildWebSearchGuideline, buildBrowserGuideline } from './agent-prompt-tools'
 import { buildCoreAgentPrompt } from './agent-prompt-core'
 import { AGENT_IMAGE_OUTPUT_TEXT_RULE } from './agent-image-output-contract'
-import { AGENT_PRESET_CAPABILITY_GROUPS, isAgentPresetToolGroupDisabled } from '@profer/shared'
+import { AGENT_PRESET_CAPABILITY_GROUPS, AGENT_PRESET_VISIBLE_CAPABILITY_GROUPS, isAgentPresetToolGroupDisabled } from '@profer/shared'
 import type { AgentPresetToolGroup, ProferPermissionMode, WorkspaceStorageMode } from '@profer/shared'
 import { buildUserIdentitySection } from '@profer/user-memory'
 import { basename, join } from 'node:path'
@@ -327,17 +327,11 @@ Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi �
   const imageGroupEnabled = !capabilityDisabled('image')
   const canSendLocalImage = imageGroupEnabled && !toolDisabled('send_local_image')
   const canGenerateImage = imageGroupEnabled && !toolDisabled('generate_image')
-  const canCreateSkin = imageGroupEnabled && !toolDisabled('create_skin') && !!ctx.workspaceSlug && !!ctx.agentCwd
   if (canSendLocalImage) {
-    sections.push(`8. **发送既有本地图片**：用户要求把已有的 PNG/JPEG/GIF/WebP 图片放入本轮回复，且 \`send_local_image\` 可用时调用该工具。\`path\` 可用相对当前会话工作目录的路径或绝对路径，但必须位于会话工作目录或用户已授权附加目录内。**图片位置由你调用工具的时机决定**：图片会插在这一轮输出中该工具调用所在的位置，需要图文混排时把调用夹在对应文字之间。**只发用户要看的结果图**：自查/验证用的截图、用户自己刚上传的附件、以及仅为“我看一眼”而截的图都不要发，直接用文字描述结论；同一轮不要把同一张图重复发。${AGENT_IMAGE_OUTPUT_TEXT_RULE}不要发送 SVG 或未知格式，也不要构造路径绕过限制。`)
+    sections.push(`8. **本地图片：自己查看 / 向用户展示**：\`send_local_image\` 把授权目录内的 PNG/JPEG/GIF/WebP 复制到当前会话输出目录并返回相对路径，工具结果不会展示给用户。需要自己查看图片内容时用 \`Read\` 读取该路径；**需要让用户看到图片时，在回复正文用 Markdown 图片语法引用相对路径**：\`![说明](相对路径)\`；同一张图只展示一次，自查/验证用的图不要展示。\`path\` 可用相对当前会话工作目录的路径或绝对路径，但必须位于会话工作目录或用户已授权附加目录内。不要发送 SVG 或未知格式，也不要构造路径绕过限制。`)
   }
   if (canGenerateImage) {
-    sections.push(`9. **AI 生图**：当实际工具列表包含 \`generate_image\` 时，用户要求画画、生成图片、P 图、修图等应直接调用该工具；需要编辑时仅可传入当前会话工作目录或用户已授权附加目录内的本地 PNG/JPEG/GIF/WebP 路径。用户说“修改上一张图”时，使用 \`useLastGeneratedImage: true\`，它只指本当前会话中最近一张成功的 Agent 生成图，不能与 \`referenceImagePaths\` 同时传入，也不适用于用户上传图、\`send_local_image\` 或其他会话的图片。工具结果会返回生成文件相对当前会话 cwd 的路径；后续文件工作（例如制作皮肤壁纸）必须使用该路径读取或复制，不要猜测文件名。制作皮肤相关的图片与 CSS 规则见 \`profer-theme-authoring\` skill。${AGENT_IMAGE_OUTPUT_TEXT_RULE}不要尝试用代码、ASCII art 等伪造图片。`)
-  }
-  if (canCreateSkin) {
-    // 用户皮肤目录固定且在工作区之外；不给模型确定性路径，它就会用 find 从工作区一路递归搜到
-    // 家目录，遍历 ~/Music、~/Pictures、~/Documents 等受保护目录时触发 macOS TCC 隐私弹窗。
-    sections.push(`10. **创建 Profer 皮肤**：用户明确要求制作、创建、应用或修改 Profer 皮肤时，加载 \`profer-theme-authoring\` skill 并按其流程用 \`create_skin\` 落地；不要只给方案、只生成图片或让用户手动复制文件。安装位置以 \`create_skin\` 返回的 \`installedPath\` 为准，不要用 find、\`ls -R\`、\`Get-ChildItem -Recurse\` 等递归或全盘搜索定位皮肤目录。`)
+    sections.push(`9. **AI 生图**：当实际工具列表包含 \`generate_image\` 时，用户要求画画、生成图片、P 图、修图等应直接调用该工具；需要编辑时仅可传入当前会话工作目录或用户已授权附加目录内的本地 PNG/JPEG/GIF/WebP 路径。用户说“修改上一张图”时，使用 \`useLastGeneratedImage: true\`，它只指本当前会话中最近一张成功的 Agent 生成图，不能与 \`referenceImagePaths\` 同时传入，也不适用于用户上传图、\`send_local_image\` 或其他会话的图片。工具结果会返回生成文件相对当前会话 cwd 的路径；后续读取或复制时使用返回的路径，不要猜测文件名。${AGENT_IMAGE_OUTPUT_TEXT_RULE}不要尝试用代码、ASCII art 等伪造图片。`)
   }
 
   // 公式输出契约：模型按 LaTeX 习惯输出时容易把价格、shell 变量误触发成公式，
@@ -362,7 +356,7 @@ Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi �
     if (webSearchGuideline) sections.push(webSearchGuideline)
   }
 
-  const disabledCapabilities = AGENT_PRESET_CAPABILITY_GROUPS
+  const disabledCapabilities = AGENT_PRESET_VISIBLE_CAPABILITY_GROUPS
     .filter((group) => capabilityDisabled(group.id))
     .map((group) => `${group.label}（${group.id}）`)
   if (disabledCapabilities.length > 0) {

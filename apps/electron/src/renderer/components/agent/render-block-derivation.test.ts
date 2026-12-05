@@ -169,7 +169,7 @@ describe('隐藏 thinking 时过程组不空占位', () => {
   })
 
   test('本轮尾部的图片工具提升为正文图片块，工具行不再重复出现', () => {
-    const derived = derive([message('m1', [thinking(), tool('image-1', 'send_local_image'), text('图已生成')])])
+    const derived = derive([message('m1', [thinking(), tool('image-1', 'generate_image'), text('图已生成')])])
     const image = { localPath: '/tmp/a.png', filename: 'a.png', mediaType: 'image/png' as const }
     const items = buildAssistantTurnRenderItems(derived.topLevelItems, {
       imageOutputsByToolUseId: new Map([['image-1', [image]]]),
@@ -181,7 +181,7 @@ describe('隐藏 thinking 时过程组不空占位', () => {
   })
 
   test('过程阶段的图片工具留在过程组，不跳到正文', () => {
-    const derived = derive([message('m1', [thinking(), tool('image-1', 'send_local_image'), tool('tool-2'), text('最终输出')])])
+    const derived = derive([message('m1', [thinking(), tool('image-1', 'generate_image'), tool('tool-2'), text('最终输出')])])
     const image = { localPath: '/tmp/a.png', filename: 'a.png', mediaType: 'image/png' as const }
     const items = buildAssistantTurnRenderItems(derived.topLevelItems, {
       imageOutputsByToolUseId: new Map([['image-1', [image]]]),
@@ -203,7 +203,7 @@ describe('隐藏 thinking 时过程组不空占位', () => {
   })
 
   test('图片按原始顺序插在文字之间，支持图文混排', () => {
-    const derived = derive([message('m1', [text('第一段'), tool('image-1', 'send_local_image'), text('第二段')])])
+    const derived = derive([message('m1', [text('第一段'), tool('image-1', 'generate_image'), text('第二段')])])
     const image = { localPath: '/tmp/a.png', filename: 'a.png', mediaType: 'image/png' as const }
     const items = buildAssistantTurnRenderItems(derived.topLevelItems, {
       imageOutputsByToolUseId: new Map([['image-1', [image]]]),
@@ -215,7 +215,7 @@ describe('隐藏 thinking 时过程组不空占位', () => {
   })
 
   test('与图片之间隔着工具调用的文字按原顺序归入过程组', () => {
-    const derived = derive([message('m1', [text('我先看看'), tool('bash-1', 'Bash'), tool('image-1', 'send_local_image'), text('结果如下')])])
+    const derived = derive([message('m1', [text('我先看看'), tool('bash-1', 'Bash'), tool('image-1', 'generate_image'), text('结果如下')])])
     const image = { localPath: '/tmp/a.png', filename: 'a.png', mediaType: 'image/png' as const }
     const items = buildAssistantTurnRenderItems(derived.topLevelItems, {
       imageOutputsByToolUseId: new Map([['image-1', [image]]]),

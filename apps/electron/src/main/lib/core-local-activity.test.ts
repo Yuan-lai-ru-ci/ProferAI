@@ -7,7 +7,7 @@ import type { CoreAgentEvent, CoreClient } from './core-client'
 test('本机 Core 主动推送和桌面接管均通知活动边界；接管后不再发布第二份完成', () => {
   const listeners = new Set<(event: CoreAgentEvent) => void>()
   const listen = (fn: (event: CoreAgentEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
-  const client = { addEventListener: listen, addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {}, identity: async () => ({ coreId: 'local' }), setHostRequestHandler: () => {} } as unknown as CoreClient
+  const client = { addEventListener: listen, addStatusListener: () => () => {}, addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {}, identity: async () => ({ coreId: 'local' }), setHostRequestHandler: () => {} } as unknown as CoreClient
   const frames: Array<[string, string, unknown]> = []
   const emit = (type: string) => listeners.forEach(fn => fn({ kind: 'agent_event', sessionId: 's', payload: { kind: 'profer_event', event: { type } } }))
   try {
@@ -29,7 +29,7 @@ test('本机 Core 主动推送和桌面接管均通知活动边界；接管后�
 test('Core 进程登记变化只刷新进程面板，不进入消息事件与运行流', () => {
   const listeners = new Set<(event: CoreAgentEvent) => void>()
   const client = { addEventListener: (fn: (event: CoreAgentEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
-    addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {},
+    addStatusListener: () => () => {}, addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {},
     identity: async () => ({ coreId: 'local' }), setHostRequestHandler: () => {} } as unknown as CoreClient
   const published: Array<[string, unknown]> = []
   const frames: unknown[] = []
@@ -57,7 +57,7 @@ test('本机 Core 事件同时转发给会话镜像端口', () => {
   })
   const listeners = new Set<(event: CoreAgentEvent) => void>()
   const client = { addEventListener: (fn: (event: CoreAgentEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
-    addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {},
+    addStatusListener: () => () => {}, addSnapshotListener: () => () => {}, addWorkspaceEventListener: () => () => {}, addAutomationEventListener: () => () => {},
     identity: async () => ({ coreId: 'local' }), setHostRequestHandler: () => {} } as unknown as CoreClient
   try {
     attachLocalCoreClient(client, () => {})

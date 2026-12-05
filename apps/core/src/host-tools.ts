@@ -47,6 +47,15 @@ export class CoreHostTools {
     return this.bridge.request({ ...context, operation: 'browser.invoke', payload: { tool, input }, timeoutMs })
   }
 
+  /** 桌面操作工具整体转交桌面宿主；Core 只做权限判定与转发，不持有驱动。 */
+  async computer(context: CoreHostToolContext, tool: string, input: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
+    if (context.signal.aborted) throw new Error('桌面操作请求已取消')
+    if (!this.bridge.isConnected(context.connectionId)) throw new Error('桌面宿主未连接')
+    if (typeof tool !== 'string' || !tool || tool.length > 200) throw new Error('桌面操作工具名无效')
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('桌面操作参数无效')
+    return this.bridge.request({ ...context, operation: 'computer.invoke', payload: { tool, input }, timeoutMs })
+  }
+
   /** 本地预览文件先由 Core 授权读取，再由桌面内置浏览器打开。 */
   async browserPreview(context: CoreHostToolContext, content: HostPreviewContent, tabId?: string): Promise<unknown> {
     if (context.signal.aborted) throw new Error('浏览器预览已取消')

@@ -6,7 +6,7 @@
  */
 
 import * as React from 'react'
-import { ChevronRight, Code2, Copy, Check, Eye, List, Pencil, RefreshCw, Save, X, FileQuestion } from 'lucide-react'
+import { Code2, Copy, Check, Eye, List, Pencil, RefreshCw, Save, X, FileQuestion } from 'lucide-react'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { createPortal } from 'react-dom'
 import DOMPurify from 'dompurify'
@@ -25,8 +25,7 @@ import { MarkdownRichEditor } from './MarkdownRichEditor'
 import { getPreviewCandidateBasePaths, isAbsoluteFilePath } from './preview-open-path'
 import { PreviewFindBar } from './PreviewFindBar'
 import { PreviewDirectoryView } from './PreviewDirectoryView'
-import { MarkdownToc } from './MarkdownToc'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
+import { MarkdownToc, MarkdownTocExpandButton } from './MarkdownToc'
 import { PIERRE_FILE_CSS } from '@/components/agent/tool-result-renderers/pierre-styles'
 import { OfficePreview } from '@/components/file-browser/office-preview/OfficePreview'
 import { resolvePreviewCapability } from '@profer/shared'
@@ -1127,19 +1126,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
           onOpenChange={setTocOpen}
         />
         {isMarkdown && !markdownEditing && !tocOpen && !hideToc && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => setTocOpen(true)}
-                className="mx-2 mb-2 mt-4 flex size-7 shrink-0 items-center justify-center self-start rounded-md bg-muted/40 text-foreground/45 hover:bg-foreground/[0.06] hover:text-foreground/70"
-                aria-label="展开目录"
-              >
-                <ChevronRight className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="right">展开目录</TooltipContent>
-          </Tooltip>
+          <MarkdownTocExpandButton onOpen={() => setTocOpen(true)} />
         )}
         <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full flex-1 min-w-0 overflow-auto scrollbar-thin relative">
           {loading ? (

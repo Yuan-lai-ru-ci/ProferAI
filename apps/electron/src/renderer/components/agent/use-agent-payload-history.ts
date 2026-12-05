@@ -13,6 +13,7 @@ export function useAgentPayloadHistory(sessionId: string, workspaceId: string | 
     readPage: (id, options) => window.electronAPI.getAgentSessionSDKMessages(id, options),
     resolvePayload: (id, input) => window.electronAPI.resolveAgentSessionMessagePayload(id, input),
     readLegacyPayload: message => window.electronAPI.resolveSessionMessageBlobs(message),
+    alignRefreshToUserTurn: true,
     legacyHasMore: id => (window.electronAPI as unknown as { getSdkMessagesHasMore?: (id: string) => boolean }).getSdkMessagesHasMore?.(id) ?? false,
   }), [store, sessionId, workspaceId, pageSize])
   const [, rerender] = React.useReducer((value: number) => value + 1, 0)

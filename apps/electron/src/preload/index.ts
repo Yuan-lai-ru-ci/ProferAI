@@ -17,7 +17,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, LARK_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, CHANGELOG_IPC_CHANNELS, SYSTEM_PROMPT_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, TERMINAL_IPC_CHANNELS, SKILL_MASTER_IPC_CHANNELS, GLOBAL_SKILL_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, type Todo, type CalendarEvent, type TodoListQuery, type CalendarEventListQuery, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type PlanningAgentOperation, type PlanningChange, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type CreatePlanningTagInput, type UpdatePlanningTagInput, type SnoozePlanningReminderInput, type StartTodoAgentInput, type StartTodoAgentResult, type TodoAgentSessionActivation, type ChangelogEntry, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult } from '@profer/shared'
 import { CORE_CONNECTION_IPC_CHANNELS } from '../types'
 import { EXECUTION_ENVIRONMENT_IPC_CHANNELS } from '@profer/shared'
-import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, CORE_TARGET_IPC_CHANNELS, SKIN_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, NOTIFICATION_SOUND_IPC_CHANNELS, DESKTOP_NOTIFICATION_IPC_CHANNELS } from '../types'
+import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, CORE_TARGET_IPC_CHANNELS, SKIN_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, NOTIFICATION_SOUND_IPC_CHANNELS, DESKTOP_NOTIFICATION_IPC_CHANNELS, COMPUTER_IPC_CHANNELS } from '../types'
 import { PROFER_PLUGIN_IPC_CHANNELS, type ProferInstalledPlugin, type ProferPluginOperationResult, type ProferPluginViewInstance, type ProferPluginViewLayout } from '@profer/plugin-api'
 import { VISUALIZATION_IPC, type VisualizationContent, type VisualizationRecord, type VisualizationViewState } from '@profer/shared'
 
@@ -744,6 +744,21 @@ export interface ElectronAPI {
 
   /** 订阅开发者模式设置变化（返回清理函数） */
   onDeveloperSettingsChanged: (callback: (settings: DeveloperSettingsSnapshot) => void) => () => void
+
+  /** 读取桌面操作（computer use）的驱动与系统授权状态 */
+  getComputerStatus: () => Promise<import('../types').ComputerStatus>
+  /** 打开辅助功能或屏幕录制的系统设置面板 */
+  openComputerPermissionSettings: (kind: import('../types').ComputerPermissionKind) => Promise<void>
+  /** 选择 Cua Driver.app 或驱动可执行文件 */
+  selectComputerDriver: () => Promise<import('../types').ComputerDriverSelectionResult>
+  /** 恢复自动查找驱动 */
+  resetComputerDriver: () => Promise<import('../types').ComputerStatus>
+  /** 重置电脑操控配置：关闭总开关、清除自定义驱动路径并停止运行时 */
+  resetComputerSetup: () => Promise<import('../types').ComputerSetupResetResult>
+  /** 断开驱动运行时；返回是否真的断开了一个连接，下次调用会重新启动 */
+  disconnectComputer: () => Promise<boolean>
+  /** 真实拉起驱动读一次应用列表，验证链路 */
+  testComputer: () => Promise<import('../types').ComputerTestResult>
 
   /** 获取移动模式（试验版）状态与连接信息 */
   getRemotePairingQr: () => Promise<{ dataUrl: string; expiresAt: number }>
@@ -2545,6 +2560,15 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.on('core-target:changed', listener)
     return () => ipcRenderer.removeListener('core-target:changed', listener)
   },
+
+  // 桌面操作状态
+  getComputerStatus: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.STATUS),
+  openComputerPermissionSettings: (kind) => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.OPEN_SETTINGS, kind),
+  selectComputerDriver: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.SELECT_DRIVER),
+  resetComputerDriver: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.RESET_DRIVER),
+  resetComputerSetup: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.RESET_SETUP),
+  disconnectComputer: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.DISCONNECT),
+  testComputer: () => ipcRenderer.invoke(COMPUTER_IPC_CHANNELS.TEST),
 
   // 应用设置
   notifyRendererReady: () => { ipcRenderer.send(SETTINGS_IPC_CHANNELS.RENDERER_READY) },

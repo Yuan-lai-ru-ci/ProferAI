@@ -23,7 +23,7 @@ cd ../.. && git diff --check
 
 - renderer 的 chunk-size 警告可接受，但必须检查退出码。
 - 改了 `resources/skins/` 时还需 `bun run build:resources`，否则 dev 版读的是旧 dist 拷贝。
-- 仅做用户皮肤（`~/.profer/skins/`）时不需要以上构建。
+- 仅制作项目内皮肤包时不需要以上构建。
 
 ## 2. 产物断言（仅源码内置皮肤）
 
@@ -111,7 +111,7 @@ grep -nE '^\s*--(background|foreground|card|card-foreground|popover|popover-fore
 不要假装跑过上面的断言。可做的替代验证：
 
 - `create_skin` 返回 `ok: true`（载荷带 `installedPath`、`applied`、`validated`，没有 `status` 字段），说明 manifest 与 `auditSkinCss` 通过。
-- 用固定路径读取安装后的 `installedPath`，确认 `manifest.json` / `skin.css` / `preview.*` 落盘内容与预期一致。
+- 安装位置以 `installedPath` 为准，不再扫描皮肤库。若仅交付项目包，检查项目中的 manifest、CSS 与素材引用，注明未安装、未进行窗口验收。
 - 按 `references/layering.md` §1 的两组 grep 做值格式断言；按 §4 的 token 对照表逐项核对覆盖，列出“已覆盖 / 未覆盖”。
 - 对选中态、按钮、透明底这类无法只靠静态判断的项，明确列为“未验证”，并告诉用户切肤后该看哪几个位置（选中会话行、主按钮、侧栏与主画布缝隙）。
 - 请用户切换皮肤后看真实窗口，并明确反馈哪一层仍像默认色；把用户反馈当作证据，不要替用户下结论。

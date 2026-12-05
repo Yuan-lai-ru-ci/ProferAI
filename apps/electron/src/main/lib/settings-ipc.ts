@@ -41,6 +41,12 @@ export function registerSettingsIpc(): void {
         reregisterAllGlobalShortcuts()
       }
 
+      // 全局急停：关闭桌面操作后立即停掉驱动运行时，已注入的工具调用也会被控制器拒绝。
+      if (updates.computerUseEnabled === false) {
+        const { computerController } = await import('./computer-controller')
+        await computerController.stop()
+      }
+
       if (updates.feishuSessionMirror !== undefined) {
         syncFeishuSyncSleepBlocker(result)
       }
@@ -153,6 +159,10 @@ export function registerSettingsIpc(): void {
     (event, updates: Partial<AppSettings>) => {
       try {
         const result = updateSettings(updates)
+        // 同步路径（beforeunload）不能 await：只更新设置，运行时由退出钩子回收。
+        if (updates.computerUseEnabled === false) {
+          void import('./computer-controller').then(({ computerController }) => computerController.stop())
+        }
         if (updates.feishuSessionMirror !== undefined) {
           syncFeishuSyncSleepBlocker(result)
         }

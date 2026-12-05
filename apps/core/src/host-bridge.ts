@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-export type DesktopHostOperation = 'preview.open' | 'preview.inspect' | 'clipboard.write' | 'browser.invoke' | 'browser.preview'
+export type DesktopHostOperation = 'preview.open' | 'preview.inspect' | 'clipboard.write' | 'browser.invoke' | 'browser.preview' | 'computer.invoke'
+type DesktopHostWireOperation = DesktopHostOperation | 'computer.cancel'
 export interface DesktopHostIdentity { coreId: string; sessionId: string; runId: string }
 export interface DesktopHostRequest extends DesktopHostIdentity {
   requestId: string
-  operation: DesktopHostOperation
+  operation: DesktopHostWireOperation
   payload: unknown
 }
 export type DesktopHostResponse = DesktopHostIdentity & { requestId: string } & (
@@ -20,6 +21,7 @@ export interface DesktopHostBridgePolicy {
 interface PendingRequest {
   request: DesktopHostRequest
   connectionId: string
+  send: (request: DesktopHostRequest) => void
   finish(error?: Error, value?: unknown): void
 }
 
@@ -50,9 +52,10 @@ export class CoreDesktopHostBridge {
     if (!send) throw new Error('桌面宿主未连接，不会回落本机执行')
     const request: DesktopHostRequest = { coreId: this.coreId, sessionId: input.sessionId, runId: input.runId,
       requestId: randomUUID(), operation: input.operation, payload: structuredClone(input.payload) }
-    if (!['preview.open', 'preview.inspect', 'clipboard.write', 'browser.invoke', 'browser.preview'].includes(request.operation)) throw new Error('不支持的桌面宿主操作')
+    if (!['preview.open', 'preview.inspect', 'clipboard.write', 'browser.invoke', 'browser.preview', 'computer.invoke'].includes(request.operation)) throw new Error('不支持的桌面宿主操作')
     // 浏览器等待等长操作允许调用方给更长的硬顶；仍限制上限，避免宿主永不回包。
-    const timeoutMs = Math.min(Math.max(input.timeoutMs ?? this.timeoutMs, 1000), 120_000)
+    const ceiling = request.operation === 'computer.invoke' ? 180_000 : 120_000
+    const timeoutMs = Math.min(Math.max(input.timeoutMs ?? this.timeoutMs, 1000), ceiling)
     const assertActive = (): void => {
       if (input.signal.aborted || !request.sessionId || !request.runId || !this.policy.isRunActive(request)) throw new Error('宿主请求的运行已结束或身份无效')
       if (this.hosts.get(input.connectionId) !== send) throw new Error('桌面宿主连接已改变')
@@ -70,10 +73,19 @@ export class CoreDesktopHostBridge {
         clearTimeout(timer)
         input.signal.removeEventListener('abort', onAbort)
         this.pending.delete(request.requestId)
+        if (error && request.operation === 'computer.invoke' && this.hosts.get(input.connectionId) === send) {
+          const cancel: DesktopHostRequest = {
+            ...request,
+            requestId: randomUUID(),
+            operation: 'computer.cancel',
+            payload: { targetRequestId: request.requestId },
+          }
+          try { send(cancel) } catch { /* 连接正在关闭时，宿主会在断连清理中止调用 */ }
+        }
         if (error) reject(error)
         else resolve(value)
       }
-      this.pending.set(request.requestId, { request, connectionId: input.connectionId, finish })
+      this.pending.set(request.requestId, { request, connectionId: input.connectionId, send, finish })
       input.signal.addEventListener('abort', onAbort, { once: true })
       if (input.signal.aborted) { onAbort(); return }
       try { send(request) }

@@ -288,6 +288,11 @@ export interface AppSettings {
   agentChannelIds?: string[]
   /** Agent 当前工作区 ID */
   agentWorkspaceId?: string
+  /** 是否允许 Profer 使用桌面操作（全局总开关）。
+   * 缺省视为关闭；预设仍可进一步限制哪些 Agent 会话能使用。 */
+  computerUseEnabled?: boolean
+  /** 用户选择的 Cua Driver.app 或 cua-driver 可执行文件；缺省时自动查找。 */
+  computerDriverPath?: string
   /** 是否已完成 Onboarding 流程 */
   onboardingCompleted?: boolean
   /** 已看过的界面蒙层引导（CoachTour）内容版本；低于当前版本时自动重播一次。缺省视为 0 */

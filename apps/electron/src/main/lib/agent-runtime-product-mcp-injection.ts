@@ -174,6 +174,7 @@ export const PRODUCT_MCP_REQUIRED_CAPABILITIES: Readonly<Record<ProductMcpServer
  * 刻意不含宿主能力：能力缺失是「宿主提供不了」，必须与「策略不允许」区分开记录。
  */
 export interface ProductMcpPlanInput {
+  skinInstallAllowed?: boolean
   /** 提示词模式；旧链整块注入都在 `promptMode === 'standard'` 分支里。 */
   promptMode: 'light' | 'standard'
   runtime: AgentRuntime
@@ -285,10 +286,10 @@ export function planProductMcpServers(input: ProductMcpPlanInput): readonly Prod
     ),
     'agent-skin': decide(
       'agent-skin',
-      standard && imageBlock && claude,
+      standard && hasImageOutputRoots && claude && input.skinInstallAllowed === true,
       !standard
         ? 'prompt-mode-light'
-        : !claude ? 'runtime-unsupported' : disabled.has('image') ? 'tool-group-disabled' : 'context-missing',
+        : !claude ? 'runtime-unsupported' : 'context-missing',
     ),
     'ppt-delivery': decide(
       'ppt-delivery',

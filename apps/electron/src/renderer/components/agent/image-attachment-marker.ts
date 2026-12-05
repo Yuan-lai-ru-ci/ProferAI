@@ -33,11 +33,18 @@ function parseImageValue(value: unknown): ParsedAgentImageAttachment | undefined
   return { localPath: image.localPath, filename: image.filename, mediaType: image.mediaType }
 }
 
-/** 会把图片作为本轮可见输出的受控工具。 */
-const AGENT_IMAGE_OUTPUT_TOOL_NAMES = new Set(['send_local_image', 'generate_image'])
+/** 交付型图片工具：结果图自动展示，可提升为本轮正文的图片内容块。 */
+const AGENT_IMAGE_OUTPUT_TOOL_NAMES = new Set(['generate_image'])
+
+/** 上下文型图片工具：结果只供模型查看，留在过程里，不提升为正文。 */
+const AGENT_CONTEXT_IMAGE_TOOL_NAMES = new Set(['send_local_image'])
 
 export function isAgentImageOutputToolName(name: string): boolean {
   return AGENT_IMAGE_OUTPUT_TOOL_NAMES.has(name)
+}
+
+export function isAgentContextImageToolName(name: string): boolean {
+  return AGENT_CONTEXT_IMAGE_TOOL_NAMES.has(name)
 }
 
 /** 从主进程工具结果的结构化 details 中提取图片；兼容 send_local_image 与 generate_image。 */

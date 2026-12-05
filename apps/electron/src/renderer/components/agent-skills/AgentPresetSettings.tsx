@@ -95,6 +95,7 @@ import {
   AGENT_PRESET_TOOL_GROUP_SUPPRESS_MAP,
   AGENT_PRESET_GROUP_TOOL_NAMES,
   AGENT_PRESET_CAPABILITY_GROUPS,
+  AGENT_PRESET_VISIBLE_CAPABILITY_GROUPS,
 } from "@profer/shared";
 import type { AgentPresetSuppressKey } from "@profer/shared";
 
@@ -120,7 +121,7 @@ interface PresetFormState {
 /** Radix Select 保留空字符串给 placeholder，表单的“跟随/独立”状态使用非空哨兵值。 */
 const SELECT_DEFAULT_VALUE = "__default__";
 
-const TOOL_GROUP_OPTIONS = AGENT_PRESET_CAPABILITY_GROUPS.map((group) => ({
+const TOOL_GROUP_OPTIONS = AGENT_PRESET_VISIBLE_CAPABILITY_GROUPS.map((group) => ({
   value: group.id,
   label: group.label,
   hint: group.hint,
@@ -1217,7 +1218,7 @@ export function AgentPresetSettings({
                             )}
                             {preset.disabledToolGroups && (
                               <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">
-                                精简×{preset.disabledToolGroups.length}
+                                关闭×{preset.disabledToolGroups.length}
                               </span>
                             )}
                             {preset.disabledTools && (
@@ -1760,7 +1761,7 @@ export function AgentPresetSettings({
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-semibold text-foreground/80">
-                  精简能力
+                  能力开关
                 </label>
                 <div className="flex flex-col gap-3 rounded-lg border bg-background/50 p-4">
                   {TOOL_GROUP_OPTIONS.map((group) => {
@@ -1781,15 +1782,15 @@ export function AgentPresetSettings({
                             </span>
                           </span>
                           <Switch
-                            checked={groupDisabled}
-                            onCheckedChange={(on) =>
+                            checked={!groupDisabled}
+                            onCheckedChange={(enabled) =>
                               setForm((f) => ({
                                 ...f,
-                                disabledToolGroups: on
-                                  ? [...f.disabledToolGroups, group.value]
-                                  : f.disabledToolGroups.filter(
+                                disabledToolGroups: enabled
+                                  ? f.disabledToolGroups.filter(
                                       (g) => g !== group.value,
-                                    ),
+                                    )
+                                  : [...f.disabledToolGroups, group.value],
                               }))
                             }
                             className="scale-90 shrink-0"
@@ -1835,8 +1836,7 @@ export function AgentPresetSettings({
                   })}
                 </div>
                 <p className="text-[10px] text-muted-foreground">
-                  禁用后对应工具不再注入，相关提示词段落自动隐藏（任务图/记忆/协作/定时任务）。组已整体禁用时无需再逐个勾选单工具；全部关
-                  = 完整能力。
+                  关闭后对应工具不再注入，相关提示词段落自动隐藏（任务图/记忆/协作/定时任务）。
                 </p>
               </div>
               </div>

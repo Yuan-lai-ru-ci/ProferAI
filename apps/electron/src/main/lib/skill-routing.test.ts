@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { prepareAgentSkillRouting } from './skill-runtime-routing'
+import { canInstallSkin, prepareAgentSkillRouting } from './skill-runtime-routing'
 import { DOMParser } from '@xmldom/xmldom'
 import { join } from 'node:path'
 import { createEffectiveAgentPresetPolicy, type AgentPreset } from '@profer/shared'
@@ -10,10 +10,10 @@ import { buildSkillCatalog, buildSkillRoutingNotice, createSkillRoutingSnapshot,
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
-function fixture(overrides: Partial<AgentPreset> = {}, tools: string[] = []) {
+function fixture(overrides: Partial<AgentPreset> = {}, tools: string[] = [], extraSkills: string[] = []) {
   const root = mkdtempSync(join(tmpdir(), 'profer-skill-routing-'))
   roots.push(root)
-  const skills = ['code-honor', 'pdf', 'automation', 'agent-collaboration', 'alpha', 'beta']
+  const skills = ['code-honor', 'pdf', 'automation', 'agent-collaboration', 'alpha', 'beta', ...extraSkills]
   for (const slug of skills) {
     mkdirSync(join(root, 'skills', slug), { recursive: true })
     writeFileSync(join(root, 'skills', slug, 'SKILL.md'), `---\nname: ${slug === 'alpha' || slug === 'beta' ? 'shared-name' : slug}\ndescription: Test ${slug}\n---\n\nBODY_${slug}\n`)
@@ -255,4 +255,24 @@ describe('Skill 未加载的用户提示', () => {
     expect(buildSkillRoutingNotice(routeSkillsForTask(await snapshot(), { userMessage: '/skill:pdf 合并 PDF' }))).toBeUndefined()
     expect(buildSkillRoutingNotice({ prompt: '', selected: [], recommended: [], hints: [], diagnostics: [{ slug: 'pdf', code: 'budget-deferred' }] })).toBeUndefined()
   })
+})
+
+test('皮肤安装只认实际可见的制作 Skill；保留旧 image blanket 和单工具禁用', async () => {
+  const slug = 'profer-theme-authoring'
+  for (const [overrides, allowed] of [
+    [{}, true], [{ skillSlugs: [] }, false], [{ disabledToolGroups: ['image'] }, false],
+    [{ disabledToolGroups: ['image'], skillSlugs: [slug] }, true],
+    [{ disabledTools: ['create_skin'], skillSlugs: [slug] }, false],
+  ] as Array<[Partial<AgentPreset>, boolean]>) {
+    const f = fixture(overrides, [], [slug])
+    expect(await canInstallSkin(f.policy, f.projection)).toBe(allowed)
+  }
+  // 旧预设可以继续交付项目内的 CSS 包，禁止的是安装，而不是阅读/使用制作 Skill。
+  const authorOnly = fixture({ disabledToolGroups: ['image'] }, [], [slug])
+  expect((await createSkillRoutingSnapshot(authorOnly)).allowedSlugs).toContain(slug)
+  const missing = fixture({ skillSlugs: [slug] })
+  expect(await canInstallSkin(missing.policy, missing.projection)).toBe(false)
+  const blocked = fixture({}, [], [slug])
+  writeFileSync(join(blocked.root, 'skills', slug, 'profer-routing.json'), JSON.stringify({ requiredTools: ['missing'] }))
+  expect(await canInstallSkin(blocked.policy, blocked.projection)).toBe(false)
 })

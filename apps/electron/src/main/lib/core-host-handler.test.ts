@@ -28,6 +28,32 @@ function handler(browser: CoreBrowserHostPort, overrides: Partial<CoreHostHandle
 
 const identity = { coreId: 'core-a', sessionId: 'session-a', runId: 'run-a' }
 
+test('取消通知会中止同一运行中的桌面调用', async () => {
+  let activeSignal!: AbortSignal
+  let resolveInvocation!: () => void
+  const invocationDone = new Promise<void>(resolve => { resolveInvocation = resolve })
+  let bound = true
+  const { server } = handler(undefined as unknown as CoreBrowserHostPort, {
+    isBoundRun: () => bound,
+    computer: {
+      invoke: async (_sessionId, _tool, _input, signal) => {
+        activeSignal = signal
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => { resolve(); resolveInvocation() }, { once: true }))
+        throw new Error('桌面调用已取消')
+      },
+    },
+  })
+  const invocation = server.handle({ ...identity, requestId: 'computer-request', operation: 'computer.invoke', payload: { tool: 'ComputerAct', input: { steps: [{}] } } })
+  while (!activeSignal) await Bun.sleep(1)
+  bound = false
+  const cancelled = await server.handle({ ...identity, requestId: 'computer-cancel', operation: 'computer.cancel', payload: { targetRequestId: 'computer-request' } })
+  expect(cancelled).toMatchObject({ ok: true, value: { cancelled: true } })
+  await invocationDone
+  expect(activeSignal.aborted).toBe(true)
+  await expect(invocation).resolves.toMatchObject({ ok: false, error: '桌面调用已取消' })
+})
+
+
 test('桌面宿主按工具名执行 Core 浏览器请求', async () => {
   const calls: unknown[][] = []
   const browser: CoreBrowserHostPort = {

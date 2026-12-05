@@ -47,6 +47,7 @@
     "./automation-tools": "./src/automation-tools.ts",
     "./delegation-tools": "./src/delegation-tools.ts",
     "./host-tools": "./src/host-tools.ts",
+    "./computer-tools": "./src/computer-tools.ts",
     "./task-graph-tools": "./src/task-graph-tools.ts",
     "./harness/*": "./src/harness/*.ts"
   },

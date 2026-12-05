@@ -34,7 +34,7 @@ test('Core 本地图片输出把授权图片复制到会话存储根', async () 
     expect(result.details.image.mediaType).toBe('image/png')
     expect(result.details.image.relativePath).toMatch(/^\.context\/agent-output-images\/[0-9a-f-]+\.png$/)
     expect(existsSync(result.details.image.localPath)).toBe(true)
-    expect(result.content[0]!.text).toContain('图片已附加到本轮回复')
+    expect(result.content[0]!.text).toContain('图片已加入当前轮上下文')
 
     // 用户显式授权的附加目录同样可读。
     const fromShared = await execute(context(), join(root, 'shared', 'photo.png'))

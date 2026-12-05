@@ -3,10 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { SDKToolUseBlock } from '@profer/shared'
 import { ContentBlock } from './ContentBlock'
 
-const imageTool = (): SDKToolUseBlock => ({
+const imageTool = (name = 'generate_image'): SDKToolUseBlock => ({
   type: 'tool_use',
   id: 'image-1',
-  name: 'generate_image',
+  name,
   input: { prompt: 'a pelican on a bicycle' },
 })
 
@@ -27,5 +27,15 @@ describe('过程阶段图片就地渲染', () => {
     const html = renderToStaticMarkup(<ContentBlock block={imageTool()} allMessages={[]} />)
 
     expect(html).not.toContain('data-agent-image-output')
+  })
+
+  test('send_local_image 的上下文图只作为紧凑缩略图留在过程里，不产生正文级图片块', () => {
+    const html = renderToStaticMarkup(
+      <ContentBlock block={imageTool('send_local_image')} allMessages={[]} contextImages={[image]} />,
+    )
+
+    expect(html).toContain('查看本地图片')
+    expect(html).not.toContain('data-agent-image-output')
+    expect(html).toContain('max-w-[240px]')
   })
 })

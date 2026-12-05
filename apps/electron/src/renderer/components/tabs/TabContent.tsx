@@ -6,13 +6,13 @@
  */
 
 import * as React from 'react'
-import { useAtomValue } from 'jotai'
+import { useAtom, useAtomValue } from 'jotai'
 import { tabsAtom } from '@/atoms/tab-atoms'
 import { markdownTocOpenAtom } from '@/atoms/markdown-toc'
 import { ChatView } from '@/components/chat'
 import { AgentView } from '@/components/agent'
 const MarkdownRichEditor = React.lazy(() => import('@/components/diff/MarkdownRichEditor').then(module => ({ default: module.MarkdownRichEditor })))
-import { MarkdownToc } from '@/components/diff/MarkdownToc'
+import { MarkdownToc, MarkdownTocExpandButton } from '@/components/diff/MarkdownToc'
 import { TabErrorBoundary } from './TabErrorBoundary'
 
 /**
@@ -166,7 +166,7 @@ const loadFrpGuideContent = (): Promise<string | null> => window.electronAPI.get
 function MarkdownDocTab({ load, errorText, docClassName }: { load: () => Promise<string | null>; errorText: string; docClassName?: string }): React.ReactElement {
   const [content, setContent] = React.useState('')
   const [loadState, setLoadState] = React.useState<'loading' | 'ready' | 'error'>('loading')
-  const tocOpen = useAtomValue(markdownTocOpenAtom)
+  const [tocOpen, setTocOpen] = useAtom(markdownTocOpenAtom)
   const scrollRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
@@ -195,7 +195,8 @@ function MarkdownDocTab({ load, errorText, docClassName }: { load: () => Promise
 
   return (
     <div className="relative flex h-full min-h-0 overflow-hidden">
-      <MarkdownToc containerRef={scrollRef as React.RefObject<HTMLElement>} contentKey={content.slice(0, 100)} enabled={tocOpen} />
+      <MarkdownToc containerRef={scrollRef as React.RefObject<HTMLElement>} contentKey={content.slice(0, 100)} enabled={tocOpen} onOpenChange={setTocOpen} />
+      {!tocOpen && <MarkdownTocExpandButton onOpen={() => setTocOpen(true)} />}
       <div ref={scrollRef} className={docClassName ? 'flex-1 min-w-0 overflow-y-auto px-8 py-12' : 'flex-1 min-w-0 overflow-y-auto p-8'}>
         <div className={docClassName}>
           <React.Suspense fallback={LAZY_TAB_FALLBACK}>

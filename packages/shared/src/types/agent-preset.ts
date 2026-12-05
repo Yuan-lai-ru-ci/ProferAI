@@ -238,7 +238,7 @@ export const AGENT_PRESET_CAPABILITY_GROUPS = [
     ],
   }),
   capabilityGroup({
-    id: 'computer', label: '桌面操作', hint: '系统级截图、窗口观察与鼠标键盘操作',
+    id: 'computer', label: '桌面操作', hint: '截图、窗口观察与鼠标键盘操作；可控制整台电脑，默认关闭',
     tools: [
       capabilityTool('ComputerApps', '列出应用', '查看运行中与已安装的应用'),
       capabilityTool('ComputerWindows', '列出窗口', '查看应用窗口与窗口标识'),
@@ -262,8 +262,7 @@ export const AGENT_PRESET_CAPABILITY_GROUPS = [
     id: 'image', label: '图片', hint: '图片生成、编辑与本地图片输出',
     tools: [
       capabilityTool('generate_image', '生成图片', '生成或编辑图片', 'external'),
-      capabilityTool('send_local_image', '输出本地图片', '把授权目录中的图片发送到当前回复', 'external'),
-      capabilityTool('create_skin', '创建 Profer 皮肤', '创建并安装用户皮肤包', 'write'),
+      capabilityTool('send_local_image', '查看本地图片', '把授权目录中的图片加入模型上下文供其查看；展示给用户时用正文 Markdown 引用', 'external'),
     ],
   }),
   capabilityGroup({
@@ -291,6 +290,11 @@ export const AGENT_PRESET_CAPABILITY_GROUPS = [
   }),
 ] as const satisfies readonly AgentPresetCapabilityGroup[];
 
+/** 仅用于预设编辑器和禁用提示；策略校验、工具门禁仍使用完整注册表。 */
+export const AGENT_PRESET_VISIBLE_CAPABILITY_GROUPS = AGENT_PRESET_CAPABILITY_GROUPS.filter(
+  (group) => group.id !== "clipboard",
+);
+
 export type AgentPresetToolGroup =
   (typeof AGENT_PRESET_CAPABILITY_GROUPS)[number]["id"];
 
@@ -304,15 +308,18 @@ export const AGENT_PRESET_GROUP_TOOL_NAMES = Object.fromEntries(
   AGENT_PRESET_CAPABILITY_GROUPS.map((group) => [group.id, group.toolNames]),
 ) as unknown as Record<AgentPresetToolGroup, readonly string[]>;
 
+const skinInstallTool = capabilityTool('create_skin', '安装皮肤包', '校验并安装已制作的皮肤内容', 'write');
+
 /** 全部可裁剪单工具短名（disabledTools 校验用） */
 export const AGENT_PRESET_TOOL_NAMES: readonly string[] =
-  AGENT_PRESET_CAPABILITY_GROUPS.flatMap((group) => [...group.toolNames]);
+  getAgentPresetCapabilityTools().map(tool => tool.name);
 
 /** 从统一 registry 查询单个逻辑工具的元数据。 */
 export function getAgentPresetCapabilityTool(
   toolName: string,
 ): AgentPresetCapabilityTool | undefined {
   const shortName = toolName.split('__').at(-1) ?? toolName;
+  if (shortName === skinInstallTool.name) return skinInstallTool;
   for (const group of AGENT_PRESET_CAPABILITY_GROUPS) {
     const tool = group.tools.find((candidate) => candidate.name === shortName);
     if (tool) return tool;
@@ -325,6 +332,7 @@ export function getAgentPresetCapabilityTools(
   runtime?: AgentRuntime,
 ): readonly AgentPresetCapabilityTool[] {
   const tools = AGENT_PRESET_CAPABILITY_GROUPS.flatMap((group) => [...group.tools]);
+  tools.push(skinInstallTool);
   return runtime === undefined
     ? tools
     : tools.filter((tool) => tool.runtimes.includes(runtime));
@@ -472,7 +480,8 @@ const STANDARD_PROMPT_SECTIONS: string[] = [
 - 先判断用户要交付的结果，再选择实际提供的工具、Skill 和 MCP；不要因为能力可用就主动扩大任务范围
 - 涉及文件、配置或代码时，先读取相关上下文，完成后按风险执行最小的可验证检查
 - 需要长期、重复或无人值守执行时才考虑自动化；记忆、协作和任务图遵循各自的用户意图与授权规则
-- 遇到权限、工具或信息不足时说明具体阻塞，不猜测、不绕过运行时门禁`,
+- 遇到权限、工具或信息不足时说明具体阻塞，不猜测、不绕过运行时门禁
+- 本会话没有 Computer* 桌面操作工具时，可能是「电脑操控」总开关关闭，或当前预设未启用该能力；用户明确要求操作本机应用（点击、输入、读取界面）时，告知可在「Agent 技能 → 电脑操控」检查总开关，或在预设中开启，不要改用脚本、无障碍 API 或截图分析绕过`,
 ];
 
 /** 代码预设提示词段 */
@@ -486,7 +495,7 @@ const CODE_PROMPT_SECTIONS: string[] = [
 - 修改后按改动层级执行相称验证（单测 / typecheck / build / 最小运行流程），如实区分实际验证范围，绝不虚构"已验证通过"
 - 优先沿用仓库既有模式与工具，不引入新依赖；复杂任务先拆清边界和依赖，避免把无关重构混入当前改动
 - 完成前自检：错误处理、边界情况、类型安全、对既有行为的回归影响；无法完成的验证必须说明原因和风险
-- 自动化、受管浏览器、剪贴板、PPT 交付与皮肤创建等非研发产品能力已关闭；网页搜索/抓取与本地图片呈现保留给研发检索和交付，AI 生图仍关闭
+- 自动化、受管浏览器、PPT 交付、桌面操作与皮肤创建等非研发产品能力已关闭；网页搜索/抓取与本地图片呈现保留给研发检索和交付，AI 生图仍关闭
 - 详细的编码审查与安全规范由 code-honor 等 Skill 提供，本预设只定义严格工程任务的稳定工作姿态`
 ];
 
@@ -511,8 +520,6 @@ export const BUILTIN_AGENT_PRESETS: AgentPreset[] = [
     isBuiltin: true,
     scope: "builtin-meta",
     promptSections: STANDARD_PROMPT_SECTIONS,
-    // 桌面操作可控制整台电脑，属最高危能力组：默认关闭，需用户显式开启。
-    disabledToolGroups: ["computer"],
     version: "1.3.0",
     createdAt: 0,
     updatedAt: 0,
@@ -520,15 +527,13 @@ export const BUILTIN_AGENT_PRESETS: AgentPreset[] = [
   {
     id: BUILTIN_PRESET_CODE,
     name: "代码",
-    description: "严格研发模式：保留文件预览、网页检索和既有图片输出，关闭自动化、浏览器、剪贴板、PPT 交付与生图",
+    description: "严格研发模式：保留文件预览、网页检索和既有图片输出，关闭自动化、浏览器、PPT 交付与生图",
     isBuiltin: true,
     scope: "builtin-meta",
     version: "1.6.0",
     effort: "high",
     promptSections: CODE_PROMPT_SECTIONS,
     disabledToolGroups: ["automation", "browser", "clipboard", "ppt-materials", "computer"],
-    // create_skin 虽属 image 能力组，但是独立工具：代码预设已在提示词里声明“AI 生图仍关闭”，
-    // 若只禁 generate_image，create_skin 及其 SOP 会残留在代码会话，还会引导模型去调用被禁的生图工具。
     disabledTools: ["generate_image", "create_skin"],
     createdAt: 0,
     updatedAt: 0,
@@ -544,6 +549,7 @@ export const BUILTIN_AGENT_PRESETS: AgentPreset[] = [
     promptSections: MINIMAL_PROMPT_SECTIONS,
     suppressPromptSections: ["subagents", "memory", "task-graph", "automation"],
     disabledToolGroups: [...AGENT_PRESET_TOOL_GROUPS],
+    disabledTools: ["create_skin"],
     createdAt: 0,
     updatedAt: 0,
   },

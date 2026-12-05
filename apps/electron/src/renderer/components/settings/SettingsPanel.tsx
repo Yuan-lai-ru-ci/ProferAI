@@ -28,6 +28,7 @@ import {
   FlaskConical,
   SlidersHorizontal,
   Laptop,
+  Monitor,
 } from "lucide-react";
 import { ScrollRegion } from "@/components/ai-elements/scroll-region";
 import { Button } from '@profer/ui/primitives/button';
@@ -70,6 +71,7 @@ import { DeveloperSettings } from "./DeveloperSettings";
 import { DevicesSettings } from "./DevicesSettings";
 import { ComposerToolbarSettings } from "./ComposerToolbarSettings";
 import { ExecutionEnvironmentsSettings } from "./ExecutionEnvironmentsSettings";
+import { ComputerUseSettings } from "./ComputerUseSettings";
 import { SettingsNavigation, type SettingsTabItem, type SettingsTabGroup } from "./SettingsNavigation";
 import { filterSettingsGroups } from "./settings-visibility";
 import { isCommercialBuild } from "@/lib/build-target";
@@ -118,6 +120,7 @@ const DOC_SETTINGS_TABS: Partial<Record<SettingsTab, OpenTabInput>> = {
 
 /** 系统：数据管理 / 隐藏插件入口 */
 const SYSTEM_GROUP_ITEMS: SettingsTabItem[] = [
+  { id: "computer", label: "电脑操控", icon: <Monitor size={16} />, searchTerms: ["电脑操控", "桌面操作", "Cua Driver", "辅助功能", "屏幕录制", "驱动路径"] },
   { id: "data-management", label: "数据管理", icon: <Database size={16} />, searchTerms: ["备份", "导入", "导出", "迁移", "存储", "自动清理", "孤儿数据", "历史数据"] },
 ];
 
@@ -170,6 +173,8 @@ function renderTabContent(tab: SettingsTab, revealAdvanced: boolean): React.Reac
       return <BotHubSettings />;
     case "environments":
       return <ExecutionEnvironmentsSettings />;
+    case "computer":
+      return <ComputerUseSettings />;
     case "shortcuts":
       return <ShortcutSettings />;
     case "data-management":

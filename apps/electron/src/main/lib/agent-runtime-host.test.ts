@@ -925,10 +925,11 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
         'ai-image-generation': { isGptImageAvailable: () => true, onGenerationUpdate: () => {} },
         clipboard: true,
         browser: { allowedRoots: [sessionCwd] },
+        computer: true,
       },
     })
-    // standard 预设默认禁用 computer（最高危能力组），其余八条按旧链顺序注入。
-    const expectedOrder = PRODUCT_MCP_INJECTION_ORDER.filter(id => id !== 'computer')
+    // standard 能力计划包含 computer；皮肤安装仍需实际可见的制作 Skill，因此按真实注入结果断言。
+    const expectedOrder = PRODUCT_MCP_INJECTION_ORDER.filter(id => id !== 'agent-skin')
     expect(outcome.injected).toEqual([...expectedOrder])
     expect(Object.keys(mcpServers)).toEqual([...expectedOrder])
     clearAgentRuntimeRunFacts('session-1')

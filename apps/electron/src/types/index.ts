@@ -7,6 +7,7 @@
 export * from './settings'
 export * from './user-profile'
 export * from './identity'
+export * from './computer'
 
 export * from './core-chat'
 export * from './core-connection'

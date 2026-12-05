@@ -24,8 +24,8 @@ describe('应用设置 IPC 注册（结构检查）', () => {
   })
 
   test('动态 import 路径已改为相对 lib/，且目标文件存在', () => {
-    const paths = [...source.matchAll(/await import\('(\.\/[^']+)'\)/g)].map((m) => m[1])
-    expect(paths).toEqual(['./quick-task-window', './global-shortcut-service'])
+    const paths = [...source.matchAll(/import\('(\.\/[^']+)'\)/g)].map((m) => m[1])
+    expect(new Set(paths)).toEqual(new Set(['./quick-task-window', './global-shortcut-service', './computer-controller']))
     for (const relative of paths) {
       const target = resolve(import.meta.dir, `${relative}.ts`)
       expect(() => readFileSync(target)).not.toThrow()

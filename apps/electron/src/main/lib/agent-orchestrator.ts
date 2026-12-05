@@ -167,7 +167,7 @@ import { loadPiRewindTracker, persistPiRewindTracker } from './agent-rewind-pi'
 import { buildRewindNoticePrompt } from './agent-rewind-notice'
 import { prepareRuntimeSkills } from './global-skill-manager'
 import { buildSkillRoutingNotice, routeSkillsForTask, type SkillRoutingResult, type SkillRoutingSnapshot } from './skill-routing'
-import { buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
+import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
 import { captureSkillToolInventory } from './skill-tool-inventory'
 import { getRuntimeStatus } from './runtime-init'
 import { shouldStartPiHarness } from './pi-harness/feature-gate'
@@ -1825,6 +1825,8 @@ export class AgentOrchestrator {
       })
       this.activePromptModes.set(sessionId, promptMode)
 
+      const runtimeSkills = promptMode === 'standard' && workspaceSlug ? prepareRuntimeSkills(workspaceSlug) : undefined
+      const skinInstallAllowed = await canInstallSkin(presetPolicy, runtimeSkills)
       const disabledToolGroups = new Set(presetPolicy.disabledToolGroups)
       const disabledTools = presetPolicy.disabledTools ? [...presetPolicy.disabledTools] : undefined
       // Claude 原生工具不经过 in-process MCP，必须通过 SDK disallowedTools 同步硬禁用。
@@ -1989,6 +1991,8 @@ export class AgentOrchestrator {
               onGenerationUpdate: emitImageGenerationUpdate,
             }, disabledTools)
           }
+        }
+        if (skinInstallAllowed && agentCwd && imageOutputAllowedRoots.length > 0) {
           const skinContext = buildLegacySkinToolContext({
             agentCwd,
             // 生成图在 storageDir：skin 参考图授权必须带上它，否则 project 下判越权。
@@ -2169,6 +2173,7 @@ export class AgentOrchestrator {
             const piSdk = await import('@earendil-works/pi-coding-agent')
             const builtin = await this.buildPiBuiltinTools(piSdk, {
               ...runToolContext,
+              skinInstallAllowed,
               allowedMcpServerNames: presetPolicy.allowedMcpServerNames,
               sessionId,
               channelId,
@@ -2425,7 +2430,6 @@ export class AgentOrchestrator {
         sessionMeta,
         workspaceSlug,
       })
-      const runtimeSkills = promptMode === 'standard' && workspaceSlug ? prepareRuntimeSkills(workspaceSlug) : undefined
       // 快照与工具清单必须基于同一份冻结策略，否则依赖检查与预设过滤会各按一份规则判断。
       const skillRoutingPolicy = this.activePresetPolicies.get(sessionId) ?? presetPolicy
       const skillRouting = await prepareAgentSkillRouting({

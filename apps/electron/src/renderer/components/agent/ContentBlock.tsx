@@ -235,10 +235,15 @@ export interface ContentBlockProps {
    */
   forceExpandThinking?: boolean
   /**
-   * 该工具调用产出的图片附件。
-   * 仅过程阶段的图片会传到这里就地展示（随过程折叠）；尾部交付图片由 turn 级内容块渲染。
+   * 该工具调用产出的图片附件（generate_image 等交付型）：过程阶段就地展示。
+   * 尾部交付图片由 turn 级内容块渲染。
    */
   imageAttachments?: ParsedAgentImageAttachment[]
+  /**
+   * 上下文型图片（send_local_image）：只供模型查看，不提升到正文；
+   * 过程展开时以紧凑缩略图展示，折叠后不可见。
+   */
+  contextImages?: ParsedAgentImageAttachment[]
 }
 
 // ===== 提示词折叠行 =====
@@ -370,9 +375,11 @@ interface ToolUseBlockProps {
   isStreaming?: boolean
   /** 过程阶段产出的图片：就地渲染在工具行下方，随过程组一起折叠。 */
   imageAttachments?: ParsedAgentImageAttachment[]
+  /** 上下文型图片（send_local_image）：只进模型上下文，过程展开时用紧凑缩略图展示。 */
+  contextImages?: ParsedAgentImageAttachment[]
 }
 
-function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed = false, childBlocks, basePath, basePaths, isStreaming, imageAttachments }: ToolUseBlockProps): React.ReactElement {
+function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed = false, childBlocks, basePath, basePaths, isStreaming, imageAttachments, contextImages }: ToolUseBlockProps): React.ReactElement {
   const [expanded, setExpanded] = React.useState(false)
   const toolResult = useToolResult(block.id, allMessages)
   const resultText = toolResult?.result
@@ -643,6 +650,19 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
         </div>
       )}
 
+      {contextImages && contextImages.length > 0 && (
+        <div className={cn(
+          'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+          animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
+        )}>
+          <div className="flex flex-wrap items-start gap-3">
+            {contextImages.map((img) => (
+              <GeneratedImageThumb key={img.localPath} image={img} variant="compact" />
+            ))}
+          </div>
+        </div>
+      )}
+
       {imageAttachments && imageAttachments.length > 0 && (
         <div className={cn(
           'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
@@ -746,7 +766,7 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
 
 // ===== ContentBlock 主组件 =====
 
-const ContentBlockView = function ContentBlock({ block, allMessages, basePath, basePaths, animate = false, index = 0, dimmed = false, childBlocks, isStreaming, isTailBlock = true, showThinking = true, forceExpandThinking = false, imageAttachments }: ContentBlockProps): React.ReactElement | null {
+const ContentBlockView = function ContentBlock({ block, allMessages, basePath, basePaths, animate = false, index = 0, dimmed = false, childBlocks, isStreaming, isTailBlock = true, showThinking = true, forceExpandThinking = false, imageAttachments, contextImages }: ContentBlockProps): React.ReactElement | null {
   // text 块 — 主要内容，不受 dimmed 影响
   if (block.type === 'text') {
     const textBlock = block as SDKTextBlock
@@ -791,6 +811,7 @@ const ContentBlockView = function ContentBlock({ block, allMessages, basePath, b
         basePaths={basePaths}
         isStreaming={isStreaming}
         imageAttachments={imageAttachments}
+        contextImages={contextImages}
       />
     )
   }
@@ -820,4 +841,5 @@ export const ContentBlock = React.memo(ContentBlockView, (prev, next) => (
   && prev.showThinking === next.showThinking
   && prev.forceExpandThinking === next.forceExpandThinking
   && prev.imageAttachments === next.imageAttachments
+  && prev.contextImages === next.contextImages
 ))

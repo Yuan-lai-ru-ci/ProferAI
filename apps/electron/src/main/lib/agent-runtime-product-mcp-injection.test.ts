@@ -48,3 +48,8 @@ describe('product MCP plan — computer 能力组', () => {
     expect(PRODUCT_MCP_INJECTION_ORDER.filter(id => id === 'computer')).toHaveLength(1)
   })
 })
+
+test('安装皮肤包需要 Skill；与图片组无关', () => {
+  expect(entryOf(base, 'agent-skin')?.enabled).toBe(false)
+  expect(entryOf({ ...base, skinInstallAllowed: true, disabledToolGroups: ['image'] }, 'agent-skin')?.enabled).toBe(true)
+})

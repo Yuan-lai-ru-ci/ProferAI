@@ -1,5 +1,6 @@
 import type { createStore } from 'jotai'
-import type { CoreMessagePayload, SDKMessage } from '@profer/shared'
+import type { CoreMessagePayload, SDKMessage, SDKUserMessage } from '@profer/shared'
+import { isUserInputMessage } from '@profer/session-core'
 import { agentSDKMessagesCacheAtom, agentSessionsAtom, agentStreamingStatesAtom, agentPersistenceMapAtom, agentMessageRefreshAtom, liveMessagesMapAtom, resolvedBlobMessagesAtom, setSessionMessagesCache } from '../atoms/agent-atoms'
 import { coreTargetsAtom } from '../atoms/core-target-atoms'
 import { canReplaceAgentHistory, decideAgentHistoryLoad } from './agent-persistence'
@@ -13,6 +14,8 @@ export interface HistoryPorts {
   resolvePayload: (id: string, input: { messageUuid: string; expectedRevision: string }) => Promise<CoreMessagePayload>
   readLegacyPayload: (message: SDKMessage) => Promise<unknown>
   legacyHasMore?: (id: string) => boolean
+  /** Renderer refresh only: retain the prior user turn if a raw tail starts at assistant output. */
+  alignRefreshToUserTurn?: boolean
 }
 export interface HistorySnapshot {
   entry?: AgentHistoryCacheEntry
@@ -152,8 +155,26 @@ export function createAgentHistoryController(options: HistoryPorts & {
         if (decision === 'retry') store.set(agentMessageRefreshAtom, prev => new Map(prev).set(entry.scope.sessionId, (prev.get(entry.scope.sessionId) ?? 0) + 1))
         return false
       }
-      const normalized = normalizeAgentHistoryResult(value, cursor, entry.kind === 'legacy' ? options.legacyHasMore?.(entry.scope.sessionId) : undefined)
+      let normalized = normalizeAgentHistoryResult(value, cursor, entry.kind === 'legacy' ? options.legacyHasMore?.(entry.scope.sessionId) : undefined)
       if (normalized.kind !== entry.kind) throw new Error('会话历史协议与执行归属不匹配；不会回退桌面。')
+      // Raw-tail refresh can start in the middle of a turn. If that leaves the visible
+      // window without any real user input, prepend the immediately preceding complete
+      // turn so the renderer never presents the assistant as the start of the conversation.
+      const firstConversationMessage = normalized.kind === 'core'
+        ? normalized.messages.find(message => message.type === 'assistant'
+          || message.type === 'user' && isUserInputMessage(message as SDKUserMessage))
+        : undefined
+      if (!earlier && options.alignRefreshToUserTurn && normalized.kind === 'core' && firstConversationMessage?.type === 'assistant'
+        && normalized.window.startIndex > 0) {
+        const previousValue = await options.readPage(entry.scope.sessionId, {
+          turns: 1,
+          before: normalized.window.startIndex,
+        })
+        if (!valid()) return false
+        const previous = normalizeAgentHistoryResult(previousValue, normalized.cursor)
+        if (previous.kind !== 'core') throw new Error('会话历史协议与执行归属不匹配；不会回退桌面。')
+        normalized = prependAgentCoreHistoryWindow(previous.window, normalized.window)
+      }
       // Keep optimistic updates made while the read was in flight.
       const optimistic = new Map(store.get(agentSDKMessagesCacheAtom).get(entry.scope.sessionId)!.optimistic)
       for (const message of normalized.messages) { const id = messageUuid(message); if (id) optimistic.delete(id) }

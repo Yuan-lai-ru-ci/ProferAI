@@ -40,6 +40,7 @@ export function selectContextTabs(
     active.type === 'agent' ||
     active.type === 'preview' ||
     active.type === 'browser' ||
+    active.type === 'terminal' ||
     (active.type === 'plugin' && active.pluginScope === 'session')
   ) {
     const sessionId = active.sessionId

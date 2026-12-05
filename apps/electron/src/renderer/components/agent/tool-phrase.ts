@@ -236,9 +236,9 @@ export function getToolPhrase(toolName: string, input: Record<string, unknown>):
     case 'send_local_image': {
       const path = input.path
       if (typeof path === 'string') {
-        return phrase(`展示图片 ${truncate(path.split(/[/\\]/).pop() || path, 40)}`)
+        return phrase(`查看本地图片 ${truncate(path.split(/[/\\]/).pop() || path, 40)}`)
       }
-      return phrase('展示图片')
+      return phrase('查看本地图片')
     }
 
     case 'TaskOutput': {

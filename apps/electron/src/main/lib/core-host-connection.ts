@@ -4,6 +4,7 @@ import type { AgentStreamPayload } from '@profer/shared'
 import { CoreHostContentStore } from './core-host-content'
 import { CoreHostHandler } from './core-host-handler'
 import { createCoreBrowserHostPort } from './core-browser-host'
+import { computerController } from './computer-controller'
 import { createElectronPreviewPort } from './agent-runtime-host'
 import { agentFilePreviewSessionManager } from './agent-file-preview-session'
 import type { CoreClient } from './core-client'
@@ -47,6 +48,9 @@ export function configureCoreHostConnection(client: CoreClient, options: HostCon
       preview: (sessionId, filePath, tabId, signal) => browserPort.preview(options.sessionId(sessionId), filePath, tabId, signal),
     },
     isBoundRun: (sessionId, runId) => valid() && runs.get(sessionId)?.has(runId) === true,
+    computer: {
+      invoke: (_sessionId, tool, input, signal) => computerController.invoke(tool, input, signal),
+    },
     previewContext: sessionId => {
       const localSessionId = options.sessionId(sessionId)
       const preview = createElectronPreviewPort({ emit: (_id, payload) => options.emitPreview(localSessionId, payload) }, agentFilePreviewSessionManager)
@@ -74,6 +78,9 @@ export function configureCoreHostConnection(client: CoreClient, options: HostCon
     const runId = payload?.event?.runId
     if (runId && (type === 'runtime_started' || type === 'run_completed')) setRun(event.sessionId, runId, type === 'runtime_started')
   })
+  const unsubscribeStatus = client.addStatusListener(status => {
+    if (status === 'closed' || status === 'error') handler.cancelAllComputerRequests()
+  })
   const ready = client.identity().then(identity => {
     if (!valid()) throw new Error('Core 宿主连接已失效')
     if (coreId && coreId !== identity.coreId) throw new Error('Core 宿主 RPC 身份不匹配')
@@ -86,6 +93,8 @@ export function configureCoreHostConnection(client: CoreClient, options: HostCon
   void ready.catch(error => {
     unsubscribeSnapshot()
     unsubscribeEvents()
+    unsubscribeStatus()
+    handler.cancelAllComputerRequests()
     if (connectionEpoch.get(client) === epoch) console.error('[Core] 宿主 RPC 注册失败:', error instanceof Error ? error.message : String(error))
   })
 }

@@ -185,7 +185,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   EnterPlanMode: '正在生成计划',
   ExitPlanMode: '正在退出计划',
   generate_image: '生成图片',
-  send_local_image: '展示图片',
+  send_local_image: '查看本地图片',
   TaskOutput: '获取任务输出',
   TaskStop: '停止任务',
   AskUserQuestion: '等待用户输入',

@@ -526,6 +526,7 @@ function createWindow(): void {
         // 使用完整隐藏标题栏：hiddenInset 即使隐藏原生按钮仍保留系统标题栏命中区，
         // 会吞掉自定义红绿灯的 hover/click。
         titleBarStyle: 'hidden' as const,
+        acceptFirstMouse: true,
         trafficLightPosition: DEFAULT_TRAFFIC_LIGHT_POSITION,
         vibrancy: 'under-window' as const,
         visualEffectState: 'followWindow' as const,

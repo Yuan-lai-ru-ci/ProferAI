@@ -1,8 +1,8 @@
 ---
 name: profer-theme-authoring
 description: The meta-prompt for Profer skins (皮肤 / skin packages) — identifies the task type, routes to the single token contract, enforces the v2 surface hierarchy, and keeps acceptance honest. Use when users ask to create, modify, reproduce or optimize a Profer skin, a special style, dark or light palettes, skin previews, skin tokens or title-bar colors, or report that a skin is not taking effect, still looks like the default colors, loses button or selected-session styles, has invisible status colors, cannot achieve a transparent background, is not followed by the settings page or input field, loads more slowly after switching, or is not synchronized across windows.
-compatibility: Modifying built-in skin source requires read/edit/bash access to the Profer source repository (apps/electron); user skins only require create_skin or read/write access to the user skin directory.
-version: "1.3.1"
+compatibility: Modifying built-in skin source requires read/edit/bash access to the Profer source repository (apps/electron); author packages in the project; installation requires create_skin.
+version: "1.3.2"
 ---
 
 # Profer Skin Meta-Prompt
@@ -15,7 +15,7 @@ Your job is to turn a skin request into an **installable, verifiable** skin pack
 |---|---|---|
 | New skin | Design tokens → implement → acceptance | Medium |
 | Wallpaper / see-through background | Material check → alpha table → CSS → screenshot | Medium |
-| Adjust an existing user skin | Edit only inside the user skin directory; verify window and surfaces | Low |
+| Adjust an existing user skin | Edit a project copy; verify window and surfaces | Low |
 | Change native light / dark mode | Do not override `:root` / `.dark` with skin tokens by default; explain impact and get explicit confirmation | High |
 | Change only the preview image | Verify card asset and framing; do not claim visual verification | Low |
 | Fix a skin that "broke" (lost button styles, selected-session colors, status dots, transparency) | Diagnose the failing layer first via `references/layering.md`; do not recolor blindly | Medium |
@@ -36,14 +36,14 @@ All repo paths below are relative to the Profer repository root (the directory c
 - Selectors, token groups and special-case rules: `references/css-recipes.md`.
 - Acceptance and delivery wording: `references/verification.md`.
 - When the issue is "colors do not follow the skin" inside rendering code (visualization, browser preview), also read `workspace-files/.context/memory-archive/theme-token-plumbing.md`.
-- **Scan boundaries**: `ls` / `rg` inside these fixed roots is fine and expected: `apps/electron/resources/skins/`, `apps/electron/resources/skin-template/`, `apps/electron/src/renderer/styles/`, and the user skin directory (`~/.profer/skins/`, dev builds `~/.profer-dev/skins/`). Only full-disk recursive scans (`find /`, `ls -R ~`, `Get-ChildItem -Recurse` from home) are forbidden — they cross protected directories such as `~/Music` and trigger macOS privacy prompts. The `installedPath` returned by `create_skin` is the definitive install location; do not search for it afterwards.
+- Work only in the authorized project and source paths. Do not scan the user skin library.
 
 ## 3. Implementation approach
 
 - **A wallpaper is an input, not a decoration.** Before writing CSS, run the material check in `references/wallpaper-visibility.md` §1 (mean brightness, canvas stddev) and brighten the asset when mean < 18%. Take alpha values from its §2 table instead of guessing; the table is the difference between a one-pass skin and three rounds of "still can't see it".
-- **Use `create_skin` by default**: pass `id`, `name`, `tone` (`light`|`dark`), `skinCss`; pass `wallpaperPath` when an authorized wallpaper exists, `previewPath` when a thumbnail is needed, `previewScale` / `previewPosition` for framing, `titlebarColor` / `titlebarSymbolColor` for the title bar. It copies wallpapers into `assets/`, audits the CSS, installs atomically and refreshes the library. It writes `contractVersion: 2` for you.
+- **When installation is requested and `create_skin` is available**: pass `id`, `name`, `tone` (`light`|`dark`), `skinCss`; pass `wallpaperPath` when an authorized wallpaper exists, `previewPath` when a thumbnail is needed, `previewScale` / `previewPosition` for framing, `titlebarColor` / `titlebarSymbolColor` for the title bar. It copies wallpapers into `assets/`, audits the CSS, installs atomically and refreshes the library. It writes `contractVersion: 2` for you.
 - `apply` defaults to `true`; pass `apply: false` only when the user explicitly wants it installed but not activated.
-- **Adjust a user skin**: edit files under `~/.profer/skins/{id}/` directly, then refresh in Settings.
+- If installation is unavailable or not requested, deliver a project folder containing `manifest.json`, `skin.css` and referenced assets. The user can import the folder in Settings. Never write to the installation directory as a fallback. For updates, edit the project copy; use `replace: true` only with explicit overwrite authorization.
 - **Change a built-in skin**: edit `apps/electron/resources/skins/{id}/`, then `bun run build:resources` and rebuild. High-cost path; prefer a user skin unless explicitly requested.
 - A user skin with the same id as a built-in skin is skipped in favor of the built-in one. Use a different id, or confirm the conflict before installing.
 - One asset image ≤ 4 MB, whole package ≤ 5 MB, `skin.css` ≤ 512 KB, preview ≤ 2 MB.

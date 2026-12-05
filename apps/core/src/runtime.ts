@@ -34,6 +34,8 @@ import { resolveHostBinding } from './host-availability'
 import { createCoreProfileAccess } from './profile-access'
 import { CoreHostTools, buildHostPreviewContent, MAX_HOST_PREVIEW_BYTES } from './host-tools'
 import { loadCorePiHostTools, createCoreClaudeHostMcpServer } from './host-provider-tools'
+import { loadCorePiComputerTools, createCoreClaudeComputerMcpServer } from './computer-provider-tools'
+import { COMPUTER_TOOL_NAMES } from '@profer/agent-provider-pi/computer-tools'
 import { CoreBrowserHost } from './browser-host'
 import { CoreBrowserTools, CORE_BROWSER_TOOL_NAMES, type CoreBrowserDesktopPort } from './browser-tools'
 import { loadCorePiBrowserTools, createCoreClaudeBrowserMcpServer } from './browser-provider-tools'
@@ -873,6 +875,13 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         return !toolDisabled(request.sessionId, tool)
           && (effectiveMode(request.sessionId) !== 'plan' || PLAN_MODE_READ_ONLY_BROWSER_TOOLS.has(tool))
       }
+      if (request.operation === 'computer.invoke') {
+        // 桌面操作在 Core 侧做权威判定：工具名白名单 + 单工具禁用 + 计划模式一律拒绝。
+        const tool = (request.payload as { tool?: unknown } | undefined)?.tool
+        if (typeof tool !== 'string' || !(COMPUTER_TOOL_NAMES as readonly string[]).includes(tool)) return false
+        if (effectiveMode(request.sessionId) === 'plan') return false
+        return !toolDisabled(request.sessionId, tool)
+      }
       const name = request.operation === 'clipboard.write' ? 'clipboard_write_text'
         : request.operation === 'preview.open' ? 'open_file_preview' : 'inspect_file_preview'
       return !toolDisabled(request.sessionId, name)
@@ -1094,6 +1103,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const automationTools = await loadPiAutomationToolDefinitions(automationContext, automationOperations)
         const collaborationTools = await loadPiCollaborationTools(delegationContext, delegations, disabledTools)
         const hostTools = hostConnectionId ? await loadCorePiHostTools(hostToolsFor(session), hostContext) : []
+        const computerTools = hostConnectionId
+          ? await loadCorePiComputerTools(hostToolsFor(session), { ...hostContext, disabledTools })
+          : []
         const browserTools = await loadCorePiBrowserTools(browserFor(session), { disabledTools, signal })
         const webTools = await loadPiCoreWebTools(webConfig, webContext)
         const memoryTools = await loadCorePiMemoryTools(memoryContext)
@@ -1144,7 +1156,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           ...(credential.xaiOAuthCredentials ? { xaiOAuthCredentials: credential.xaiOAuthCredentials } : {}),
           ...(credential.xaiCredentialMode ? { xaiCredentialMode: credential.xaiCredentialMode } : {}),
           ...(credential.xaiApiProtocol ? { xaiApiProtocol: credential.xaiApiProtocol } : {}),
-          customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
+          customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...computerTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
           prepared,
           onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: mergePiEntryBindings(sessions.getMeta(input.sessionId)?.piEntryBindings, bindings) }) },
           onSessionId: (sdkSessionId, sessionFile) => {
@@ -1202,6 +1214,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       } else {
         // 保持既有覆盖语义：无宿主时也要把同名外部 MCP server 压掉，不能让它"复活"。
         delete mcpServers.host
+      }
+      if (hostConnectionId) {
+        mcpServers.computer = await createCoreClaudeComputerMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, disabledTools, canUseTool: gate }) as unknown as Record<string, unknown>
+      } else {
+        // 无宿主时压掉同名外部 MCP server，避免它绕过桌面执行端"复活"。
+        delete mcpServers.computer
       }
       mcpServers.browser = await createCoreClaudeBrowserMcpServer(inventorySdk, browserFor(session), { disabledTools, signal, canUseTool: gate }) as unknown as Record<string, unknown>
       if (pptCapabilityActive) {

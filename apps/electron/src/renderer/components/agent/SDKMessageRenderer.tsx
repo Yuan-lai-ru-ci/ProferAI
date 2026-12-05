@@ -31,7 +31,7 @@ import {
 } from '@/components/chat/chat-image-context-menu'
 import { ContentBlock } from './ContentBlock'
 import { AgentTurnImageOutput } from './AgentTurnImageOutput'
-import { collectTurnImageOutputs } from './turn-image-outputs'
+import { collectTurnContextImageOutputs, collectTurnImageOutputs } from './turn-image-outputs'
 import { TimelineNoticeCard } from './TimelineNoticeCard'
 import { TaskProgressCard } from './TaskProgressCard'
 import { TurnFileChangesSummary, buildTurnFileNameMap } from './TurnFileChangesSummary'
@@ -912,6 +912,8 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
     return buildTaskProgressData(topLevelBlocks, turn.turnMessages)
   }, [topLevelBlocks, turn.turnMessages])
   const imageOutputsByToolUseId = React.useMemo(() => collectTurnImageOutputs(turn.turnMessages), [turn.turnMessages])
+  // send_local_image 只供模型查看，不提升到正文；过程展开时用紧凑缩略图展示。
+  const contextImagesByToolUseId = React.useMemo(() => collectTurnContextImageOutputs(turn.turnMessages), [turn.turnMessages])
   // 流式期判断尾部正文能否提前外置：前置工具都已出结果时，这段 text 基本可确认是收尾回复。
   const completedToolResultIds = React.useMemo(() => buildCompletedToolResultIds(turn.turnMessages), [turn.turnMessages])
   const visualizationRecords = useAtomValue(visualizationsAtom)
@@ -937,16 +939,19 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
     return count
   }, [renderItems])
   const processFoldGate = useProcessFoldGate(processSegmentCount, DEFAULT_RENDER_WINDOW.processSegments)
-  // 折叠摘要按「本组完整过程段」计数：渲染窗口只裁 DOM，不应让摘要少算被窗口折叠的
-  // 思考/工具/过程正文。窗口后的组是完整组的后缀，用末段原始 index 反查完整列表。
+  // 折叠摘要按「本组完整过程段」计数；状态步数也必须基于完整轮过程块，避免渲染窗口裁剪后少算。
+  // 窗口只裁 DOM，不应让摘要少算被窗口折叠的思考/工具/过程正文；窗口后的组是完整组的后缀，用末段原始 index 反查完整列表。
   const fullProcessBlocksByLastIndex = React.useMemo(() => {
     const map = new Map<string, SDKContentBlock[]>()
+    const allProcessBlocks: SDKContentBlock[] = []
     for (const item of renderItems) {
       if (item.type !== 'process-group' || item.items.length === 0) continue
+      const blocks = item.items.map(entry => entry.block)
+      allProcessBlocks.push(...blocks)
       const last = item.items[item.items.length - 1]!
-      map.set(String(last.index), item.items.map(entry => entry.block))
+      map.set(String(last.index), blocks)
     }
-    return map
+    return { byLastIndex: map, all: allProcessBlocks }
   }, [renderItems])
   const { items: windowedItems, foldedProcessItems, foldedReplyRenderItems } = React.useMemo(
     () => applyRenderWindow(renderItems, DEFAULT_RENDER_WINDOW, { processFoldCount: processFoldGate.foldCount }),
@@ -1024,6 +1029,9 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
           imageAttachments={block.type === 'tool_use'
             ? imageOutputsByToolUseId.get((block as SDKToolUseBlock).id)
             : undefined}
+          contextImages={block.type === 'tool_use'
+            ? contextImagesByToolUseId.get((block as SDKToolUseBlock).id)
+            : undefined}
         />
       </div>
     )
@@ -1078,12 +1086,13 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
 
               const groupBlocks = item.items.map((groupItem) => groupItem.block)
               const groupLast = item.items[item.items.length - 1]
-              const summaryBlocks = groupLast ? fullProcessBlocksByLastIndex.get(String(groupLast.index)) : undefined
+              const summaryBlocks = groupLast ? fullProcessBlocksByLastIndex.byLastIndex.get(String(groupLast.index)) : undefined
               return (
                 <ProcessBlockGroup
                   key={`${getGroupId(turn)}:process:${itemIndex}`}
                   blocks={groupBlocks}
                   summaryBlocks={summaryBlocks}
+                  progressBlocks={itemIndex === lastProcessGroupIndex ? fullProcessBlocksByLastIndex.all : undefined}
                   scrollAnchorId={`${getGroupId(turn)}:process:${itemIndex}`}
                   isStreaming={isStreaming}
                   keepExpandedAfterComplete={processGroupsKeepExpanded}

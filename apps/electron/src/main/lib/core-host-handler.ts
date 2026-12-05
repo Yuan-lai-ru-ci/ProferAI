@@ -17,24 +17,53 @@ export interface CoreHostHandlerPorts {
   previewContext(sessionId: string): Pick<OpenFilePreviewContext, 'onRequest' | 'onInspectRequest' | 'onPreviewEvent'>
   /** Core 浏览器工具在桌面内置浏览器中的执行端。 */
   browser?: CoreBrowserHostPort
+  /** Core 桌面操作工具在主进程驱动中的执行端。 */
+  computer?: CoreComputerHostPort
+}
+
+/** Core 侧桌面操作：主进程持有驱动，Core 只转发已审批的调用。 */
+export interface CoreComputerHostPort {
+  invoke(sessionId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
 }
 
 /** 桌面浏览器可等待页面稳定或最长 30s 的 Web 条件，宿主回执硬顶需覆盖工具自身超时。 */
 const BROWSER_HOST_DEADLINE_MS = 120_000
+/** 桌面操作的动作批次可跑到 60s 以上，硬顶与 Core 侧桥接保持一致。 */
+const COMPUTER_HOST_DEADLINE_MS = 180_000
 
 /** Core 已审批的宿主 RPC 执行端；响应由父连接通过同一认证 socket 发回。 */
 export class CoreHostHandler {
   private readonly seen = new Set<string>()
+  private readonly activeComputerRequests = new Map<string, { sessionId: string; runId: string; controller: AbortController }>()
   constructor(private readonly ports: CoreHostHandlerPorts) {}
+
+  private cancelComputerRequest(request: CoreHostIncomingRequest): CoreHostOutgoingResponse {
+    const targetRequestId = (request.payload as Record<string, unknown> | null)?.targetRequestId
+    const target = typeof targetRequestId === 'string' ? this.activeComputerRequests.get(targetRequestId) : undefined
+    if (target && target.sessionId === request.sessionId && target.runId === request.runId) target.controller.abort()
+    return { coreId: request.coreId, sessionId: request.sessionId, runId: request.runId, requestId: request.requestId, ok: true, value: { cancelled: !!target } }
+  }
+
+  cancelAllComputerRequests(): void {
+    for (const target of this.activeComputerRequests.values()) target.controller.abort()
+  }
 
   async handle(request: CoreHostIncomingRequest): Promise<CoreHostOutgoingResponse> {
     const identity: HostIdentity = { coreId: request.coreId, sessionId: request.sessionId, runId: request.runId, requestId: request.requestId }
     try {
+      const isComputerCancellation = request.operation === 'computer.cancel'
       const assertBound = (): void => {
         if (request.coreId !== this.ports.coreId || !request.requestId || !request.sessionId || !request.runId
           || !this.ports.isBoundRun(request.sessionId, request.runId)) throw new Error('宿主请求与当前 Core 连接或运行不匹配')
       }
-      assertBound()
+      const assertCancellationBound = (): void => {
+        const targetRequestId = (request.payload as Record<string, unknown> | null)?.targetRequestId
+        const target = typeof targetRequestId === 'string' ? this.activeComputerRequests.get(targetRequestId) : undefined
+        if (request.coreId !== this.ports.coreId || !request.requestId || !request.sessionId || !request.runId
+          || !target || target.sessionId !== request.sessionId || target.runId !== request.runId) throw new Error('宿主取消请求与当前桌面调用不匹配')
+      }
+      if (isComputerCancellation) assertCancellationBound()
+      else assertBound()
       if (this.seen.has(request.requestId)) throw new Error('宿主请求已执行或正在执行')
       // 有界防重放账本；达到上限后要求新连接，避免淘汰旧 ID 后再次执行副作用。
       if (this.seen.size >= 10_000) throw new Error('宿主连接请求额度已满，请重新连接')
@@ -67,6 +96,25 @@ export class CoreHostHandler {
           return { ...identity, ok: true, value }
         } finally {
           clearTimeout(timer)
+        }
+      }
+      if (request.operation === 'computer.cancel') {
+        return this.cancelComputerRequest(request)
+      }
+      if (request.operation === 'computer.invoke') {
+        if (!this.ports.computer) throw new Error('桌面操作宿主未连接')
+        if (typeof payload.tool !== 'string' || !payload.tool || payload.tool.length > 200) throw new Error('桌面操作工具名无效')
+        if (!payload.input || typeof payload.input !== 'object' || Array.isArray(payload.input)) throw new Error('桌面操作参数无效')
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), COMPUTER_HOST_DEADLINE_MS)
+        this.activeComputerRequests.set(request.requestId, { sessionId: request.sessionId, runId: request.runId, controller })
+        try {
+          const value = await this.ports.computer.invoke(request.sessionId, payload.tool, payload.input as Record<string, unknown>, controller.signal)
+          assertBound()
+          return { ...identity, ok: true, value }
+        } finally {
+          clearTimeout(timer)
+          this.activeComputerRequests.delete(request.requestId)
         }
       }
       if (request.operation !== 'preview.open' && request.operation !== 'preview.inspect') throw new Error('不支持的宿主操作')

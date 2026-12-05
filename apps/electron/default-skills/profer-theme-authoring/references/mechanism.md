@@ -16,7 +16,7 @@
 ## 2. 位置
 
 - 内置：`apps/electron/resources/skins/{id}/`。改后必须重跑 `bun run build:resources` 并重新构建才生效。
-- 用户皮肤：`~/.profer/skins/{id}/`（开发版 `~/.profer-dev/skins/{id}/`，也可由 `PROFER_CONFIG_DIR` 覆盖）。刷新即生效，给用户做主题优先此处。
+- 用户皮肤：`~/.profer/skins/{id}/`（开发版 `~/.profer-dev/skins/{id}/`，也可由 `PROFER_CONFIG_DIR` 覆盖）。这是安装目的地，不是创作目录。
 - 同名用户皮肤会被跳过，内置优先。
 
 ## 3. 加载与校验
@@ -73,7 +73,7 @@
 ## 8. 目录与 manifest 示例
 
 ```
-~/.profer/skins/my-skin/
+<项目目录>/my-skin/
 ├── manifest.json     # 必填：id(kebab-case，与目录名一致)/name/tone(light|dark)
 │                     # 可选：version/author/description/titlebar{color,symbolColor}/previewScale/previewPosition/tooltip
 ├── skin.css          # 必填：:root token 表 + 特例规则（≤512KB）
@@ -83,11 +83,11 @@
 
 ## 9. 缩略图
 
-缩略图在包根目录 `preview.<ext>`（不是 assets/，≤2 MB），查找顺序 `.webp → .png → .svg → .jpg → .jpeg`，取首个命中。`create_skin` 未传 `previewPath` 时会从壁纸派生 `preview.jpg`；传 `previewScale`(>0) / `previewPosition` 可调卡片取景。预览缓存按文件 mtime+size 失效，手工补图后刷新即可。
+缩略图在包根目录 `preview.<ext>`（不是 assets/，≤2 MB），查找顺序 `.webp → .png → .svg → .jpg → .jpeg`，取首个命中。`create_skin` 未传 `previewPath` 时会从壁纸派生 `preview.jpg`；传 `previewScale`(>0) / `previewPosition` 可调卡片取景。预览缓存按文件 mtime+size 失效，用户自行补图后可在设置中刷新。
 
 ## 10. create_skin 工具
 
-Agent 创建皮肤优先用 `create_skin`。它会自行复制壁纸进 `assets/`、做 manifest/CSS/大小校验、原子安装并刷新皮肤库。
+在项目内准备好 CSS 与素材后，用户要求安装时调用 `create_skin`。它会自行复制壁纸进 `assets/`、做 manifest/CSS/大小校验、原子安装并刷新皮肤库。
 
 - 写入 `contractVersion: 2`；不要手工改 manifest 版本字段来“降级”。
 - `apply` 默认 `true`；只有用户明确要求“安装但不启用”时才传 `false`。

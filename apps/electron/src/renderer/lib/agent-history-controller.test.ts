@@ -8,6 +8,7 @@ import { pendingHistoryEntry, projectedHistoryMessages, type AgentHistoryCacheEn
 import { mergeMessagesByUuid } from './agent-message-merge'
 import { applyResolvedBlobMessages } from './resolved-blob-messages'
 const msg = (uuid: string, text = uuid): SDKMessage => ({ type: 'assistant', uuid, message: { role: 'assistant', content: [{ type: 'text', text }] }, parent_tool_use_id: null }) as SDKMessage
+const userMsg = (uuid: string, text = uuid): SDKMessage => ({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null }) as SDKMessage
 const revision = 'a'.repeat(64)
 function page(start = 0, end = 300, patch: Partial<CoreMessagePage> = {}): CoreMessagePage {
   const value: CoreMessagePage = { messages: [msg('persisted')], messageIndexes: [end - 1], total: 300, startIndex: start, endIndex: end, hasMore: start > 0, revision, issues: [], ...patch }
@@ -23,8 +24,8 @@ function fixture() {
   const reads: Array<{ options: { turns?: number; tail?: number; before?: number }; response: ReturnType<typeof deferred<unknown>> }> = []
   const bodies: Array<{ id: string; revision: string; response: ReturnType<typeof deferred<CoreMessagePayload>> }> = []
   let legacyCalls = 0
-  function create() {
-    const controller = createAgentHistoryController({ store, sessionId: 's', workspaceId: 'w',
+  function create(alignRefreshToUserTurn = false) {
+    const controller = createAgentHistoryController({ store, sessionId: 's', workspaceId: 'w', alignRefreshToUserTurn,
       readPage: (_id, options) => { const response = deferred<unknown>(); reads.push({ options, response }); return response.promise },
       resolvePayload: (_id, input) => { const response = deferred<CoreMessagePayload>(); bodies.push({ id: input.messageUuid, revision: input.expectedRevision, response }); return response.promise },
       readLegacyPayload: async message => { legacyCalls++; return message },
@@ -78,6 +79,34 @@ describe('actual Jotai/controller admission and raw windows', () => {
       const saved = c.refresh(); f.reads[2]!.response.resolve(page()); await saved
       expect(f.store.get(liveMessagesMapAtom).has('s')).toBe(false)
       expect(c.getSnapshot().entry?.optimistic.has('optimistic')).toBe(true)
+    } finally { c.dispose() }
+  })
+  test('refresh tail begins with assistant: fetch and prepend its preceding user turn', async () => {
+    const f = fixture(), c = f.create(true)
+    try {
+      const initial = c.refresh()
+      expect(f.reads[0]!.options).toEqual({ turns: 2 })
+      f.reads[0]!.response.resolve(page(100, 300, {
+        messages: [userMsg('old-question'), msg('old-answer'), userMsg('question'), msg('answer-part')],
+        messageIndexes: [100, 149, 200, 249],
+      }))
+      await initial
+      const refresh = c.refresh()
+      expect(f.reads[1]!.options).toEqual({ tail: 300 })
+      f.reads[1]!.response.resolve(page(150, 300, { messages: [msg('latest')], messageIndexes: [299] }))
+      await Promise.resolve()
+      expect(f.reads[2]!.options).toEqual({ turns: 1, before: 150 })
+      f.reads[2]!.response.resolve(page(100, 150, {
+        messages: [userMsg('question', '为什么没有显示用户输入？'), msg('answer-part')],
+        messageIndexes: [100, 149],
+      }))
+      await refresh
+      const entry = c.getSnapshot().entry
+      expect(entry?.kind).toBe('core')
+      if (entry?.kind === 'core') {
+        expect(entry.window?.startIndex).toBe(100)
+        expect(entry.window?.messages.map(message => (message as { uuid?: string }).uuid)).toEqual(['question', 'answer-part', 'latest'])
+      }
     } finally { c.dispose() }
   })
   test('earlier/refresh sequence, issue-only progress, old Core missing map and changed revision', async () => {

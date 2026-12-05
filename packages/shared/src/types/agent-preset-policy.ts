@@ -215,6 +215,11 @@ export function isEffectiveAgentPresetToolDisabled(
   toolName: string,
 ): boolean {
   const shortName = shortToolName(toolName)
+  if (shortName === 'create_skin') {
+    if (!isEffectiveAgentPresetSkillAllowed(policy, 'profer-theme-authoring')) return true
+    // 旧 image 整组禁用曾包含安装。默认全量 Skill 仍可制作包，但不能自动恢复安装。
+    if (policy.disabledToolGroups.includes('image') && !policy.allowedSkillSlugs) return true
+  }
   if (policy.disabledTools?.includes(shortName) === true) return true
   return AGENT_PRESET_CAPABILITY_GROUPS.some(
     (group) => policy.disabledToolGroups.includes(group.id) && (group.toolNames as readonly string[]).includes(shortName),
@@ -231,6 +236,7 @@ export function getEffectiveDisabledToolNames(
       for (const toolName of group.toolNames) names.add(toolName)
     }
   }
+  if (isEffectiveAgentPresetToolDisabled(policy, 'create_skin')) names.add('create_skin')
   return Object.freeze([...names])
 }
 

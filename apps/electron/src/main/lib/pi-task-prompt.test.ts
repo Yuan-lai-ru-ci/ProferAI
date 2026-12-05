@@ -30,7 +30,7 @@ COMMON_INTERACTION
 7. **定时任务**
 AUTOMATION_RULES
 
-8. **发送既有本地图片**
+8. **本地图片：自己查看 / 向用户展示**
 LOCAL_IMAGE_RULES
 9. **AI 生图**
 IMAGE_GENERATION_RULES
@@ -193,9 +193,9 @@ ALWAYS_PRESENT_RULES`
     const skinOnly = buildPiTaskPrompt({
       basePrompt: BASE_PROMPT,
       userMessage: '请创建一个 Profer 皮肤。',
-      toolNames: ['create_skin'],
+      toolNames: ['create_skin', 'generate_image'],
     })
-    expect(skinOnly).toContain('IMAGE_GENERATION_RULES')
+    expect(skinOnly).not.toContain('IMAGE_GENERATION_RULES')
 
     const unavailable = buildPiTaskPrompt({
       basePrompt: BASE_PROMPT,

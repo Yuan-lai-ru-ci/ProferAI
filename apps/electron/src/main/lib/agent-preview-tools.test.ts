@@ -119,7 +119,7 @@ describe('Agent preview Claude adapter', () => {
       )
       expect(result.content).toHaveLength(3)
       expect(result.content[1]).toEqual({ type: 'image', data: 'PNG_BYTES', mimeType: 'image/png' })
-      expect((result.content[2] as { text: string }).text).toContain('不要用 send_local_image')
+      expect((result.content[2] as { text: string }).text).toContain('不会展示给用户')
       expect(result.details).toMatchObject({ visual: { scope: 'page', page: 2, images: [{ page: 2 }] } })
     } finally {
       rmSync(dir, { recursive: true, force: true })

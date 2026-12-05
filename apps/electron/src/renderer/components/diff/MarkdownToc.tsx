@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useTocHeadings } from '@/hooks/useTocHeadings'
 import { useScrollSpy } from '@/hooks/useScrollSpy'
@@ -95,5 +95,29 @@ export function MarkdownToc({ containerRef, contentKey, enabled, onOpenChange }:
         })}
       </div>
     </nav>
+  )
+}
+
+/**
+ * 目录折叠后的展开入口。
+ *
+ * 与目录内「收起目录」共用同一套尺寸与配色：各 Markdown 预览面板（文件预览、教程 Tab）
+ * 都复用它，避免每个面板各写一份折叠按钮。
+ */
+export function MarkdownTocExpandButton({ onOpen }: { onOpen: () => void }): React.ReactElement {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={onOpen}
+          className="mx-2 mb-2 mt-4 flex size-7 shrink-0 items-center justify-center self-start rounded-md bg-muted/40 text-foreground/45 hover:bg-foreground/[0.06] hover:text-foreground/70"
+          aria-label="展开目录"
+        >
+          <ChevronRight className="size-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">展开目录</TooltipContent>
+    </Tooltip>
   )
 }

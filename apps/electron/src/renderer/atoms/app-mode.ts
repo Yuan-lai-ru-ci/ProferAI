@@ -3,7 +3,7 @@
  *
  * - chat: 对话模式
  * - agent: Agent 模式（原 Flow）
- * - scratch: 草稿本模式
+ * - scratch: 兼容全局插件等既有意图值；草稿页本身沿用 Agent / Chat 模式
  *
  * ## 为什么分成两层（v2）
  *
@@ -26,7 +26,7 @@
 
 import { atom } from 'jotai'
 import { atomWithStorage, createJSONStorage } from 'jotai/utils'
-import { SCRATCH_PAD_ID, activeTabAtom, type TabItem } from './tab-atoms'
+import { activeTabAtom, scratchPadOriginTabIdAtom, tabsAtom, type TabItem } from './tab-atoms'
 
 export type AppMode = 'chat' | 'agent' | 'scratch'
 
@@ -39,13 +39,12 @@ export const appModeIntentAtom = atomWithStorage<AppMode>('profer-app-mode', 'ag
  * 返回 `null` 表示「这个标签页不代表任何模式」，此时应沿用用户意图：
  *  - `null`（没有标签页）：保留意图，避免启动瞬间闪烁
  *  - `tutorial` / `frp-guide` / `plugin`：文档与插件页与模式无关
- *  - `scratch`：草稿本是独立空间，仍由意图表达
+ *  - `scratch`：仅切换编辑区，模式沿用进入前的会话
  */
 export function appModeForTab(tab: TabItem | null): AppMode | null {
   if (!tab) return null
   if (tab.type === 'chat') return 'chat'
   if (tab.type === 'agent' || tab.type === 'preview' || tab.type === 'browser' || tab.type === 'terminal') return 'agent'
-  if (tab.id === SCRATCH_PAD_ID) return 'scratch'
   return null
 }
 
@@ -56,7 +55,16 @@ export function appModeForTab(tab: TabItem | null): AppMode | null {
  * 否则回落到用户意图。写入等同于写意图。
  */
 export const appModeAtom = atom<AppMode, [AppMode], void>(
-  (get) => appModeForTab(get(activeTabAtom)) ?? get(appModeIntentAtom),
+  (get) => {
+    const activeTab = get(activeTabAtom)
+    if (activeTab?.type === 'scratch') {
+      const originId = get(scratchPadOriginTabIdAtom)
+      const origin = get(tabsAtom).find(tab => tab.id === originId) ?? null
+      const intent = get(appModeIntentAtom)
+      return appModeForTab(origin) ?? (intent === 'chat' ? 'chat' : 'agent')
+    }
+    return appModeForTab(activeTab) ?? get(appModeIntentAtom)
+  },
   (_get, set, next: AppMode) => {
     set(appModeIntentAtom, next)
   },

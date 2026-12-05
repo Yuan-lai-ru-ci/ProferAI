@@ -568,15 +568,17 @@ describe('buildSystemPrompt', () => {
     expect(withoutAutomation).not.toContain('create_todo')
     expect(withoutAutomation).not.toContain('create_calendar_event')
     // 其余交互规范条目不受影响
-    expect(withoutAutomation).toContain('8. **发送既有本地图片**')
+    expect(withoutAutomation).toContain('8. **本地图片：自己查看 / 向用户展示**')
     expect(withoutAutomation).toContain('9. **AI 生图**')
     expect(withoutAutomation).toContain('`generate_image`')
     expect(withoutAutomation).toContain('不要尝试用代码、ASCII art 等伪造图片')
     expect(withoutAutomation).toContain('文件相对当前会话 cwd 的路径')
-    expect(withoutAutomation).toContain('profer-theme-authoring')
+    expect(withoutAutomation).not.toContain('profer-theme-authoring')
     expect(withoutAutomation).not.toContain('10. **PPT 视觉交付门禁**')
     expect(withoutAutomation).toContain('send_local_image')
-    expect(withoutAutomation).toContain('Profer 会自动展示图片')
+    expect(withoutAutomation).toContain('工具结果不会展示给用户')
+    expect(withoutAutomation).toContain('在回复正文用 Markdown 图片语法引用相对路径')
+    expect(withoutAutomation).toContain('Profer 会自动展示这张图')
     expect(withoutAutomation).not.toContain('PROFER_IMAGE_ATTACHMENT')
     expect(withoutAutomation).toContain('6. **自检习惯**')
   })
@@ -750,7 +752,7 @@ describe('buildSystemPrompt', () => {
     expect(prompt).not.toContain('create_todo')
     expect(prompt).not.toContain('## Profer 受管浏览器')
     expect(prompt).not.toContain('`generate_image`')
-    // create_skin 归属 image 组：代码预设声明生图关闭时，皮肤创建工具及其 SOP 也必须一并消失
+    // 皮肤制作流程只在相应 Skill 中说明。
     expect(prompt).not.toContain('10. **创建 Profer 皮肤**')
   })
 
@@ -768,6 +770,7 @@ describe('buildSystemPrompt', () => {
     expect(prompt).not.toContain('`generate_image`')
     expect(prompt).not.toContain('`WebSearch`')
     expect(prompt).toContain('当前预设已关闭的能力')
+    expect(prompt).not.toContain('系统剪贴板（clipboard）')
     expect(prompt).toContain('受管浏览器（browser）')
     expect(prompt).toContain('PPT 交付（ppt-materials）')
 
@@ -791,7 +794,7 @@ describe('buildSystemPrompt', () => {
       agentCwd: '/Users/alice/.profer/agent-workspaces/profer/session-123',
       projectCandidates: [{ rootPath: '/Users/alice/project', name: 'profer', type: 'git-repository' }],
       isPiRuntime: true,
-      disabledToolGroups: ['clipboard'],
+      disabledToolGroups: ['clipboard', 'computer'],
     })
     const winPrompt = buildSystemPrompt({
       workspaceName: 'Demo',
@@ -825,7 +828,8 @@ describe('buildSystemPrompt', () => {
     expect(taskPrompt).toContain('/bin/zsh')
     expect(taskPrompt).toContain('/Users/alice/project')
     expect(taskPrompt).toContain('## 当前预设已关闭的能力')
-    expect(taskPrompt).toContain('clipboard')
+    expect(taskPrompt).toContain('桌面操作（computer）')
+    expect(taskPrompt).not.toContain('系统剪贴板（clipboard）')
     expect(taskPrompt).not.toContain('### Pi Runtime 与文件记忆')
     expect(taskPrompt).not.toContain('## Profer 受管浏览器')
   })
@@ -859,31 +863,13 @@ describe('buildSystemPrompt', () => {
   })
 })
 
-describe('buildSystemPrompt 皮肤创建指引', () => {
-  const base = {
-    workspaceName: 'Demo',
-    workspaceSlug: 'demo-workspace',
-    sessionId: 'session-123',
-    permissionMode: 'auto' as const,
-    agentCwd: '/tmp/profer-cwd',
-  }
-
-  test('create_skin 可用时路由到 profer-theme-authoring skill，并要求不要全盘扫描', () => {
-    const prompt = buildSystemPrompt(base)
-    expect(prompt).toContain('10. **创建 Profer 皮肤**')
-    expect(prompt).toContain('`profer-theme-authoring` skill')
-    expect(prompt).toContain('installedPath')
-    // 措辞必须涵盖 Windows 侧的递归搜索命令，而不只是 macOS/Linux 的 find/ls
-    expect(prompt).toContain('不要用 find')
-    expect(prompt).toContain('Get-ChildItem -Recurse')
-    // create_skin 已内置安装校验，不应再要求模型手工做文件系统二次校验
-    expect(prompt).not.toContain('并执行一次皮肤导入/刷新或等价静态校验')
+test('通用桌面提示不复制皮肤 Skill 的制作流程或安装协议', () => {
+  const prompt = buildSystemPrompt({
+    workspaceName: 'Demo', workspaceSlug: 'demo-workspace', sessionId: 'session-123',
+    permissionMode: 'auto', agentCwd: '/tmp/profer-cwd',
   })
-
-  test('create_skin 被禁用时不再注入皮肤创建 SOP', () => {
-    const prompt = buildSystemPrompt({ ...base, disabledTools: ['create_skin'] })
-    expect(prompt).not.toContain('10. **创建 Profer 皮肤**')
-  })
+  expect(prompt).not.toContain('profer-theme-authoring')
+  expect(prompt).not.toContain('create_skin')
 })
 
 /**

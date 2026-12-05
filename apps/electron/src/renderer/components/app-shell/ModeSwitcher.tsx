@@ -12,7 +12,7 @@ import * as React from 'react'
 import { startTransition } from 'react'
 import { useAtomValue } from 'jotai'
 import { appModeAtom, appModeIntentAtom, type AppMode } from '@/atoms/app-mode'
-import { tabsAtom, scratchPadOriginTabIdAtom } from '@/atoms/tab-atoms'
+import { activeTabAtom, tabsAtom, scratchPadOriginTabIdAtom } from '@/atoms/tab-atoms'
 import { Bot, MessageSquare } from 'lucide-react'
 import { useSwitchAppMode } from '@/hooks/useSwitchAppMode'
 import { cn } from '@/lib/utils'
@@ -32,6 +32,7 @@ export function ModeSwitcher(): React.ReactElement {
   const origin = tabs.find(tab => tab.id === originId)
   const scratchMode = origin?.type === 'chat' ? 'chat' : origin?.type === 'agent' || origin?.type === 'preview' || origin?.type === 'browser' || origin?.type === 'terminal' ? 'agent' : intent === 'chat' ? 'chat' : 'agent'
   const mode = actualMode === 'scratch' ? scratchMode : actualMode
+  const isScratch = useAtomValue(activeTabAtom)?.type === 'scratch'
   const switchAppMode = useSwitchAppMode()
   const interfaceVariant = useAtomValue(interfaceVariantAtom)
   const isClassic = interfaceVariant === 'classic'
@@ -45,7 +46,7 @@ export function ModeSwitcher(): React.ReactElement {
   }, [mode])
 
   const handleModeSwitch = React.useCallback((targetMode: AppMode) => {
-    if (targetMode === mode && actualMode !== 'scratch') return
+    if (targetMode === mode && actualMode !== 'scratch' && !isScratch) return
     // 先写意图 + 移动滑块，让 UI 立刻响应；会话/标签页的切换在空闲时完成，
     // 避免模式切换动画被内容重渲染卡住。
     // 注意：界面显示的模式最终由活动标签页派生，所以真正“生效”发生在标签页切换后；
@@ -54,7 +55,7 @@ export function ModeSwitcher(): React.ReactElement {
     startTransition(() => {
       void switchAppMode(targetMode)
     })
-  }, [mode, actualMode, switchAppMode])
+  }, [mode, actualMode, isScratch, switchAppMode])
 
   const isFocusInModeRegion = (activeElement: Element | null): boolean =>
     activeElement instanceof HTMLElement

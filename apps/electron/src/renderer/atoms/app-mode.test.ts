@@ -11,7 +11,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createStore } from 'jotai'
 import { appModeAtom, appModeForTab, appModeIntentAtom } from './app-mode'
-import { activeTabIdAtom, SCRATCH_PAD_ID, TUTORIAL_TAB_ID, tabsAtom, type TabItem } from './tab-atoms'
+import { activeTabIdAtom, SCRATCH_PAD_ID, scratchPadOriginTabIdAtom, TUTORIAL_TAB_ID, tabsAtom, type TabItem } from './tab-atoms'
 
 const chatTab: TabItem = { id: 'chat-1', type: 'chat', sessionId: 'chat-1', title: '对话' }
 const agentTab: TabItem = { id: 'agent-1', type: 'agent', sessionId: 'agent-1', title: '会话' }
@@ -31,8 +31,8 @@ describe('appModeForTab', () => {
     expect(appModeForTab(browserTab)).toBe('agent')
   })
 
-  test('Given 草稿本 标签 When 推导 Then 得到 scratch', () => {
-    expect(appModeForTab(scratchTab)).toBe('scratch')
+  test('Given 草稿本 标签 When 推导 Then 返回 null（沿用来源模式）', () => {
+    expect(appModeForTab(scratchTab)).toBeNull()
   })
 
   test('Given 教程 标签 When 推导 Then 返回 null（不代表任何模式）', () => {
@@ -45,6 +45,34 @@ describe('appModeForTab', () => {
 })
 
 describe('appModeAtom 与活动标签页一致', () => {
+  test.each([agentTab, chatTab, previewTab, browserTab])('Given 从 $type 进入草稿 When 读取模式 Then 保留来源模式，即使意图滞后', (origin) => {
+    const store = createStore()
+    const expected = origin.type === 'chat' ? 'chat' : 'agent'
+    store.set(appModeIntentAtom, expected === 'chat' ? 'agent' : 'chat')
+    store.set(tabsAtom, [scratchTab, origin])
+    store.set(scratchPadOriginTabIdAtom, origin.id)
+    store.set(activeTabIdAtom, scratchTab.id)
+    expect(store.get(appModeAtom)).toBe(expected)
+    store.set(activeTabIdAtom, origin.id)
+    expect(store.get(appModeAtom)).toBe(expected)
+  })
+
+  test.each(['agent', 'chat'] as const)('Given 来源已关闭 When 草稿读取模式 Then 沿用 %s 意图', (mode) => {
+    const store = createStore()
+    store.set(appModeIntentAtom, mode)
+    store.set(tabsAtom, [scratchTab])
+    store.set(scratchPadOriginTabIdAtom, 'removed-tab')
+    store.set(activeTabIdAtom, scratchTab.id)
+    expect(store.get(appModeAtom)).toBe(mode)
+  })
+
+  test('Given 旧版 scratch 意图且没有来源 When 打开草稿 Then 仍显示 Agent 侧栏', () => {
+    const store = createStore()
+    store.set(appModeIntentAtom, 'scratch')
+    store.set(tabsAtom, [scratchTab])
+    store.set(activeTabIdAtom, scratchTab.id)
+    expect(store.get(appModeAtom)).toBe('agent')
+  })
   test('Given 意图是 agent 但激活 Chat 标签 When 读取 Then 显示 chat（不再分叉）', () => {
     const store = createStore()
     store.set(appModeIntentAtom, 'agent')

@@ -82,7 +82,8 @@ describe('Capability Registry', () => {
     expect(AGENT_PRESET_CAPABILITY_GROUPS.map((group) => group.id)).toEqual([...AGENT_PRESET_TOOL_GROUPS])
     const names = AGENT_PRESET_CAPABILITY_GROUPS.flatMap((group) => group.toolNames)
     expect(new Set(names).size).toBe(names.length)
-    expect(new Set(AGENT_PRESET_TOOL_NAMES)).toEqual(new Set(names))
+    expect(names).not.toContain('create_skin')
+    expect(new Set(AGENT_PRESET_TOOL_NAMES)).toEqual(new Set([...names, 'create_skin']))
   })
 
   test('工具级 registry 元数据完整且按 runtime 可查询', () => {
@@ -123,8 +124,8 @@ describe('listAgentPresets', () => {
     expect(standard.version).toBe('1.3.0')
     expect(standard.description).toContain('完整能力')
     expect(standard.promptSections?.[0]).toContain('不要因为能力可用就主动扩大任务范围')
-    // 桌面操作可控制整台电脑：standard 默认关闭，需用户显式开启。
-    expect(standard.disabledToolGroups).toEqual(['computer'])
+    // Computer 默认由全局总开关关闭，不在 standard 预设上额外屏蔽。
+    expect(standard.disabledToolGroups).toBeUndefined()
     expect(standard.disabledTools).toBeUndefined()
     expect(standard.skillSlugs).toBeUndefined()
     expect(standard.mcpServerNames).toBeUndefined()
@@ -1238,6 +1239,14 @@ describe('派生预设（basePresetId）', () => {
 })
 
 describe('单工具裁剪（disabledTools）', () => {
+  test('隐藏剪贴板选项后，修改旧预设名称保留组和单工具禁用值', () => {
+    const legacy = createAgentPreset(WS_A, { name: '旧预设', description: '', disabledToolGroups: ['clipboard'], disabledTools: ['clipboard_write_text'] })
+    updateAgentPreset(WS_A, legacy.id, { name: '新名称' })
+    const saved = getAgentPreset(WS_A, legacy.id)
+    expect(saved.disabledToolGroups).toEqual(['clipboard'])
+    expect(saved.disabledTools).toEqual(['clipboard_write_text'])
+  })
+
   test('Given 合法短名 When 创建预设 Then 落盘并在生效配置中可见', () => {
     const created = createAgentPreset(WS_A, {
       name: '无委派精简',

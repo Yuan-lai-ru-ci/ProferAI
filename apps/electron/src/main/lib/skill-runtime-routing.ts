@@ -1,8 +1,17 @@
-import { DEFAULT_AGENT_RUNTIME } from '@profer/shared'
+import { DEFAULT_AGENT_RUNTIME, isEffectiveAgentPresetToolDisabled } from '@profer/shared'
 import type { AgentRuntime, EffectiveAgentPresetPolicy, RuntimeSkillsProjection } from '@profer/shared'
 import { getRuntimeSkillsPath, preparePolicyRuntimeSkills } from './global-skill-manager'
 import { buildSkillCatalog, createSkillRoutingSnapshot, type SkillRoutingSnapshot } from './skill-routing'
 import { join } from 'node:path'
+
+/** 注册之前仅校验制作 Skill；尚未注册的工具不作为已满足的依赖。 */
+export async function canInstallSkin(policy: EffectiveAgentPresetPolicy, projection?: RuntimeSkillsProjection): Promise<boolean> {
+  if (!projection || isEffectiveAgentPresetToolDisabled(policy, 'create_skin')) return false
+  const skills = projection.skills.filter(skill => skill.slug === 'profer-theme-authoring')
+  if (!skills.length) return false
+  const snapshot = await createSkillRoutingSnapshot({ policy, projection: { ...projection, skills }, toolNames: [] })
+  return snapshot.allowedSlugs.includes('profer-theme-authoring')
+}
 
 export interface PreparedSkillRouting {
   snapshot: SkillRoutingSnapshot

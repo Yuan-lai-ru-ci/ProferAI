@@ -296,9 +296,7 @@ async function createSkin(
       preview: previewFilename,
       applied,
       validated: true,
-      message: applied
-        ? `已创建、安装并应用皮肤「${input.name.trim()}」，安装位置 ${installedPath}${previewLabel}，皮肤库和所有窗口已刷新。manifest、skin.css、壁纸与缩略图已由本工具校验通过，无需再搜索文件系统做二次确认。`
-        : `已创建并安装皮肤「${input.name.trim()}」，安装位置 ${installedPath}${previewLabel}，皮肤库已刷新。manifest、skin.css、壁纸与缩略图已由本工具校验通过，无需再搜索文件系统做二次确认。`,
+      message: `已校验并安装皮肤包「${input.name.trim()}」${applied ? "，已应用" : "，未应用"}。安装位置：${installedPath}${previewLabel}`,
     })
   } finally {
     await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
@@ -306,7 +304,7 @@ async function createSkin(
 }
 
 export const AGENT_SKIN_TOOL_NAME = 'create_skin'
-export const AGENT_SKIN_TOOL_DESCRIPTION = 'Create/install a Profer skin only on explicit user request. Read profer-theme-authoring Skill first. skinCss declares Surface Contract v2: :root must assign the semantic surfaces, not only shadcn tokens — at least --shell-surface, --content-area, --sidebar-surface, --raised-surface, --sunken-surface, --surface-border, --control-surface, --input-surface, --selected-surface, --dialog, --popover, --tooltip, --message-surface. Unassigned Tailwind-mapped surfaces inherit .dark defaults; unassigned skin-base tokens (e.g. --item-selected-bg, --mode-slider-bg, --scroll-thumb-*) become transparent, not default. Match value formats: HSL triples for Tailwind-mapped tokens, complete CSS values for skin-base tokens. Local assets/ only; authorized wallpaper is copied there, CSS url("assets/<filename>"). previewPath supplies a thumbnail, otherwise wallpaper derives preview.<ext>; neither means blank thumbnail. This tool validates, installs and refreshes the library; use returned installedPath, never find/ls/recursive scan afterwards. replace only with explicit overwrite authorization.'
+export const AGENT_SKIN_TOOL_DESCRIPTION = '安装皮肤包：接收已准备好的 skinCss 和可选的授权素材，校验后安装并返回 installedPath。仅在用户要求安装时调用；apply 默认启用，replace 仅在明确授权覆盖时使用。'
 
 type AgentSkinToolContext = {
   agentCwd?: string
@@ -328,9 +326,9 @@ export function buildPiAgentSkinTools(
   if (!context.agentCwd || !context.workspaceSlug) return []
   return [sdk.defineTool({
     name: AGENT_SKIN_TOOL_NAME,
-    label: '创建 Profer 皮肤',
+    label: '安装皮肤包',
     description: AGENT_SKIN_TOOL_DESCRIPTION,
-    promptSnippet: 'CreateSkin: create and install a user skin; copies the authorized wallpaper into assets/, writes a preview thumbnail (previewPath or derived from the wallpaper), validates the CSS reference, and returns the definitive installedPath — do not search the filesystem afterwards.',
+    promptSnippet: AGENT_SKIN_TOOL_DESCRIPTION,
     parameters: Type.Object({
       id: Type.String({ minLength: 1, maxLength: 80 }),
       name: Type.String({ minLength: 1, maxLength: 120 }),

@@ -340,7 +340,7 @@ describe('Pi builtin tools disabledToolGroups pruning (preset capability pruning
     const openPreviewTool = tools.find((tool) => tool.name === 'open_file_preview')
     const inspectOfficialPreviewTool = tools.find((tool) => tool.name === 'inspect_file_preview')
     expect(imageTool).toBeDefined()
-    expect(tools.find((tool) => tool.name === 'create_skin')).toBeDefined()
+    expect(tools.find((tool) => tool.name === 'create_skin')).toBeUndefined()
     expect(imageTool!.description).not.toContain('IMAGE_ATTACHMENT')
     expect(previewTool).toBeDefined()
     expect(JSON.stringify(previewTool!.parameters)).toContain('previousRevision')
@@ -443,12 +443,19 @@ describe('Pi builtin tools disabledToolGroups pruning (preset capability pruning
     expect(tools.some((tool) => tool.name.startsWith('mcp__global-memory__'))).toBe(true)
   })
 
+  test('独立授权安装皮肤包不开放图片组', async () => {
+    const { sdk, tools } = createPiSdkStub()
+    await buildPiBuiltinTools(sdk, { ...baseCtx, agentCwd: 'C:/safe/session', skinInstallAllowed: true, disabledToolGroups: ['image'] })
+    expect(tools.filter(tool => tool.name === 'create_skin')).toHaveLength(1)
+    expect(tools.some(tool => tool.name === 'generate_image' || tool.name === 'send_local_image')).toBe(false)
+  })
+
   test('Given each new capability group disabled Then only its registered tools are pruned', async () => {
     const cases = [
       { group: 'browser', names: ['BrowserObserve', 'BrowserNavigate'] },
       { group: 'clipboard', names: ['clipboard_write_text'] },
       { group: 'preview', names: ['inspect_preview', 'open_file_preview', 'inspect_file_preview', 'present_visualization', 'inspect_visualization'] },
-      { group: 'image', names: ['send_local_image', 'generate_image', 'create_skin'] },
+      { group: 'image', names: ['send_local_image', 'generate_image'] },
       { group: 'web', names: ['WebSearch', 'WebFetch'] },
       { group: 'mcp', names: ['list_mcp_servers', 'restart_mcp_server'] },
     ] as const

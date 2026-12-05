@@ -31,7 +31,7 @@ import { getVisibleChannelById } from './channel-manager'
 import { getEffectiveWorkspaceMcpConfig, getWorkspaceSkills, getAgentWorkspace, readWorkspaceProfile } from './agent-workspace-manager'
 import { prepareRuntimeSkills } from './global-skill-manager'
 import { buildPiMcpTools, mcpToolName } from './adapters/pi-mcp-tools'
-import { buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
+import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
 import { buildSkillCatalog } from './skill-routing'
 import { collectAttachedDirectories, collectProductArtifactDirectories } from './agent-directory-utils'
 import { agentSessionVisualizationsDir } from './config-paths'
@@ -669,7 +669,12 @@ export async function withPiProductToolAssemblyFields(
     ...(facts.additionalDirectories ? { additionalDirectories: facts.additionalDirectories } : {}),
   })
 
-  const additions = Object.entries(projectPiProductToolAssemblyFields(capabilities))
+  const snapshot = agentRuntimePolicyRuns.getForRun(sessionId)
+  const fields = projectPiProductToolAssemblyFields(capabilities)
+  if (base.skinInstallAllowed === undefined && snapshot && capabilities['image-output-roots'] && typeof base.workspaceSlug === 'string') {
+    fields.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkills(base.workspaceSlug))
+  }
+  const additions = Object.entries(fields)
     .filter(([key]) => base[key] === undefined)
   if (additions.length === 0) return context
   return { ...base, ...Object.fromEntries(additions) }
@@ -707,17 +712,16 @@ export async function loadProductMcpResources(
 
   const productMcpServers: Record<string, Record<string, unknown>> = {}
   const sdk = await import('@anthropic-ai/claude-agent-sdk')
+  const runtime = meta?.agentRuntime ?? DEFAULT_AGENT_RUNTIME
+  const planInput = productMcpPlanInputFromContext(context, runtime, 'standard', snapshot.policy.disabledToolGroups, snapshot.policy.pptCapabilityActive)
+  if (runtime === 'claude' && workspaceSlug && cwd && capabilities['image-output-roots']) {
+    planInput.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkills(workspaceSlug))
+  }
   const outcome = await runProductMcpInjection(port, {
     context,
     mcpServers: productMcpServers,
     sdk,
-    planInput: productMcpPlanInputFromContext(
-      context,
-      meta?.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
-      'standard',
-      snapshot.policy.disabledToolGroups,
-      snapshot.policy.pptCapabilityActive,
-    ),
+    planInput,
     capabilities,
   })
   if (outcome.unavailable.length > 0) {

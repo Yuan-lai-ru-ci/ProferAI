@@ -194,7 +194,8 @@ export function TabBar(): React.ReactElement {
     if (
       !previousTab ||
       !currentTab ||
-      previousTab.sessionId === currentTab.sessionId
+      previousTab.sessionId === currentTab.sessionId ||
+      currentTab.type === 'scratch'
     )
       return;
 
@@ -355,9 +356,12 @@ export function TabBar(): React.ReactElement {
             })
             .catch(console.error);
         }
-      } else if (tab.type === "scratch" || tab.type === "tutorial" || tab.type === "frp-guide") {
+      } else if (tab.type === "scratch") {
+        // 草稿只替换主区内容，不清除进入前的会话与工作区上下文。
+        return;
+      } else if (tab.type === "tutorial" || tab.type === "frp-guide") {
         setCurrentConversationId(null);
-        // 个人 Agent 模式下保留 appMode，避免切到 Scratch 时收起右侧文件面板；
+        // 文档页沿用 Agent 模式时保留右侧文件面板。
         if (appMode !== "agent") {
           setCurrentAgentSessionId(null);
         }
@@ -744,7 +748,7 @@ function TabBarInner({
   // 实际可见性（B = 展开意图 A && 窗口足够），由 usePanelAutoLayout 统一计算
   const visibility = useAtomValue(panelVisibilityAtom);
   const filePanelVisible = visibility.filePanel;
-  // 文件栏开关跨会话保留；草稿/Chat 等非 Agent 标签不会实际渲染右侧栏，
+  // 文件栏开关跨会话保留；草稿沿用来源模式，Chat 等非 Agent 上下文不会实际渲染右侧栏。
   // 不能因此让 TabBar 隐藏窗口控制按钮或预留不存在的侧栏空间。
   const rightSidePanelIsVisible = useAtomValue(layoutScopeActiveAtom) && filePanelVisible && !!activeAgentSessionId;
   // 受管浏览器页面：右栏「+」新建一页，已打开页的切换放在右栏内容标签里；

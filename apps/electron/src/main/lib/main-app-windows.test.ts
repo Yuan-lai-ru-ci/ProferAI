@@ -78,8 +78,9 @@ describe('session window platform options', () => {
     expect('titleBarOverlay' in options).toBe(false)
   })
 
-  test('macOS 保留原生交通灯，不混入 Windows 选项', () => {
+  test('macOS 自绘红绿灯接收非活动窗口的首次点击', () => {
     const options = buildSessionTitleBarOptions('darwin')
+    expect(options.acceptFirstMouse).toBe(true)
     expect(options.titleBarStyle).toBe('hidden')
     expect(options.trafficLightPosition).toEqual({ x: 18, y: 18 })
     expect(options.vibrancy).toBe('under-window')

@@ -13,7 +13,11 @@ import { cn } from "@/lib/utils";
 import { Button } from "@profer/ui/primitives/button";
 import { agentSkillsCreateLabel } from "./agentSkillsToolbarLabels";
 
-export type AgentSkillsToolbarDomain = "skills" | "marketplace" | "mcp" | "presets";
+export type AgentSkillsToolbarDomain =
+  | "skills"
+  | "marketplace"
+  | "mcp"
+  | "presets";
 export type AgentSkillsToolbarScope = "workspace" | "global";
 
 export interface AgentSkillsToolbarTab {

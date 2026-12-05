@@ -56,7 +56,7 @@ function definitions() {
 function result(value: unknown): { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; details: unknown } {
   if (value && typeof value === 'object' && 'base64' in value && typeof value.base64 === 'string') {
     const { base64, ...details } = value as { base64: string; mimeType: string; url: string }
-    return { content: [{ type: 'text', text: `已截取当前页面：${details.url}（仅供观察）` }, { type: 'image', data: base64, mimeType: details.mimeType }], details }
+    return { content: [{ type: 'text', text: `已截取当前页面：${details.url}（仅供观察，不会展示给用户）` }, { type: 'image', data: base64, mimeType: details.mimeType }], details }
   }
   return { content: [{ type: 'text', text: JSON.stringify(value) ?? 'null' }], details: value }
 }

@@ -3,6 +3,33 @@ import { CoreDesktopHostBridge, type DesktopHostRequest } from './host-bridge'
 
 const basePolicy = { isRunActive: () => true, authorize: async () => true }
 
+test('取消桌面宿主调用时向同一连接发送绑定原请求的取消通知', async () => {
+  let runActive = true
+  const bridge = new CoreDesktopHostBridge('core-a', {
+    ...basePolicy,
+    isRunActive: () => runActive,
+  }, 5000)
+  const sent: DesktopHostRequest[] = []
+  let delivered!: () => void
+  const firstRequestDelivered = new Promise<void>(resolve => { delivered = resolve })
+  bridge.attach('connection-a', request => { sent.push(request); delivered() })
+  const controller = new AbortController()
+  const pending = bridge.request({
+    connectionId: 'connection-a', sessionId: 'session-a', runId: 'run-a',
+    operation: 'computer.invoke', payload: { tool: 'ComputerAct', input: { steps: [{}] } }, signal: controller.signal,
+  })
+  await firstRequestDelivered
+  runActive = false
+  controller.abort()
+  await expect(pending).rejects.toThrow('宿主请求已中止')
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toMatchObject({
+    operation: 'computer.cancel', sessionId: 'session-a', runId: 'run-a',
+    payload: { targetRequestId: sent[0]?.requestId },
+  })
+})
+
+
 test('browser.invoke 可经桌面宿主桥接往返，并保留运行身份', async () => {
   const bridge = new CoreDesktopHostBridge('core-a', basePolicy)
   let sent!: DesktopHostRequest

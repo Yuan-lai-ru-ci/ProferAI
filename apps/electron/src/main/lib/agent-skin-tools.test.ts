@@ -102,6 +102,7 @@ describe('Agent Profer skin tool', () => {
 
     // installedPath 必须确定性可见：此前模型拿不到安装位置，会在安装后用 find 一路扫到家目录。
     expect(result.details).toMatchObject({
+      message: expect.stringContaining('已校验并安装皮肤包'),
       applied: true,
       wallpaper: 'assets/wallpaper.png',
       validated: true,

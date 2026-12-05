@@ -140,7 +140,7 @@ function AgentSkillsBody(): React.ReactElement {
   // 顶部 Skills/MCP/预设切换按钮：支持 ←/→ 循环切换 + Home/End。
   // 记忆已拆成 rail 上的独立「Agent 记忆」视图，不再作为本页标签。
   const tabButtonRefs = React.useRef<Array<HTMLButtonElement | null>>([])
-  const tabList: Array<{ value: CapabilityTab; label: string; count: number }> =
+  const tabList: Array<{ value: CapabilityTab; label: string; count?: number }> =
     [
       { value: "skills", label: "Skills", count: data.skills.length },
       { value: "mcp", label: "MCP", count: mcpList.total },
