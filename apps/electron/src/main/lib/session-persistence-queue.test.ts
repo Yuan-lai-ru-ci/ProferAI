@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { build } from 'esbuild'
 import { EventEmitter } from 'node:events'
 import { Worker as RealWorker } from 'node:worker_threads'
 import { createHash } from 'node:crypto'
@@ -173,11 +174,15 @@ test('bounded failures isolate sessions and do not overtake same-session predece
   } finally { queue.dispose() }
 })
 
+// 与 Electron 发布构建使用同一打包器；只复用代码，每个用例仍有独立的文件和 worker。
+let workerBundle: Promise<Uint8Array> | undefined
 async function buildWorker(root: string): Promise<string> {
   const path = join(root, 'session-persistence-worker.cjs')
-  const result = await Bun.build({ entrypoints: [join(import.meta.dir, 'session-persistence-worker.ts')], target: 'node', format: 'cjs' })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  await Bun.write(path, result.outputs[0]!)
+  workerBundle ??= build({
+    entryPoints: [join(import.meta.dir, 'session-persistence-worker.ts')],
+    bundle: true, platform: 'node', format: 'cjs', external: ['electron'], write: false,
+  }).then(result => result.outputFiles[0]!.contents)
+  await Bun.write(path, await workerBundle)
   return path
 }
 

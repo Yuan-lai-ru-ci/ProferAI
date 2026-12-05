@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createEffectiveAgentPresetPolicy, type AgentPreset } from '@profer/shared'
 import { createSkillRoutingSnapshot, routeSkillsForTask } from './skill-routing'
 import { doctorSkill } from './skill-doctor'
@@ -19,7 +20,7 @@ import { readSkillVersion } from './skill-manifest'
 import { PRESENT_VISUALIZATION_DESCRIPTION } from './agent-visualization-tools'
 
 const SLUG = 'present-visualization'
-const bundledSkillDir = new URL('../../../default-skills/present-visualization', import.meta.url).pathname
+const bundledSkillDir = fileURLToPath(new URL('../../../default-skills/present-visualization', import.meta.url))
 const VIZ_TOOL = 'mcp__visualization__present_visualization'
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })

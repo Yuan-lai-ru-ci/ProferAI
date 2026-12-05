@@ -1,9 +1,7 @@
 /**
  * memory-archive FTS5 检索服务 —— Node 运行验证脚本。
  *
- * 背景：memory-archive-search.ts 依赖 Node 内置 `node:sqlite`（Electron 43 / Node 24.18 可用，
- * 但 bun test 运行器不支持 require node:sqlite）。因此该服务无法进 bun test gate，
- * 改用一个独立的 Node 脚本在真实 Node（= 与 Electron 相同的 sqlite 能力）下做端到端验证。
+ * Bun 用例使用 bun:sqlite；本脚本单独验证 Electron 对应的 node:sqlite 分支。
  *
  * 用法：
  *   node scripts/memory-search-verify.mjs
@@ -12,7 +10,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build, } from 'esbuild'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -28,7 +26,7 @@ await build({
   outfile,
   logLevel: 'silent',
 })
-const svc = await import(`file://${outfile}`)
+const svc = await import(pathToFileURL(outfile).href)
 
 // 2. 构造真实 memory-archive 目录与主题文件
 const wsRoot = mkdtempSync(join(tmpdir(), 'profer-memverify-'))

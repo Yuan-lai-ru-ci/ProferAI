@@ -26,10 +26,12 @@ export async function forkPiNativeSession(input: { file: string; sessionDir: str
 
 export function replacePiNativeTranscript(file: string, content: string): void {
   const temporary = `${file}.rewind-${randomUUID()}.tmp`
+  const fd = openSync(temporary, 'wx', 0o600)
   try {
-    writeFileSync(temporary, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    const fd = openSync(temporary, 'r')
-    try { fsyncSync(fd) } finally { closeSync(fd) }
+    try {
+      writeFileSync(fd, content, 'utf8')
+      fsyncSync(fd)
+    } finally { closeSync(fd) }
     renameSync(temporary, file)
   } finally { if (existsSync(temporary)) unlinkSync(temporary) }
 }

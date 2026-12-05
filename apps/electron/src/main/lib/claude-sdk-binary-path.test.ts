@@ -9,9 +9,7 @@ describe('resolveCoreBundledClaudeCliPath', () => {
 
   test('Windows x64 使用 claude.exe', () => {
     expect(resolveCoreBundledClaudeCliPath({ resourcesPath: 'C:\\Profer\\resources', platform: 'win32', arch: 'x64' }))
-      .toContain('claude-agent-sdk-win32-x64')
-    expect(resolveCoreBundledClaudeCliPath({ resourcesPath: 'C:\\Profer\\resources', platform: 'win32', arch: 'x64' }))
-      .toEndWith('claude.exe')
+      .toBe('C:\\Profer\\resources\\bin\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe')
   })
 
   test('Linux x64 使用 claude', () => {

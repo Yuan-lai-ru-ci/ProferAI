@@ -5,7 +5,7 @@
  * Core 运行目录固定为 `<Resources>/bin`，平台包位于其 node_modules 下。
  * Electron 侧不得再单独打包一份平台二进制。
  */
-import { join } from 'node:path'
+import { posix, win32 } from 'node:path'
 
 export interface CoreBundledClaudeCliPathOptions {
   resourcesPath: string
@@ -17,6 +17,7 @@ export function resolveCoreBundledClaudeCliPath(options: CoreBundledClaudeCliPat
   const platform = options.platform ?? process.platform
   const arch = options.arch ?? process.arch
   const binaryName = platform === 'win32' ? 'claude.exe' : 'claude'
+  const { join } = platform === 'win32' ? win32 : posix
   return join(
     options.resourcesPath,
     'bin',

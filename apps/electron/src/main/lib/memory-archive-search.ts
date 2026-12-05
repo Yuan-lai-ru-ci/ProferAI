@@ -180,8 +180,10 @@ export function createMemoryArchiveSearcher(memoryArchivePath: string) {
   const ensureOpen = () => {
     if (db) return
     // 与数据库本身一样惰性加载：仅注册 Agent 工具时不应要求宿主已支持 SQLite。
-    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
-    db = new DatabaseSync(':memory:')
+    const sqliteModule = process.versions.bun ? 'bun:sqlite' : 'node:sqlite'
+    const sqlite = require(sqliteModule)
+    const Database: typeof DatabaseSync = process.versions.bun ? sqlite.Database : sqlite.DatabaseSync
+    db = new Database(':memory:')
     db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(
       path,
       content,

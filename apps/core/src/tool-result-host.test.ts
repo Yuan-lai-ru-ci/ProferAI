@@ -24,7 +24,7 @@ test('Given 工具结果writer When exclusive/nested/pending recovery Then 零�
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostKey } from './process-host'
 test('Given tool根symlink或已存在内容被替换 When persist Then 拒绝而不写外部/不返回假hash', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tool-retention-path-'))
@@ -34,7 +34,8 @@ test('Given tool根symlink或已存在内容被替换 When persist Then 拒绝�
     const input = { sessionId: 's', toolCallId: 't', text: 'expected', isJson: false }
     expect(() => createCoreToolResultPersist(root).persist(input)).toThrow()
     expect(readdirSync(outside)).toEqual([])
-    rmSync(join(root, 'tool-results'))
+    unlinkSync(join(root, 'tool-results'))
+    expect(readdirSync(outside)).toEqual([])
     const adapter = createCoreToolResultPersist(root)
     const result = await adapter.persist(input)
     writeFileSync(result!.path, 'poisoned')

@@ -160,7 +160,12 @@ describe('新链 provider preparation 的 env 传递', () => {
     expect(env.CLAUDE_CONFIG_DIR).toBeTruthy()
     expect(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
     expect(env.CLAUDE_CODE_ENABLE_TASKS).toBe('true')
-    expect(typeof env.PATH).toBe('string')
+    const pathKey = process.platform === 'win32'
+      ? Object.keys(process.env).find(key => key.toUpperCase() === 'PATH')
+      : 'PATH'
+    expect(pathKey).toBeDefined()
+    expect(typeof env[pathKey!]).toBe('string')
+    expect(env[pathKey!]).toBe(process.env[pathKey!])
     expect(options.sdkCliPath).toBeTruthy()
   })
 
