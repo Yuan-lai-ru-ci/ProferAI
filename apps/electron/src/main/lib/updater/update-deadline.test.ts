@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-
+import { withDesktopEventLoop } from '../../../../../../test/desktop-event-loop-fixture'
 import { withDeadline, UpdateTimeoutError } from './update-deadline'
+
+withDesktopEventLoop()
 
 describe('更新超时兜底', () => {
   test('正常完成时不受截止时间影响', async () => {

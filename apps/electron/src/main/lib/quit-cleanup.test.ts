@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { awaitQuitCleanup, resolveQuitCleanupTimeoutMs } from './quit-cleanup'
+import { withDesktopEventLoop } from '../../../../../test/desktop-event-loop-fixture'
+
+withDesktopEventLoop()
 
 /**
  * 退出清理的契约：无论清理任务多慢、怎么失败，调用方都必须在预算内拿到结论，

@@ -1,5 +1,8 @@
 import { expect, mock, test } from 'bun:test'
 import { app } from 'electron'
+import { withDesktopEventLoop } from '../../../../../../test/desktop-event-loop-fixture'
+
+withDesktopEventLoop()
 
 /**
  * 回归测试：「版本获取无限转圈」的两个结构原因。
