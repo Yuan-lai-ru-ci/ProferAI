@@ -1,5 +1,16 @@
 [
   {
+    "id": "RE_kwDOTfo-884cEFrh",
+    "tag_name": "v0.17.36",
+    "name": "Profer v0.17.36",
+    "body": "# Profer v0.17.36\n\n- 新增「电脑操控」设置，可查看权限、选择驱动、测试连接或断开。全局开关默认关闭，预设和系统授权仍生效。\n- 会话索引损坏时提供降级读取与修复入口，不需要先清空会话数据。\n- 改进会话图片结果、临时标签页和 Markdown 目录的展示与切换。\n- Core 版本升至 0.1.28，更新桌面宿主工具的连接与取消逻辑。\n\n## 下载与签名\n\nGitHub 附件均为开源版：macOS Apple Silicon（DMG 安装 / ZIP 更新）、Windows x64（Setup）、Linux x64（AppImage 或 deb）、Headless Core 0.1.28（tar.gz）。商业版仍使用独立更新源。\n\nmacOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 安装包未签名，可能显示 SmartScreen 提示。Linux 桌面需保留 Chromium 沙箱。\n",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-05T16:50:06Z",
+    "published_at": "2026-12-06T03:40:43Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.36"
+  },
+  {
     "id": "RE_kwDOTfo-884b8B5q",
     "tag_name": "v0.17.35",
     "name": "Profer v0.17.35",
