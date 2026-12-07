@@ -1,7 +1,9 @@
-import { app, Menu, shell, BrowserWindow, type WebContents } from 'electron'
+import { app, Menu, shell, BrowserWindow, webContents, type WebContents } from 'electron'
 import { AGENT_IPC_CHANNELS } from '@profer/shared'
 import { DEFAULT_MAIN_WINDOW_ZOOM_FACTOR, resetWindowZoom } from './lib/mac-traffic-light'
-import { focusSessionWindow, getSessionWindowSummaries } from './lib/main-app-windows'
+import { focusSessionWindow, getSessionWindowSummaries, isMainAppWindowSender } from './lib/main-app-windows'
+import { browserWindows } from './lib/browser-controller'
+import { createDevToolsMenuItems } from './lib/devtools-menu'
 
 export type TextContextMenuParams = Pick<
   Electron.ContextMenuParams,
@@ -188,7 +190,14 @@ export function createApplicationMenu(): Menu {
       submenu: [
         { role: 'reload' as const, label: '重新加载' },
         { role: 'forceReload' as const, label: '强制重新加载' },
-        { role: 'toggleDevTools' as const, label: '切换开发者工具' },
+        ...createDevToolsMenuItems({
+          getFocusedContents: () => webContents.getFocusedWebContents(),
+          getAllContents: () => webContents.getAllWebContents(),
+          getAppWindows: () => BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && isMainAppWindowSender(win.webContents)),
+          getActivePage: win => browserWindows.has(win.webContents)
+            ? browserWindows.forWindow(win.webContents).getActiveDisplayContents()
+            : null,
+        }),
         { type: 'separator' as const },
         {
           label: '重置缩放',

@@ -13,6 +13,8 @@
  * 子代理（Agent/Task）的修改也会冒泡到此处——因为 SDK 的子代理 assistant
  * 消息同样存在于 turn.turnMessages 中（通过 parent_tool_use_id 关联）。
  *
+ * placement=current 的独立执行会话通过派工结果关联到发起回合，单独订阅其历史和实时消息。
+ *
  * 文件 chip 直接复用 FilePathChip（与 Agent 消息中的渲染完全一致）。
  *
  * 会话草稿区（storageDir）内的写入不计入：截图、临时产物、`.context` 草稿都是 Agent 的草稿区产物，
@@ -21,6 +23,10 @@
  */
 
 import * as React from 'react'
+import { useAtomValue } from 'jotai'
+import { agentMessageRefreshAtom, agentSessionsAtom, liveMessagesAtomFamily } from '@/atoms/agent-atoms'
+import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { turnDelegationIds } from '@/lib/current-delegation-projection'
 import type {
   SDKMessage,
   SDKAssistantMessage,
@@ -175,6 +181,7 @@ export function buildTurnFileNameMap(turnMessages: SDKMessage[]): Map<string, st
 }
 
 export interface TurnFileChangesSummaryProps {
+  sessionId?: string
   turnMessages: SDKMessage[]
   /** 相对路径解析基准（UI 根：managed = 会话目录，project = 项目根） */
   basePath?: string
@@ -204,16 +211,57 @@ export function resolveVisibleFileChanges(
   return paths.filter((path) => !isAbsoluteFilePath(path) || !isPathInsideDirectory(path, draftRoot))
 }
 
+export function delegatedFilePaths(history: SDKMessage[], live: SDKMessage[], draftRoot?: string): string[] {
+  return resolveVisibleFileChanges(collectModifiedFilePaths([...history, ...live]), draftRoot)
+}
+
+/** 子会话读取与实时订阅按执行 ID 隔离。只向父汇总发布路径。 */
+function DelegatedPaths({ id, publish }: { id: string; publish: (id: string, paths: string[]) => void }) {
+  const target = useAtomValue(coreTargetsAtom)
+  const selected = target.targets.find(item => item.id === target.currentId)
+  const session = useAtomValue(agentSessionsAtom).find(item => item.id === id)
+  const refresh = useAtomValue(agentMessageRefreshAtom).get(id)
+  const live = useAtomValue(liveMessagesAtomFamily(id))
+  const [history, setHistory] = React.useState<SDKMessage[]>([])
+  const [draftRoot, setDraftRoot] = React.useState<string>()
+  React.useEffect(() => {
+    let active = true
+    if (session?.workspaceId) void window.electronAPI.getAgentSessionStoragePath(session.workspaceId, id)
+      .then(root => { if (active) setDraftRoot(root ?? undefined) }).catch(() => {})
+    return () => { active = false }
+  }, [id, session?.workspaceId])
+  React.useEffect(() => {
+    let active = true
+    if (selected?.status === 'connected' || selected?.executionOwner === 'legacy') {
+      void window.electronAPI.getAgentSessionSDKMessages(id).then(messages => {
+        if (active) setHistory(messages)
+      }).catch(() => {})
+    }
+    return () => { active = false }
+  }, [id, refresh, session?.delegationStatus, target.currentId, target.generation, selected?.status, selected?.executionOwner])
+  React.useEffect(() => {
+    publish(id, delegatedFilePaths(history, live, draftRoot))
+  }, [id, publish, history, live, draftRoot])
+  return null
+}
+
 export function TurnFileChangesSummary({
+  sessionId,
   turnMessages,
   basePath,
   draftRoot,
 }: TurnFileChangesSummaryProps): React.ReactElement | null {
   const paths = React.useMemo(() => collectModifiedFilePaths(turnMessages), [turnMessages])
-  const visiblePaths = resolveVisibleFileChanges(paths, draftRoot)
+  const ids = React.useMemo(() => sessionId ? turnDelegationIds(sessionId, turnMessages) : [], [sessionId, turnMessages])
+  const [projected, setProjected] = React.useState<Map<string, string[]>>(() => new Map())
+  const publish = React.useCallback((id: string, changes: string[]) => {
+    setProjected(previous => new Map(previous).set(id, changes))
+  }, [])
+  const visiblePaths = resolveVisibleFileChanges([...new Set([...paths, ...ids.flatMap(id => projected.get(id) ?? [])])], draftRoot)
 
   return (
     <div className="file-changes-summary mt-3">
+      {ids.map(id => <DelegatedPaths key={id} id={id} publish={publish} />)}
       <div className="pt-3 border-t-2 border-dashed border-border/60">
         {visiblePaths.length > 0 && (
           <div className="flex flex-wrap gap-1.5">

@@ -246,11 +246,16 @@ export function registerBrowserWindowIpc(ipcMain: Pick<Electron.IpcMain, 'handle
   )
   ipcMain.handle(AGENT_IPC_CHANNELS.LIST_BROWSER_TABS, async (event, sessionId: string): Promise<BrowserTabListResult> => {
     const host = await browserForSession(event, sessionId)
-    return host.listTabs(sessionId)
+    return host.listDisplayTabs(sessionId)
   })
   ipcMain.handle(AGENT_IPC_CHANNELS.CREATE_BROWSER_TAB, async (event, input: BrowserCreateTabInput): Promise<BrowserViewState> => {
     const host = await browserForSession(event, input.sessionId)
     return host.createDisplayTab(input.sessionId, input.url)
+  })
+  ipcMain.handle(AGENT_IPC_CHANNELS.SET_BROWSER_MANUAL_CONTROL, async (event, input: import('@profer/shared').BrowserManualControlInput) => {
+    const host = await browserForSession(event, input.sessionId)
+    if (!input.tabId || typeof input.manual !== 'boolean') throw new Error('接管参数无效。')
+    return host.setManualControl(input.sessionId, input.tabId, input.manual)
   })
   ipcMain.handle(AGENT_IPC_CHANNELS.SELECT_BROWSER_TAB, async (event, input: BrowserTabInput): Promise<BrowserViewState> => {
     const host = await browserForSession(event, input.sessionId)

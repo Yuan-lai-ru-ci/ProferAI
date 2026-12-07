@@ -1,3 +1,4 @@
+import { projectBrowserAgentResult } from './browser-agent-result'
 import { dirname } from 'node:path'
 import { writeClipboardText } from './clipboard-agent-tools'
 import { executeAgentPreviewTool, executeInspectFilePreviewTool, executeOpenFilePreviewImmediately, executeOpenFilePreviewTool, type OpenFilePreviewContext } from './agent-preview-tools'
@@ -86,14 +87,14 @@ export class CoreHostHandler {
             const tabId = typeof payload.tabId === 'string' && payload.tabId.length > 0 && payload.tabId.length <= 200 ? payload.tabId : undefined
             const value = await this.ports.browser.preview(request.sessionId, staged.filePath, tabId, controller.signal)
             assertBound()
-            return { ...identity, ok: true, value }
+            return { ...identity, ok: true, value: projectBrowserAgentResult(value) }
           }
           if (typeof payload.tool !== 'string' || !payload.tool || payload.tool.length > 200) throw new Error('浏览器工具名无效')
           if (!payload.input || typeof payload.input !== 'object' || Array.isArray(payload.input)) throw new Error('浏览器工具参数无效')
           assertBound()
           const value = await this.ports.browser.invoke(request.sessionId, payload.tool, payload.input as Record<string, unknown>, controller.signal)
           assertBound()
-          return { ...identity, ok: true, value }
+          return { ...identity, ok: true, value: projectBrowserAgentResult(value) }
         } finally {
           clearTimeout(timer)
         }

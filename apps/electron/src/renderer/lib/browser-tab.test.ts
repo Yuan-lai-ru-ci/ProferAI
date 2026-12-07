@@ -187,6 +187,13 @@ test('Given Agent 首次推送 When 用户未打开浏览器 Then 右栏打开�
   expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe('__browser__:s1:t1')
   // 自动打开浏览器时右栏扩到与对话区等宽（1600 − 左栏 300 − 12 留白 − 1 分隔线 → 644）
   expect(store.get(agentSidePanelWidthAtom)).toBe(644)
+  // 接管/交还也会推送状态；用户收起后同一工作页不能借旧 activity 再次展开。
+  store.set(agentSidePanelOpenAtom, false)
+  for (const manualControlTabId of ['t1', null]) {
+    publishBrowserState(store, { ...initial, manualControlTabId, activity: agentActivity('t1') })
+    expect(store.get(agentSidePanelOpenAtom)).toBe(false)
+    expect(store.get(activeTabIdAtom)).toBe('s1')
+  }
 })
 
 test('Given 用户已把右栏拖得更宽 When Agent 自动展示网页 Then 不缩回等宽', () => {

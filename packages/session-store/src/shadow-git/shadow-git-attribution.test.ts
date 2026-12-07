@@ -62,6 +62,22 @@ test('diff 输出解析：A/M/D 三种状态、NUL 分隔、非法路径与未�
   ])
 })
 
+test('首次受控新建后再次编辑不会把文件标成用户原有文件', () => {
+  const rootPath = join(tmpdir(), 'workspace-root')
+  const path = join(rootPath, 'new.ts')
+  const record = buildShadowTurnAttribution({
+    workspaceId: WORKSPACE_ID, sessionId: SESSION_ID, turnId: 'user-msg', runtime: 'pi',
+    startedAt: 1, endedAt: 2, partial: false, roots: [root('root-1', rootPath)],
+    diff: [{ rootId: 'root-1', path: 'new.ts', status: 'added' }],
+    evidence: [
+      { seq: 1, source: 'write', path, beforeExisted: false },
+      { seq: 2, source: 'edit', path, beforeExisted: true },
+    ],
+  })
+  expect(record.changes[0]?.status).toBe('added')
+  expect(record.changes[0]?.preexisting).toBeUndefined()
+})
+
 test('文件名带空格/中文/换行时不依赖转义', () => {
   const parsed = parseShadowDiffTreeOutput(entry('100644', 'M', 'roots/root-1/带 空格 的 文件.md'))
   expect(parsed).toEqual([{ rootId: 'root-1', path: '带 空格 的 文件.md', status: 'modified' }])
@@ -95,7 +111,7 @@ test('归属判定：证据命中为 confirmed，只有树差异为 unconfirmed'
 
   expect(record.changes.map((change) => [change.path, change.attribution, change.evidenceSource])).toEqual([
     ['src/agent.ts', 'confirmed', 'write'],
-    ['src/bash-made.ts', 'confirmed', 'bash'],
+    ['src/bash-made.ts', 'unconfirmed', 'bash'],
     ['src/user-edit.ts', 'unconfirmed', undefined],
   ])
   expect(record.changes[0]?.absolutePath).toBe(join(rootPath, 'src', 'agent.ts'))

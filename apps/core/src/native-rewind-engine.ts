@@ -70,7 +70,7 @@ export interface RewindServicePorts {
     read(path: string, scope?: { sessionId?: string; rootId?: string; relativePath?: string }): Promise<FileState>
     write(path: string, value: string | undefined, expectedRevision: string, scope?: { sessionId?: string; rootId?: string; relativePath?: string }): Promise<void>
     readBackup?(backupRef: string, sessionId?: string): Promise<string | undefined>
-    authorizePath?(path: string, scope?: { sessionId?: string; rootId?: string; relativePath?: string }): Promise<void> | void
+    authorizePath?(path: string, scope?: { sessionId?: string; rootId?: string; relativePath?: string }, shadowPlan?: boolean): Promise<void> | void
   }
   recovery: {
     backup(input: { sessionId: string; files: string[]; fileActions?: Array<{ rootId: string; relativePath: string; action: 'restore' | 'delete'; before: { revision: string; value?: string } | undefined; after: { revision: string; value?: string } | undefined; ownerKey?: string }>; messages: string[]; nativeResume: string; planId?: string; plan?: RewindPlan; expectedRevision?: RewindRevision; callerKey?: string }): Promise<string>
@@ -366,7 +366,7 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
       for (const item of fileItems) {
         if (item.action === 'keep') continue
         if (ports.files.authorizePath) {
-          try { await ports.files.authorizePath(item.path, fileScope(item, input.sessionId)) }
+          try { await ports.files.authorizePath(item.path, fileScope(item, input.sessionId), Boolean(plan.shadowTurns?.length)) }
           catch (error) { throwMapped(error, 'EVIDENCE_UNAVAILABLE', `文件路径未获授权: ${item.path}`) }
         }
       }

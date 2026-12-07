@@ -69,7 +69,7 @@ export function createCoreBrowserHostPort(): CoreBrowserHostPort {
         case 'BrowserExtract': {
           const mode = enumArg(input, 'mode', ['text', 'links', 'table', 'attributes'] as const)
           return browserController.extract(sessionId, {
-            mode, selector: textArg(input, 'selector', 1000), limit: numberArg(input, 'limit', 1, 100, true),
+            mode, selector: textArg(input, 'selector', 1000), waitForCount: numberArg(input, 'waitForCount', 1, 100, true), timeoutMs: numberArg(input, 'timeoutMs', 250, 30_000, true), limit: numberArg(input, 'limit', 1, 100, true),
           }, tabId, signal)
         }
         case 'BrowserWaitFor': {
@@ -81,7 +81,8 @@ export function createCoreBrowserHostPort(): CoreBrowserHostPort {
         case 'BrowserClick': return browserController.click(sessionId, textArg(input, 'ref', 500, true)!, tabId, signal)
         case 'BrowserFill': {
           if (input.text === undefined) throw new Error('text 不能为空。')
-          return browserController.fill(sessionId, textArg(input, 'ref', 500, true)!, textArg(input, 'text', 100_000) ?? '', tabId, signal)
+          if (input.submit !== undefined && typeof input.submit !== 'boolean') throw new Error('submit 必须是布尔值。')
+          return browserController.fill(sessionId, textArg(input, 'ref', 500, true)!, textArg(input, 'text', 100_000) ?? '', tabId, signal, typeof input.submit === 'boolean' ? input.submit : undefined, textArg(input, 'submitRef', 500))
         }
         case 'BrowserDomAction': {
           const action = enumArg(input, 'action', ['focus', 'fill', 'click', 'inspect'] as const)

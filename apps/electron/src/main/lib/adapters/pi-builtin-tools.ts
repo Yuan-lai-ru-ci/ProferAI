@@ -1,3 +1,4 @@
+import { projectBrowserAgentResult } from '../browser-agent-result'
 import { buildPiAutomationToolDefinitions } from '@profer/agent-provider-pi/automation-tools'
 import { buildPiPlanningToolDefinitions } from '@profer/agent-provider-pi'
 /**
@@ -1153,6 +1154,7 @@ function buildPiComputerTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefin
 // ===== 受管浏览器工具 =====
 
 function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
+  const browserResult = (value: unknown) => jsonToolResult(projectBrowserAgentResult(value))
   return [
     sdk.defineTool({
       name: 'BrowserObserve',
@@ -1166,7 +1168,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
         const args = params as Record<string, unknown>
         const tabId = typeof args.tabId === 'string' ? args.tabId : undefined
         const maxElements = typeof args.maxElements === 'number' ? args.maxElements : undefined
-        return jsonToolResult(await browserController.observe(ctx.sessionId, tabId, maxElements, signal))
+        return browserResult(await browserController.observe(ctx.sessionId, tabId, maxElements, signal))
       },
     }),
     sdk.defineTool({
@@ -1176,7 +1178,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ url: Type.String({ description: 'A complete public HTTP/HTTPS URL.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.navigate(ctx.sessionId, typeof args.url === 'string' ? args.url : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.navigate(ctx.sessionId, typeof args.url === 'string' ? args.url : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
       },
     }),
     sdk.defineTool({
@@ -1186,7 +1188,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const tabId = typeof (params as Record<string, unknown>).tabId === 'string' ? (params as Record<string, string>).tabId : undefined
-        return jsonToolResult(await browserController.goBack(ctx.sessionId, tabId, signal))
+        return browserResult(await browserController.goBack(ctx.sessionId, tabId, signal))
       },
     }),
     sdk.defineTool({
@@ -1196,7 +1198,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const tabId = typeof (params as Record<string, unknown>).tabId === 'string' ? (params as Record<string, string>).tabId : undefined
-        return jsonToolResult(await browserController.goForward(ctx.sessionId, tabId, signal))
+        return browserResult(await browserController.goForward(ctx.sessionId, tabId, signal))
       },
     }),
     sdk.defineTool({
@@ -1206,7 +1208,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const tabId = typeof (params as Record<string, unknown>).tabId === 'string' ? (params as Record<string, string>).tabId : undefined
-        return jsonToolResult(await browserController.reload(ctx.sessionId, tabId, signal))
+        return browserResult(await browserController.reload(ctx.sessionId, tabId, signal))
       },
     }),
     sdk.defineTool({
@@ -1216,17 +1218,17 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ direction: Type.Optional(Type.Union([Type.Literal('up'), Type.Literal('down'), Type.Literal('left'), Type.Literal('right')])), amount: Type.Optional(Type.Number({ minimum: 1, maximum: 20000 })), selector: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.scroll(ctx.sessionId, { direction: args.direction as 'up' | 'down' | 'left' | 'right' | undefined, amount: typeof args.amount === 'number' ? args.amount : undefined, selector: typeof args.selector === 'string' ? args.selector : undefined }, typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.scroll(ctx.sessionId, { direction: args.direction as 'up' | 'down' | 'left' | 'right' | undefined, amount: typeof args.amount === 'number' ? args.amount : undefined, selector: typeof args.selector === 'string' ? args.selector : undefined }, typeof args.tabId === 'string' ? args.tabId : undefined, signal))
       },
     }),
     sdk.defineTool({
       name: 'BrowserExtract',
       label: '提取网页内容',
-      description: 'Extract page text, links, table rows, or element attributes through a fixed CSS selector. Prefer this structured read before arbitrary JavaScript.',
-      parameters: Type.Object({ mode: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('links'), Type.Literal('table'), Type.Literal('attributes')])), selector: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })), limit: Type.Optional(Type.Number({ minimum: 1, maximum: 100 })), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
+      description: 'Extract page text, links, table rows, or element attributes through a fixed CSS selector. Prefer this structured read before arbitrary JavaScript. Desktop: pass waitForCount (1..limit) to wait for populated result items and read in one call; timedOut=true returns partial data. timeoutMs: 250..30000 (default 10000).',
+      parameters: Type.Object({ mode: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('links'), Type.Literal('table'), Type.Literal('attributes')])), selector: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })), waitForCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), timeoutMs: Type.Optional(Type.Integer({ minimum: 250, maximum: 30000 })), limit: Type.Optional(Type.Number({ minimum: 1, maximum: 100 })), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.extract(ctx.sessionId, { mode: args.mode as 'text' | 'links' | 'table' | 'attributes' | undefined, selector: typeof args.selector === 'string' ? args.selector : undefined, limit: typeof args.limit === 'number' ? args.limit : undefined }, typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.extract(ctx.sessionId, { mode: args.mode as 'text' | 'links' | 'table' | 'attributes' | undefined, selector: typeof args.selector === 'string' ? args.selector : undefined, waitForCount: args.waitForCount as number | undefined, timeoutMs: args.timeoutMs as number | undefined, limit: typeof args.limit === 'number' ? args.limit : undefined }, typeof args.tabId === 'string' ? args.tabId : undefined, signal))
       },
     }),
     sdk.defineTool({
@@ -1243,7 +1245,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
         const args = params as Record<string, unknown>
         const kind = args.kind
         if (kind !== 'url' && kind !== 'text' && kind !== 'selector') throw new Error('不支持的等待条件。')
-        return jsonToolResult(await browserController.waitFor(ctx.sessionId, {
+        return browserResult(await browserController.waitFor(ctx.sessionId, {
           kind,
           value: typeof args.value === 'string' ? args.value : '',
         }, typeof args.timeoutMs === 'number' ? args.timeoutMs : 10_000, typeof args.tabId === 'string' ? args.tabId : undefined, signal))
@@ -1256,17 +1258,17 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       parameters: Type.Object({ ref: Type.String({ description: 'Element reference from BrowserObserve.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.click(ctx.sessionId, typeof args.ref === 'string' ? args.ref : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.click(ctx.sessionId, typeof args.ref === 'string' ? args.ref : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
       },
     }),
     sdk.defineTool({
       name: 'BrowserFill',
       label: '填写受管浏览器字段',
-      description: 'Replace all text in a referenced input, textarea, or contenteditable editor with complete text (including spaces, punctuation, Unicode, and line breaks). Prefer this for a whole message or search query; verify the page state after filling.',
-      parameters: Type.Object({ ref: Type.String({ description: 'Input reference from BrowserObserve.' }), text: Type.String({ description: 'Text to enter.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
+      description: 'Replace all text in a referenced input, textarea, or contenteditable editor with complete text (including spaces, punctuation, Unicode, and line breaks). Prefer this for a whole message or search query; verify the page state after filling. Default: fill only. Desktop submit=true submits an unambiguous GET search query, not a suggestion; otherwise it requests the supported single-line form action. No Enter. For an observed search or submit button, pass submitRef from the same observation to fill and click that same-form button once (no submit flag needed). Verify the outcome.',
+      parameters: Type.Object({ ref: Type.String({ description: 'Input reference from BrowserObserve.' }), text: Type.String({ description: 'Text to enter.' }), submit: Type.Optional(Type.Boolean()), submitRef: Type.Optional(Type.String({ minLength: 1 })), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.fill(ctx.sessionId, typeof args.ref === 'string' ? args.ref : '', typeof args.text === 'string' ? args.text : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.fill(ctx.sessionId, typeof args.ref === 'string' ? args.ref : '', typeof args.text === 'string' ? args.text : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal, typeof args.submit === 'boolean' ? args.submit : undefined, typeof args.submitRef === 'string' ? args.submitRef : undefined))
       },
     }),
     sdk.defineTool({
@@ -1283,7 +1285,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
         const args = params as Record<string, unknown>
         const action = args.action
         if (action !== 'focus' && action !== 'fill' && action !== 'click' && action !== 'inspect') throw new Error('不支持的 DOM 操作。')
-        return jsonToolResult(await browserController.domAction(ctx.sessionId, {
+        return browserResult(await browserController.domAction(ctx.sessionId, {
           action,
           selector: typeof args.selector === 'string' ? args.selector : '',
           text: typeof args.text === 'string' ? args.text : undefined,
@@ -1300,7 +1302,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.evaluate(
+        return browserResult(await browserController.evaluate(
           ctx.sessionId,
           typeof args.script === 'string' ? args.script : '',
           typeof args.tabId === 'string' ? args.tabId : undefined,
@@ -1311,11 +1313,11 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
     sdk.defineTool({
       name: 'BrowserPress',
       label: '按下受管浏览器按键',
-      description: 'Press a navigation key (Enter, Tab, Escape, arrows, Backspace, Delete, etc.) or insert complete text into the currently focused input, textarea, or contenteditable editor. Supports spaces, punctuation, Unicode, and line breaks. Prefer BrowserFill when you have the field ref and want to replace its content.',
-      parameters: Type.Object({ key: Type.String({ description: 'A navigation key, or complete text to insert into the currently focused editor. Examples: Enter, "Hello, world.", "第一行\\n第二行". Use BrowserFill to replace a referenced field.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
+      description: 'Send Enter only with actual keyboard focus inside the visible work tab. For other keys ask the user to take control; use BrowserFill for a referenced field.',
+      parameters: Type.Object({ key: Type.String({ description: 'Enter. Other keyboard input requires manual control.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.press(ctx.sessionId, typeof args.key === 'string' ? args.key : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
+        return browserResult(await browserController.press(ctx.sessionId, typeof args.key === 'string' ? args.key : '', typeof args.tabId === 'string' ? args.tabId : undefined, signal))
       },
     }),
     sdk.defineTool({
@@ -1339,11 +1341,11 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
     sdk.defineTool({
       name: 'BrowserPreviewOpen',
       label: '打开本地文件预览',
-      description: 'Open an authorized local file (HTML, or any format the built-in viewer supports: documents, archives, designs, 3D, GIS, media) in a dedicated background in-app browser tab; this does not open or switch the user panel. HTML files load directly; other extensions render through the built-in viewer page. This is read-only preview access; do not use it to read arbitrary local files.',
+      description: 'Open an authorized local file (HTML, or any format the built-in viewer supports: documents, archives, designs, 3D, GIS, media) in a dedicated background in-app browser tab; the conversation keeps focus. HTML files load directly; other extensions render through the built-in viewer page. This is read-only preview access; do not use it to read arbitrary local files.',
       parameters: Type.Object({ path: Type.String({ description: 'Absolute or current-workspace-relative path to an HTML file or directory with index.html.' }), tabId: Type.Optional(Type.String({ description: 'Optional tab id.' })) }),
       async execute(_id, params, signal?: AbortSignal) {
         const args = params as Record<string, unknown>
-        return jsonToolResult(await browserController.previewOpen(
+        return browserResult(await browserController.previewOpen(
           ctx.sessionId,
           typeof args.path === 'string' ? args.path : '',
           typeof args.tabId === 'string' ? args.tabId : undefined,
@@ -1358,16 +1360,16 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       label: '列出浏览器标签',
       description: 'List tabs that already exist in the current in-app browser session, including the user-visible tab and Agent working tab. This is a read-only query: when no browser session exists it returns exists=false without creating a session, opening a tab, or showing the browser panel. Use the returned tabId when intentionally operating another tab.',
       parameters: Type.Object({}),
-      async execute() { return jsonToolResult(await browserController.listTabs(ctx.sessionId)) },
+      async execute() { return browserResult(await browserController.listTabs(ctx.sessionId)) },
     }),
     sdk.defineTool({
       name: 'BrowserNewTab',
       label: '新建浏览器标签',
-      description: 'Create a new background Agent working tab without opening or switching the user browser panel. Optionally navigate it to a public HTTP/HTTPS URL.',
+      description: 'Create a new background Agent working tab without taking focus from the conversation. Optionally navigate it to a public HTTP/HTTPS URL.',
       parameters: Type.Object({ url: Type.Optional(Type.String({ description: 'Optional public HTTP/HTTPS URL.' })) }),
       async execute(_id, params) {
         const url = typeof (params as Record<string, unknown>).url === 'string' ? (params as Record<string, string>).url : undefined
-        return jsonToolResult(await browserController.createNewTab(ctx.sessionId, url))
+        return browserResult(await browserController.createNewTab(ctx.sessionId, url))
       },
     }),
     sdk.defineTool({
@@ -1378,7 +1380,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       async execute(_id, params) {
         const value = (params as Record<string, unknown>).tabId
         const tabId = typeof value === 'string' ? value : ''
-        return jsonToolResult(browserController.selectAgentTab(ctx.sessionId, tabId))
+        return browserResult(browserController.selectAgentTab(ctx.sessionId, tabId))
       },
     }),
     sdk.defineTool({
@@ -1389,7 +1391,7 @@ function buildBrowserTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefiniti
       async execute(_id, params) {
         const value = (params as Record<string, unknown>).tabId
         const tabId = typeof value === 'string' ? value : ''
-        return jsonToolResult(await browserController.closeAgentTab(ctx.sessionId, tabId))
+        return browserResult(await browserController.closeAgentTab(ctx.sessionId, tabId))
       },
     }),
   ] as ToolDefinition[]

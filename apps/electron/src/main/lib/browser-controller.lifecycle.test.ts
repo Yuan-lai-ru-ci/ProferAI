@@ -293,8 +293,8 @@ test('发声推送只归属当前 guest，重复事件不广播，页面重建�
   })
   const original = guest(1)
   const replacement = guest(2)
-  const tab = { tabId: 'background', contents: original, state: { visible: false } }
-  const other = { tabId: 'active', contents: guest(3), state: { visible: true } }
+  const tab = { tabId: 'background', contents: original, state: { visible: false }, refs: new Map(), generation: 0 }
+  const other = { tabId: 'active', contents: guest(3), state: { visible: true }, refs: new Map(), generation: 0 }
   const session = { sessionId: 's', activeTabId: other.tabId, tabs: new Map([[tab.tabId, tab], [other.tabId, other]]), ledger: [] }
   const controller = new BrowserController()
   const internals = controller as unknown as {

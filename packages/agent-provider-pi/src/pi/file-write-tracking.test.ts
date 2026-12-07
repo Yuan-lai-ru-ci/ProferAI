@@ -20,6 +20,7 @@ function buildTools(
   onFileWrite: (toolCallId: string, fact: FileWriteFact) => void,
   onFileMutation?: (fact: import('../pi/rewind-evidence').PiFileMutationEvidence) => void | Promise<void>,
   onFileChangeObserved?: (toolCallId: string, fact: FileWriteFact) => void,
+  onShellFileVersions?: import('../pi-agent-adapter').PiAgentQueryOptions['onShellFileVersions'],
 ) {
   return buildBuiltinToolDefinitions(
     sdk,
@@ -34,6 +35,7 @@ function buildTools(
     onFileWrite,
     onFileMutation,
     onFileChangeObserved,
+    onShellFileVersions,
   )
 }
 
@@ -185,6 +187,25 @@ describe('Bash 写入归属边界', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test('托管目录 Bash 的新增、修改、删除只上报观察到的版本', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'profer-shadow-bash-'))
+    try {
+      writeFileSync(join(dir, 'edited'), 'old')
+      writeFileSync(join(dir, 'deleted'), 'removed')
+      const versions = new Map<string, [string | undefined, string | undefined]>()
+      const mutations: unknown[] = []
+      const bash = buildTools(dir, () => {}, fact => { mutations.push(fact) }, undefined, fact => {
+        const text = (bytes?: Uint8Array) => bytes ? new TextDecoder().decode(bytes) : undefined
+        versions.set(fact.path, [text(fact.before), text(fact.after)])
+      }).find(tool => tool.name === 'bash')!
+      await bash.execute('observed-shell', { command: 'printf new > edited && printf created > added && rm deleted' } as never, undefined, undefined, undefined as never)
+      expect(versions.get(join(dir, 'edited'))).toEqual(['old', 'new'])
+      expect(versions.get(join(dir, 'added'))).toEqual([undefined, 'created'])
+      expect(versions.get(join(dir, 'deleted'))).toEqual(['removed', undefined])
+      expect(mutations).toEqual([])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
   test('bash 非零退出仍上报已观察到的改动', async () => {

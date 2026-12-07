@@ -12,7 +12,7 @@ import { createRewindFilePort } from './agent-rewind-file-port'
 import { resolveClaudeRewind, rewindBoundaryIndex, type ClaudeRewindTurn } from './agent-rewind-claude'
 import { loadPiRewindTracker, persistPiRewindTracker, restorePiRewindTracker } from './agent-rewind-pi'
 import { applyWorkspaceShadowRewind, resolveWorkspaceShadowRewind } from './workspace-shadow-rewind'
-import { getWorkspaceShadowDir } from './workspace-shadow-git'
+import { getWorkspaceShadowDir, resolveWorkspaceShadowRoots } from './workspace-shadow-git'
 import type { ClaudeRewindToolEvidence } from '@profer/agent-provider-claude'
 import { rewindPiTranscript, type PiFileMutationEvidence } from '@profer/agent-provider-pi'
 import { createAgentRewindNotice } from './agent-rewind-notice'
@@ -174,7 +174,7 @@ function relativeWorkspacePath(sessionId: string, path: string): { rootId: strin
 }
 
 
-export function createElectronRewindFilePort(sessionId: string) {
+export function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
   const paths = createElectronSessionStorePaths()
   const store = createRewindStore(paths, sessionId)
   return createRewindFilePort({
@@ -183,6 +183,7 @@ export function createElectronRewindFilePort(sessionId: string) {
       const workspace = meta?.workspaceId ? getAgentWorkspace(meta.workspaceId) : undefined
       if (!meta || !workspace) return []
       try {
+        if (shadowPlan) return resolveWorkspaceShadowRoots(workspace, { sessionAttachedDirectories: meta.attachedDirectories })
         const rootPath = workspace.storageMode === 'project'
           ? workspace.rootPath
           : getAgentSessionCwd(workspace.slug, sessionId)
@@ -435,11 +436,11 @@ export function createElectronAgentRewindService() {
           const store = createRewindStore(createElectronSessionStorePaths(), sessionId)
           return (await store.readObject(backupRef)).toString('utf8')
         },
-        async authorizePath(path, scope) {
+        async authorizePath(path, scope, shadowPlan) {
           const sessionId = scope?.sessionId
           if (!sessionId) throw new Error('文件授权缺少 sessionId')
           if (!scope?.rootId || !scope.relativePath) throw new Error('文件证据缺少 rootId/relativePath')
-          await createElectronRewindFilePort(sessionId).resolve(scope.rootId, scope.relativePath)
+          await createElectronRewindFilePort(sessionId, shadowPlan).resolve(scope.rootId, scope.relativePath)
         },
       },
       recovery: {

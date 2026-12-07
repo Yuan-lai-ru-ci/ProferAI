@@ -98,6 +98,8 @@ export function resolveCoreProjectContext(input: {
   const promptSections = [
     `当前执行位置：Profer Core${config.coreId ? ` ${JSON.stringify(config.coreId)}` : ''}；工作区 ${JSON.stringify(workspace.id)}；会话 ${JSON.stringify(session.id)}。文件路径均属于本Core宿主。`,
     `会话工作台：${JSON.stringify(workbench)}；工作区共享文件：${JSON.stringify(workspaceFiles)}。本轮上传附件保存在会话工作台 attachments 子目录；只使用消息中明确提供的附件路径，不搜索其他会话。`,
+    ...(session.handoffPath ? [`<session_handoff_document>${JSON.stringify(session.handoffPath)}</session_handoff_document>
+这是一个由上一个会话交接过来的新会话。交接文档已落盘到上述路径，该目录已在附加目录授权内。首轮请先读取该文件了解任务背景，再开始执行。`] : []),
     ...(directories.length ? [section('attached_directories', [...new Set(directories)])] : []),
     ...(files.length ? [section('attached_files', [...new Set(files)])] : []),
   ]

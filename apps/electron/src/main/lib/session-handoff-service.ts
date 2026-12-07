@@ -208,13 +208,16 @@ export async function createHandoffSession(sessionId: string): Promise<AgentSess
     meta.presetId,
   )
   const session = updateAgentSessionMeta(created.id, inheritExecutionContext(meta))
+  // 交接文档路径持久化到会话 meta：project-context 读取后注入系统提示，
+  // agent 首轮无需依赖渲染层注入即可直接读取文件。
+  const sessionWithHandoff = updateAgentSessionMeta(session.id, { handoffPath })
 
   console.log(
-    `[会话交接] ${sessionId} → ${session.id}（文档来源: ${document.source}，${handoffPath}）`,
+    `[会话交接] ${sessionId} → ${sessionWithHandoff.id}（文档来源: ${document.source}，${handoffPath}）`,
   )
 
   return {
-    session,
+    session: sessionWithHandoff,
     fromSessionId: sessionId,
     handoffPath,
     handoffDir,

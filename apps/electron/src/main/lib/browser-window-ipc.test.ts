@@ -121,3 +121,30 @@ describe('受管浏览器的窗口与会话边界', () => {
     } finally { windows.dispose() }
   })
 })
+
+test('只有所属窗口能接管；交还不复活旧操作，用户和其他会话不被锁住', async () => {
+  const { windows, a, b, invoke } = harness()
+  try {
+    const host = windows.forTool('a')
+    // 本例不访问网页，风险告知不参与所有权判断。
+    Object.assign(host, { assertRiskDisclaimerAcknowledged() {} })
+    const { tabId } = await host.createNewTab('a')
+    const input = { sessionId: 'a', tabId, manual: true }
+    await expect(invoke(C.SET_BROWSER_MANUAL_CONTROL, b.event, input)).rejects.toThrow('其他窗口')
+    const state = await invoke<BrowserViewState>(C.SET_BROWSER_MANUAL_CONTROL, a.event, input)
+    expect(state.manualControlTabId).toBe(tabId)
+    expect(() => host.listTabs('a')).toThrow('接管')
+    await expect(host.closeAgentTab('a', tabId)).rejects.toThrow('接管')
+    await expect(host.createNewTab('a')).rejects.toThrow('接管')
+    expect(() => host.selectAgentTab('a', tabId)).toThrow('接管')
+    expect((await host.createDisplayTab('a')).tabs).toHaveLength(2)
+    expect(windows.forTool('b').listTabs('b').exists).toBe(false)
+    expect((await invoke<BrowserViewState>(C.SET_BROWSER_MANUAL_CONTROL, a.event, { ...input, manual: false })).manualControlTabId).toBeNull()
+    for (const key of ['Tab', 'Escape', '一段文本']) await expect(host.press('a', key, tabId)).rejects.toThrow('接管')
+    const queued = host.observe('a', tabId)
+    host.setManualControl('a', tabId, true)
+    host.setManualControl('a', tabId, false)
+    await expect(queued).rejects.toThrow('已停止')
+    expect(host.listTabs('a').agentTabId).toBe(tabId)
+  } finally { windows.dispose() }
+})

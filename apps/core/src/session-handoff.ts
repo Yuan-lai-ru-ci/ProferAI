@@ -130,6 +130,7 @@ export function createCoreSessionHandoff(ports: {
     if (source.attachedFiles?.length) patch.attachedFiles = [...source.attachedFiles]
     // 接手者要能读取交接文档本身：目录必须进入附加目录，才能通过 Core 的文件根校验。
     patch.attachedDirectories = [...new Set([...(source.attachedDirectories ?? []), handoffDir])]
+    patch.handoffPath = handoffPath
     const session = ports.updateMeta(created.id, patch)
     return { session, fromSessionId: sessionId, handoffPath, handoffDir, handoffSource: document.source }
   }

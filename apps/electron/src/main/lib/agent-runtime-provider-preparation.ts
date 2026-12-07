@@ -1,3 +1,4 @@
+import { isSessionRecoveryFile, type ShadowEditFact } from './workspace-shadow-edits'
 import type {
   AgentRuntimePreparedContext,
   AgentRuntimeProviderQueryPreparationPort,
@@ -231,12 +232,15 @@ export function createElectronProviderQueryPreparation(
         // 受控写入回调始终注册：消息气泡里的文件改动 chip 依赖它（旧链同一份事实）。
         // 草稿区（会话私有存储）不是用户要 review 的改动，chip 与归属都不该看到。
         onFileChangeObserved,
+        ...(piShadowEditSink && chipStorageDir === input.cwd ? {
+          onShellFileVersions: (fact: ShadowEditFact) => piShadowEditSink.record({ ...fact, observed: true }),
+        } : {}),
         ...(piShadowEditSink
           ? {
               onFileMutation: (fact: import('@profer/agent-provider-pi').PiFileMutationFact) => {
                 // 只有受控写入完成时才有可信的前后字节；Bash/观察类事实不进编辑集。
                 if (fact.evidence !== 'controlled-write' || fact.status !== 'complete') return
-                if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
+                if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir) && !isSessionRecoveryFile(chipStorageDir, fact.path)) return
                 const before = fact.before?.kind === 'file' ? fact.beforeContent : undefined
                 const after = fact.after?.kind === 'file' ? fact.afterContent : undefined
                 if (before === undefined && after === undefined) return

@@ -25,6 +25,19 @@ test('存在外壳宿主时浏览器工具转交桌面，不创建 Core 本机�
   expect(calls).toEqual([])
 })
 
+test('独立 Core 拒绝 Extract 等待参数而不启动页面读取', async () => {
+  const { host, calls } = hostStub()
+  await expect(new CoreBrowserTools(host).execute('BrowserExtract', { waitForCount: 3 })).rejects.toThrow('不支持 BrowserExtract')
+  expect(calls).toEqual([])
+})
+
+test('独立 Core 拒绝 submit 而不先填字段', async () => {
+  const { host, calls } = hostStub()
+  await expect(new CoreBrowserTools(host).execute('BrowserFill', { ref: 'a', text: 'query', submit: true })).rejects.toThrow('不支持 BrowserFill submit=true')
+  await expect(new CoreBrowserTools(host).execute('BrowserFill', { ref: 'a', text: 'query', submitRef: 'b' })).rejects.toThrow('不支持 submitRef')
+  expect(calls).toEqual([])
+})
+
 test('没有外壳宿主时保持 Core 本机浏览器链路', async () => {
   const { host, calls } = hostStub()
   const tools = new CoreBrowserTools(host, {

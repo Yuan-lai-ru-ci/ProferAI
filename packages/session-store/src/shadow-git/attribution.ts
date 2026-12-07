@@ -380,23 +380,27 @@ export function buildShadowTurnAttribution(
       ? input.evidence.filter((item) => samePath(item.path, absolutePath))
       : []
     for (const hit of hits) matched.add(hit.seq)
-    const strongest = hits.find((item) => item.source === 'write' || item.source === 'edit') ?? hits[0]
+    const controlledHits = hits.filter((item) => item.source === 'write' || item.source === 'edit')
+    const strongest = controlledHits[0] ?? hits[0]
     const beforeRefs = [...new Set(hits.map((item) => item.beforeRef).filter((ref): ref is string => Boolean(ref)))]
     const afterRefs = [...new Set(hits.map((item) => item.afterRef).filter((ref): ref is string => Boolean(ref)))]
+    // 首次受控写入已明确记录「不存在」时，后续编辑的 before 指向本轮中间版本。
+    // 较早的记录缺少存在性字段时，沿用保守的保留策略。
+    const createdByFirstWrite = hits[0]?.source === 'write' && hits[0].beforeExisted === false && !hits[0].beforeRef
     const captureSkipped = skippedByKey.get(`${entry.rootId}\u0000${entry.path}`)
     return {
       rootId: entry.rootId,
       path: entry.path,
       absolutePath,
       status: entry.status,
-      attribution: hits.length > 0 ? 'confirmed' : 'unconfirmed',
+      attribution: controlledHits.length > 0 ? 'confirmed' : 'unconfirmed',
       evidenceSeq: hits.map((item) => item.seq),
       ...(captureSkipped ? { captureSkipped } : {}),
       ...(strongest ? { evidenceSource: strongest.source } : {}),
       ...(beforeRefs.length > 0 ? { beforeRefs } : {}),
       // 有 before 内容引用 = 工具执行时这个文件已经存在（可能是用户刚建的）；
       // 新证据改用轻量的 beforeExisted，两种形状都要认。
-      ...(entry.status === 'added' && (beforeRefs.length > 0 || hits.some((item) => item.beforeExisted === true)) ? { preexisting: true } : {}),
+      ...(entry.status === 'added' && !createdByFirstWrite && (beforeRefs.length > 0 || hits.some((item) => item.beforeExisted === true)) ? { preexisting: true } : {}),
       ...(afterRefs.length > 0 ? { afterRefs } : {}),
       ...(introducedRoots.has(entry.rootId) ? { rootIntroduced: true } : {}),
     }

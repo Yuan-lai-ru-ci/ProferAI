@@ -21,6 +21,7 @@ import { BrowserCdpTimeoutError, BrowserOperationAbortedError, BROWSER_OBSERVE_T
 import { parseBrowserPressAction } from './browser-key-policy'
 import { BrowserActionGuard, type BrowserActionGuardKey } from './browser-action-guards'
 import { browserActionSnapshotChanged, classifyBrowserClickRisk, createBrowserActionSnapshot, resolveBrowserActionStatus, type BrowserActionSnapshot } from './browser-action-verification'
+import { FILL_STANDARD_FORM, FILL_AND_CLICK_FORM_BUTTON } from './browser-form-submit'
 import { BrowserStabilityProbe } from './browser-stabilization'
 import { browserObservationNameLimit, prioritizeBrowserObservationCandidates, resolveBrowserObserveMaxElements } from './browser-observation-policy'
 import { buildPersistentBrowserPartition, resolveBrowserProfileKey } from './browser-profile-policy'
@@ -123,6 +124,7 @@ type BrowserSessionRecord = {
   tabMru: string[]
   /** Agent 未显式传 tabId 时继续操作的工作标签；被关闭后必须显式新建/选择。 */
   agentTabId: string | null
+  manualControlTabId?: string | null
   /** 当前 Agent run 的取消源；UI 操作不接入此 signal。 */
   agentAbortController: AbortController
   allowedRoots: string[]
@@ -213,6 +215,15 @@ function isEditableAxNode(ax: Record<string, unknown>): boolean {
   return role === 'textbox' || role === 'searchbox' || axPropertyEditable(ax)
 }
 
+function waitBrowserPoll(signal?: AbortSignal, intervalMs = 250): Promise<void> {
+  throwIfBrowserOperationAborted(signal)
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(new BrowserOperationAbortedError()) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve() }, intervalMs)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
 function normalizeBrowserScriptResult(value: unknown): unknown {
   if (value === undefined) return null
   try {
@@ -243,6 +254,9 @@ function describeBrowserScriptException(response: CdpResponse): string {
 const partitionHosts = new WeakMap<Session, Set<BrowserController>>()
 const previewProtocolSessions = new WeakSet<Session>()
 const dialogProtocols = new WeakMap<Session, BrowserDialogProtocol>()
+
+// 保持 ref 简短；同进程内不同控制器、标签和观察批次不会发出相同的 ref。
+let nextObservationId = 0
 
 export class BrowserController {
   private owner: BrowserWindow | null = null
@@ -446,6 +460,13 @@ export class BrowserController {
 
   setForegroundSession(sessionId: string | null): void { this.foregroundSessionId = sessionId }
 
+  /** 菜单只检查当前可见展示页；不创建 guest，也不回退 Agent 工作标签。 */
+  getActiveDisplayContents(): WebContents | null {
+    const session = this.foregroundSessionId ? this.sessions.get(this.foregroundSessionId) : undefined
+    const tab = session?.tabs.get(session.activeTabId)
+    return tab?.state.visible && tab.contents && !tab.contents.isDestroyed() ? tab.contents : null
+  }
+
   private contents(tab: BrowserTabRecord): WebContents {
     if (!tab.contents || tab.contents.isDestroyed()) throw new Error('浏览器页面尚未就绪或已关闭，请刷新页面后重试。')
     return tab.contents
@@ -473,6 +494,7 @@ export class BrowserController {
     return {
       sessionId: browserSession.sessionId,
       executionSource: browserSession.executionSource,
+      manualControlTabId: browserSession.manualControlTabId ?? null,
       activeTabId: browserSession.activeTabId,
       agentTabId: browserSession.agentTabId,
       tabs: [...browserSession.tabs.values()].map((tab) => ({
@@ -544,6 +566,7 @@ export class BrowserController {
 
   /** Agent 的当前工作标签；用户在 UI 切换标签不会影响这里。 */
   private getAgentTab(browserSession: BrowserSessionRecord, tabId?: string): BrowserTabRecord {
+    this.assertAgentControl(browserSession)
     const resolvedTabId = tabId ?? browserSession.agentTabId
     if (!resolvedTabId) throw new Error('Agent 工作标签已被关闭。请先使用 BrowserNewTab 新建工作标签，或用 BrowserSelectTab 显式选择已有标签。')
     const tab = browserSession.tabs.get(resolvedTabId)
@@ -758,7 +781,7 @@ export class BrowserController {
   /** Stop Agent 时调用：停止等待，并阻断尚未下发的页面命令。 */
   cancelSession(sessionId: string): void {
     const browserSession = this.sessions.get(sessionId)
-    if (!browserSession) return
+    if (!browserSession || browserSession.manualControlTabId) return
     browserSession.agentAbortController.abort()
     browserSession.agentAbortController = new AbortController()
     const agentTabId = browserSession.agentTabId
@@ -1245,8 +1268,7 @@ export class BrowserController {
     })
     contents.on('will-navigate', (event, url) => {
       if (!isCurrentGuest()) { event.preventDefault(); return }
-      // 在校验及真正导航前失效，避免 Observe 后在新页面按旧坐标操作。
-      this.invalidateTabDocument(tab)
+      // 主框架跨文档导航由 did-start-navigation / did-navigate 失效。
       tab.frameIds.clear()
       tab.pendingNetworkRequestIds.clear()
       try {
@@ -1268,7 +1290,10 @@ export class BrowserController {
       }
     })
     contents.on('did-start-navigation', (details) => {
-      if (isCurrentGuest() && details.isMainFrame && !details.isSameDocument) interactions.resetDocument()
+      if (isCurrentGuest() && details.isMainFrame && !details.isSameDocument) {
+        this.invalidateTabDocument(tab)
+        interactions.resetDocument()
+      }
     })
     contents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
       if (!isMainFrame || !isCurrentGuest()) return
@@ -1288,7 +1313,6 @@ export class BrowserController {
       tab.state.translated = false
       // 重新开始加载意味着用户已重试或发起了新导航，旧的失败态不应继续遮住页面。
       tab.state.loadError = null
-      this.invalidateTabDocument(tab)
       tab.frameIds.clear()
       tab.pendingNetworkRequestIds.clear()
       this.updateNavigationState(browserSession, tab)
@@ -1307,7 +1331,7 @@ export class BrowserController {
     })
     contents.on('page-title-updated', () => { if (isCurrentGuest()) this.updateNavigationState(browserSession, tab) })
     contents.on('did-navigate', () => { if (!isCurrentGuest()) return; this.linkSaves.get(contents)?.abort(); tab.state.loadError = null; this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
-    contents.on('did-navigate-in-page', () => { if (!isCurrentGuest()) return; this.linkSaves.get(contents)?.abort(); this.invalidateTabDocument(tab); this.updateNavigationState(browserSession, tab) })
+    contents.on('did-navigate-in-page', () => { if (!isCurrentGuest()) return; this.linkSaves.get(contents)?.abort(); this.updateNavigationState(browserSession, tab) })
     contents.on('render-process-gone', () => {
       this.linkSaves.get(contents)?.abort()
       if (tab.contents !== contents || browserSession.tabs.get(tab.tabId) !== tab) return
@@ -1335,6 +1359,7 @@ export class BrowserController {
       if (this.resettingGuestIds.delete(contentsId)) return
       if (this.sessions.get(browserSession.sessionId) !== browserSession || browserSession.tabs.get(tab.tabId) !== tab || tab.contents !== contents) return
       this.actionGuards.clearTab(browserSession.sessionId, tab.tabId)
+      this.invalidateTabDocument(tab)
       tab.contents = null
       tab.ready = undefined
       tab.restoreOnGuestAttach = true
@@ -1478,7 +1503,30 @@ export class BrowserController {
    * 不检查风险告知、也不向 renderer 广播状态。模型即使误用 BrowserListTabs，
    * 也不会凭空产生空白标签或打开浏览器面板。
    */
+  private assertAgentControl(session?: BrowserSessionRecord): void {
+    if (session?.manualControlTabId) throw new Error('用户已接管工作标签，请等待用户交还后再操作。')
+  }
+
+  setManualControl(sessionId: string, tabId: string, manual: boolean): BrowserViewState {
+    const session = this.getSession(sessionId)
+    if (session.agentTabId !== tabId || !session.tabs.has(tabId)) throw new Error('只能接管或交还当前工作标签。')
+    if (manual !== Boolean(session.manualControlTabId)) {
+      session.manualControlTabId = manual ? tabId : null
+      if (manual) {
+        session.agentAbortController.abort()
+        session.agentAbortController = new AbortController()
+      }
+      this.emit(session)
+    }
+    return this.buildState(session)
+  }
+
   listTabs(sessionId: string): BrowserTabListResult {
+    this.assertAgentControl(this.sessions.get(sessionId))
+    return this.listDisplayTabs(sessionId)
+  }
+
+  listDisplayTabs(sessionId: string): BrowserTabListResult {
     const browserSession = this.sessions.get(sessionId)
     if (!browserSession) {
       return { sessionId, exists: false, activeTabId: null, agentTabId: null, tabs: [] }
@@ -1538,6 +1586,7 @@ export class BrowserController {
     }
     if (contents) this.linkSaves.get(contents)?.abort()
     browserSession.tabs.delete(tab.tabId)
+    if (browserSession.manualControlTabId === tab.tabId) browserSession.manualControlTabId = null
     tab.dialogScripts?.dispose()
     tab.dialogEndpoint?.dispose()
     tab.interactions?.dispose()
@@ -1575,6 +1624,7 @@ export class BrowserController {
 
   /** Agent 新建后台工作 tab。显示目标只由用户操作或显式跟随策略决定。 */
   async createNewTab(sessionId: string, url?: string): Promise<BrowserActionResult> {
+    this.assertAgentControl(this.sessions.get(sessionId))
     // 自己下面就会 createTab，不能让 getOrCreateSession 再补一个空标签
     const browserSession = this.getOrCreateSession(sessionId, [], true, false)
     this.assertRiskDisclaimerAcknowledged()
@@ -1622,7 +1672,7 @@ export class BrowserController {
   /** Agent 关闭标签的显式入口；UI 关闭使用 closeTab，不应绕过浏览器风险告知。 */
   async closeAgentTab(sessionId: string, tabId: string): Promise<BrowserViewState | null> {
     this.assertRiskDisclaimerAcknowledged()
-    this.getDisplayTab(this.getSession(sessionId), tabId) // Agent 显式操作仍报告无效目标。
+    this.getAgentTab(this.getSession(sessionId), tabId) // Agent 显式操作仍报告无效目标。
     return this.closeTab(sessionId, tabId)
   }
 
@@ -1680,6 +1730,7 @@ export class BrowserController {
     display: boolean,
   ): Promise<BrowserActionResult> {
     // 同上：下面会按需 createTab（本地预览标签），不再让新会话先补一个空白标签
+    if (!display) this.assertAgentControl(this.sessions.get(sessionId))
     const browserSession = this.getOrCreateSession(sessionId, allowedRoots, !display, false)
     this.assertRiskDisclaimerAcknowledged()
     const resolvedPreviewTheme = resolvePreviewTheme(previewTheme, this.lastKnownPreviewTheme, () =>
@@ -1693,7 +1744,7 @@ export class BrowserController {
     const preview = usesViewerPage
       ? createViewerPreviewUrl(inputPath, browserSession.allowedRoots, baseDir, resolvedPreviewTheme)
       : createAuthorizedPreviewUrl(inputPath, browserSession.allowedRoots, baseDir)
-    const tab = tabId ? this.getAgentTab(browserSession, tabId) : this.createTab(browserSession, true, !display)
+    const tab = tabId ? (display ? this.getDisplayTab(browserSession, tabId) : this.getAgentTab(browserSession, tabId)) : this.createTab(browserSession, true, !display)
     if (display) {
       this.markUserBrowserContext(browserSession)
       this.activateDisplayTab(browserSession, tab)
@@ -1765,7 +1816,9 @@ export class BrowserController {
     const browserSession = this.getPageOperationSession(sessionId, tabId)
     this.assertRiskDisclaimerAcknowledged()
     const tab = this.getAgentTab(browserSession, tabId)
+    const epoch = browserSession.agentAbortController.signal
     const safeUrl = await assertSafeBrowserDestination(url)
+    throwIfBrowserOperationAborted(epoch)
     tab.lastRequestedUrl = safeUrl
     tab.restoreOnGuestAttach = false
     const host = new URL(safeUrl).host
@@ -1793,7 +1846,8 @@ export class BrowserController {
    * Electron 的 window.open handler 是同步的，因此先拒绝原生弹窗，再异步完成 DNS 安全校验并新建标签。
    */
   private async openExternalLinkInDisplayTab(browserSession: BrowserSessionRecord, sourceTab: BrowserTabRecord, url: string): Promise<void> {
-    const sourceWasDisplayed = !this.agentOperatingTabs.has(`${browserSession.sessionId}:${sourceTab.tabId}`)
+    const agentEpoch = this.agentOperatingTabs.has(`${browserSession.sessionId}:${sourceTab.tabId}`) ? browserSession.agentAbortController.signal : undefined
+    const sourceWasDisplayed = !agentEpoch
       && browserSession.activeTabId === sourceTab.tabId
       && sourceTab.state.visible
       && browserSession.sessionId === this.foregroundSessionId
@@ -1809,6 +1863,7 @@ export class BrowserController {
     // 链接点击后标签/会话可能已被用户关闭，不能在已销毁的上下文中创建 view。
     if (this.sessions.get(browserSession.sessionId) !== browserSession || !browserSession.tabs.has(sourceTab.tabId)) return
 
+    if (agentEpoch?.aborted) return
     const shouldDisplay = sourceWasDisplayed
       && !this.agentOperatingTabs.has(`${browserSession.sessionId}:${sourceTab.tabId}`)
       && browserSession.activeTabId === sourceTab.tabId
@@ -2107,6 +2162,9 @@ export class BrowserController {
     const mode = input.mode ?? 'text'
     const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : mode === 'links' ? 'a' : mode === 'table' ? 'table' : 'body'
     const limit = Number.isFinite(input.limit) ? Math.max(1, Math.min(Math.floor(input.limit as number), 100)) : 50
+    const { waitForCount, timeoutMs = 10_000 } = input
+    if (waitForCount !== undefined && (!Number.isInteger(waitForCount) || waitForCount < 1 || waitForCount > limit)) throw new Error('waitForCount 必须是 1 到 limit 之间的整数。')
+    if (input.timeoutMs !== undefined && (waitForCount === undefined || !Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 30_000)) throw new Error('timeoutMs 需要 waitForCount，范围为 250..30000 毫秒。')
     if (selector.length > 1_000) throw new Error('提取 selector 不能超过 1000 个字符。')
     const payload = JSON.stringify({ mode, selector, limit }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
     const expression = `(() => {
@@ -2121,10 +2179,38 @@ export class BrowserController {
       return { items, truncated: nodes.length > input.limit };
     })()`
     return this.runTabOperation(browserSession, tab, signal ?? browserSession.agentAbortController.signal, async (operationSignal) => {
-      const result = await this.executePageExpression(tab, expression, operationSignal) as { items?: unknown[]; truncated?: boolean } | null
-      const items = Array.isArray(result?.items) ? result.items.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object').map((item) => ({ text: typeof item.text === 'string' ? item.text : undefined, href: typeof item.href === 'string' || item.href === null ? item.href : undefined, attributes: item.attributes && typeof item.attributes === 'object' ? item.attributes as Record<string, string> : undefined, headers: Array.isArray(item.headers) ? item.headers.filter((value): value is string => typeof value === 'string') : undefined, cells: Array.isArray(item.cells) ? item.cells.flatMap((row) => Array.isArray(row) ? [row.filter((value): value is string => typeof value === 'string')] : []) : undefined })) : []
-      this.trace(browserSession, tab, 'extract', `提取 ${mode} 内容 ${items.length} 项${result?.truncated ? '（已截断）' : ''}`)
-      return { tabId: tab.tabId, url: tab.state.url, title: tab.state.title, selector, mode, items, truncated: result?.truncated === true }
+      const read = async (readSignal?: AbortSignal): Promise<BrowserExtractResult> => {
+        const result = await this.executePageExpression(tab, expression, readSignal) as { items?: unknown[]; truncated?: boolean } | null
+        const items = Array.isArray(result?.items) ? result.items.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object').map((item) => ({ text: typeof item.text === 'string' ? item.text : undefined, href: typeof item.href === 'string' || item.href === null ? item.href : undefined, attributes: item.attributes && typeof item.attributes === 'object' ? item.attributes as Record<string, string> : undefined, headers: Array.isArray(item.headers) ? item.headers.filter((value): value is string => typeof value === 'string') : undefined, cells: Array.isArray(item.cells) ? item.cells.flatMap((row) => Array.isArray(row) ? [row.filter((value): value is string => typeof value === 'string')] : []) : undefined })) : []
+        return { tabId: tab.tabId, url: tab.state.url, title: tab.state.title, selector, mode, items, truncated: result?.truncated === true }
+      }
+      let result: BrowserExtractResult
+      if (waitForCount === undefined) result = await read(operationSignal)
+      else {
+        const deadline = AbortSignal.timeout(timeoutMs)
+        const readSignal = operationSignal ? AbortSignal.any([operationSignal, deadline]) : deadline
+        let latest: BrowserExtractResult = { tabId: tab.tabId, url: tab.state.url, title: tab.state.title, selector, mode, items: [], truncated: false }
+        // 首批动态文本若刚错过立即读取，不必固定等满 250ms；慢页面随后恢复原轮询频率。
+        let intervalMs = 32
+        try {
+          while (true) {
+            throwIfBrowserOperationAborted(readSignal)
+            // 等待到期不应作为用户取消传给 CDP（后者会关闭页面提示）。
+            latest = await withBrowserCdpTimeout(() => read(operationSignal), 'Extract.read', timeoutMs + 1, readSignal)
+            const count = latest.items.filter(item => mode === 'text' ? item.text?.trim() : mode === 'links' ? item.href?.trim()
+              : mode === 'table' ? item.cells?.some(row => row.some(cell => cell.trim())) : Object.keys(item.attributes ?? {}).length > 0).length
+            if (count >= waitForCount) break
+            await waitBrowserPoll(readSignal, intervalMs)
+            intervalMs = Math.min(250, intervalMs * 2)
+          }
+        } catch (error) {
+          throwIfBrowserOperationAborted(operationSignal)
+          if (!deadline.aborted || !(error instanceof BrowserOperationAbortedError)) throw error
+        }
+        result = { ...latest, timedOut: deadline.aborted }
+      }
+      this.trace(browserSession, tab, 'extract', `提取 ${mode} 内容 ${result.items.length} 项${result.timedOut ? '（等待超时）' : result.truncated ? '（已截断）' : ''}`)
+      return result
     })
   }
 
@@ -2142,8 +2228,9 @@ export class BrowserController {
       // 全量 AX tree 在富文本编辑器、长列表和复杂 SPA 中会非常大；限制深度以保留主页面交互层，
       // 同时避免 Chromium 为整棵树做序列化而长时间阻塞。
       const observeDepth = resolveBrowserObserveAxDepth(maxElements)
+      const generation = tab.generation
       const response = await this.cdp(tab, 'Accessibility.getFullAXTree', { depth: observeDepth }, BROWSER_OBSERVE_TIMEOUT_MS, signal)
-      throwIfBrowserOperationAborted(signal)
+      this.assertCurrentDocument(tab, generation, signal)
       const nodes = Array.isArray(response.nodes) ? response.nodes : []
       const candidates: Array<{ backendNodeId: number; role: string; name: string; editable: boolean }> = []
       for (const node of nodes) {
@@ -2161,8 +2248,9 @@ export class BrowserController {
       tab.generation++
       tab.refs.clear()
       const elements: BrowserObservation['elements'] = []
+      const observationId = ++nextObservationId
       for (const candidate of selected) {
-        const ref = `r${tab.generation}-${elements.length + 1}`
+        const ref = `r${observationId}-${elements.length + 1}`
         tab.refs.set(ref, {
           backendNodeId: candidate.backendNodeId,
           generation: tab.generation,
@@ -2198,19 +2286,20 @@ export class BrowserController {
     this.assertCurrentDocument(tab, generation, signal)
     const remote = resolved.object as Record<string, unknown> | undefined
     const objectId = typeof remote?.objectId === 'string' ? remote.objectId : undefined
-    if (!objectId) return ''
+    if (!objectId) throw new Error('目标字段已失效，请重新观察页面。')
     const valueResponse = await this.cdp(tab, 'Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration: BUILD_READ_ELEMENT_VALUE_FUNCTION,
+      functionDeclaration: `function () { if (!this.isConnected || this.ownerDocument !== document) return null; return (${BUILD_READ_ELEMENT_VALUE_FUNCTION}).call(this); }`,
       returnByValue: true,
     }, undefined, signal)
     this.assertCurrentDocument(tab, generation, signal)
     const valueResult = valueResponse.result as Record<string, unknown> | undefined
     const value = valueResult && typeof valueResult === 'object' && 'value' in valueResult ? valueResult.value : undefined
-    return typeof value === 'string' ? value : ''
+    if (typeof value !== 'string' || valueResponse.exceptionDetails) throw new Error('无法回读目标字段。')
+    return value
   }
 
-  /** 通过 Runtime.callFunctionOn 对已 resolve 节点用固定函数写入值并派发 input/change（fill 降级）。 */
+  /** 通过 Runtime.callFunctionOn 对已 resolve 节点用固定函数写入值并派发 input/change。 */
   private async writeElementValue(tab: BrowserTabRecord, backendNodeId: number, text: string, generation: number, signal?: AbortSignal): Promise<boolean> {
     this.assertCurrentDocument(tab, generation, signal)
     const resolved = await this.cdp(tab, 'DOM.resolveNode', { backendNodeId }, undefined, signal)
@@ -2220,7 +2309,7 @@ export class BrowserController {
     if (!objectId) return false
     const writeResponse = await this.cdp(tab, 'Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration: BUILD_WRITE_ELEMENT_VALUE_FUNCTION,
+      functionDeclaration: `function (text) { if (!this.isConnected || this.ownerDocument !== document) return {ok:false}; return (${BUILD_WRITE_ELEMENT_VALUE_FUNCTION}).call(this, text); }`,
       arguments: [{ value: text }],
       returnByValue: true,
     }, undefined, signal)
@@ -2305,7 +2394,7 @@ export class BrowserController {
     if (!objectId) return false
     const response = await this.cdp(tab, 'Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration: 'function () { if (!(this instanceof HTMLElement)) return false; this.click(); return true; }',
+      functionDeclaration: 'function () { if (!(this instanceof HTMLElement) || !this.isConnected || this.ownerDocument !== document) return false; this.click(); return true; }',
       returnByValue: true,
       userGesture: true,
     }, undefined, signal)
@@ -2382,7 +2471,8 @@ export class BrowserController {
     if (!axPropertyBoolean(current, 'focused')) throw new Error('无法聚焦目标字段，请重新观察页面后重试。')
   }
 
-  async fill(sessionId: string, ref: string, text: string, tabId?: string, signal?: AbortSignal): Promise<BrowserActionResult> {
+  async fill(sessionId: string, ref: string, text: string, tabId?: string, signal?: AbortSignal, submit?: boolean, submitRef?: string): Promise<BrowserActionResult> {
+    if (submitRef !== undefined && (!submitRef.trim() || submit === false)) throw new Error('submitRef 必须非空，且不能与 submit:false 同用。')
     if (text.length > 10_000) throw new Error('单次输入不能超过 10000 个字符。')
     const browserSession = this.getPageOperationSession(sessionId, tabId)
     this.assertRiskDisclaimerAcknowledged()
@@ -2391,6 +2481,35 @@ export class BrowserController {
       const generation = tab.generation
       const target = this.resolveRef(tab, ref)
       if (!target.editable) throw new Error('目标元素不是可编辑字段，请重新观察后选择 input、textarea 或 contenteditable。')
+      if (submit || submitRef !== undefined) {
+        const button = submitRef === undefined ? undefined : this.resolveRef(tab, submitRef)
+        const tree = await this.cdp(tab, 'Page.getFrameTree', {}, undefined, operationSignal)
+        const frameId = (tree.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id
+        if (!frameId) throw new Error('无法确定工作标签主文档。')
+        const world = await this.cdp(tab, 'Page.createIsolatedWorld', { frameId, worldName: 'profer-form-action' }, undefined, operationSignal)
+        if (typeof world.executionContextId !== 'number') throw new Error('无法隔离表单操作。')
+        const resolved = await this.cdp(tab, 'DOM.resolveNode', { backendNodeId: target.backendNodeId, executionContextId: world.executionContextId }, undefined, operationSignal)
+        const objectId = (resolved.object as { objectId?: string } | undefined)?.objectId
+        if (!objectId) throw new Error('原字段已失效，未填写或提交。')
+        let buttonObjectId: string | undefined
+        try {
+          if (button) {
+            const remote = await this.cdp(tab, 'DOM.resolveNode', { backendNodeId: button.backendNodeId, executionContextId: world.executionContextId }, undefined, operationSignal)
+            buttonObjectId = (remote.object as { objectId?: string } | undefined)?.objectId
+            if (!buttonObjectId) throw new Error('原按钮已失效，未填写或提交。')
+          }
+          this.assertCurrentDocument(tab, generation, operationSignal)
+          this.assertAgentControl(browserSession)
+          const response = await this.cdp(tab, 'Runtime.callFunctionOn', { objectId, functionDeclaration: button ? FILL_AND_CLICK_FORM_BUTTON : FILL_STANDARD_FORM, arguments: buttonObjectId ? [{ value: text }, { objectId: buttonObjectId }] : [{ value: text }], returnByValue: true }, undefined, operationSignal)
+          const result = (response.result as { value?: { error?: string; dispatched?: boolean } } | undefined)?.value
+          if (result?.error) throw new Error(result.error)
+          if (response.exceptionDetails || !result?.dispatched) throw new Error('表单动作结果未知，请核对页面，不要重复提交。')
+          this.trace(browserSession, tab, 'fill', '已请求表单动作；校验、页面取消及提交结果请核对页面。', 'dispatched')
+          return this.buildActionResult(browserSession, tab)
+        } finally {
+          for (const id of [objectId, buttonObjectId]) if (id) void this.cdp(tab, 'Runtime.releaseObject', { objectId: id }, undefined, operationSignal).catch(() => {})
+        }
+      }
       await this.highlightAgentTarget(tab, target.backendNodeId)
       this.assertCurrentDocument(tab, generation, operationSignal)
       await this.cdp(tab, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendNodeId }, undefined, operationSignal)
@@ -2398,30 +2517,18 @@ export class BrowserController {
       await this.cdp(tab, 'DOM.focus', { backendNodeId: target.backendNodeId }, undefined, operationSignal)
       this.assertCurrentDocument(tab, generation, operationSignal)
       await this.assertEditableFocus(tab, target, operationSignal)
-      const selectAllModifier = process.platform === 'darwin' ? 4 : 2
-      await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: selectAllModifier }, undefined, operationSignal)
-      this.assertCurrentDocument(tab, generation, operationSignal)
-      await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: selectAllModifier }, undefined, operationSignal)
-      this.assertCurrentDocument(tab, generation, operationSignal)
-      await this.cdp(tab, 'Input.insertText', { text }, undefined, operationSignal)
-      this.assertCurrentDocument(tab, generation, operationSignal)
-
-      // 回读校验：部分受控组件（React/Vue）可能吞掉 insertText。
+      // 后台 WebContents 的焦点标识不保证键盘输入落在网页；整段填表只写已解析的字段。
+      if (!await this.writeElementValue(tab, target.backendNodeId, text, generation, operationSignal)) {
+        throw new Error('目标字段未接受输入，请重新观察页面。')
+      }
+      const current = await this.readElementValue(tab, target.backendNodeId, generation, operationSignal)
       const expected = normalizeFilledText(text)
-      let current = normalizeFilledText(await this.readElementValue(tab, target.backendNodeId, generation, operationSignal))
-      let usedFallback = false
-      if (current !== expected) {
-        // 降级：用固定函数直接写值 + 派发 input/change，再回读。
-        usedFallback = await this.writeElementValue(tab, target.backendNodeId, text, generation, operationSignal)
-        this.assertCurrentDocument(tab, generation, operationSignal)
-        current = normalizeFilledText(await this.readElementValue(tab, target.backendNodeId, generation, operationSignal))
-      }
       const charCount = Array.from(text).length
-      if (current !== expected) {
-        this.trace(browserSession, tab, 'fill', `在 ${target.label} 输入 ${charCount} 个字符但未生效（已脱敏），请重新观察或改用 DOM 操作`, 'failed')
-        throw new Error(`输入未完全生效：目标字段当前值为「${current.slice(0, 40)}」（已脱敏），期望「${expected.slice(0, 40)}」。已尝试回写，请重新观察页面后重试。`)
+      if (normalizeFilledText(current) !== expected) {
+        this.trace(browserSession, tab, 'fill', `在 ${target.label} 输入 ${charCount} 个字符但未生效（已脱敏）`, 'failed')
+        throw new Error('目标字段回读与输入不一致，请重新观察页面。')
       }
-      this.trace(browserSession, tab, 'fill', `在 ${target.label} 输入 ${charCount} 个字符（已脱敏）${usedFallback ? '，已通过回写生效' : ''}`, 'verified')
+      this.trace(browserSession, tab, 'fill', `在 ${target.label} 输入 ${charCount} 个字符（已脱敏）`, 'verified')
       return this.buildActionResult(browserSession, tab)
     })
   }
@@ -2431,15 +2538,21 @@ export class BrowserController {
     const browserSession = this.getPageOperationSession(sessionId, tabId)
     this.assertRiskDisclaimerAcknowledged()
     const tab = this.getAgentTab(browserSession, tabId)
+    if (action.kind !== 'key' || action.key !== 'Enter') throw new Error('无法可靠投递此键盘输入。请用户接管工作标签；向明确输入框填值请使用 BrowserFill。')
     return this.runTabOperation(browserSession, tab, signal ?? browserSession.agentAbortController.signal, async (operationSignal) => {
-      if (action.kind === 'key') {
-        await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyDown', key: action.key }, undefined, operationSignal)
-        await this.cdp(tab, 'Input.dispatchKeyEvent', { type: 'keyUp', key: action.key }, undefined, operationSignal)
-        this.trace(browserSession, tab, 'press', `按下 ${action.key}`, 'dispatched')
-      } else {
-        await this.cdp(tab, 'Input.insertText', { text: action.text }, undefined, operationSignal)
-        this.trace(browserSession, tab, 'press', `输入 ${Array.from(action.text).length} 个字符（已脱敏）`, 'dispatched')
+      const generation = tab.generation
+      const guest = this.contents(tab)
+      const focused = await withBrowserCdpTimeout(() => guest.executeJavaScriptInIsolatedWorld(1001, [{ code: 'document.hasFocus() && document.activeElement !== null && ![document.body, document.documentElement].includes(document.activeElement) && !document.activeElement.matches("iframe,frame")' }]), 'Guest.keyboardFocus', 2000, operationSignal)
+      this.assertCurrentDocument(tab, generation, operationSignal)
+      this.assertAgentControl(browserSession)
+      if (focused !== true || !guest.isFocused() || !tab.state.visible || browserSession.activeTabId !== tab.tabId || this.foregroundSessionId !== sessionId
+        || !this.owner || this.owner.isDestroyed() || !this.owner.isVisible() || !this.owner.isFocused()) {
+        throw new Error('工作标签没有实际网页键盘焦点；标准表单请用 BrowserFill submit:true，其他情况请用户接管。')
       }
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+      guest.sendInputEvent({ type: 'char', keyCode: '\r' })
+      guest.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+      this.trace(browserSession, tab, 'press', '按下 Enter', 'dispatched')
       return this.buildActionResult(browserSession, tab)
     })
   }
@@ -2479,14 +2592,7 @@ export class BrowserController {
           this.trace(browserSession, tab, 'wait', `已满足${condition.kind}等待条件`, 'verified')
           return { tabId: tab.tabId, url: tab.state.url, title: tab.state.title, matched: true }
         }
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            operationSignal?.removeEventListener('abort', abort)
-            resolve()
-          }, 250)
-          const abort = () => { clearTimeout(timer); reject(new BrowserOperationAbortedError()) }
-          operationSignal?.addEventListener('abort', abort, { once: true })
-        })
+        await waitBrowserPoll(operationSignal)
       }
       this.trace(browserSession, tab, 'wait', `等待${condition.kind}条件超时`, 'failed')
       return { tabId: tab.tabId, url: tab.state.url, title: tab.state.title, matched: false }
@@ -2628,6 +2734,7 @@ export class BrowserController {
     record.agentAbortController.abort()
     next.activeTabId = record.activeTabId
     next.agentTabId = record.agentTabId
+    next.manualControlTabId = record.manualControlTabId
     next.tabMru = [...record.tabMru]
     next.userOpenedAt = record.userOpenedAt
     next.ledger = [...record.ledger]

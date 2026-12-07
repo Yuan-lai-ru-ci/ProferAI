@@ -7,6 +7,7 @@ const browserController = {
   configureSession: record('configureSession'),
   navigate: record('navigate'),
   observe: record('observe'),
+  extract: record('extract'),
   fill: record('fill'),
   waitFor: record('waitFor'),
   previewOpen: record('previewOpen'),
@@ -32,8 +33,20 @@ test('BrowserFill 允许清空字段，但没有 text 时明确拒绝', async ()
   const port = createCoreBrowserHostPort()
   const signal = new AbortController().signal
   await port.invoke('local-session', 'BrowserFill', { ref: 'ref-a', text: '' }, signal)
-  expect(calls.at(-1)).toEqual({ method: 'fill', args: ['local-session', 'ref-a', '', undefined, signal] })
+  expect(calls.at(-1)).toEqual({ method: 'fill', args: ['local-session', 'ref-a', '', undefined, signal, undefined, undefined] })
+  await port.invoke('local-session', 'BrowserFill', { ref: 'ref-a', text: 'query', submit: true }, signal)
+  expect(calls.at(-1)?.args).toEqual(['local-session', 'ref-a', 'query', undefined, signal, true, undefined])
+  await port.invoke('local-session', 'BrowserFill', { ref: 'ref-a', text: 'query', submitRef: 'ref-b' }, signal)
+  expect(calls.at(-1)?.args).toEqual(['local-session', 'ref-a', 'query', undefined, signal, undefined, 'ref-b'])
+  await expect(port.invoke('local-session', 'BrowserFill', { ref: 'ref-a', text: '', submit: 'true' }, signal)).rejects.toThrow('submit')
   await expect(port.invoke('local-session', 'BrowserFill', { ref: 'ref-a' }, signal)).rejects.toThrow('text 不能为空')
+})
+
+test('桌面 Core 把等待和读取参数转交同一次 extract', async () => {
+  const signal = new AbortController().signal
+  const input = { mode: 'text', limit: 3, selector: 'li', waitForCount: 2, timeoutMs: 500 }
+  await createCoreBrowserHostPort().invoke('s', 'BrowserExtract', input, signal)
+  expect(calls.at(-1)).toEqual({ method: 'extract', args: ['s', input, undefined, signal] })
 })
 
 test('非法 tabId 在调用 controller 前被拒绝', async () => {

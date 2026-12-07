@@ -21,7 +21,7 @@ import { injectGoalProposalMcpServer } from './goal-proposal-tools'
 
 import { randomUUID } from 'node:crypto'
 import { beginWorkspaceShadowTurn, endWorkspaceShadowTurn, type WorkspaceShadowTurnBaseline } from './workspace-shadow-turns'
-import { createShadowEditSink } from './workspace-shadow-edits'
+import { createShadowEditSink, isSessionRecoveryFile, type ShadowEditFact } from './workspace-shadow-edits'
 import {
   createShadowEvidenceLedger,
   resolveWriteToolFact,
@@ -146,14 +146,11 @@ import {
   rewindFilesFromSnapshot,
   rewindPiSession,
   resetPiSession,
-  collectForeignCheckpointPaths,
   resolveAgentSessionCwd,
   resolveAgentSessionWriteLayout,
-  shouldSkipPiFileCheckpoint,
 } from './agent-session-manager'
 import { buildAgentSessionUiProjection } from './agent-session-ui-projection'
 import { normalizeAgentEndReason } from './agent-end-reason'
-import { createPiFileCheckpoint, prunePiFileCheckpoints } from './pi-file-checkpoint'
 import {
   getAgentWorkspace,
   getEffectiveWorkspaceMcpConfig,
@@ -161,7 +158,7 @@ import {
   getWorkspaceMemoryArchivePath,
   ensurePluginManifest,
 } from './agent-workspace-manager'
-import { getAgentWorkspacePath, getAgentSessionWorkspacePath, getPiTranscriptDirForSession, agentSessionVisualizationsDir, getPiCheckpointsDir, getSdkConfigDir, getAgentSessionCwd } from './config-paths'
+import { getAgentWorkspacePath, getAgentSessionWorkspacePath, getPiTranscriptDirForSession, agentSessionVisualizationsDir, getSdkConfigDir, getAgentSessionCwd } from './config-paths'
 import { createElectronSessionStorePaths } from './session-store-host'
 import { loadPiRewindTracker, persistPiRewindTracker } from './agent-rewind-pi'
 import { buildRewindNoticePrompt } from './agent-rewind-notice'
@@ -2518,26 +2515,8 @@ export class AgentOrchestrator {
         hasAttachedResources: !!sessionMeta?.attachedDirectories?.length || !!sessionMeta?.attachedFiles?.length || !!input.additionalDirectories?.length,
         hasPresetInstructions: !!sessionPreset.promptSections?.length,
       }))
-      // Pi 没有 Claude 的 file-history-snapshot；在每轮开始前保存工作区基线。
-      // 编排层在该轮落盘后把基线绑定到 assistant entry，回退时由 session manager 恢复。
-      // 基线存放在配置目录而非会话 cwd 内：它每轮一份全量副本，放进用户工作台会污染体积、
-      // 且把快照目录放在被快照的树里本身就是隐患。
-      let piCheckpointRoot: string | undefined
-      let piTurnCheckpoint: ReturnType<typeof createPiFileCheckpoint> | undefined
-      // project 的 cwd 就是用户项目根：把它作为快照根会每轮全量快照整个仓库（体积/耗时失控），
-      // 回退时还会删改同项目其它会话的文件。项目文件回退交给 git，本阶段不建检查点。
-      const skipPiFileCheckpoint = shouldSkipPiFileCheckpoint(workspace)
-      if (agentRuntime === 'pi' && skipPiFileCheckpoint) {
-        console.log(`[Agent 编排] 项目模式跳过 Pi 文件检查点（文件回退由 git 负责）: ${sessionId}`)
-      } else if (agentRuntime === 'pi') {
-        // 文件回退是增强能力，绝不能因为权限、磁盘或第三方锁导致本轮模型请求失败。
-        try {
-          piCheckpointRoot = getPiCheckpointsDir()
-          piTurnCheckpoint = createPiFileCheckpoint(sessionId, agentCwd, piCheckpointRoot)
-        } catch (error) {
-          console.warn(`[Agent 编排] Pi 文件检查点创建失败，本轮继续但不可文件回退 (${sessionId}):`, error)
-        }
-      }
+      // Shadow Git 负责新回合文件归属与恢复；旧 Pi checkpoint 只供历史记录恢复。
+      // 发送前不再创建原生文件检查点。
       // 草稿区判定基准是 storageDir：project 下它不等于 cwd，项目内改动必须照常进 file-changes。
       // managed 下 storageDir === cwd，行为与改造前一致。
       const draftDiscardRoot = agentStorageDir ?? agentCwd
@@ -2587,6 +2566,9 @@ export class AgentOrchestrator {
             executionResultsByToolUse.set(toolCallId, result)
           },
           metadata: { rewindTurnId: input.uuid ?? `turn-${Date.now()}` },
+          ...(shadowEditSink && agentStorageDir === agentCwd ? {
+            onShellFileVersions: (fact: ShadowEditFact) => shadowEditSink.record({ ...fact, observed: true }),
+          } : {}),
           onRewindTurn: async (event: { phase: 'begin' | 'complete' | 'fail'; turnId: string; terminalEntryId?: string; timestamp: number }) => {
             const tracker = await loadPiRewindTracker(join(createElectronSessionStorePaths().rewindDir, sessionId, 'pi-tracker.json'), sessionId)
             if (event.phase === 'begin') tracker.beginTurn(event.turnId, event.timestamp)
@@ -2608,11 +2590,13 @@ export class AgentOrchestrator {
               toolUseId: evidence.toolCallId,
               path: evidence.path,
               source: evidence.source === 'edit' ? 'edit' : evidence.source === 'bash' ? 'bash' : 'write',
+              ...(evidence.before ? { beforeExisted: evidence.before.kind === 'file' } : {}),
               ...(beforeBackup?.kind === 'file' && beforeBackup.contentRef ? { beforeRef: beforeBackup.contentRef } : {}),
               ...(afterBackup?.kind === 'file' && afterBackup.contentRef ? { afterRef: afterBackup.contentRef } : {}),
             })
-            // 编辑集只认受控写入的完整事实；草稿区（会话私有存储）不是用户要回退的改动。
-            if (shadowEditSet && evidence.status === 'complete' && !isPathInsideDirectory(evidence.path, draftDiscardRoot)) {
+            // 受控写入可恢复会话内普通文件，chip 的草稿过滤单独处理。
+            if (shadowEditSet && evidence.evidence === 'controlled-write' && evidence.status === 'complete'
+              && (!isPathInsideDirectory(evidence.path, draftDiscardRoot) || isSessionRecoveryFile(draftDiscardRoot, evidence.path))) {
               const before = evidence.before?.kind === 'file' ? evidence.beforeContent : undefined
               const after = evidence.after?.kind === 'file' ? evidence.afterContent : undefined
               if (before !== undefined || after !== undefined) {
@@ -2761,33 +2745,11 @@ export class AgentOrchestrator {
             event: { type: 'context_window', contextWindow: cw },
           })
         },
-        // Pi 会话分叉/回退依赖 assistant UUID → Pi entry ID 映射；每轮落盘后合并增量映射。
+        // entry 映射仍用于 Pi transcript 回退；不再给新 entry 绑定旧 checkpoint。
         onPiEntryBindings: (bindings: Record<string, string>) => {
           const latest = this.sessionPort.getMeta(sessionId)
-          const checkpoints = { ...(latest?.piFileCheckpoints ?? {}) }
-          if (piTurnCheckpoint) {
-            for (const entryId of Object.values(bindings)) checkpoints[entryId] = piTurnCheckpoint.path
-          }
-          // 每轮顺带回收检查点：未被回退点引用的目录直接删除，超出数量/体积上限的旧检查点
-          // 一并删除并从映射里摘掉（该回退点会明确降级提示，而不是磁盘无限增长）。
-          // 本轮新快照无论如何都在保留集内：bindings 为空时也不能把自己当孤儿删掉。
-          // 分叉会话仍在引用的检查点同样视为已绑定，避免删掉别人还在用的回退点。
-          const keepPaths = new Set(Object.values(checkpoints))
-          if (piTurnCheckpoint) keepPaths.add(piTurnCheckpoint.path)
-          for (const foreign of collectForeignCheckpointPaths(sessionId)) keepPaths.add(foreign)
-          const prune = piTurnCheckpoint && piCheckpointRoot
-            ? prunePiFileCheckpoints(piCheckpointRoot, sessionId, { keepPaths })
-            : { removed: [], removedBound: 0 }
-          const removedPaths = new Set(prune.removed)
-          const keptCheckpoints = removedPaths.size > 0
-            ? Object.fromEntries(Object.entries(checkpoints).filter(([, checkpointPath]) => !removedPaths.has(checkpointPath)))
-            : checkpoints
           this.sessionPort.updateMeta(sessionId, {
-            piEntryBindings: {
-              ...(latest?.piEntryBindings ?? {}),
-              ...bindings,
-            },
-            ...(piTurnCheckpoint ? { piFileCheckpoints: keptCheckpoints } : {}),
+            piEntryBindings: { ...(latest?.piEntryBindings ?? {}), ...bindings },
           })
         },
         onRetry: (retry: PiRetryUpdate) => {

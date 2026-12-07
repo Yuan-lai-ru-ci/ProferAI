@@ -84,6 +84,8 @@ export async function resolveWorkspaceShadowRewind(input: {
   if (scoped.length === 0) {
     return { available: true, workspaceId, turns: [], items: [], counts: { restore: 0, delete: 0, keep: 0 } }
   }
+  const unavailable = scoped.find(record => record.note || (record.changes.length > 0 && (!record.beforeCommitId || !record.afterCommitId)))
+  if (unavailable) return emptyResolution(unavailable.note ?? '文件变化记录缺少有效边界')
 
   // 同一路径可能被多轮改过。按「从新到旧」取第一次出现：
   // 那才是回退完成后的净效果，重复条目会让用户看到同一文件出现好几次。
@@ -110,7 +112,8 @@ export async function resolveWorkspaceShadowRewind(input: {
     }
   }
 
-  return { available: true, workspaceId, turns: scoped.map((record) => record.turnId), items, counts }
+  const turns = scoped.filter(record => record.changes.length > 0).map(record => record.turnId)
+  return { available: true, workspaceId, turns, items, counts }
 }
 
 /**

@@ -53,7 +53,7 @@ describe('snapshotTree', () => {
 })
 
 describe('diffSnapshots', () => {
-  test('reports added and modified files, ignores deletions', () => {
+  test('reports added, modified, and deleted files', () => {
     const before = new Map([
       ['/repo/keep.ts', { mtimeMs: 1, size: 1 }],
       ['/repo/changed.ts', { mtimeMs: 1, size: 1 }],
@@ -65,7 +65,7 @@ describe('diffSnapshots', () => {
       ['/repo/added.ts', { mtimeMs: 1, size: 1 }],
     ])
 
-    expect(diffSnapshots(before, after).sort()).toEqual(['/repo/added.ts', '/repo/changed.ts'])
+    expect(diffSnapshots(before, after).sort()).toEqual(['/repo/added.ts', '/repo/changed.ts', '/repo/deleted.ts'])
   })
 
   test('reports nothing when metadata is unchanged', () => {

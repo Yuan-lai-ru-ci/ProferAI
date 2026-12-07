@@ -83,6 +83,10 @@ class MockBrowserWindow {
 }
 
 mock.module('electron', () => ({
+  webContents: {
+    getFocusedWebContents: () => null,
+    getAllWebContents: () => [],
+  },
   app: {
     getPath: () => '',
     isPackaged: false,

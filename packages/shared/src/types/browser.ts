@@ -187,6 +187,7 @@ export interface BrowserTabListResult {
 }
 
 export interface BrowserViewState extends BrowserPageInteractionState {
+  manualControlTabId?: string | null
   sessionId: string
   /** 非用户触发时，面板可显示来源并提供停止当前 Agent run 的控制。 */
   executionSource: BrowserExecutionSource
@@ -240,6 +241,12 @@ export interface BrowserTabInput {
   tabId?: string
 }
 
+export interface BrowserManualControlInput {
+  sessionId: string
+  tabId: string
+  manual: boolean
+}
+
 export interface BrowserCreateTabInput {
   sessionId: string
   url?: string
@@ -274,6 +281,8 @@ export type BrowserExtractMode = 'text' | 'links' | 'table' | 'attributes'
 export interface BrowserExtractInput {
   selector?: string
   mode?: BrowserExtractMode
+  waitForCount?: number
+  timeoutMs?: number
   limit?: number
 }
 
@@ -292,6 +301,8 @@ export interface BrowserExtractResult {
   selector: string
   mode: BrowserExtractMode
   items: BrowserExtractItem[]
+  /** 仅等待模式返回；超时时保留最近一次读取。 */
+  timedOut?: boolean
   truncated: boolean
 }
 

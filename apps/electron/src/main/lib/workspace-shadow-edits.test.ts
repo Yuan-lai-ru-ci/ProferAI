@@ -56,6 +56,20 @@ describe('shadow 编辑集账本', () => {
     expect(edit?.after).toBeUndefined()
   })
 
+  test('本轮新建后又编辑的文件保持新增身份，回退不会恢复到中间版本', () => {
+    const path = join(managedRoot, 'created.txt')
+    const first = new TextEncoder().encode('first')
+    const last = new TextEncoder().encode('last')
+    const writes = [{ path, after: first }, { path, before: first, after: last }]
+    const sink = createShadowEditSink()
+    for (const write of writes) sink.record(write)
+    expect(sink.list()).toEqual([{ path, after: last }])
+    const root = { rootId: 'managed-root', rootPath: managedRoot, kind: 'managed' as const }
+    expect(mapEditFactsToShadowEdits([root], writes)).toEqual([
+      { rootId: root.rootId, rootPath: managedRoot, relativePath: 'created.txt', after: last },
+    ])
+  })
+
   test('新建文件只记 after，修改文件两侧都记', () => {
     const sink = createShadowEditSink()
     sink.record({ path: join(managedRoot, 'new.txt'), after: new TextEncoder().encode('x') })

@@ -19,6 +19,7 @@ import { isWithinPath, type ShadowFileEdit, type ShadowRoot } from '@profer/sess
 /** 一条编辑集事实：绝对路径 + 受控写入前后的字节（缺席表示新建/删除）。 */
 export interface ShadowEditFact {
   path: string
+  observed?: boolean
   before?: Uint8Array
   after?: Uint8Array
 }
@@ -41,8 +42,8 @@ export function createShadowEditSink(): ShadowEditSink {
         byPath.set(key, { ...fact, path: key })
         return
       }
+      if (fact.observed) existing.observed = true
       // before 只认第一次（本轮之前的真实状态）；after 跟最新；undefined 表示最终被删除。
-      if (fact.before !== undefined && existing.before === undefined) existing.before = fact.before
       if (fact.after !== undefined) existing.after = fact.after
       else delete existing.after
     },
@@ -76,6 +77,13 @@ function canonicalizeLoose(pathValue: string): string {
   }
 }
 
+/** 会话中的普通产物可恢复；与文件端口相同的私有路径继续受保护。 */
+export function isSessionRecoveryFile(storageDir: string, path: string): boolean {
+  const local = relative(storageDir, path)
+  return !!local && !isAbsolute(local) && !local.split(/[\\/]/).some(part =>
+    ['..', '.git', '.runtime', '.profer', '.context', '.claude'].includes(part.toLowerCase()))
+}
+
 export function mapEditFactsToShadowEdits(
   roots: readonly ShadowRoot[],
   facts: readonly ShadowEditFact[],
@@ -101,7 +109,6 @@ export function mapEditFactsToShadowEdits(
       })
       continue
     }
-    if (fact.before !== undefined && existing.before === undefined) existing.before = fact.before
     if (fact.after !== undefined) existing.after = fact.after
     else delete existing.after
   }

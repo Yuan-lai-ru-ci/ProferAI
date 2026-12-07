@@ -181,7 +181,7 @@ describe('两条宿主链同源（源码护栏）', () => {
     expect(source).not.toContain('isPathInsideDirectory(fact.path, agentCwd)')
   })
 
-  test('Given project 下 cwd = 项目根 When Pi 建/恢复检查点 Then 两条链都按 mode 跳过', async () => {
+  test('Pi 发送入口均不创建旧检查点，历史项目会话保留恢复边界', async () => {
     // 决策唯一来源：project 跳过（建快照与恢复都不做），managed / 无工作区保持原行为
     expect(shouldSkipPiFileCheckpoint({ storageMode: 'project' })).toBe(true)
     expect(shouldSkipPiFileCheckpoint({ storageMode: 'managed' })).toBe(false)
@@ -194,9 +194,9 @@ describe('两条宿主链同源（源码护栏）', () => {
       readSource('agent-session-manager.ts'),
     ])
 
-    // 建快照：旧链 + 新链都必须走同一个门禁（否则每轮全量快照整个项目）
-    expect(orchestratorSource).toContain('const skipPiFileCheckpoint = shouldSkipPiFileCheckpoint(workspace)')
-    expect(serviceSource).toContain('const skipPiFileCheckpoint = shouldSkipPiFileCheckpoint(workspace)')
+    expect(orchestratorSource).not.toContain('createPiFileCheckpoint(')
+    expect(serviceSource).not.toContain('beginPiCheckpointTurn(')
+    expect(await readSource('agent-runtime-entry.ts')).not.toContain('beginCheckpointTurn')
     // 恢复快照：绝不以 rootPath 为恢复根（否则 rewind 会删改同项目其它会话的文件）
     expect(sessionManagerSource).toContain('if (shouldSkipPiFileCheckpoint(workspace)) {')
     expect(sessionManagerSource).toContain('restorePiFileCheckpoint(loadPiFileCheckpoint(checkpointPath), cwd)')

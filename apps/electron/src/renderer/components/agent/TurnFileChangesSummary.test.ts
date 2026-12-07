@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { SDKMessage } from '@profer/shared'
-import { buildTurnFileNameMap, collectAuthoritativeFileChanges, collectModifiedFilePaths, resolveVisibleFileChanges } from './TurnFileChangesSummary'
+import { buildTurnFileNameMap, collectAuthoritativeFileChanges, collectModifiedFilePaths, delegatedFilePaths, resolveVisibleFileChanges } from './TurnFileChangesSummary'
 
 function toolUse(id: string, name: string, input: Record<string, unknown>): SDKMessage {
   return {
@@ -241,4 +241,17 @@ describe('草稿区基准必须是 storageDir（project 下不再是 UI 根）',
       `${projectStorageDir}/mem-v2.png`,
     ])).toEqual([`${projectRoot}/src/a.ts`, `${projectStorageDir}/mem-v2.png`])
   })
+})
+
+
+test('current 子会话实时账本与完整重载展示相同的多文件，排除子草稿及失败写入', () => {
+  const history = [toolUse('edit', 'Edit', { file_path: '/project/a.ts' }), toolUse('failed', 'write', { path: '/project/failed.ts' })]
+  const live = [failedToolResult('failed'), toolResultWithChanges('edit', [
+    { path: '/project/a.ts', source: 'edit' }, { path: '/project/b.ts', source: 'bash' },
+    { path: '/draft/temp.md', source: 'write' }, { path: '/project/a.ts', source: 'edit' },
+  ])]
+  const expected = ['/project/a.ts', '/project/b.ts']
+  expect(delegatedFilePaths(history, live, '/draft')).toEqual(expected)
+  expect(delegatedFilePaths([...history, ...live], live, '/draft')).toEqual(expected)
+  expect(delegatedFilePaths([...history, ...live], [], '/draft')).toEqual(expected)
 })

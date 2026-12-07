@@ -33,6 +33,7 @@ const WORKSPACE_ID = 'workspace-rewind-shadow'
 const SESSION_ID = 'session-rewind-shadow'
 let root = ''
 let rewind: typeof import('./workspace-shadow-rewind')
+let shadowTurnsFile = ''
 
 function change(overrides: Record<string, unknown>) {
   return {
@@ -99,7 +100,8 @@ beforeEach(async () => {
   )
   const dir = join(root, 'workspace-shadow', WORKSPACE_ID)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'turns.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n', 'utf8')
+  shadowTurnsFile = join(dir, 'turns.jsonl')
+  writeFileSync(shadowTurnsFile, records.map((record) => JSON.stringify(record)).join('\n') + '\n', 'utf8')
   const cacheKey = `${Date.now()}-${Math.random()}`
   rewind = await import(`./workspace-shadow-rewind?rewind-test=${cacheKey}`)
 })
@@ -130,6 +132,22 @@ describe('resolveWorkspaceShadowRewind', () => {
     expect(resolved.available).toBe(true)
     expect(resolved.turns).toEqual([])
     expect(resolved.items).toEqual([])
+  })
+
+  test('纯对话轮没有 Git 边界，也不会挡住之前文件改动的回退', async () => {
+    const empty = { ...records[1], turnId: 'empty', changes: [], beforeCommitId: undefined, afterCommitId: undefined }
+    writeFileSync(shadowTurnsFile, [records[0], empty].map(record => JSON.stringify(record)).join('\n') + '\n')
+    const resolved = await rewind.resolveWorkspaceShadowRewind({ sessionId: SESSION_ID, fromTurnIndex: 0 })
+    expect(resolved.available).toBe(true)
+    expect(resolved.items.length).toBeGreaterThan(0)
+    expect(resolved.turns).toEqual(['T1'])
+  })
+
+  test('采集记录缺少基线或带有失败说明时明确不可用', async () => {
+    writeFileSync(shadowTurnsFile, JSON.stringify({ ...records[0], beforeCommitId: undefined, note: '缺少 turn-before 基线' }) + '\n', 'utf8')
+    const resolved = await rewind.resolveWorkspaceShadowRewind({ sessionId: SESSION_ID, fromTurnIndex: 0 })
+    expect(resolved.available).toBe(false)
+    expect(resolved.reason).toBe('缺少 turn-before 基线')
   })
 
   test('没有写入证据与 partial 新建都不进入写盘动作', async () => {

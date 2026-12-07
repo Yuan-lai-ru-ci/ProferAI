@@ -31,19 +31,48 @@ class FakeClipboardItem {
   }
 }
 
+/** 桩 OffscreenCanvas：记录 2D 绘制与 PNG 编码调用 */
+class FakeOffscreenCanvas {
+  width: number
+  height: number
+  constructor(width: number, height: number) {
+    this.width = width
+    this.height = height
+  }
+  getContext(type: string): unknown {
+    return type === '2d' ? { drawImage: drawImageMock } : null
+  }
+  async convertToBlob(options: { type: string }): Promise<unknown> {
+    return convertToBlobMock(options)
+  }
+}
+
 let copyImageMock: ReturnType<typeof mock>
 let clipboardWriteMock: ReturnType<typeof mock>
 let fetchMock: ReturnType<typeof mock>
+let createImageBitmapMock: ReturnType<typeof mock>
+let convertToBlobMock: ReturnType<typeof mock>
+let drawImageMock: ReturnType<typeof mock>
+let bitmapCloseMock: ReturnType<typeof mock>
+const pngBlob = { type: 'image/png' }
 
 beforeEach(() => {
   FakeClipboardItem.instances = []
   copyImageMock = mock(() => Promise.resolve(true))
   clipboardWriteMock = mock(() => Promise.resolve())
   fetchMock = mock(() => Promise.reject(new Error('fetch 不应被调用')))
+  bitmapCloseMock = mock(() => undefined)
+  drawImageMock = mock(() => undefined)
+  convertToBlobMock = mock(() => Promise.resolve(pngBlob))
+  createImageBitmapMock = mock(() =>
+    Promise.resolve({ width: 2, height: 2, close: bitmapCloseMock })
+  )
   stubGlobal('window', { electronAPI: { copyImage: copyImageMock } })
   stubGlobal('navigator', { clipboard: { write: clipboardWriteMock } })
   stubGlobal('ClipboardItem', FakeClipboardItem)
   stubGlobal('fetch', fetchMock)
+  stubGlobal('createImageBitmap', createImageBitmapMock)
+  stubGlobal('OffscreenCanvas', FakeOffscreenCanvas)
 })
 
 afterEach(restoreGlobals)
@@ -79,6 +108,35 @@ describe('copyPreviewUrlImage', () => {
     expect(clipboardWriteMock).toHaveBeenCalledTimes(1)
     expect(FakeClipboardItem.instances).toHaveLength(1)
     expect(FakeClipboardItem.instances[0]!.items).toEqual({ 'image/png': blob })
+    expect(createImageBitmapMock).not.toHaveBeenCalled()
+  })
+
+  test('Given fetch 返回 jpeg When 复制预览图 Then 先转 PNG 再写剪贴板', async () => {
+    const jpegBlob = { type: 'image/jpeg' }
+    fetchMock = mock(() => Promise.resolve({ ok: true, blob: async () => jpegBlob }))
+    stubGlobal('fetch', fetchMock)
+
+    await copyPreviewUrlImage('blob:http://localhost/photo.jpg')
+
+    expect(createImageBitmapMock).toHaveBeenCalledWith(jpegBlob)
+    expect(drawImageMock).toHaveBeenCalledTimes(1)
+    expect(convertToBlobMock).toHaveBeenCalledWith({ type: 'image/png' })
+    expect(bitmapCloseMock).toHaveBeenCalledTimes(1)
+    expect(FakeClipboardItem.instances[0]!.items).toEqual({ 'image/png': pngBlob })
+  })
+
+  test('Given 图片无法解码 When 复制预览图 Then 抛出转换失败且不写剪贴板', async () => {
+    fetchMock = mock(() =>
+      Promise.resolve({ ok: true, blob: async () => ({ type: 'image/jpeg' }) })
+    )
+    stubGlobal('fetch', fetchMock)
+    createImageBitmapMock = mock(() => Promise.reject(new Error('The source image could not be decoded.')))
+    stubGlobal('createImageBitmap', createImageBitmapMock)
+
+    await expect(copyPreviewUrlImage('profer-file://broken.jpg')).rejects.toThrow(
+      '图片转换为 PNG 失败（image/jpeg）'
+    )
+    expect(clipboardWriteMock).not.toHaveBeenCalled()
   })
 
   test('Given fetch 返回非图片类型 When 复制预览图 Then 抛出类型错误且不写剪贴板', async () => {
@@ -104,15 +162,16 @@ describe('copyChatImage', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  test('Given 只有 src（未落盘）When 复制 Then 走 fetch + ClipboardItem', async () => {
-    const blob = { type: 'image/jpeg' }
-    fetchMock = mock(() => Promise.resolve({ ok: true, blob: async () => blob }))
+  test('Given 只有 src（未落盘）When 复制 Then 走 fetch 并统一以 PNG 写剪贴板', async () => {
+    const jpegBlob = { type: 'image/jpeg' }
+    fetchMock = mock(() => Promise.resolve({ ok: true, blob: async () => jpegBlob }))
     stubGlobal('fetch', fetchMock)
 
     await copyChatImage({ src: 'data:image/jpeg;base64,AAA' })
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(FakeClipboardItem.instances[0]!.items).toEqual({ 'image/jpeg': blob })
+    expect(createImageBitmapMock).toHaveBeenCalledWith(jpegBlob)
+    expect(FakeClipboardItem.instances[0]!.items).toEqual({ 'image/png': pngBlob })
   })
 
   test('Given 两者皆无 When 复制 Then 抛出没有可复制的图片数据', async () => {

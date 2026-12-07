@@ -75,7 +75,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       unlinkSync(journalFile)
     } else nativePorts.commit(id, nativeSessionRevision(state), messages, { resumeAtMessageUuid: value.nativeResume || undefined, ...(value.nativeResume ? {} : { sdkSessionId: undefined }) })
   }
-  const rewind = createCoreRewindService({ configDir: config.configDir, paths, getMeta: id => runtime.sessions.getMeta(id), messages: id => [...runtime.sessions.readMessages(id)], workspace: id => runtime.workspaces.list().find(w => w.id === id), cwd: id => nativePorts.locate(meta(id)).cwd, messagesPath: payloadHost.messagePath, shadowDir, exclusive, updateMeta: update, writeConversation,
+  const rewind = createCoreRewindService({ shadowRoots: (workspace, attached) => coreWorkspaceShadowRoots(config, workspace, attached), configDir: config.configDir, paths, getMeta: id => runtime.sessions.getMeta(id), messages: id => [...runtime.sessions.readMessages(id)], workspace: id => runtime.workspaces.list().find(w => w.id === id), cwd: id => nativePorts.locate(meta(id)).cwd, messagesPath: payloadHost.messagePath, shadowDir, exclusive, updateMeta: update, writeConversation,
     backupNative: (id, recoveryId) => {
       const state = nativePorts.read(id), location = state.meta.sdkSessionId ? nativePorts.locate(state.meta) : undefined
       const file = join(paths.rewindDir, id, recoveryId, 'native-full-backup.json')

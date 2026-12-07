@@ -10,6 +10,8 @@ export interface CoreBrowserToolInput extends BrowserExtractInput, BrowserScroll
   url?: string
   ref?: string
   text?: string
+  submitRef?: string
+  submit?: boolean
   action?: BrowserDomActionInput['action']
   script?: string
   key?: string
@@ -54,6 +56,9 @@ export class CoreBrowserTools {
       if (name === 'BrowserPreviewOpen') return this.desktop!.preview(desktop, required(input.path, 'path'), input.tabId, operationSignal)
       return this.desktop!.invoke(desktop, name, input as unknown as Record<string, unknown>, operationSignal)
     }
+    if (name === 'BrowserFill' && input.submitRef !== undefined) return Promise.reject(new Error(input.submit === false ? 'submitRef 不能与 submit:false 同用。' : '独立 Core 不支持 submitRef；未填写或发送。'))
+    if (name === 'BrowserFill' && input.submit === true) return Promise.reject(new Error('独立 Core 浏览器不支持 BrowserFill submit=true；未填写或发送。'))
+    if (name === 'BrowserExtract' && (input.waitForCount !== undefined || input.timeoutMs !== undefined)) return Promise.reject(new Error('独立 Core 不支持 BrowserExtract 等待参数；请单独使用 BrowserWaitFor。'))
     return this.host.run(async () => {
       if (signal?.aborted) throw new Error('浏览器操作已取消。')
       if (name === 'BrowserListTabs') return this.listTabs()

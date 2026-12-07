@@ -127,18 +127,6 @@ export interface RuntimeEntryRunContext {
   toolAssemblyContext: Record<string, unknown>
   /** 本轮策略上下文；`undefined` = 宿主无法解析预设，保持「不注入权限模式」的缺失语义。 */
   policy?: AgentRuntimePolicyResolutionInput
-  /**
-   * GAP-2：本轮文件回退检查点（宿主持有）。在 run 起点、provider 启动之前由宿主创建。
-   *
-   * 入口只把它透传给 `createNativeSessionPersister`，不自己实现创建 / 回收策略，因此保持
-   * 「无文件系统」边界；桌面与 headless 共用同一份 `buildRuntimeHeadlessRunContext`，两者都得到它。
-   */
-  checkpointTurn?: {
-    resolveCheckpointPatch(input: {
-      bindings: Record<string, string>
-      meta: AgentSessionMeta | undefined
-    }): Partial<AgentSessionMeta> | undefined
-  }
 }
 
 export interface RuntimeEntryQueryOptions {
@@ -286,22 +274,6 @@ export interface RuntimeHeadlessEntryDeps {
   onRunStarted(input: AgentSendInput, startedAt: number): void | Promise<void>
   /** 终态未读（宿主策略，在终态广播之前执行）。 */
   applyCompletionUnread(input: AgentSendInput, fields: RuntimeTerminalFields, started: boolean): void
-  /**
-   * GAP-2：宿主持有的检查点生命周期。
-   *
-   * 返回 `undefined` 表示本轮不做文件回退（例如非 pi 运行或缺少 cwd）；返回对象时必须提供
-   * `resolveCheckpointPatch`（与 `createNativeSessionPersister({ checkpointLifecycle })` 同形）。
-   * 入口只负责在 provider 启动**之前**调用它，不自己实现创建 / 回收策略。
-   */
-  beginCheckpointTurn?: (
-    input: AgentSendInput,
-    context: RuntimeEntryRunContext,
-  ) => {
-    resolveCheckpointPatch(input: {
-      bindings: Record<string, string>
-      meta: AgentSessionMeta | undefined
-    }): Partial<AgentSessionMeta> | undefined
-  } | undefined
   /** 终态投递目标。 */
   sink: {
     onError(error: string): void
@@ -393,16 +365,6 @@ async function runOwnedRuntimeHeadlessEntry(
   const context = deps.resolveRunContext(input)
   // 产品入口不能以缺策略的 neutral host 语义继续执行；独立包测试宿主仍可显式不注入 execution。
   if (deps.execution && !context.policy) throw new AgentRuntimePolicySnapshotMissingError()
-  // GAP-2：检查点必须在 provider 启动之前创建（否则快照到的不是本轮改动前的工作区基线）。
-  // 显式 `beginCheckpointTurn` 优先（测试 / 特殊宿主），否则用宿主随运行上下文注入的检查点。
-  const checkpointTurn = deps.beginCheckpointTurn?.(input, context) ?? context.checkpointTurn
-  /**
-   * 热启动事实（只读一次）。
-   *
-   * 新链曾经完全不读会话元数据：每轮都是新建 provider session，历史与缓存全部重建。
-   * 这里把旧链的续写语义补齐：非隔离会话一律恢复自己的原生 session，
-   * 回退后的截断点与一次性 notice 也从同一份元数据取。
-   */
   const entryMeta = deps.sessions.getMeta(input.sessionId)
   const resumeSessionId = input.isolatedRuntimeSession ? input.runtimeSessionId : entryMeta?.sdkSessionId
   const rewindResumeAt = input.isolatedRuntimeSession ? undefined : entryMeta?.resumeAtMessageUuid
@@ -432,8 +394,7 @@ async function runOwnedRuntimeHeadlessEntry(
   // 纯旁路：`beginWorkspaceShadowTurn` 内部已吞掉所有异常，不会阻断本轮。
   const shadowWorkspaceId = entryMeta?.workspaceId
   const shadowSessionAttached = entryMeta?.attachedDirectories
-  // Pi 每轮的「改了什么」由受控写入回调直接给出前后字节，不需要遍历工作区；
-  // 因此 Pi 的轮前不做全量基线，边界在轮末由编辑集生成。
+  // Pi 在轮末保存编辑集，发送前无需扫描目录。
   const shadowEditSet = context.runtime === 'pi'
   const shadowEditSink = shadowEditSet ? createShadowEditSink() : undefined
   // 会话级附加目录只对这个会话可见，采集与记录都要用它，
@@ -452,7 +413,6 @@ async function runOwnedRuntimeHeadlessEntry(
     const persister = createNativeSessionPersister({
       sessions: deps.sessions,
       sessionId: input.sessionId,
-      ...(checkpointTurn ? { checkpointLifecycle: checkpointTurn } : {}),
       ...(input.isolatedRuntimeSession !== undefined ? { isolatedRuntimeSession: input.isolatedRuntimeSession } : {}),
       ...(input.onRuntimeSessionId ? { onRuntimeSessionId: input.onRuntimeSessionId } : {}),
     })

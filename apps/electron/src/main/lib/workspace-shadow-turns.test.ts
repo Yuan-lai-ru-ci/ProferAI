@@ -197,6 +197,33 @@ describe('Pi 编辑集边界', () => {
     ])
   })
 
+  test('同一路径混有 shell 观察和受控编辑时，保留文件版本且不确认整段改动的归属', async () => {
+    const path = join(projectRoot, 'src', 'app.ts')
+    shadowTurns.endWorkspaceShadowTurn(WORKSPACE_ID, {
+      sessionId: 'mixed-session', turnId: 'mixed-turn', runtime: 'pi', editSet: true,
+      edits: [{ path, observed: true, before: Buffer.from('before'), after: Buffer.from('after') }],
+      evidence: [{ seq: 1, path, source: 'edit' }],
+    })
+    await waitForWorkspaceShadowIdle(WORKSPACE_ID)
+    const [record] = readShadowTurnAttributions(shadowGit.getWorkspaceShadowDir(WORKSPACE_ID), { sessionId: 'mixed-session' })
+    expect(record?.beforeCommitId).toBeTruthy()
+    expect(record?.afterCommitId).toBeTruthy()
+    expect(record?.changes).toMatchObject([{ path: 'src/app.ts', status: 'modified', attribution: 'unconfirmed' }])
+  })
+
+  test('只对话时既不建立发送前基线，也不把轮末空编辑集标成证据缺失', async () => {
+    expect(shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID, { editSet: true })).toBeUndefined()
+    shadowTurns.endWorkspaceShadowTurn(WORKSPACE_ID, {
+      sessionId: 'quiet-session', turnId: 'quiet-turn', runtime: 'pi', editSet: true,
+    })
+    await waitForWorkspaceShadowIdle(WORKSPACE_ID)
+    const [record] = readShadowTurnAttributions(shadowGit.getWorkspaceShadowDir(WORKSPACE_ID), { sessionId: 'quiet-session' })
+    expect(record?.turnId).toBe('quiet-turn')
+    expect(record?.changes).toEqual([])
+    expect(record?.note).toBeUndefined()
+    expect(journalReasons()).not.toContain('turn-before')
+  })
+
   test('已有底座时 editSet 的轮前同样不采集', async () => {
     await shadowTurns.beginWorkspaceShadowTurn(WORKSPACE_ID)
     const before = journalReasons().length

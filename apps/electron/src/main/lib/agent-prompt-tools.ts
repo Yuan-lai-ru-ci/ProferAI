@@ -149,7 +149,7 @@ export function buildBrowserGuideline(
   }
 
   if (has('BrowserExtract')) {
-    lines.push('需要读取正文、链接、表格或元素属性时优先使用 `BrowserExtract`；它只做结构化读取，结果可能带有 truncated 标记。')
+    lines.push('需要读取正文、链接、表格或元素属性时优先使用 `BrowserExtract`；桌面动态结果页传 waitForCount 可一次等到足量并读取，timedOut 表示仅有部分结果。')
   }
 
   if (has('BrowserObserve')) {
@@ -161,10 +161,10 @@ export function buildBrowserGuideline(
       ? `，再使用最新快照中的 ref 调用 ${observeFollowUps.join(' 或 ')}`
       : ''
     const pressText = has('BrowserPress')
-      ? ' `BrowserPress` 不接收 ref：它只对当前已聚焦字段输入完整文本，或发送导航键；'
+      ? ' `BrowserPress` 不接收 ref：仅在前台工作标签内网页确有键盘焦点时投递 Enter；其他键盘操作请用户接管。'
       : ''
     const fillText = has('BrowserFill')
-      ? '有字段 ref 且需整段替换时优先 `BrowserFill`。'
+      ? '有字段 ref 且需整段替换时优先 `BrowserFill`。默认只填写；桌面 `submit:true` 可直接提交明确的 GET 搜索查询（不选择建议），或请求普通单行表单动作，不发送 Enter；同次观察有明确按钮时，传其 `submitRef` 一次填好并点击，随后核对结果。'
       : ''
     lines.push(`先调用 \`BrowserObserve\`${followUpText}。${pressText}${fillText}`)
   }
@@ -199,7 +199,7 @@ export function buildBrowserGuideline(
     const refText = has('BrowserObserve')
       ? '每次 Observe 返回的 ref 只在其来源 tab 与 generation 有效；'
       : ''
-    lines.push(`多标签中，用户面板正在查看的标签与 Agent 工作标签彼此独立：用户切换或新建页面不会改变你的默认操作目标；桌面内置浏览器的每个网页都有可见可关闭的顶栏页签。Agent 新建、选择、导航与预览不会自动切换用户展示页、分屏或恢复已解散的分屏。动作结果的 tabId 与顶层页面字段代表实际操作目标，activeTabId 仍代表用户展示页。${tabTools.join('；')}。${refText}操作非默认工作标签时必须传入对应 tabId，绝不跨 tab 复用 ref。`)
+    lines.push(`多标签中，用户面板正在查看的标签与 Agent 工作标签彼此独立：用户切换或新建页面不会改变你的默认操作目标；桌面内置浏览器的每个网页都有可见可关闭的顶栏页签。当前对话的 Agent 首次打开工作页时右栏自动展示网页，主区对话保持焦点；不要为展示而切换主区、恢复已解散的分屏，或把展示当作人工接管。动作结果的 tabId 与顶层页面字段代表实际操作目标，activeTabId 仍代表用户展示页。${tabTools.join('；')}。${refText}操作非默认工作标签时必须传入对应 tabId，绝不跨 tab 复用 ref。`)
   }
 
   if (has('BrowserPreviewOpen')) {

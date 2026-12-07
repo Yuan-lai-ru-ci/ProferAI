@@ -7,7 +7,7 @@ import { RewindStoreError } from '@profer/session-store'
 export interface RewindFileRoot {
   rootId: string
   rootPath: string
-  kind: 'managed' | 'project'
+  kind: 'managed' | 'project' | 'attached'
 }
 
 export interface RewindFilePort {

@@ -1127,7 +1127,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
       </MessageContent>
       {/* 文件改动汇总：流式结束后展示本轮所有 Edit/Write/MultiEdit/NotebookEdit 文件 */}
       {!isStreaming && (
-        <TurnFileChangesSummary turnMessages={turn.turnMessages} basePath={basePath} draftRoot={draftRoot} />
+        <TurnFileChangesSummary sessionId={sessionId ?? undefined} turnMessages={turn.turnMessages} basePath={basePath} draftRoot={draftRoot} />
       )}
       {/* 操作栏：流式输出完成后显示操作按钮 */}
       {!isStreaming && (() => {

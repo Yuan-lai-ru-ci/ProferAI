@@ -114,7 +114,7 @@ export async function resolveWorkspaceShadowRewind(ports: CoreShadowPorts, input
     }
   }
 
-  return { available: true, workspaceId, turns: scoped.map((record) => record.turnId), items, counts }
+  return { available: true, workspaceId, turns: scoped.filter(record => record.changes.length > 0).map(record => record.turnId), items, counts }
 }
 
 /**

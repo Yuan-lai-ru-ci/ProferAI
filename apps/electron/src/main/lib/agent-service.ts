@@ -68,7 +68,6 @@ import {
   setAgentSessionActiveChecker,
   updateAgentSessionMeta,
   resolveAgentSessionCwd,
-  shouldSkipPiFileCheckpoint,
 } from './agent-session-manager'
 import { backupAgentAttachment } from './agent-attachment-backup'
 import {
@@ -96,7 +95,6 @@ import { startCoreSessionMirror } from './core-session-mirror'
 import { captureCoreNativeRoute } from './core-native-routing'
 import { getChannelById } from './channel-manager'
 import { runDesktopRuntimeAgent } from './agent-runtime-desktop-entry'
-import { beginPiCheckpointTurn } from './pi-file-checkpoint-lifecycle'
 import type { AgentRuntimePolicyResolutionInput } from './agent-runtime-policy-snapshot'
 import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPresetReference } from './agent-preset-manager'
 import { DEFAULT_MODEL_ID, DEFAULT_SESSION_TITLE } from './agent-prompt-utils'
@@ -1243,17 +1241,10 @@ export function buildRuntimeHeadlessRunContext(
   // project 下存储目录在中央 runtimeDir，绝不进项目。
   if (workspaceSlug) getAgentSessionWorkspacePath(workspaceSlug, input.sessionId)
   const cwd = resolveAgentSessionCwd(workspaceSlug, input.sessionId)
-  // 项目模式的 cwd 是项目根：不能当快照根（每轮全量快照整个仓库，回退会删改同项目其它会话的文件）。
-  const skipPiFileCheckpoint = shouldSkipPiFileCheckpoint(workspace)
   const policy = resolveRuntimeHeadlessPolicyContext(input, runtime, sessionMeta, workspaceSlug)
   return {
     runtime,
     cwd,
-    // GAP-2：Pi 文件回退检查点必须在 provider 启动前创建（Claude 走 SDK 自带 file-history-snapshot）。
-    // 使用与 provider 相同的 `cwd`（否则快照根与实际被改写的目录不一致）。
-    ...(runtime === 'pi' && !skipPiFileCheckpoint
-      ? { checkpointTurn: beginPiCheckpointTurn({ sessionId: input.sessionId, cwd }) }
-      : {}),
     toolAssemblyContext: {
       sessionId: input.sessionId,
       // 委派子会话的内核继承：旧链把本会话的 `agentRuntime` 传进 Pi 装配 context。

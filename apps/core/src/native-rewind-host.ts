@@ -20,6 +20,7 @@ export interface CoreRewindHostPorts {
  paths: SessionStorePaths
  getMeta(id: string): AgentSessionMeta | undefined
  messages(id: string): SDKMessage[]
+ shadowRoots(workspace: AgentWorkspace, attached: string[]): import('@profer/session-store').ShadowRoot[]
  workspace(id: string): AgentWorkspace | undefined
  cwd(id: string): string
  messagesPath(id: string): string
@@ -204,7 +205,7 @@ function relativeWorkspacePath(sessionId: string, path: string): { rootId: strin
 }
 
 
-function createElectronRewindFilePort(sessionId: string) {
+function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
   const paths = ports.paths
   const store = createRewindStore(paths, sessionId)
   return createRewindFilePort({
@@ -213,6 +214,7 @@ function createElectronRewindFilePort(sessionId: string) {
       const workspace = meta?.workspaceId ? ports.workspace(meta.workspaceId) : undefined
       if (!meta || !workspace) return []
       try {
+        if (shadowPlan) return ports.shadowRoots(workspace, meta.attachedDirectories ?? [])
         const rootPath = workspace.storageMode === 'project'
           ? workspace.rootPath
           : ports.cwd(sessionId)
@@ -398,11 +400,11 @@ function createElectronRewindFilePort(sessionId: string) {
           const store = createRewindStore(ports.paths, sessionId)
           return (await store.readObject(backupRef)).toString('utf8')
         },
-        async authorizePath(path, scope) {
+        async authorizePath(path, scope, shadowPlan) {
           const sessionId = scope?.sessionId
           if (!sessionId) throw new Error('文件授权缺少 sessionId')
           if (!scope?.rootId || !scope.relativePath) throw new Error('文件证据缺少 rootId/relativePath')
-          await createElectronRewindFilePort(sessionId).resolve(scope.rootId, scope.relativePath)
+          await createElectronRewindFilePort(sessionId, shadowPlan).resolve(scope.rootId, scope.relativePath)
         },
       },
       recovery: {
@@ -430,7 +432,7 @@ function createElectronRewindFilePort(sessionId: string) {
             })
           }
           if (plan?.shadowTurns?.length && plan.files) {
-            const filePort = createElectronRewindFilePort(sessionId)
+            const filePort = createElectronRewindFilePort(sessionId, true)
             for (const item of plan.files) {
               if (!item.rootId || !item.relativePath || item.action === 'keep') continue
               const inspected = await filePort.inspect(item.rootId, item.relativePath)
@@ -454,7 +456,7 @@ function createElectronRewindFilePort(sessionId: string) {
           if (!manifest) throw new Error('恢复记录不存在')
           const actions = (manifest.metadata?.fileActions as import('@profer/session-store').RewindJournalFileAction[] | undefined) ?? []
           if (status === 'committed') {
-            const filePort = createElectronRewindFilePort(sessionId)
+            const filePort = createElectronRewindFilePort(sessionId, true)
             for (const action of actions) {
               if (action.afterRevision !== 'pending-shadow') continue
               const inspected = await filePort.inspect(action.rootId, action.relativePath)
@@ -553,7 +555,7 @@ function createElectronRewindFilePort(sessionId: string) {
             throw Object.assign(new Error('回退后会话已变化，不能安全覆盖恢复'), { code: 'PLAN_STALE' })
           }
           const fileActions = (journal?.actions?.length ? journal.actions : (metadata.fileActions as import('@profer/session-store').RewindJournalFileAction[] | undefined) ?? [])
-          const filePort = createElectronRewindFilePort(sessionId)
+          const filePort = createElectronRewindFilePort(sessionId, Boolean((metadata.plan as { shadowTurns?: string[] } | undefined)?.shadowTurns?.length))
           const resolvedActions = fileActions.map(action => ({ action, scope: { sessionId, rootId: action.rootId, relativePath: action.relativePath } }))
           const currentFiles = [] as Array<{ action: typeof fileActions[number]; version: import('@profer/session-store').StoredFileVersion }>
           for (const entry of resolvedActions) {

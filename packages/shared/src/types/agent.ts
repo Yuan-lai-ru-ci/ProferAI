@@ -1113,6 +1113,12 @@ export interface AgentSessionMeta {
   automationGraduated?: boolean
   /** 回溯放弃抽取的增量水位：已分析到的最新轮次索引（下次只分析 > 此值的新增轮次） */
   lastAnalyzedTurn?: number
+  /**
+   * 该会话由交接流程创建时，记录交接文档的绝对路径。
+   * project-context 读取后注入系统提示，agent 首轮即可直接 read 文件，
+   * 不再依赖渲染层注入 agentPendingPrompt。
+   */
+  handoffPath?: string
   /** 创建时间戳 */
   createdAt: number
   /** 更新时间戳 */
@@ -2715,6 +2721,7 @@ export const AGENT_IPC_CHANNELS = {
   OPEN_BROWSER: 'agent:open-browser',
   LIST_BROWSER_TABS: 'agent:list-browser-tabs',
   CREATE_BROWSER_TAB: 'agent:create-browser-tab',
+  SET_BROWSER_MANUAL_CONTROL: 'agent:set-browser-manual-control',
   SELECT_BROWSER_TAB: 'agent:select-browser-tab',
   CLOSE_BROWSER_TAB: 'agent:close-browser-tab',
   GET_BROWSER_STATE: 'agent:get-browser-state',

@@ -339,6 +339,8 @@ async function recordTurnAttribution(input: RecordTurnAttributionInput): Promise
   let note: string | undefined
   if (!result.ok) {
     note = result.error ?? '采集失败'
+  } else if (!beforeCommitId && !(context.editSet && !result.commitId)) {
+    note = '缺少 turn-before 基线'
   } else if (!result.commitId) {
     // 编辑集轮次没有受控写入时本来就没有边界，不是失败。
     if (!context.editSet) note = '缺少结束边界'
@@ -368,6 +370,8 @@ async function recordTurnAttribution(input: RecordTurnAttributionInput): Promise
     forkOf = undefined
   }
 
+  // 同一路径混有 shell 观察时，只保存版本。受控工具的局部修改不能替整段差异确认归属。
+  const observed = mapEditFactsToShadowEdits(input.roots, (context.edits ?? []).filter(edit => edit.observed))
   const record = buildShadowTurnAttribution({
     workspaceId: workspace.id,
     sessionId: input.sessionId,
@@ -394,6 +398,10 @@ async function recordTurnAttribution(input: RecordTurnAttributionInput): Promise
     ...(forkOf ? { forkOf } : {}),
   })
 
+  const observedKeys = new Set(observed.map(file => `${file.rootId}\0${file.relativePath}`))
+  for (const change of record.changes) {
+    if (observedKeys.has(`${change.rootId}\0${change.path}`)) change.attribution = 'unconfirmed'
+  }
   appendShadowTurnAttribution(shadowDir, record)
 }
 

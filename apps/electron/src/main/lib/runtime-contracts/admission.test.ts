@@ -86,7 +86,6 @@ for (const runtime of ['claude', 'pi'] as const) {
         },
       })
       let contexts = 0
-      let checkpoints = 0
       let completions = 0
       const deps: Parameters<typeof runRuntimeHeadlessEntry>[2] = {
         execution: { ownership, isRunning: id => coordinator.isRunning(id) },
@@ -96,7 +95,6 @@ for (const runtime of ['claude', 'pi'] as const) {
             preset, presetReference: { presetId: preset.id, presetScope: 'user-global' },
           } }
         },
-        beginCheckpointTurn: () => { checkpoints += 1; return undefined },
         run: (query, callbacks) => coordinator.run(query, callbacks),
         sessions: { getMeta: () => undefined, appendMessages() {}, updateMeta: () => undefined, getMessages: () => [] },
         messages: () => [], emitPlanModeEvent() {}, onRunStarted() {}, applyCompletionUnread() {},
@@ -111,7 +109,6 @@ for (const runtime of ['claude', 'pi'] as const) {
       try {
         await expect(runRuntimeHeadlessEntry({ ...input, userMessage: 'rejected' }, { onEvent() {} }, deps)).rejects.toMatchObject({ name: 'AgentRunAlreadyActiveError' })
         expect(contexts).toBe(1)
-        expect(checkpoints).toBe(1)
         expect(shadowStarts).toBe(beforeShadow)
         expect(getAgentRuntimeRunFacts(sessionId)).toBe(activeFacts)
         expect(agentRuntimePolicyRuns.getForRun(sessionId)).toBe(activePolicy)

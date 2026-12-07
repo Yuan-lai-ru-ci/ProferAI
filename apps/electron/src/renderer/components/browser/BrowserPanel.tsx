@@ -22,6 +22,7 @@ import { detectIsWindows } from '@profer/ui'
 import { BROWSER_RISK_DISCLAIMER_VERSION } from '@/types/settings'
 import { BrowserViewport } from './BrowserViewport'
 import { BrowserStartPage } from './BrowserStartPage'
+import { BrowserTaskControls } from './BrowserTaskControls'
 import { BrowserFindBar } from './BrowserFindBar'
 import { BrowserScriptDialogCard } from './BrowserScriptDialogCard'
 import { useShortcut } from '@/hooks/useShortcut'
@@ -211,6 +212,26 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
 
   const activeTabId = state?.activeTabId ?? ''
   const agentTabId = state?.agentTabId ?? ''
+  const manual = !!state?.manualControlTabId
+  const taskPage = state?.tabs.find(tab => tab.tabId === (state.manualControlTabId || agentTabId))
+  const [switchingControl, setSwitchingControl] = React.useState(false)
+  const switchingRef = React.useRef(false)
+  const toggleTaskControl = async () => {
+    if (!taskPage || switchingRef.current) return
+    const intent = captureBrowserOpenIntent(store, sessionId, activeTabId)
+    switchingRef.current = true
+    setSwitchingControl(true)
+    try {
+      const next = await window.electronAPI.setAgentBrowserManualControl({ sessionId, tabId: taskPage.tabId, manual: !manual })
+      if (!manual) openBrowserTabManually(store, sessionId, next, taskPage.tabId, intent)
+      else toast.success('已交还，Agent 可以继续操作浏览器')
+    } catch (error) {
+      toast.error(manual ? '未能交还任务页' : '未能接管任务页', { description: error instanceof Error ? error.message : String(error) })
+    } finally {
+      switchingRef.current = false
+      setSwitchingControl(false)
+    }
+  }
   const riskBlocked = riskAcknowledged !== true
   // 后退/前进/刷新是用户主动发起的导航，必须有可见的进行中与失败反馈；
   // 之前这三个按钮只发 IPC、不等待结果，失败时界面无任何提示。
@@ -504,6 +525,11 @@ export function BrowserPanel({ sessionId, state, visible, active = false, avoidW
         )}
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" aria-label="在网页中查找" disabled={riskBlocked || !state?.url || !!state?.dialog} onClick={openFind}><Search className="size-3.5" /></Button>
         </div>
+      )}
+      {state && taskPage && !riskBlocked && (
+        <BrowserTaskControls title={taskPage.title} manual={manual} viewing={taskPage.tabId === activeTabId} pending={switchingControl}
+          onView={() => openBrowserTabManually(store, sessionId, state, taskPage.tabId, captureBrowserOpenIntent(store, sessionId, activeTabId))}
+          onToggle={() => void toggleTaskControl()} />
       )}
       {findOpen && visible && !tabInteractionBlocked && !state?.dialog && <BrowserFindBar key={activeTabId} state={state?.find ?? null} onFind={findPage} onClose={closeFind} inputRef={findInputRef} />}
       {showActivity && activity && !isFilePreviewMode && (

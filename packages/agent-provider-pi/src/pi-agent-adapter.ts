@@ -74,6 +74,7 @@ import { createProferAgentsFilesOverride, createProferProjectInstructionFilesOve
 import { ProjectInstructionScopeController } from './pi/project-instruction-scope'
 import { createCodexFastModeExtension, withCodexFastModeServiceTier } from './pi/codex-fast-mode'
 import { createCodexRequestSettingsExtension } from './pi/codex-request-settings'
+import { createPiProviderTiming } from './harness/provider-timing'
 import { createDeepSeekReasoningRequestExtension } from './pi/deepseek-reasoning-request-settings'
 import { createMistralReasoningRequestExtension } from './pi/mistral-reasoning-request-settings'
 import { createOpenAIReasoningRequestExtension } from './pi/openai-reasoning-request-settings'
@@ -246,6 +247,8 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   onFileMutation?: (fact: PiFileMutationFact) => void | Promise<void>
   /** Bash 差分只供低置信度 chip 展示，禁止用于 rewind 或 Shadow 写入归属。 */
   onFileChangeObserved?: (toolCallId: string, fact: FileWriteFact) => void
+  /** 只保存 Bash 运行期间观察到的版本，不据此确认写入归属。 */
+  onShellFileVersions?: (change: { path: string; before?: Uint8Array; after?: Uint8Array }) => void
   /** Passive lifecycle feed for Pi Host Harness; observers cannot control Session or queue prompts. */
   onHarnessLifecycle?: PiHarnessLifecycleObserver
   thinkingLevel?: AgentThinkingLevel
@@ -1715,35 +1718,38 @@ export function createControlledLocalBashOperations(
 }
 
 /**
- * Bash 目录差分仅是低置信度 chip 观察，不能证明文件归属，也不产生 rewind/Shadow 证据。
+ * Bash 目录差分是执行期间的文件系统观察。普通文件的前后字节进入 Shadow 编辑集；
+ * 它仍不是受控写入，不能据此覆盖并发用户编辑。
  */
 
 function withBashFileChangeObservation(
   operations: BashOperations,
   cwd: string,
-  onFileChangeObserved: PiAgentQueryOptions['onFileChangeObserved'] | undefined,
+  onFileChangeObserved: PiAgentQueryOptions['onFileChangeObserved'],
+  onShellFileVersions: PiAgentQueryOptions['onShellFileVersions'],
 ): BashOperations {
-  if (!onFileChangeObserved) return operations
+  if (!onFileChangeObserved && !onShellFileVersions) return operations
   return {
     async exec(command, executionCwd, options) {
       const toolCallId = piToolExecutionContext.getStore()?.toolCallId
       if (!toolCallId) return operations.exec(command, executionCwd, options)
       const scanRoot = resolve(executionCwd || cwd)
-      let before: Awaited<ReturnType<typeof snapshotTree>> = null
-      try { before = await snapshotTree(scanRoot) } catch { /* 观察失败不能影响 Bash */ }
+      const captureContent = !!onShellFileVersions && scanRoot === resolve(cwd)
+      const snapshot = () => snapshotTree(scanRoot, { captureContent }).catch(() => null)
+      const before = await snapshot()
       if (!before) return operations.exec(command, executionCwd, options)
-      // operations 对非零退出返回 exitCode，SDK 稍后再转换为工具错误；
-      // 启动失败、超时或取消则抛出，不能把这些未完成执行记为完整观察。
       const result = await operations.exec(command, executionCwd, options)
-      try {
-        const after = await snapshotTree(scanRoot)
-        if (after && !options.signal?.aborted) {
-          for (const path of diffSnapshots(before, after)) {
-            try { onFileChangeObserved(toolCallId, { path, source: 'bash' }) } catch { /* chip 观察失败不影响执行 */ }
+      const after = await snapshot()
+      if (!after || options.signal?.aborted) return result
+      for (const path of diffSnapshots(before, after)) {
+        const previous = before.get(path)
+        const current = after.get(path)
+        try {
+          if (current) onFileChangeObserved?.(toolCallId, { path, source: 'bash' })
+          if (captureContent && (!previous || previous.content) && (!current || current.content)) {
+            onShellFileVersions?.({ path, before: previous?.content, after: current?.content })
           }
-        }
-      } catch {
-        // 快照只提供低置信度 chip，不得影响命令结果或生成恢复证据。
+        } catch { /* 观察失败不能改变命令结果。 */ }
       }
       return result
     },
@@ -1759,6 +1765,7 @@ function createProferBashToolOptions(
   backgroundTasks: BackgroundTaskPort = noOpBackgroundTasks,
   processRegistration: ProcessRegistrationPort = defaultProcessRegistrationPort,
   onFileChangeObserved?: PiAgentQueryOptions['onFileChangeObserved'],
+  onShellFileVersions?: PiAgentQueryOptions['onShellFileVersions'],
 ): BashToolOptions | undefined {
   const taskIds = new Map<string, string>()
   const currentToolCallId = (): string | undefined => piToolExecutionContext.getStore()?.toolCallId
@@ -1829,7 +1836,7 @@ function createProferBashToolOptions(
       spawnHook,
       operations: runtimeEnv?.shellKind === 'wsl'
         ? operations
-        : withBashFileChangeObservation(operations, cwd, onFileChangeObserved),
+        : withBashFileChangeObservation(operations, cwd, onFileChangeObserved, onShellFileVersions),
     }
   }
 
@@ -1845,6 +1852,7 @@ function createProferBashToolOptions(
       createControlledLocalBashOperations(sessionId, runtimeEnv?.shellPath, onToolExecutionResult, getTaskId, clearTaskId, backgroundTasks, processRegistration),
       cwd,
       onFileChangeObserved,
+      onShellFileVersions,
     ),
     spawnHook,
   }
@@ -1997,6 +2005,7 @@ export function buildBuiltinToolDefinitions(
   onFileWrite?: PiAgentQueryOptions['onFileWrite'],
   onFileMutation?: PiAgentQueryOptions['onFileMutation'],
   onFileChangeObserved?: PiAgentQueryOptions['onFileChangeObserved'],
+  onShellFileVersions?: PiAgentQueryOptions['onShellFileVersions'],
 ): ToolDefinition[] {
   const powerShellTool = commands
     ? createWindowsPowerShellToolDefinition(sdk, cwd, runtimeEnv, {}, sessionId, commands, backgroundTasks, processRegistration)
@@ -2004,7 +2013,7 @@ export function buildBuiltinToolDefinitions(
   const writeTool = sdk.createWriteToolDefinition(cwd, { operations: createStrictWriteOperations(onFileWrite, onFileMutation) })
   const definitions = [
     sdk.createReadToolDefinition(cwd),
-    sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved)),
+    sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved, onShellFileVersions)),
     ...(powerShellTool ? [powerShellTool] : []),
     sdk.createEditToolDefinition(cwd, { operations: createTrackedEditOperations(onFileWrite, onFileMutation) }),
     {
@@ -2276,6 +2285,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           input.onFileWrite,
           input.onFileMutation,
           input.onFileChangeObserved,
+          input.onShellFileVersions,
         ),
         ...buildProferProductToolDefinitions(sdk, input.canUseTool, input.goalReport),
       ])
@@ -2455,7 +2465,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
 
       // 代理作用域必须只覆盖模型 provider stream：在整个 session.prompt() 链上设
       // AsyncLocalStorage 会把 MCP/产品工具等同一 Agent loop 中的 fetch 也错误地送进 Codex 代理。
-      const providerStreamFn = session.agent.streamFunction
+      const timingPath = process.env.PROFER_PI_TIMING_JSONL
+      const timing = timingPath ? createPiProviderTiming(timingPath) : undefined
+      const providerStreamFn = timing ? timing.wrap(session.agent.streamFunction) : session.agent.streamFunction
       session.agent.streamFunction = (requestModel, context, options) => runWithPiRequestProxy(
         requestProxyDispatcher,
         () => providerStreamFn(requestModel, context, options),
@@ -2550,7 +2562,10 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         if (converted?.type === 'assistant') queue.push(converted)
       }, PI_PARTIAL_UPDATE_INTERVAL_MS)
 
-      unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+      const unsubscribeTiming = timing && session.subscribe(event => {
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') timing.toolEvent(event)
+      })
+      const unsubscribeEvents = session.subscribe((event: AgentSessionEvent) => {
         try {
           for (const lifecycleEvent of mapPiHarnessLifecycleEvent(event)) {
             try {
@@ -2765,6 +2780,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           queue.fail(error)
         }
       })
+      unsubscribe = () => { unsubscribeTiming?.(); unsubscribeEvents() }
 
       if (input.compactRequest) {
         // 手动压缩：走 pi 原生 session.compact()，而非把 /compact 当普通 prompt 发给模型。

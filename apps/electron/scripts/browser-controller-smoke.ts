@@ -1,6 +1,7 @@
 /** 独立进程验证真实 controller 的后台目标/窗口行为；只使用临时 profile 与本机 fixture。 */
 import { app, BrowserWindow, ipcMain, protocol, webContents } from 'electron'
 import { AGENT_IPC_CHANNELS, type BrowserViewState } from '@profer/shared'
+import { runT4Smoke } from './browser-controller-t4-smoke'
 import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,7 +18,8 @@ mkdirSync(process.env.PROFER_CONFIG_DIR, { recursive: true })
 // 只初始化隔离测试配置，不读取/改动用户确认状态。
 writeFileSync(join(process.env.PROFER_CONFIG_DIR, 'settings.json'), JSON.stringify({ browserRiskDisclaimerVersion: BROWSER_RISK_DISCLAIMER_VERSION }))
 app.setPath('userData', join(root, 'userData'))
-const artifacts = join(__dirname, 'artifacts')
+const t4 = process.env.PROFER_T4_SMOKE_ONLY === '1'
+const artifacts = t4 || process.env.PROFER_BACKGROUND_ENTER_SMOKE_ONLY === '1' ? join(root, 'artifacts') : join(__dirname, 'artifacts')
 mkdirSync(artifacts, { recursive: true })
 const checks: Array<{ name: string; passed: boolean; required?: boolean; details: unknown }> = []
 function check(name: string, passed: boolean, details: unknown = null): void {
@@ -27,6 +29,18 @@ function check(name: string, passed: boolean, details: unknown = null): void {
 const delay = (milliseconds: number): Promise<void> => new Promise(resolve => setTimeout(resolve, milliseconds))
 const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  if (req.url?.split('?')[0] === '/enter-fixture') {
+    res.end(`<!doctype html><meta charset="utf-8"><form><input aria-label="验收字段"><button>提交</button></form><script>
+      window.stats = { keys: [], submits: 0, clicks: 0, cancel: false };
+      document.querySelector('button').addEventListener('click', event => {stats.clicks++; if(stats.cancel) event.preventDefault()});
+      const field = document.querySelector('input');
+      for (const type of ['keydown','keyup']) document.addEventListener(type, event => {
+        stats.keys.push([type, event.key]);
+      });
+      document.querySelector('form').addEventListener('submit', event => { event.preventDefault(); stats.submits++; if (${t4}) { const output = document.createElement('output'); output.textContent = '结果:' + field.value; document.body.append(output); } });
+    </script>`)
+    return
+  }
   if (req.url === '/slow') {
     res.write('<!doctype html><title>slow</title><h1>加载中</h1>')
     return
@@ -95,6 +109,122 @@ async function run(): Promise<void> {
   controller.setForegroundSession('s1')
   const nativeChildrenBefore = owner.contentView.children.length
   const display = await controller.createDisplayTab('s1', `${base}/user`)
+  if (process.env.PROFER_T4_PUBLIC_BENCH === '1') {
+    // 仅手动运行的公网冒烟；临时 profile，无登录。计时包含页面导航，不含模型。
+    const samples: Array<{ arm: string; round: number; ms: number; calls: number; ok: boolean; error?: string }> = []
+    for (let round = 0; round <= 5; round++) {
+      for (const arm of (round % 2 ? ['paired', 'split'] : ['split', 'paired'])) {
+        const work = await controller.createNewTab('s1'); const tabId = work.tabId
+        let calls = 0; const start = performance.now()
+        try {
+          calls++; await controller.navigate('s1', 'https://www.bing.com/', tabId)
+          calls++; await controller.waitFor('s1', {kind:'selector',value:'#sb_form_q'}, 3000, tabId)
+          calls++; const { elements } = await controller.observe('s1', tabId, 120)
+          const field = elements.find(x => x.editable && /输入搜索词|enter your search|search box/i.test(x.name))
+          if (!field) throw new Error('主页本轮未就绪或未找到搜索控件，不盲试')
+          calls++; await controller.fill('s1', field.ref, 'profer agent', tabId, undefined, arm === 'paired')
+          if (arm === 'split') { calls++; await controller.domAction('s1', { action: 'click', selector:'input#sb_form_go' }, tabId) }
+          if (arm === 'split') { calls++; await controller.waitFor('s1', {kind:'selector',value:'li.b_algo h2 a'}, 6500, tabId) }
+          calls++; const titles = await controller.extract('s1', {selector:'li.b_algo h2 a',mode:'text',limit:3,...(arm === 'paired' ? { waitForCount: 3, timeoutMs: 6500 } : {})}, tabId)
+          const ok = !titles.timedOut && new URL(titles.url).searchParams.get('q') === 'profer agent' && titles.items.length === 3 && titles.items.every(item => !!item.text?.trim())
+          samples.push({arm, round, ms:performance.now()-start, calls, ok, ...(!ok ? {error:'结果验收未满足'} : {})})
+        } catch (e) { samples.push({arm, round, ms:performance.now()-start, calls, ok:false, error:String(e)}) }
+        await controller.closeAgentTab('s1', tabId)
+      }
+    }
+    writeFileSync(join(root,'bing-t4.json'), JSON.stringify(samples,null,2)); console.log('[public-bench]', root, JSON.stringify(samples))
+    check('live-bing-completed', samples.every(x=>x.ok)); finish(); return
+  }
+  if (process.env.PROFER_MANUAL_CONTROL_SMOKE_ONLY === '1') {
+    const work = await controller.createNewTab('s1', `${base}/agent`)
+    // 用两个真实网页和产品面板验证按钮 -> preload -> main -> 状态回推，不连接真实 Agent。
+    await js(`dispatchEvent(new CustomEvent('smoke-options',{detail:{panels:true}}));dispatchEvent(new CustomEvent('smoke-pages',{detail:${JSON.stringify([display.activeTabId, work.tabId])}}))`)
+    const button = (label: string) => `Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)})`
+    await wait(`!!(${button('接管任务页')})`)
+    await js(`${button('接管任务页')}.click()`)
+    await wait(`!!(${button('交还给 Agent')})`)
+    check('user-holds-task-tab', controller.getState('s1')?.manualControlTabId === work.tabId)
+    let stopped = false
+    try { await controller.evaluate('s1', 'document.title', work.tabId) } catch (e) { stopped = String(e).includes('接管') }
+    check('agent-stopped-while-user-controls', stopped)
+    const input = { sessionId: 's1', tabId: work.tabId, url: `${base}/manual-user` }
+    await js(`window.electronAPI.navigateAgentBrowser(${JSON.stringify(input)})`)
+    check('user-can-navigate-while-agent-paused', controller.getState('s1')?.tabs.some(p=>p.tabId===work.tabId && p.url===input.url) === true)
+    await js(`${button('交还给 Agent')}.click()`)
+    await wait(`!!(${button('接管任务页')}) && !(${button('交还给 Agent')})`)
+    check('release-allows-fresh-agent-read', !controller.getState('s1')?.manualControlTabId && (await controller.evaluate('s1','location.pathname',work.tabId)).result === '/manual-user')
+    finish(); return
+  }
+  if (t4 || process.env.PROFER_BACKGROUND_ENTER_SMOKE_ONLY === '1') {
+    const work = await controller.createNewTab('s1', `${base}/enter-fixture`)
+    const id = await js<number>(`Array.from(document.querySelectorAll('webview')).find(n=>JSON.parse(n.dataset.browserGuestKey)[1]===${JSON.stringify(work.tabId)}).getWebContentsId()`)
+    const guest = webContents.fromId(id)
+    if (!guest || guest.hostWebContents !== owner.webContents) throw new Error('后台 guest 不属于哨兵窗口')
+    const field = (await controller.observe('s1', work.tabId)).elements.find(e => e.editable && e.name === '验收字段')
+    if (!field) throw new Error('缺少 guest 字段 ref')
+    if (t4) {
+      controller.selectTab('s1', work.tabId)
+      await js(`dispatchEvent(new CustomEvent('smoke-pages',{detail:${JSON.stringify([work.tabId])}}))`)
+      await wait(`document.querySelector('[data-fixture-slot=${JSON.stringify(work.tabId)}]') !== null`)
+    }
+    owner.setAlwaysOnTop(true)
+    owner.show()
+    app.focus({ steal: true })
+    owner.focus()
+    await js(`(() => {
+      const d = document.createElement('textarea'); d.id='sentinel'; d.value='宿主草稿'; document.body.append(d); d.focus();
+      const h = window.hostStats = { queue:0, sends:0, blurs:0, edits:0 };
+      d.addEventListener('blur',()=>h.blurs++); d.addEventListener('input',()=>h.edits++);
+      document.addEventListener('keydown',e=>{ if(e.key==='Enter'){ h.queue++; h.sends++; e.preventDefault(); } },true);
+    })()`)
+    // macOS may finish activating a newly opened test window after its DOM is ready.
+    // Establish the precondition before collecting evidence, never refocus during an action.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (owner.isFocused() && await js<boolean>("document.hasFocus() && document.activeElement.id==='sentinel'")) break
+      owner.moveTop(); app.focus({ steal: true }); owner.focus(); owner.webContents.focus()
+      await js("document.getElementById('sentinel').focus()")
+      await delay(150)
+    }
+    check('host-focused-precondition', owner.isFocused() && await js<boolean>("document.hasFocus() && document.activeElement.id==='sentinel'"))
+    await js('hostStats.blurs=hostStats.edits=0')
+    owner.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
+    owner.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
+    await wait('hostStats.queue===1 && hostStats.sends===1')
+    check('host-positive-queue-and-send', await js('hostStats.queue===1 && hostStats.sends===1'))
+    await js(`hostStats.queue=hostStats.sends=0;document.activeElement.setSelectionRange(1,3)`)
+    const isolated = async (stage: string) => {
+      const focus = await js<{ host: boolean; draft: string; selection: number[]; field: string; counts: number[] }>(`({host:document.hasFocus(),field:document.activeElement.id,draft:document.activeElement.value,selection:[document.activeElement.selectionStart,document.activeElement.selectionEnd],counts:Object.values(hostStats)})`)
+      const guestHasDOMFocus = await guest.executeJavaScript('document.hasFocus()')
+      const displayUnchanged = controller.getState('s1')?.activeTabId === (t4 ? work.tabId : display.activeTabId)
+      check(`host-isolated-${stage}`, owner!.isFocused() && focus.host && focus.field==='sentinel' && focus.draft==='宿主草稿' && focus.selection.join(',')==='1,3' && focus.counts.every(v=>v===0) && !guestHasDOMFocus && displayUnchanged,
+        { ...focus, windowFocused:owner!.isFocused(), guestHasDOMFocus, displayUnchanged })
+    }
+    await isolated('before')
+    if (t4) {
+      const failures: string[] = []
+      const inspectHost = async (stage: string) => {
+        try { await isolated(stage) } catch (error) {
+          failures.push(String(error))
+          // 每个独立样本保留原始计数，再清零；最终仍返回非零退出码。
+          await js('hostStats.queue=hostStats.sends=hostStats.blurs=hostStats.edits=0')
+        }
+      }
+      await runT4Smoke(controller, work.tabId, guest, field.ref, base, inspectHost, (name, passed, details) => {
+        checks.push({name, passed, details})
+        if (!passed) failures.push(name)
+      })
+      if (failures.length) throw new Error(`T4 未通过：${failures.join(', ')}`)
+      finish(); return
+    }
+    await controller.fill('s1', field.ref, '后台内容', work.tabId)
+    check('guest-fill', await guest.executeJavaScript(`document.querySelector('input').value==='后台内容'`))
+    await isolated('fill')
+    const refusal = await controller.press('s1', 'Enter', work.tabId).then(() => '', e => String(e))
+    check('raw-enter-refused-without-page-focus', /焦点/.test(refusal), refusal)
+    check('raw-enter-no-guest-events', await guest.executeJavaScript('stats.keys.length===0 && stats.clicks===0 && stats.submits===0'))
+    await isolated('refused-enter')
+    finish(); return
+  }
   // Identical renderer, two real BrowserWindows sharing the profile. Check the guest's
   // embedding host, not merely the returned page state or a focused window id.
   const secondary = new BrowserWindow({ show: false, webPreferences: { preload: join(__dirname, 'preload.cjs'), webviewTag: true, sandbox: true, contextIsolation: true, nodeIntegration: false } })
@@ -343,8 +473,9 @@ async function run(): Promise<void> {
   }
   controller.selectTab('s1', display.activeTabId)
   await controller.domAction('s1', { action: 'focus', selector: '#field' }, work.tabId)
-  await controller.press('s1', 'Tab', work.tabId)
-  check('agent-input-does-not-select-pane', controller.getState('s1')?.activeTabId === display.activeTabId)
+  let tabInputRefused = false
+  try { await controller.press('s1', 'Tab', work.tabId) } catch (e) { tabInputRefused = String(e).includes('接管') }
+  check('unsafe-tab-input-stops-without-selecting-pane', tabInputRefused && controller.getState('s1')?.activeTabId === display.activeTabId)
   guardWindow.focus()
   await delay(100)
   await js("dispatchEvent(new CustomEvent('smoke-options',{detail:{panels:false}}))")

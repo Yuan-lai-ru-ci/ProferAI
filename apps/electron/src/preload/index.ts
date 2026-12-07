@@ -345,6 +345,7 @@ export interface ElectronAPI {
   openAgentBrowser: (sessionId: string) => Promise<import('@profer/shared').BrowserViewState>
   listAgentBrowserTabs: (sessionId: string) => Promise<import('@profer/shared').BrowserTabListResult>
   createAgentBrowserTab: (input: import('@profer/shared').BrowserCreateTabInput) => Promise<import('@profer/shared').BrowserViewState>
+  setAgentBrowserManualControl: (input: import('@profer/shared').BrowserManualControlInput) => Promise<import('@profer/shared').BrowserViewState>
   selectAgentBrowserTab: (input: import('@profer/shared').BrowserTabInput) => Promise<import('@profer/shared').BrowserViewState>
   closeAgentBrowserTab: (input: import('@profer/shared').BrowserTabInput) => Promise<import('@profer/shared').BrowserViewState | null>
   getAgentBrowserState: (sessionId: string) => Promise<import('@profer/shared').BrowserViewState | null>
@@ -2080,6 +2081,7 @@ const electronAPI: ElectronAPI = {
   },
   listAgentBrowserTabs: (sessionId: string) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_BROWSER_TABS, sessionId),
   createAgentBrowserTab: (input: import('@profer/shared').BrowserCreateTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.CREATE_BROWSER_TAB, input),
+  setAgentBrowserManualControl: (input: import('@profer/shared').BrowserManualControlInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.SET_BROWSER_MANUAL_CONTROL, input),
   selectAgentBrowserTab: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.SELECT_BROWSER_TAB, input),
   closeAgentBrowserTab: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.CLOSE_BROWSER_TAB, input),
   getAgentBrowserState: (sessionId: string) => {

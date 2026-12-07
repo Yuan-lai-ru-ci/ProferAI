@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentSessionMeta, SDKMessage } from '@profer/shared'
-import { currentDelegationExecutions } from './current-delegation-projection'
+import { currentDelegationExecutions, turnDelegationIds } from './current-delegation-projection'
 function session(id: string, overrides: Partial<AgentSessionMeta> = {}): AgentSessionMeta { return { id, title: id, createdAt: 1, updatedAt: 1, ...overrides } }
 function toolResult(value: unknown): SDKMessage { return { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'delegate', content: JSON.stringify(value) }] }, parent_tool_use_id: null } as SDKMessage }
 describe('current 委派执行记录选择', () => {
@@ -30,4 +30,14 @@ describe('current 委派执行记录选择', () => {
     expect(currentDelegationExecutions('parent', [], [make({ relation: 'independent' })])).toEqual([])
     expect(currentDelegationExecutions('parent', [session('execution', { sourceSessionId: 'other', sourceDelegationId: 'task', delegationPlacement: 'current' })], [make({})])).toEqual([])
   })
+})
+
+test('轮末汇总仅归属发起派工的回合，同一子会话只读取一次', () => {
+  const data = { delegation: { delegationId: 'task', placement: 'current', projection: { sessionId: 'parent', taskId: 'task', executionSessionId: 'child' } } }
+  const call = (name: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'delegate', name, input: {} }] } }) as SDKMessage
+  const result = toolResult(data)
+  expect(turnDelegationIds('parent', [call('mcp__collaboration__delegate_agents'), result, result])).toEqual(['child'])
+  expect(turnDelegationIds('parent', [call('mcp__collaboration__wait_for_delegations'), result])).toEqual([])
+  expect(turnDelegationIds('core:remote:parent', [call('mcp__collaboration__delegate_agent'), result])).toEqual(['core:remote:child'])
+  expect(turnDelegationIds('other', [call('mcp__collaboration__delegate_agent'), result])).toEqual([])
 })

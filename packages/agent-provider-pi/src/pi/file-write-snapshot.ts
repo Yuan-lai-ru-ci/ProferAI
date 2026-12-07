@@ -1,21 +1,12 @@
-/**
- * Bash 写入的兜底检测：执行前后对工作目录做一次「只看元数据」的快照。
- *
- * 为什么需要它：`sed -i`、`python3 -c "open(...)"`、heredoc 这些写入不经过
- * Profer 的受控 operations，只能在命令执行后观察文件系统事实。这里刻意只
- * 记录 `(mtimeMs, size)`，不读内容、不做哈希，成本随文件数线性增长。
- *
- * 为什么可以放弃：这不是主路径。主路径是 write/edit 工具的受控写入上报；
- * 快照只负责「Bash 顺带生成了文件」这类场景，因此一旦超出预算就返回 null，
- * 调用方不上报，避免为了兜底把主流程拖慢。
- */
-
-import { readdir, stat } from 'node:fs/promises'
+/** Bash 执行期间观察普通文件。默认只取元数据，托管宿主可为 Shadow 历史额外获取有界的文件内容。 */
+import { constants } from 'node:fs'
+import { open, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export interface FileSnapshotEntry {
   mtimeMs: number
   size: number
+  content?: Uint8Array
 }
 
 export type FileSnapshot = Map<string, FileSnapshotEntry>
@@ -24,6 +15,10 @@ export type FileSnapshot = Map<string, FileSnapshotEntry>
 const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
+  '.context',
+  '.claude',
+  '.runtime',
+  '.profer',
   'dist',
   'build',
   'out',
@@ -43,6 +38,7 @@ const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_BUDGET_MS = 800
 
 export interface SnapshotOptions {
+  captureContent?: boolean
   maxFiles?: number
   maxDepth?: number
   budgetMs?: number
@@ -59,6 +55,8 @@ export async function snapshotTree(root: string, options: SnapshotOptions = {}):
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const deadline = Date.now() + (options.budgetMs ?? DEFAULT_BUDGET_MS)
   const snapshot: FileSnapshot = new Map()
+  // 每侧最多保留 32 MiB；过大的文件仍有元数据可用于展示，但不能作为恢复版本。
+  let remainingBytes = 32 * 1024 * 1024
 
   async function walk(dir: string, depth: number): Promise<boolean> {
     if (depth > maxDepth || Date.now() > deadline) return false
@@ -67,7 +65,7 @@ export async function snapshotTree(root: string, options: SnapshotOptions = {}):
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
       // 目录不可读不构成失败：权限问题不该让整轮检测放弃。
-      return true
+      return !options.captureContent
     }
     for (const entry of entries) {
       if (snapshot.size >= maxFiles || Date.now() > deadline) return false
@@ -80,9 +78,25 @@ export async function snapshotTree(root: string, options: SnapshotOptions = {}):
       if (!entry.isFile()) continue
       try {
         const info = await stat(fullPath)
-        snapshot.set(fullPath, { mtimeMs: info.mtimeMs, size: info.size })
+        const item: FileSnapshotEntry = { mtimeMs: info.mtimeMs, size: info.size }
+        if (options.captureContent && info.isFile() && info.size <= remainingBytes) {
+          const file = await open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
+          try {
+            const opened = await file.stat()
+            if (opened.isFile() && opened.ino === info.ino && opened.dev === info.dev && opened.size === info.size) {
+              const bytes = Buffer.alloc(info.size)
+              const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+              const last = await file.stat()
+              if (bytesRead === info.size && last.size === info.size && last.mtimeMs === info.mtimeMs) {
+                item.content = bytes
+                remainingBytes -= bytes.length
+              }
+            }
+          } finally { await file.close() }
+        }
+        snapshot.set(fullPath, item)
       } catch {
-        // 快照期间文件被删除/替换，跳过即可。
+        if (options.captureContent) return false
       }
     }
     return true
@@ -92,17 +106,20 @@ export async function snapshotTree(root: string, options: SnapshotOptions = {}):
   return complete ? snapshot : null
 }
 
-/**
- * 找出 after 中新增或修改的文件（删除不在展示范围内，按需求忽略）。
- *
- * 只比较 `(mtimeMs, size)`：`sed -i`/`cp -p` 会换 inode 但 mtime 可能被保留，
- * 这类边缘场景宁可漏报，也不引入内容哈希的扫描成本。
- */
+/** 找出两次快照之间新增、改写或删除的普通文件。 */
 export function diffSnapshots(before: FileSnapshot, after: FileSnapshot): string[] {
   const changed: string[] = []
-  for (const [path, entry] of after) {
+  const paths = new Set([...before.keys(), ...after.keys()])
+  for (const path of paths) {
     const previous = before.get(path)
-    if (!previous || previous.mtimeMs !== entry.mtimeMs || previous.size !== entry.size) {
+    const current = after.get(path)
+    if (!previous || !current) {
+      changed.push(path)
+      continue
+    }
+    if (previous.content && current.content) {
+      if (Buffer.compare(previous.content, current.content) !== 0) changed.push(path)
+    } else if (previous.mtimeMs !== current.mtimeMs || previous.size !== current.size) {
       changed.push(path)
     }
   }

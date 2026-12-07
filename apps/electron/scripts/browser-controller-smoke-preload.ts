@@ -4,6 +4,8 @@ import type { BrowserGuestRequest, BrowserGuestVisibility, BrowserViewState } fr
 
 contextBridge.exposeInMainWorld('electronAPI', {
   createAgentBrowserTab: (input: import('@profer/shared').BrowserCreateTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.CREATE_BROWSER_TAB, input),
+  setAgentBrowserManualControl: (input: import('@profer/shared').BrowserManualControlInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.SET_BROWSER_MANUAL_CONTROL, input),
+  selectAgentBrowserTab: (input: import('@profer/shared').BrowserTabInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.SELECT_BROWSER_TAB, input),
   connectBrowserGuestHost: () => ipcRenderer.invoke(AGENT_IPC_CHANNELS.CONNECT_BROWSER_GUEST_HOST),
   bindBrowserGuest: (claim: import('@profer/shared').BrowserGuestClaim) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.BIND_BROWSER_GUEST, claim),
   onBrowserGuestsChanged: (callback: (requests: BrowserGuestRequest[]) => void) => {
