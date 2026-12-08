@@ -17,6 +17,7 @@ import {
   isSessionWindowSender,
   normalizeInitialTab,
 } from './main-app-windows'
+import { startWindowDrag, stopWindowDrag } from './window-drag'
 
 async function isMovingChatActive(sessionId: string): Promise<boolean> {
   const match = /^core-chat:([^:]+):(.+)$/.exec(sessionId)
@@ -69,6 +70,18 @@ export function registerWindowIpc(): void {
   ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (win && !win.isDestroyed()) win.close()
+  })
+
+  // macOS 27 自绘标题栏拖动回归（FB25207761）的兜底：渲染进程按下标题栏后
+  // 由主进程按光标位移直接移动窗口，绕开失效的 performWindowDragWithEvent:。
+  ipcMain.on(IPC_CHANNELS.WINDOW_DRAG_START, (event) => {
+    if (event.senderFrame !== event.sender.mainFrame) return
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win) startWindowDrag(win)
+  })
+  ipcMain.on(IPC_CHANNELS.WINDOW_DRAG_END, (event) => {
+    if (event.senderFrame !== event.sender.mainFrame) return
+    stopWindowDrag()
   })
   ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)

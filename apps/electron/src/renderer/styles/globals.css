@@ -661,6 +661,14 @@
   app-region: drag;
 }
 
+/* macOS 27+：自绘标题栏的原生拖动回归（Apple FB25207761）让 drag 区按不住。
+ * 此时 AppShell 会接管拖动并把 drag 区降级为 no-drag，避免原生命中区与
+ * 主进程 setPosition 双重位移。非受影响系统不会挂这个类，行为不变。 */
+body.profer-js-window-drag .titlebar-drag-region {
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
+}
+
 /* macOS 自定义红绿灯必须从原生窗口拖拽命中区中彻底排除；否则小按钮会无法点击。 */
 .mac-traffic-lights,
 .mac-traffic-lights button {

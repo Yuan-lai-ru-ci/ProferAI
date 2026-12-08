@@ -420,6 +420,12 @@ export interface ElectronAPI {
   windowMaximize: () => Promise<void>
   /** 关闭窗口 */
   windowClose: () => Promise<void>
+  /** macOS 27+ 自绘标题栏原生拖动回归的兜底开关 */
+  needsJsWindowDrag: boolean
+  /** 开始自绘标题栏拖动（主进程按光标位移移动窗口） */
+  windowDragStart: () => void
+  /** 结束自绘标题栏拖动 */
+  windowDragEnd: () => void
   /** 窗口是否处于最大化状态 */
   windowIsMaximized: () => Promise<boolean>
   /** macOS 窗口是否处于原生全屏状态 */
@@ -2154,6 +2160,19 @@ const electronAPI: ElectronAPI = {
 
   windowClose: () => {
     return ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE)
+  },
+
+  /** macOS 27+ 自绘标题栏原生拖动回归的兜底开关（渲染进程据此接管拖动） */
+  needsJsWindowDrag:
+    process.platform === 'darwin' &&
+    Number.parseInt(process.getSystemVersion().split('.')[0] ?? '0', 10) >= 27,
+
+  windowDragStart: () => {
+    ipcRenderer.send(IPC_CHANNELS.WINDOW_DRAG_START)
+  },
+
+  windowDragEnd: () => {
+    ipcRenderer.send(IPC_CHANNELS.WINDOW_DRAG_END)
   },
 
   windowIsMaximized: () => {

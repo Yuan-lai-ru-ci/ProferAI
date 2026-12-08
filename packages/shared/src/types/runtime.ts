@@ -399,6 +399,10 @@ export const IPC_CHANNELS = {
   WINDOW_MAXIMIZE: 'window:maximize',
   /** 关闭窗口 */
   WINDOW_CLOSE: 'window:close',
+  /** macOS 27+ 自绘标题栏拖动兜底：按下后由主进程按光标位移移动窗口 */
+  WINDOW_DRAG_START: 'window:drag-start',
+  /** 结束自绘标题栏拖动 */
+  WINDOW_DRAG_END: 'window:drag-end',
   /** 窗口是否最大化 */
   WINDOW_IS_MAXIMIZED: 'window:is-maximized',
   /** macOS 原生全屏状态查询 */
