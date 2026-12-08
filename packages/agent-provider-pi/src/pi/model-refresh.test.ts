@@ -66,6 +66,22 @@ describe('2026-11 新模型规格补齐', () => {
     }
   })
 
+  test('Given 自建渠道显式开启1M When 注册GPT6.2 Then模型窗口升到1M且显式关闭保持200K', async () => {
+    const enabled = fakeSdk()
+    await buildFixture(enabled.sdk, {
+      sessionId: 'refresh-on', apiKey: 'fixture-key', provider: 'custom',
+      baseUrl: 'https://gateway.invalid/v1', model: 'gpt-6.2-astra', context1m: true,
+    })
+    expect(enabled.models[0]).toMatchObject({ contextWindow: 1_000_000 })
+
+    const disabled = fakeSdk()
+    await buildFixture(disabled.sdk, {
+      sessionId: 'refresh-off', apiKey: 'fixture-key', provider: 'custom',
+      baseUrl: 'https://gateway.invalid/v1', model: 'gpt-6.2-astra', context1m: false,
+    })
+    expect(disabled.models[0]).toMatchObject({ contextWindow: 200_000 })
+  })
+
   test('Given Gemini4 When 界面读取推理能力 Then 与SDK真实支持的档位相同', async () => {
     expect((await resolvePiReasoningCapability('google', 'gemini-4-carbon'))?.levels).toEqual(['low', 'medium', 'high'])
     expect((await resolvePiReasoningCapability('google', 'gemini-4-hydrogen'))?.levels).toEqual(['low', 'medium', 'high', 'xhigh'])

@@ -1072,10 +1072,11 @@ export function createElectronAgentRuntimeQuery(input: AgentSendInput, options: 
   // 跨内核不可绕过校验（新链）：本函数是每个 runtime run 的必经点，也是宿主唯一能拿到
   // 渠道注册表的地方。非法请求在构造 query 时就报错，不会到达 provider（不会建进程、
   // 不会写 transcript、不会广播假终态）。
+  const channel = input.channelId ? getVisibleChannelById(input.channelId) : undefined
   const runtimeChannelConflict = resolveAgentRuntimeChannelConflict({
     sessionRuntime: options.runtime,
     channelId: input.channelId,
-    channel: input.channelId ? getVisibleChannelById(input.channelId) : undefined,
+    channel,
   })
   if (runtimeChannelConflict) throw new Error(runtimeChannelConflict)
   // B8：把运行级事实写进宿主侧 per-run 注册表（`setAgentRuntimeRunFacts` 已由入口写过
@@ -1095,8 +1096,12 @@ export function createElectronAgentRuntimeQuery(input: AgentSendInput, options: 
   // 只记录 light：standard 是缺省语义，写进去会让每次 standard run 的 metadata / run facts
   // 多一个恒等字段（下游按形状断言的地方会全部漂移）。
   if (promptMode === 'light') mergeAgentRuntimeRunFacts(input.sessionId, { promptMode })
+  const selectedModel = channel?.models.find((model) => model.id.toLowerCase() === input.modelId?.toLowerCase())
   const providerInput = {
     ...(options.providerInput ?? {}),
+    ...(options.runtime === 'pi' && selectedModel?.context1m !== undefined
+      ? { context1m: selectedModel.context1m }
+      : {}),
     ...(options.resumeSessionAt ? { resumeSessionAt: options.resumeSessionAt } : {}),
     ...(input.customMcpServers ? { customMcpServers: input.customMcpServers } : {}),
     ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),

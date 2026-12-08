@@ -55,8 +55,9 @@ mock.module('./agent-runtime-credentials', () => ({
     credentials: { apiKey: 'fixture-key', baseUrl: 'https://api.fixture.invalid', provider: 'custom', forceBearerAuth: false },
   }),
 }))
+const fixtureChannelModels: Array<{ id: string; name: string; enabled: boolean; context1m?: boolean }> = []
 const fixtureChannelById = (id: string) =>
-  id === 'channel-1' ? { id, provider: 'custom', baseUrl: 'https://api.fixture.invalid' } : undefined
+  id === 'channel-1' ? { id, provider: 'custom', baseUrl: 'https://api.fixture.invalid', models: fixtureChannelModels } : undefined
 mock.module('./channel-manager', () => ({
   getChannelById: fixtureChannelById,
   // 宿主现在走可见变体；OSS 语义下可见性由契约决定，测试里两者等价。
@@ -69,6 +70,7 @@ mock.module('./agent-workspace-manager', () => ({
   readWorkspaceProfile: () => ({ content: 'project instructions', relativePath: 'workspace-profile.md', isText: true, size: 20 }),
   getWorkspaceSkills: () => [{ slug: 'skill-a', enabled: true }, { slug: 'skill-disabled', enabled: false }],
   getEffectiveWorkspaceMcpConfig: () => ({ servers: { fixture: { enabled: true, command: 'fixture' }, disabled: { enabled: false, command: 'disabled' } } }),
+  getWorkspaceMcpConfig: () => ({ servers: { fixture: { enabled: true, command: 'fixture' }, disabled: { enabled: false, command: 'disabled' } } }),
   getWorkspaceMemoryArchivePath: (slug: string) => `/fixture/${slug}/.context/memory-archive`,
   // provider preparation 在 project 模式下用它与 settings 文件同值下发 autoMemoryDirectory。
   getWorkspaceAutoMemoryDir: (slug: string) => `/fixture/${slug}/.profer/memory`,
@@ -107,6 +109,25 @@ const { PRODUCT_MCP_INJECTION_ORDER, createElectronProductMcpInjectionPort } = a
 const { agentRuntimePolicyRuns } = await import('./agent-runtime-policy-snapshot')
 
 describe('Electron Agent host ports', () => {
+  test('Given a Pi query When its selected channel model has a 1M preference Then provider input receives the matching tri-state only', () => {
+    fixtureChannelModels.splice(0, fixtureChannelModels.length,
+      { id: 'fixture-model', name: 'Fixture', enabled: true, context1m: true },
+      { id: 'small-model', name: 'Small', enabled: true, context1m: false },
+    )
+    try {
+      const makeQuery = (sessionId: string, modelId: string, runtime: 'pi' | 'claude' = 'pi') =>
+        createElectronAgentRuntimeQuery({
+          sessionId, userMessage: 'fixture', channelId: 'channel-1', modelId,
+        }, { runtime })
+
+      expect(makeQuery('pi-context-on', 'fixture-model').providerInput?.context1m).toBe(true)
+      expect(makeQuery('pi-context-off', 'small-model').providerInput?.context1m).toBe(false)
+      expect(makeQuery('pi-context-unmatched', 'other-model').providerInput?.context1m).toBeUndefined()
+      expect(makeQuery('claude-context', 'fixture-model', 'claude').providerInput?.context1m).toBeUndefined()
+    } finally {
+      fixtureChannelModels.splice(0)
+    }
+  })
 
   test('Given a headless send input When creating a runtime query Then runtime-neutral fields and provider policy are preserved', () => {
     const query = createElectronAgentRuntimeQuery({
@@ -466,11 +487,12 @@ describe('Electron Agent host ports', () => {
   })
   test('Given the default host When provider query preparation runs Then it builds Pi options from prepared credentials and prompt', async () => {
     const host = createElectronAgentHost()
-    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture', providerInput: { permissionMode: 'bypassPermissions' } }, { credentials: { apiKey: 'fixture-key', baseUrl: 'https://api.fixture.invalid', provider: 'custom', forceBearerAuth: false }, systemPrompt: 'prepared prompt' }, new AbortController().signal)).resolves.toMatchObject({
+    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture', providerInput: { permissionMode: 'bypassPermissions', context1m: true } }, { credentials: { apiKey: 'fixture-key', baseUrl: 'https://api.fixture.invalid', provider: 'custom', forceBearerAuth: false }, systemPrompt: 'prepared prompt' }, new AbortController().signal)).resolves.toMatchObject({
       apiKey: 'fixture-key',
       baseUrl: 'https://api.fixture.invalid',
       provider: 'custom',
       permissionMode: 'bypassPermissions',
+      context1m: true,
       systemPrompt: 'prepared prompt',
     })
   })
