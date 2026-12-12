@@ -1,5 +1,16 @@
 [
   {
+    "id": "RE_kwDOTfo-884cl6ks",
+    "tag_name": "v0.17.40",
+    "name": "Profer v0.17.40",
+    "body": "# Profer v0.17.40\n\n- 修复 macOS 商业版被打包成开源实现的问题：主进程误用开源能力装配，导致「当前为开源版，不包含账号与官方模型服务」、登录与官方模型服务不可用。\n- 本次仅为打包修正，功能与 0.17.39 一致。\n- Core 版本 0.1.29。\n",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-12T17:37:47Z",
+    "published_at": "2026-12-12T18:04:00Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.40"
+  },
+  {
     "id": "RE_kwDOTfo-884cloAf",
     "tag_name": "v0.17.39",
     "name": "Profer v0.17.39",
