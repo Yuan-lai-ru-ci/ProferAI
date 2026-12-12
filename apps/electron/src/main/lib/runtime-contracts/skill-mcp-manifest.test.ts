@@ -13,6 +13,7 @@ mock.module('../agent-workspace-manager', () => ({
 }))
 mock.module('../global-skill-manager', () => ({
   prepareRuntimeSkills: () => ({ path: '/fixture/source' }),
+  prepareRuntimeSkillsSafe: () => ({ path: '/fixture/source' }),
   preparePolicyRuntimeSkills: async (_source: unknown, slugs: string[]) => ({ path: `/fixture/policy/${slugs.join('-')}` }),
   getRuntimeSkillsPath: (projection: { path: string }) => `${projection.path}/skills`,
 }))

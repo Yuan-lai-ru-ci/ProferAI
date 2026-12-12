@@ -143,8 +143,9 @@ describe('可移植项目', () => {
     expect(meta!.attachedFiles).toBeUndefined()
     expect(meta!.forkSourceDir).toBeUndefined()
 
-    // 工作区级预设引用改指新 slug
-    expect(meta!.presetReference?.workspaceSlug).toBe('copied-project')
+    // 工作区级预设引用不再指向旧工作区；目标工作区没有同名预设时回退到可用预设
+    expect(meta!.presetReference?.presetId).toBeTruthy()
+    expect(meta!.presetReference?.workspaceSlug).not.toBe(oldSlug)
 
     // 历史消息可读，项目内 blob 可还原
     expect(await blobStore.readBlob(portableBlobHash)).toBe(portableFullText)
