@@ -2,6 +2,8 @@
  * @profer/ui - 共享 UI 组件和 Hooks
  */
 
+export { Skeleton, SkeletonGroup } from './primitives/skeleton.tsx'
+export type { SkeletonProps } from './primitives/skeleton.tsx'
 export { Toaster } from './primitives/sonner.tsx'
 export { MarkdownPreview, MARKDOWN_PREVIEW_LIGHT_COMPONENTS } from './markdown-preview.tsx'
 export type { MarkdownPreviewProps } from './markdown-preview.tsx'

@@ -12,11 +12,13 @@ import { RefreshCw, Settings2 } from 'lucide-react'
 import type { GlobalMemorySummary } from '@profer/shared'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
   FullScreenView,
   ViewBody,
   ViewHeader,
+  viewContentWidthClass,
 } from '@/components/app-shell/FullScreenView'
 import { activeViewAtom, globalProfileFileAtom } from '@/atoms/active-view'
 import { userProfileAtom } from '@/atoms/user-profile'
@@ -90,12 +92,63 @@ function buildSummary(drafts: Record<QuickFieldKey, string>): string {
 
 function ProfileSkeleton(): React.ReactElement {
   return (
-    <div className="mx-auto w-full max-w-[880px] px-6 pb-12 pt-7 sm:px-8" aria-busy="true">
-      <div className="h-[188px] animate-pulse rounded-2xl border border-border/70 bg-muted/30 motion-reduce:animate-none" />
-      <div className="mt-6 h-[260px] animate-pulse rounded-2xl border border-border/70 bg-muted/30 motion-reduce:animate-none" />
-      <div className="mt-6 h-[150px] animate-pulse rounded-2xl border border-border/70 bg-muted/30 motion-reduce:animate-none" />
-      <span className="sr-only">正在读取我的画像…</span>
-    </div>
+    <SkeletonGroup label="正在读取我的画像" className={`${viewContentWidthClass()} pb-12 pt-7`}>
+      <div className="profile-layout">
+        <section className="profile-identity mb-4 rounded-2xl border border-border/80 bg-card p-4 shadow-sm dark:bg-surface-raised sm:p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+            <div className="profile-identity-head flex min-w-0 flex-col items-start gap-4">
+              <Skeleton circle width={88} height={88} />
+              <div className="min-w-0 flex-1 space-y-3">
+                <Skeleton width={132} height={11} />
+                <Skeleton width={164} height={27} />
+                <div className="max-w-[620px] space-y-2"><Skeleton count={2} containerClassName="block" /></div>
+                <div className="flex flex-wrap gap-2 pt-1"><Skeleton width={82} height={12} /><Skeleton width={96} height={12} /></div>
+              </div>
+            </div>
+            <div className="w-full border-t border-border/60 pt-4 sm:w-48 sm:shrink-0 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+              <Skeleton width={88} height={12} />
+              <Skeleton className="mt-3 block" height={6} />
+              <Skeleton className="mt-3 block" width="65%" height={12} />
+            </div>
+          </div>
+        </section>
+        <div className="profile-layout-grid grid items-start gap-4">
+          <aside className="min-w-0 space-y-4">
+            <section className="rounded-2xl border border-border/80 bg-card p-4 shadow-sm dark:bg-surface-raised">
+              <Skeleton width="72%" height={21} />
+              <div className="mt-5 space-y-5">
+                {QUICK_FIELDS.map((field) => (
+                  <div key={field.key}>
+                    <div className="mb-2 flex items-center gap-2"><Skeleton circle width={24} height={24} /><Skeleton width={96} height={14} /></div>
+                    <Skeleton className="block" height={40} borderRadius={10} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          </aside>
+          <main className="min-w-0 space-y-4">
+            {[0, 1].map((card) => (
+              <section key={card} className="rounded-2xl border border-border/80 bg-card p-6 shadow-sm dark:bg-surface-raised">
+                <Skeleton width={card === 0 ? 148 : 112} height={22} />
+                <div className="mt-5 space-y-3"><Skeleton count={4} containerClassName="block" /></div>
+                <Skeleton className="mt-5 block" width={110} height={30} borderRadius={8} />
+              </section>
+            ))}
+          </main>
+          <aside className="min-w-0 space-y-4">
+            <section className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm dark:bg-surface-raised">
+              <Skeleton width={84} height={18} />
+              <div className="mt-4 space-y-4">{Array.from({ length: 4 }, (_, index) => <div key={index} className="flex justify-between gap-4"><Skeleton width={68} height={13} /><Skeleton width={54} height={13} /></div>)}</div>
+              <div className="mt-5 space-y-2"><Skeleton count={2} containerClassName="block" /></div>
+            </section>
+            <section className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm dark:bg-surface-raised">
+              <Skeleton width={126} height={18} />
+              <div className="mt-4 space-y-3">{Array.from({ length: 3 }, (_, index) => <div key={index} className="flex items-center gap-3"><Skeleton circle width={28} height={28} /><div className="min-w-0 flex-1 space-y-2"><Skeleton width="55%" height={12} /><Skeleton width="80%" height={10} /></div></div>)}</div>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </SkeletonGroup>
   )
 }
 
@@ -283,6 +336,7 @@ export function GlobalProfileView(): React.ReactElement {
       />
 
       <ScrollRegion className="min-h-0 flex-1 overflow-y-auto">
+        {(isCommercialBuild() || import.meta.env.DEV) && <div className="mx-auto mb-4 w-full max-w-[1440px] px-4 sm:px-6 lg:px-8"><GlobalUsageCard /></div>}
         {loading ? (
           <ProfileSkeleton />
         ) : error ? (
@@ -298,11 +352,12 @@ export function GlobalProfileView(): React.ReactElement {
         ) : (
           <ViewBody className="gap-4 pb-10">
             <h1 className="sr-only">我的画像</h1>
-            {/* 统一热力图：聚合全部工作区的活跃度，放在画像内容上方。
-                额度/会员属于商业版语义，开源版没有账号体系，不显示这张卡。 */}
-            {isCommercialBuild() ? <GlobalUsageCard /> : null}
-            <div className="grid items-start gap-4 lg:grid-cols-[252px_minmax(0,1fr)_252px]">
-              <aside className="min-w-0 space-y-4">
+            {/* 三列只在内容区本身够宽时启用：窗口宽度含左侧导航栏，用 viewport 断点
+                （原 lg:）会让 1024–1280 宽度的窗口在内容区只有 ~800px 时仍排 252/1fr/252，
+               中间列被挤到 200px 左右，文字竖排、标题与按钮叠在一起。
+                列切换规则见 globals.css 的 .profile-layout-grid（容器查询）。 */}
+            <div className="profile-layout">
+              <div className="mb-4">
                 <ProfileIdentity
                   name={userProfile.userName}
                   avatar={userProfile.avatar}
@@ -316,32 +371,36 @@ export function GlobalProfileView(): React.ReactElement {
                   onSaveName={(name) => void saveProfile({ userName: name }, 'name')}
                   onSaveAvatar={(avatar) => void saveProfile({ avatar }, 'avatar')}
                 />
-                <QuickFieldGrid
-                  drafts={drafts}
-                  saveState={saveState}
-                  onChange={(key, value) => setDrafts((current) => ({ ...current, [key]: value }))}
-                  onCommit={commitField}
-                />
-              </aside>
+              </div>
+              <div className="profile-layout-grid grid items-start gap-4">
+                <aside className="min-w-0 space-y-4">
+                  <QuickFieldGrid
+                    drafts={drafts}
+                    saveState={saveState}
+                    onChange={(key, value) => setDrafts((current) => ({ ...current, [key]: value }))}
+                    onCommit={commitField}
+                  />
+                </aside>
 
-              <main className="min-w-0 space-y-4">
-                <FreeTextCard contents={contents} onOpenFile={openFile} />
-                <InferredCard content={contents['user-sense.md'] ?? ''} onOpenFile={openFile} />
-              </main>
+                <main className="min-w-0 space-y-4">
+                  <FreeTextCard contents={contents} onOpenFile={openFile} />
+                  <InferredCard content={contents['user-sense.md'] ?? ''} onOpenFile={openFile} />
+                </main>
 
-              <aside className="min-w-0 space-y-4">
-                <section aria-label="画像概览" className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm dark:bg-surface-raised">
-                  <h2 className="text-sm font-semibold text-foreground">画像概览</h2>
-                  <dl className="mt-4 divide-y divide-border/60 text-xs">
-                    <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">基础信息</dt><dd className="font-medium tabular-nums">{filledCount} / {QUICK_FIELDS.length}</dd></div>
-                    <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">记忆文件</dt><dd className="font-medium tabular-nums">{summary?.fileCount ?? '—'}</dd></div>
-                    <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">本地推断</dt><dd className="font-medium tabular-nums">{inferredCount} 项</dd></div>
-                    <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">最近更新</dt><dd className="text-right font-medium">{updatedAt || '—'}</dd></div>
-                  </dl>
-                  <p className="mt-3 text-[11px] leading-5 text-muted-foreground">画像跨工作区共享，本地推断与已确认信息分开展示。</p>
-                </section>
-                <SecondaryFilesCard devices={devices} servers={servers} onSave={saveList} />
-              </aside>
+                <aside className="min-w-0 space-y-4">
+                  <section aria-label="画像概览" className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm dark:bg-surface-raised">
+                    <h2 className="text-sm font-semibold text-foreground">画像概览</h2>
+                    <dl className="mt-4 divide-y divide-border/60 text-xs">
+                      <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">基础信息</dt><dd className="font-medium tabular-nums">{filledCount} / {QUICK_FIELDS.length}</dd></div>
+                      <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">记忆文件</dt><dd className="font-medium tabular-nums">{summary?.fileCount ?? '—'}</dd></div>
+                      <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">本地推断</dt><dd className="font-medium tabular-nums">{inferredCount} 项</dd></div>
+                      <div className="flex justify-between gap-4 py-3"><dt className="text-muted-foreground">最近更新</dt><dd className="text-right font-medium">{updatedAt || '—'}</dd></div>
+                    </dl>
+                    <p className="mt-3 text-[11px] leading-5 text-muted-foreground">画像跨工作区共享，本地推断与已确认信息分开展示。</p>
+                  </section>
+                  <SecondaryFilesCard devices={devices} servers={servers} onSave={saveList} />
+                </aside>
+              </div>
             </div>
             <div className="mt-4"><PrivacyFooter onManageFiles={() => setActiveView('user-profile-files')} /></div>
           </ViewBody>

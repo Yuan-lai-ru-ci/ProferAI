@@ -15,6 +15,7 @@ import { createAgentSessionIndexStore, SessionIndexCorruptedError, type SessionI
 import { createSyncSessionMessageStore, type AgentSessionsIndex } from '@profer/session-store'
 import { SessionPersistenceQueue, type PersistenceReceipt } from './session-persistence-queue'
 import { deleteAgentContextUsageSnapshot } from './agent-context-usage-store'
+import { markHeatmapLedgerIncomplete, recordHeatmapBatch } from './workspace-heatmap-ledger'
 import { createSnippet, extractTextFromPersistedMessage, matchAgentJsonlLine } from './agent-session-search'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -29,6 +30,7 @@ import {
   getPiTranscriptDirForSession,
   getAgentSessionCwd,
   getAgentSessionWorkspacePath,
+  resolveAttachmentPath,
   resolveAgentSessionWorkspacePath,
   resolveProjectSessionFallbackDir,
   getAgentWorkspacePath,
@@ -42,7 +44,7 @@ import { collectAttachedDirectories } from './agent-directory-utils'
 import { assertEnabledModelForChannel } from './agent-model-selection'
 import { copyForkWorkspaceFiles } from './agent-fork-workspace-copy'
 import { copyForkFile, buildForkProjectKey, renameForkFile, removeForkPathAsync } from './fork-file-ops'
-import { getAgentPresetByReference, listAgentPresets, normalizeSessionPresetId, presetReferenceForId, resolveFallbackPresetReference, resolveSessionPresetReference } from './agent-preset-manager'
+import { getAgentPresetByReference, listAgentPresets, normalizeSessionPresetId, presetReferenceForId, rebindSessionPresetReference, resolveFallbackPresetReference, resolvePresetReferenceForWorkspaceChange, resolveSessionPresetReference } from './agent-preset-manager'
 import { copySettledPiHarnessEventsForFork } from './pi-harness/pi-harness-store'
 import { forkPiSessionArtifact } from './pi-session-fork'
 import { isRecoveredEphemeralTransportError } from './error-patterns'
@@ -107,9 +109,10 @@ import {
   type AgentRuntime,
   type RewindSessionResult,
 } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, resolveEffectivePermissionMode } from '@profer/shared'
+import { DEFAULT_AGENT_RUNTIME, isChannelEnabledForRuntime, resolveEffectivePermissionMode } from '@profer/shared'
 import { resolveSessionDelegationPermissionCap } from './agent-session-permission-policy'
-import { getConversationMessagesFull } from './conversation-manager'
+import { getConversationMessagesFull, getConversationMeta } from './conversation-manager'
+import { DEFAULT_SESSION_TITLE } from './agent-prompt-utils'
 import { isUserInputMessage } from '@profer/session-core'
 
 const activeForkSessionIds = new Set<string>()
@@ -192,6 +195,7 @@ const persistenceQueue = new SessionPersistenceQueue({
   // worker 是独立线程、没有布局注册表，路径与 blob 根必须在这里算好。
   resolveMessagesPath: (sessionId) => getAgentSessionMessagesPath(sessionId),
   resolveBlobRoot: (sessionId) => blobRootDirForSession(sessionId),
+  resolveWorkspaceId: (sessionId) => getAgentSessionMeta(sessionId)?.workspaceId,
   onStatus: (sessionId, status, error) => {
     persistenceStatusPublisher?.(sessionId, status, error)
     if (status === 'failed') console.error(`[Agent 会话] 持久化状态失败: session=${sessionId}; ${error ?? '未知错误'}`)
@@ -443,9 +447,13 @@ function normalizeImportedProjectSession(
     normalized.forkSourceDir = undefined
   }
 
-  // 工作区级预设引用仍指向旧 slug：改指当前项目；预设不存在时回退到默认预设。
-  if (normalized.presetReference?.presetScope === 'workspace') {
-    normalized.presetReference = { ...normalized.presetReference, workspaceSlug: mirror.slug }
+  // 工作区级预设引用仍指向旧 slug：必须**同时**处理预设 id，不能只改 slug。
+  // 只改 slug 会在「跨项目复制/导入」时留下旧项目的预设 id，解析时报
+  // 「预设不存在: workspace/<id>」并把该会话的发送永久拦死。
+  if (normalized.presetReference?.presetScope === 'workspace' && normalized.presetReference.workspaceSlug !== mirror.slug) {
+    const rebound = rebindSessionPresetReference(normalized.presetReference, mirror.slug)
+    normalized.presetReference = rebound
+    normalized.presetId = rebound?.presetId
   }
   if (availablePresetIds && normalized.presetId && !availablePresetIds.has(normalized.presetId)) {
     normalized.presetId = undefined
@@ -1050,6 +1058,45 @@ export function ensureAgentSessionWriteLayout(workspaceSlug: string, sessionId: 
 /**
  * 创建新会话
  */
+/**
+ * 为会话解析可用的 Agent 渠道 + 模型绑定（只补缺，不覆盖调用方显式选择）。
+ *
+ * 为什么需要：`createAgentSession` 的 modelId 是可选的，而 UI 的绑定诊断把「无 modelId」
+ * 判成「模型不可用」并挡住发送（`resolveAgentBindingState`）。Chat→Agent 迁移、快捷创建、
+ * 无模型的自动化都会走到这里，留下一个「渠道有、模型空」的死绑定。
+ *
+ * 顺序：调用方显式值 → 设置里的 agentChannelId / agentModelId → 首个可用渠道的首个启用模型。
+ * 解析不到就保持原值（不阻断创建，由 UI 提示用户配置）。
+ */
+function resolveInitialAgentBinding(input: {
+  channelId?: string
+  modelId?: string
+  runtime: AgentRuntime
+}): { channelId?: string; modelId?: string } {
+  const runtime = normalizeAgentRuntime(input.runtime)
+  const { getChannelById, listChannels } = require('./channel-manager') as typeof import('./channel-manager')
+  const { getSettings } = require('./settings-service') as typeof import('./settings-service')
+  const isEligible = (channel: ReturnType<typeof getChannelById>): boolean => Boolean(
+    channel
+    && channel.enabled
+    && isChannelEnabledForRuntime(channel, runtime)
+    && channel.models.some((model) => model.enabled),
+  )
+  const settings = getSettings()
+  const candidates = [
+    input.channelId ? getChannelById(input.channelId) : undefined,
+    settings.agentChannelId ? getChannelById(settings.agentChannelId) : undefined,
+    ...listChannels(),
+  ]
+  const channel = candidates.find((candidate) => isEligible(candidate))
+  if (!channel) return { ...(input.channelId ? { channelId: input.channelId } : {}), ...(input.modelId ? { modelId: input.modelId } : {}) }
+  const enabledModels = channel.models.filter((model) => model.enabled)
+  const explicit = input.modelId && enabledModels.some((model) => model.id === input.modelId) ? input.modelId : undefined
+  const fromSettings = settings.agentModelId && enabledModels.some((model) => model.id === settings.agentModelId) ? settings.agentModelId : undefined
+  const modelId = explicit ?? fromSettings ?? enabledModels[0]?.id
+  return { channelId: channel.id, ...(modelId ? { modelId } : {}) }
+}
+
 export function createAgentSession(
   title?: string,
   channelId?: string,
@@ -1080,11 +1127,13 @@ export function createAgentSession(
   const presetPermissionMode = presetReference
     ? createEffectiveAgentPresetPolicy(getAgentPresetByReference(presetReference, presetWorkspaceSlug), presetReference).permissionMode
     : undefined
+  // 未显式给模型时补一个当前渠道可用的绑定：否则 UI 会把会话判成「模型不可用」并挡住发送。
+  const binding = resolveInitialAgentBinding({ channelId, modelId, runtime: normalizeAgentRuntime(agentRuntime) })
   const meta: AgentSessionMeta = {
     id: randomUUID(),
     title: title || '新 Agent 会话',
-    channelId,
-    modelId,
+    ...(binding.channelId ? { channelId: binding.channelId } : {}),
+    ...(binding.modelId ? { modelId: binding.modelId } : {}),
     workspaceId,
     agentRuntime: normalizeAgentRuntime(agentRuntime),
     agentRuntimeLocked: false,
@@ -1297,11 +1346,14 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
   try {
     // 消息落点必须跟会话布局走：project 会话写项目数据目录，managed 写全局目录。
     const filePath = getAgentSessionMessagesPath(id)
+    const workspaceId = getAgentSessionMeta(id)?.workspaceId
+    if (workspaceId) markHeatmapLedgerIncomplete(getConfigDir(), workspaceId)
     mkdirSync(dirname(filePath), { recursive: true })
     const content = persistentMessages
       .map((message) => serializeSDKMessageForStorage(message, undefined, undefined, id))
       .join('\n') + '\n'
     appendFileSync(filePath, content, 'utf-8')
+    if (workspaceId) recordHeatmapBatch(getConfigDir(), workspaceId, randomUUID(), persistentMessages)
   } catch (error) {
     console.error(`[Agent 会话] 追加 SDKMessage 失败 (${id}):`, error)
     throw new Error('追加 SDKMessage 失败')
@@ -1441,10 +1493,17 @@ export function getAgentSessionSDKMessages(
  */
 function convertLegacyMessage(legacy: AgentMessage): SDKMessage {
   if (legacy.role === 'user') {
+    // 附件必须出现在历史正文里：文件已复制到会话存储目录，这里给出文件名与路径，
+    // 既让用户看得到当时发了什么，也让后续轮次的模型知道这些文件存在。
+    const attachmentLines = (legacy.attachments ?? [])
+      .map((attachment) => `[附件] ${attachment.filename}（${attachment.path}）`)
+    const text = attachmentLines.length > 0
+      ? [legacy.content, ...attachmentLines].join('\n\n')
+      : legacy.content
     return {
       type: 'user',
       message: {
-        content: [{ type: 'text', text: legacy.content }],
+        content: [{ type: 'text', text }],
       },
       parent_tool_use_id: null,
       // 附加元数据供渲染器使用
@@ -1454,10 +1513,28 @@ function convertLegacyMessage(legacy: AgentMessage): SDKMessage {
   }
 
   if (legacy.role === 'assistant') {
+    // 思考 + 工具活动 + 正文按原顺序还原成 SDK 内容块：
+    // thinking 与 tool_use/tool_result 都是渲染层已有的块类型，迁移历史因此可回看。
+    const content: Array<Record<string, unknown>> = []
+    if (legacy.reasoning?.trim()) content.push({ type: 'thinking', thinking: legacy.reasoning })
+    for (const activity of legacy.toolActivities ?? []) {
+      if (activity.type === 'start') {
+        content.push({ type: 'tool_use', id: activity.toolCallId, name: activity.toolName, input: activity.input ?? {} })
+      } else {
+        content.push({
+          type: 'tool_result',
+          tool_use_id: activity.toolCallId,
+          content: activity.result ?? '',
+          ...(activity.isError ? { is_error: true } : {}),
+        })
+      }
+    }
+    if (legacy.content.trim()) content.push({ type: 'text', text: legacy.content })
+    if (content.length === 0) content.push({ type: 'text', text: '' })
     return {
       type: 'assistant',
       message: {
-        content: [{ type: 'text', text: legacy.content }],
+        content,
         model: legacy.model,
       },
       parent_tool_use_id: null,
@@ -1512,7 +1589,7 @@ export interface UpdateAgentSessionMetaOptions {
  */
 export function updateAgentSessionMeta(
   id: string,
-  updates: Partial<Pick<AgentSessionMeta, 'title' | 'titleAutoGeneratedAt' | 'titleRefineAttempts' | 'titleLockedAt' | 'channelId' | 'modelId' | 'sdkSessionId' | 'piSessionFile' | 'piEntryBindings' | 'piFileCheckpoints' | 'agentRuntime' | 'agentRuntimeLocked' | 'codexFastMode' | 'openAIThinkingLevel' | 'agentEffort' | 'workspaceId' | 'storageLayout' | 'pinned' | 'archived' | 'draft' | 'attachedDirectories' | 'attachedFiles' | 'forkSourceDir' | 'explorationParentSessionId' | 'explorationSourceMessageId' | 'explorationSourceLabel' | 'explorationTitleInitializedAt' | 'forkSourceSdkSessionId' | 'resumeAtMessageUuid' | 'pendingRewindNotice' | 'stoppedByUser' | 'permissionMode' | 'permissionModeSource' | 'completedButUnconfirmed' | 'sourceAutomationId' | 'sourceSessionId' | 'sourceRunId' | 'delegationRelation' | 'delegationPlacement' | 'automationGraduated' | 'parentSessionId' | 'rootSessionId' | 'sourceDelegationId' | 'delegationTaskKey' | 'delegationRole' | 'delegationStatus' | 'delegationDepth' | 'delegationGoal' | 'lastAnalyzedTurn' | 'handoffPath' | 'presetId' | 'pptCapabilityActive' | 'lastInterruptReason' | 'lastInterruptLabel' | 'lastInterruptAt' | 'presetReference'>>,
+  updates: Partial<Pick<AgentSessionMeta, 'title' | 'titleAutoGeneratedAt' | 'titleRefineAttempts' | 'titleLockedAt' | 'channelId' | 'modelId' | 'sdkSessionId' | 'piSessionFile' | 'piEntryBindings' | 'piFileCheckpoints' | 'agentRuntime' | 'agentRuntimeLocked' | 'codexFastMode' | 'openAIThinkingLevel' | 'agentEffort' | 'workspaceId' | 'storageLayout' | 'pinned' | 'archived' | 'draft' | 'attachedDirectories' | 'attachedFiles' | 'forkSourceDir' | 'explorationParentSessionId' | 'explorationSourceMessageId' | 'explorationSourceLabel' | 'explorationTitleInitializedAt' | 'forkSourceSdkSessionId' | 'resumeAtMessageUuid' | 'pendingRewindNotice' | 'stoppedByUser' | 'permissionMode' | 'permissionModeSource' | 'completedButUnconfirmed' | 'sourceAutomationId' | 'sourceSessionId' | 'sourceRunId' | 'sourceConversationId' | 'delegationRelation' | 'delegationPlacement' | 'automationGraduated' | 'parentSessionId' | 'rootSessionId' | 'sourceDelegationId' | 'delegationTaskKey' | 'delegationRole' | 'delegationStatus' | 'delegationDepth' | 'delegationGoal' | 'lastAnalyzedTurn' | 'handoffPath' | 'presetId' | 'pptCapabilityActive' | 'lastInterruptReason' | 'lastInterruptLabel' | 'lastInterruptAt' | 'presetReference'>>,
   options: UpdateAgentSessionMetaOptions = {},
 ): AgentSessionMeta {
   assertDesktopSessionWriteAllowed()
@@ -2172,6 +2249,16 @@ export function moveSessionToWorkspace(
   // 记录迁移前的 Pi transcript 目录：会话目录搬迁会把 transcript 一起带走，
   // 旧路径删除必须在新位置执行。
   const oldPiDir = getPiTranscriptDirForSession(sessionId)
+  // 会话私有目录可能整体换位置（ws-a/<sid> → ws-b/<sid>）。目录里的附件会跟着目录搬走，
+  // 但**引用它的路径**（meta.attachedFiles、消息里的附件 path 与历史正文）不会自动更新，
+  // 搬完就会指向一个已经不存在的目录。这里先记下两端，搬完统一重写。
+  const previousStorageDir = session.workspaceId
+    ? (() => {
+        const previousWs = getAgentWorkspace(session.workspaceId!)
+        return previousWs ? resolveAgentSessionWorkspacePath(previousWs.slug, sessionId) : undefined
+      })()
+    : undefined
+  const nextStorageDir = resolveAgentSessionWorkspacePath(targetWs.slug, sessionId)
 
   // 移动会话运行时目录（源工作区存在时）。
   // 新布局下 project 的会话数据在项目内 `.profer/sessions/<sid>`，managed 在中央
@@ -2226,11 +2313,52 @@ export function moveSessionToWorkspace(
   // managed → project：整目录 rename 后再把全局消息搬进项目数据目录。
   if (!leavingProject) moveSessionDataFiles(sessionId, previousLayout, nextLayout)
 
+  // 工作区级预设引用必须跟着工作区走：引用里带 `workspaceSlug`，会话搬走后若不重绑，
+  // 解析器会拿旧工作区去查预设，报「预设不存在: workspace/<id>」，会话从此发不出消息。
+  // 目标工作区没有该预设时回退到它的默认预设；两者都没有才留空，由发送入口提示配置。
+  const reboundPresetReference = resolvePresetReferenceForWorkspaceChange(session, targetWs.slug)
+  // 预设来源的权限模式必须随预设一起换：否则新预设禁用的工具/更严的权限不会生效。
+  const reboundPermissionMode = reboundPresetReference && session.permissionModeSource === 'preset'
+    ? (() => {
+        try {
+          return createEffectiveAgentPresetPolicy(
+            getAgentPresetByReference(reboundPresetReference, targetWs.slug),
+            reboundPresetReference,
+          ).permissionMode
+        } catch {
+          return undefined
+        }
+      })()
+    : undefined
+
+  // 会话目录内资源的路径重写：只处理位于旧会话目录之下的项，用户自己加的
+  // 项目文件/附加目录保持原样（它们不属于会话私有目录，也不该被静默改指向）。
+  const rebaseSessionPath = (value: string): string => {
+    if (!previousStorageDir) return value
+    // 整个值就是一条路径（meta.attachedFiles / 消息里的 attachments[].path）：按相对路径重算。
+    const rel = relative(previousStorageDir, value)
+    if (rel && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) return join(nextStorageDir, rel)
+    // 路径被嵌在正文里（迁移保留的 `[附件] 文件名（路径）`）：只替换精确前缀，不动其它文字。
+    if (!value.includes(previousStorageDir)) return value
+    return value.split(previousStorageDir).join(nextStorageDir)
+  }
+  const rebasePathList = (paths: string[] | undefined): string[] | undefined => {
+    if (!paths?.length) return paths
+    const rebased = paths.map(rebaseSessionPath)
+    return rebased.some((path, index) => path !== paths[index]) ? rebased : paths
+  }
+
   // 更新元数据
   const updated: AgentSessionMeta = {
     ...session,
     workspaceId: targetWorkspaceId,
     storageLayout: nextLayout.kind,
+    ...(session.attachedFiles?.length ? { attachedFiles: rebasePathList(session.attachedFiles) } : {}),
+    ...(session.attachedDirectories?.length ? { attachedDirectories: rebasePathList(session.attachedDirectories) } : {}),
+    ...(reboundPresetReference
+      ? { presetId: reboundPresetReference.presetId, presetReference: reboundPresetReference }
+      : { presetId: undefined, presetReference: undefined }),
+    ...(reboundPermissionMode ? { permissionMode: reboundPermissionMode } : {}),
     sdkSessionId: undefined, // SDK 上下文与工作区 cwd 绑定，必须清空
     ...(normalizeAgentRuntime(session.agentRuntime) === 'pi'
       ? { piSessionFile: undefined, piEntryBindings: undefined, piFileCheckpoints: undefined }
@@ -2270,9 +2398,76 @@ export function moveSessionToWorkspace(
   writeIndex(index)
   registerSessionLayout(updated)
   writeProjectSessionMetaSidecar(updated)
+  // 消息文件此时已落在新目录：把历史里的旧会话目录路径改写成新路径，
+  // 否则附件 chip / `[附件]` 路径会指向已不存在的目录。
+  if (previousStorageDir && resolve(previousStorageDir) !== resolve(nextStorageDir)) {
+    rewriteSessionMessagePathPrefix(sessionId, rebaseSessionPath)
+  }
 
   console.log(`[Agent 会话] 已迁移会话到工作区: ${updated.title} → ${targetWs.name}`)
   return updated
+}
+
+/**
+ * 递归改写 JSON 值里的字符串（用于消息行内的路径重写）。
+ * 只改真正变化的字符串，返回值与原值相等时保持原引用，便于判定「整行需要重写」。
+ */
+function mapStringValuesDeep<T>(value: T, map: (input: string) => string): { value: T; changed: boolean } {
+  if (typeof value === 'string') {
+    const next = map(value)
+    return { value: next as unknown as T, changed: next !== value }
+  }
+  if (Array.isArray(value)) {
+    let changed = false
+    const next = value.map((item) => {
+      const result = mapStringValuesDeep(item, map)
+      if (result.changed) changed = true
+      return result.value
+    })
+    return { value: (changed ? next : value) as unknown as T, changed }
+  }
+  if (value && typeof value === 'object') {
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const result = mapStringValuesDeep(item, map)
+      if (result.changed) changed = true
+      next[key] = result.value
+    }
+    return { value: (changed ? next : value) as unknown as T, changed }
+  }
+  return { value, changed: false }
+}
+
+/**
+ * 把会话消息文件里的路径引用从旧目录改写到新目录。
+ *
+ * 会话搬工作区时整个私有目录会 rename/copy，附件文件跟着走；但消息 JSONL 里保存的是
+ * **绝对路径**（附件 chip、`[附件] 文件名（路径）`），不改写就会指向已经不存在的旧目录。
+ * 逐行解析改写，避免对整段文本做 replace 破坏 JSON 转义。
+ */
+function rewriteSessionMessagePathPrefix(sessionId: string, map: (input: string) => string): void {
+  const filePath = getAgentSessionMessagesPath(sessionId)
+  if (!existsSync(filePath)) return
+  try {
+    const raw = readFileSync(filePath, 'utf-8')
+    let changed = false
+    const next = raw.split('\n').map((line) => {
+      if (!line.trim()) return line
+      try {
+        const parsed = JSON.parse(line)
+        const result = mapStringValuesDeep(parsed, map)
+        if (!result.changed) return line
+        changed = true
+        return JSON.stringify(result.value)
+      } catch {
+        return line
+      }
+    })
+    if (changed) writeFileSync(filePath, next.join('\n'), 'utf-8')
+  } catch (error) {
+    console.warn(`[Agent 会话] 重写消息内的附件路径失败 (${sessionId}):`, error)
+  }
 }
 
 /**
@@ -2286,6 +2481,39 @@ export function moveSessionToWorkspace(
  */
 export async function migrateChatToAgentSession(conversationId: string, agentSessionId: string): Promise<void> {
   assertDesktopSessionWriteAllowed()
+  let session = getAgentSessionMeta(agentSessionId)
+  if (!session) throw new Error(`Agent 会话不存在: ${agentSessionId}`)
+
+  // 先补齐渠道 + 模型绑定：迁移入口创建会话时可能只带了渠道、没带模型（Chat 侧没有 Agent
+  // 模型的概念），UI 会把「无 modelId」判成「模型不可用」并挡住发送。
+  const binding = resolveInitialAgentBinding({ channelId: session.channelId, modelId: session.modelId, runtime: 'pi' })
+  if (binding.channelId && binding.modelId
+    && (binding.channelId !== session.channelId || binding.modelId !== session.modelId)) {
+    session = updateAgentSessionMeta(agentSessionId, { channelId: binding.channelId, modelId: binding.modelId })
+  }
+
+  // 迁移目标固定归属 Pi 内核：Chat 历史来自 Chat 渠道（deepseek / kimi 等），只有 Pi 能继续
+  // 跑这些模型；若跟随全局 `agentRuntime`（用户可能切到 claude），迁移出来的会话会在首轮
+  // 因「模型不属于当前渠道 / 渠道未启用该内核」被拦下，或行为与 Chat 期间完全不同。
+  //
+  // 前提同样要卡住：渠道的「Pi 模式」是独立开关，允许只勾 Claude。此时强制归属 Pi 会留下
+  // 「迁移成功、首轮必失败」的半成品会话，所以迁移前直接拒绝并给出可操作提示。
+  if (session.channelId) {
+    const { getChannelById } = require('./channel-manager') as typeof import('./channel-manager')
+    const channel = getChannelById(session.channelId)
+    if (channel && !isChannelEnabledForRuntime(channel, 'pi')) {
+      throw new Error('当前渠道没有启用「Pi 模式」，而 Chat 迁移的会话固定归属 Pi 内核；请先在渠道设置中勾选 Pi 模式后重试')
+    }
+  }
+  // 迁移入口创建的都是空会话，这里切换是安全的；已有消息的会话拒绝改绑，避免撕坏历史。
+  if (normalizeAgentRuntime(session.agentRuntime) !== 'pi') {
+    if (getAgentSessionSDKMessages(agentSessionId).some((message) => message.type === 'user')) {
+      throw new Error('目标会话已有对话消息，无法改绑 Pi 内核；请新建会话后再迁移')
+    }
+    updateAgentSessionMeta(agentSessionId, { agentRuntime: 'pi', agentRuntimeLocked: true })
+    console.log(`[Agent 会话] 迁移会话已归属 Pi 内核: ${agentSessionId}`)
+  }
+
   const chatMessages = await getConversationMessagesFull(conversationId)
 
   if (chatMessages.length === 0) {
@@ -2293,11 +2521,30 @@ export async function migrateChatToAgentSession(conversationId: string, agentSes
     return
   }
 
+  // 只迁当前生效分支：Chat 的消息是树（编辑/重发会留下不在 activePath 上的分支），
+  // 全量搬运会把被放弃的回答也塞进线性 Agent 历史，看起来像「同一问题答了两遍」。
+  const activePath = getConversationMeta(conversationId)?.activePath
+  const byId = new Map(chatMessages.map((message) => [message.id, message]))
+  const ordered = Array.isArray(activePath) && activePath.length > 0
+    ? activePath.map((id) => byId.get(id)).filter((message): message is typeof chatMessages[number] => Boolean(message))
+    : chatMessages
+  const orderedSet = new Set(ordered.map((message) => message.id))
+  const chatTitle = getConversationMeta(conversationId)?.title?.trim()
+
+  const workspaceSlug = session.workspaceId ? getAgentWorkspace(session.workspaceId)?.slug : undefined
+  const storageDir = workspaceSlug ? getAgentSessionWorkspacePath(workspaceSlug, agentSessionId) : undefined
+  const migratedAttachments: string[] = []
+
   let count = 0
-  for (const cm of chatMessages) {
+  for (const cm of ordered) {
     // 仅迁移 user 和 assistant 消息
     if (cm.role !== 'user' && cm.role !== 'assistant') continue
-    if (!cm.content.trim()) continue
+    if (!cm.content.trim() && !(cm.attachments?.length) && !(cm.reasoning?.trim())) continue
+
+    const attachments = cm.attachments?.length && storageDir
+      ? copyChatAttachmentsToSession(cm.attachments, storageDir)
+      : undefined
+    migratedAttachments.push(...(attachments ?? []).map((attachment) => attachment.path))
 
     const agentMsg: AgentMessage = {
       id: randomUUID(),
@@ -2305,13 +2552,96 @@ export async function migrateChatToAgentSession(conversationId: string, agentSes
       content: cm.content,
       createdAt: cm.createdAt,
       model: cm.role === 'assistant' ? cm.model : undefined,
+      ...(cm.role === 'assistant' && cm.reasoning?.trim() ? { reasoning: cm.reasoning } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(cm.toolActivities?.length ? { toolActivities: cm.toolActivities } : {}),
     }
 
     appendAgentMessage(agentSessionId, agentMsg)
     count++
   }
 
-  console.log(`[Agent 会话] 已迁移 ${count} 条消息到 Agent 会话 (${conversationId} → ${agentSessionId})`)
+  // 附件文件已复制到会话存储目录；登记到 meta 才算「Agent 可读」，否则只能给模型一段死路径。
+  if (migratedAttachments.length > 0) {
+    const existing = getAgentSessionMeta(agentSessionId)?.attachedFiles ?? []
+    const merged = [...new Set([...existing, ...migratedAttachments])]
+    try {
+      updateAgentSessionMeta(agentSessionId, { attachedFiles: merged })
+    } catch (error) {
+      console.warn('[Agent 会话] 迁移附件登记到会话失败:', error)
+    }
+  }
+
+  // 标题：沿用 Chat 的标题，而不是留一个「新 Agent 会话」再等自动命名重写一遍。
+  // 只在仍是默认标题且未被用户锁定/命名时替换，避免覆盖用户主动命名。
+  if (chatTitle && session.title === DEFAULT_SESSION_TITLE && !session.titleLockedAt) {
+    try {
+      updateAgentSessionMeta(agentSessionId, { title: chatTitle })
+    } catch (error) {
+      console.warn('[Agent 会话] 迁移会话标题失败:', error)
+    }
+  }
+
+  // 记录来源：同一 Chat 再点一次「切换到 Agent」时，UI 据此打开已有会话而不是重复搬运历史。
+  try {
+    updateAgentSessionMeta(agentSessionId, { sourceConversationId: conversationId })
+  } catch (error) {
+    console.warn('[Agent 会话] 记录 Chat 迁移来源失败:', error)
+  }
+
+  console.log(
+    `[Agent 会话] 已迁移 ${count} 条消息到 Agent 会话 (${conversationId} → ${agentSessionId})；`
+    + `附件 ${migratedAttachments.length} 个；跳过非生效分支 ${chatMessages.length - orderedSet.size} 条`,
+  )
+}
+
+/**
+ * 把 Chat 附件复制到 Agent 会话存储目录，返回可写入消息与 meta 的绝对路径。
+ *
+ * Chat 附件存在 `~/.profer/attachments/<conversationId>/`，Agent 只能读自己的会话目录与
+ * 已登记的 attachedFiles；原地引用会在会话删除/迁移后失效，因此这里做真实复制。
+ */
+function copyChatAttachmentsToSession(
+  attachments: NonNullable<import('@profer/shared').ChatMessage['attachments']>,
+  storageDir: string,
+): NonNullable<AgentMessage['attachments']> {
+  const dir = join(storageDir, 'attachments')
+  mkdirSync(dir, { recursive: true })
+  const migrated: NonNullable<AgentMessage['attachments']> = []
+  for (const attachment of attachments) {
+    try {
+      const source = resolveAttachmentPath(attachment.localPath)
+      if (!existsSync(source)) {
+        console.warn(`[Agent 会话] 迁移附件源文件不存在，跳过: ${source}`)
+        continue
+      }
+      // 用 chat 存储文件名（uuid.ext）保证唯一；重名时加会话内序号前缀避免互相覆盖。
+      let fileName = basename(attachment.localPath)
+      let target = join(dir, fileName)
+      let suffix = 1
+      while (existsSync(target)) {
+        fileName = `${attachment.id}-${suffix++}${extnameOf(attachment.localPath)}`
+        target = join(dir, fileName)
+      }
+      copyFileSync(source, target)
+      migrated.push({
+        filename: attachment.filename,
+        path: target,
+        ...(attachment.mediaType ? { mediaType: attachment.mediaType } : {}),
+        ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
+      })
+    } catch (error) {
+      console.warn(`[Agent 会话] 迁移附件失败，跳过: ${attachment.filename}`, error)
+    }
+  }
+  return migrated
+}
+
+/** 取扩展名（含点）；无扩展名返回空串。 */
+function extnameOf(filePath: string): string {
+  const name = basename(filePath)
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot) : ''
 }
 
 /**

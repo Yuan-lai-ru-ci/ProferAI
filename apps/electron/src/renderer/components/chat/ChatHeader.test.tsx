@@ -7,7 +7,7 @@ import { TooltipProvider } from '@profer/ui/primitives/tooltip'
 import { ConversationProvider } from '@/contexts/session-context'
 import { chatTopBarHostAtom } from '@/atoms/chat-topbar-atoms'
 import { activeTabIdAtom, tabsAtom } from '@/atoms/tab-atoms'
-import { ChatHeader } from './ChatHeader'
+import { ChatHeader, shouldOwnTopBarSlot } from './ChatHeader'
 import { TabBarItem, type TabBarItemProps } from '../tabs/TabBarItem'
 import { TabBar } from '../tabs/TabBar'
 
@@ -24,6 +24,19 @@ function renderHeader(hostId: string | null, standalone = false, meta: Conversat
 }
 
 describe('Chat 操作归入顶栏', () => {
+  test('同一宿主只留一份：已有更早实例或无标记的旧残留时让位', () => {
+    // 空宿主：首份实例占位
+    expect(shouldOwnTopBarSlot([], ':r1:')).toBe(true)
+    // 只剩自己：重渲染后仍是自己占位
+    expect(shouldOwnTopBarSlot([':r1:'], ':r1:')).toBe(true)
+    // 两个实例同时挂载：id 小的一方留下，另一方让位，结果确定且唯一
+    expect(shouldOwnTopBarSlot([':r1:'], ':r2:')).toBe(false)
+    expect(shouldOwnTopBarSlot([':r2:'], ':r1:')).toBe(true)
+    // 旧版本残留节点没有 owner 标记（空串）：排在最前，新实例一律让位
+    expect(shouldOwnTopBarSlot([''], ':r1:')).toBe(false)
+    expect(shouldOwnTopBarSlot(['', ':r2:'], ':r1:')).toBe(false)
+  })
+
   test('主窗口不再输出重复标题或 48px 标题行', () => {
     const html = renderHeader('chat-a')
     expect(html).not.toContain(conversation.title)

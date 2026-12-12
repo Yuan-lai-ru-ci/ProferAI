@@ -5,7 +5,7 @@ const descriptions: Record<Extract<BrowserLinkSaveResult, { status: 'failed' }>[
   policy: '该链接不符合受管浏览器的下载安全策略。',
   request: '未能取得文件。链接可能已失效、需要重新登录或发生重定向。',
   save: '未能写入所选位置，请检查权限或磁盘空间。',
-  'too-large': '文件超过 256 MB 的下载上限。',
+  'too-large': '文件超过 128 GB 的下载上限。',
   timeout: '下载超时，请重试。',
 }
 

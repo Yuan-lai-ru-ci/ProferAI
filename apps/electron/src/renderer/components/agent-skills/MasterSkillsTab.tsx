@@ -8,6 +8,7 @@ import type {
   MasterSkillMeta,
   SkillMeta,
 } from "@profer/shared";
+import { Skeleton, SkeletonGroup } from "@profer/ui";
 import { SkillCard } from "./SkillCard";
 import { MasterSkillDetailSheet } from "./MasterSkillDetailSheet";
 import { CreateGlobalSkillDialog } from "./CreateGlobalSkillDialog";
@@ -125,9 +126,9 @@ export function MasterSkillsTab({
 
   if (loading)
     return (
-      <div className="py-20 text-center text-sm text-muted-foreground">
-        加载中...
-      </div>
+      <SkeletonGroup label="正在加载技能列表" className="grid grid-cols-1 gap-3 py-3 sm:grid-cols-2 xl:grid-cols-3">
+        {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-32 w-full rounded-xl" />)}
+      </SkeletonGroup>
     );
 
   const query = search.trim().toLowerCase();

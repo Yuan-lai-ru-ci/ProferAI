@@ -8,6 +8,8 @@ import * as React from 'react'
 import { useAtomValue } from 'jotai'
 import { Plus, Search, FolderOpen, Archive, ArchiveRestore, ArrowLeft, GripVertical } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@profer/ui/primitives/tooltip'
 import { Popover, PopoverTrigger, PopoverContent } from '@profer/ui/primitives/popover'
@@ -30,17 +32,14 @@ import type { SidebarModel } from './use-left-sidebar'
  */
 function ArchivedListSkeleton({ rows }: { rows: number }): React.ReactElement {
   return (
-    <div className="flex flex-col gap-px px-1 pt-1" aria-busy="true" aria-label="正在加载已归档列表">
+    <SkeletonGroup label="正在加载已归档列表" className="flex flex-col gap-px px-1 pt-1">
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex h-[30px] items-center gap-2 rounded-md px-1.5">
-          <div className="size-[15px] flex-none animate-pulse rounded-[4px] bg-foreground/[0.07]" />
-          <div
-            className="h-[9px] animate-pulse rounded-full bg-foreground/[0.07]"
-            style={{ width: `${52 + ((index * 17) % 34)}%` }}
-          />
+          <Skeleton variant="circle" className="size-[15px] rounded-[4px]" />
+          <Skeleton variant="text" className="h-[9px]" style={{ width: `${52 + ((index * 17) % 34)}%` }} />
         </div>
       ))}
-    </div>
+    </SkeletonGroup>
   )
 }
 

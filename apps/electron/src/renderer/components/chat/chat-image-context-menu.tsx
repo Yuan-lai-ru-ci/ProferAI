@@ -37,6 +37,16 @@ export function ChatImageContextMenu({
   children,
 }: ChatImageContextMenuProps): React.ReactElement {
   const copyImage = useCopyChatImageAction()
+  // 只有预览 URL 的图（markdown 内嵌图、未落盘附件）也要能另存为：
+  // 调主进程按 profer-file token 反查路径，不经过附件安全根。
+  const savePreviewImage = React.useCallback((): void => {
+    if (!src) return
+    // 默认文件名交给主进程按真实文件扩展名推断，避免把 JPEG 存成 .png
+    void window.electronAPI.savePreviewImageAs(src, '').catch((error) => {
+      toast.error(`保存图片失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  }, [src])
+  const canSavePreviewImage = !onSave && Boolean(src && /^profer-file:\/\//i.test(src))
 
   return (
     <ContextMenu>
@@ -49,8 +59,8 @@ export function ChatImageContextMenu({
           <Copy size={14} />
           复制图片
         </ContextMenuItem>
-        {onSave && (
-          <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={onSave}>
+        {(onSave || canSavePreviewImage) && (
+          <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={onSave ?? savePreviewImage}>
             <Download size={14} />
             保存图片
           </ContextMenuItem>

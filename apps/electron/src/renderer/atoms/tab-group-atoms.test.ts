@@ -23,6 +23,7 @@ import {
   groupPaneCount,
   groupSideOf,
   groupTabIds,
+  hasDuplicateSessionViewMembers,
   isGroupComplete,
   isGroupActive,
   isGroupEligibleTab,
@@ -835,4 +836,22 @@ test('isSessionConsistentGroup：跨会话组合不合法，应被解散', () =>
   expect(isSessionConsistentGroup(createGroup('a1', 'p1', 'a1'), sessionTabs)).toBe(true)
   expect(isSessionConsistentGroup(createGroup('a1', null, 'a1'), sessionTabs)).toBe(true)
   expect(isSessionConsistentGroup(createGroup('a1', 'b2', 'a1'), sessionTabs)).toBe(false)
+})
+
+test('hasDuplicateSessionViewMembers：两栏各自渲染同一会话视图的组合必须解散', () => {
+  const typedTabs = [
+    { id: 'c1', type: 'chat', sessionId: 'conv-1' },
+    { id: 'c2', type: 'chat', sessionId: 'conv-1' },
+    { id: 'p1', type: 'preview', sessionId: 'conv-1' },
+    { id: 'a2', type: 'agent', sessionId: 'sess-2' },
+  ]
+
+  // 两个 chat Tab 指向同一会话（迁移/恢复的异常写入）→ 重复
+  expect(hasDuplicateSessionViewMembers(createGroup('c1', 'c2', 'c1'), typedTabs)).toBe(true)
+  // chat + 同会话预览是合法组合：预览不算会话视图
+  expect(hasDuplicateSessionViewMembers(createGroup('c1', 'p1', 'c1'), typedTabs)).toBe(false)
+  // 不同会话、单栏、空组合都不算重复
+  expect(hasDuplicateSessionViewMembers(createGroup('c1', 'a2', 'c1'), typedTabs)).toBe(false)
+  expect(hasDuplicateSessionViewMembers(createGroup('c1', null, 'c1'), typedTabs)).toBe(false)
+  expect(hasDuplicateSessionViewMembers(null, typedTabs)).toBe(false)
 })

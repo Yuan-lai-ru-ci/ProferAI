@@ -289,6 +289,37 @@ function isSessionTab(tab: TabItem): boolean {
   return tab.type === 'chat' || tab.type === 'agent'
 }
 
+/**
+ * 同一窗口里，一个会话视图（Chat / Agent）只能占一个渲染位。
+ *
+ * 分屏组合两栏、主区与右栏由不同机制各自挑 Tab；迁移会话、切换工作区、恢复持久化标签
+ * 会同时改写 tabs 与组合，异常写入可能让两个位置挑到同一会话。两个 ChatView 同时挂载
+ * 的后果不只是画面重复：顶栏动作会被 portal 两份（4 个按钮变 8 个）、composer 各渲染
+ * 一份，外层高度约束一破就整页可滚动、上下垒成两块。
+ *
+ * 这里按 pane 顺序收口（左栏/主区优先），后面的 pane 返回 null，由调用方渲染占位。
+ * 只处理会话视图；预览/浏览器/终端本来就是同会话多实例。
+ */
+export function dedupeSessionViewPanes(
+  paneTabIds: readonly (string | null)[],
+  tabs: readonly TabItem[],
+): { paneTabIds: (string | null)[]; deduped: string[] } {
+  const claimedSessionIds = new Set<string>()
+  const deduped: string[] = []
+  const next = paneTabIds.map((tabId) => {
+    if (!tabId) return tabId
+    const tab = tabs.find((item) => item.id === tabId)
+    if (!tab || !isSessionTab(tab)) return tabId
+    if (claimedSessionIds.has(tab.sessionId)) {
+      deduped.push(tabId)
+      return null
+    }
+    claimedSessionIds.add(tab.sessionId)
+    return tabId
+  })
+  return { paneTabIds: next, deduped }
+}
+
 export function isPluginTab(tab: TabItem): boolean {
   return tab.type === 'plugin' && !!tab.pluginId && !!tab.pluginPageId
 }
@@ -776,6 +807,33 @@ export function closeArchivedSessionTabs(
   }
 
   return { tabs: workingTabs, activeTabId: workingActiveTabId, mru: workingMru, closedTabs }
+}
+
+/**
+ * 关闭单个 Tab，但不跨模式跳转。
+ *
+ * 用于「会话还在，只是换了归属」这类场景（迁移到其他项目）。它和用户主动关标签
+ * 不同：用户关掉 Agent 会话时想去看旁边的 Chat 是合理的，而迁移会话是把当前会话
+ * 搬去别的项目，界面若无条件按 MRU 回退到 Chat 标签，用户会误以为迁移把会话变回
+ * 了普通对话。回退规则复用归档：优先同模式，最后保持原模式空态。
+ */
+export function closeTabKeepingMode(
+  tabs: TabItem[],
+  activeTabId: string | null,
+  tabId: string,
+  mru: readonly string[] = [],
+): { tabs: TabItem[]; activeTabId: string | null; mru: string[] } {
+  const closingTab = tabs.find((tab) => tab.id === tabId)
+  const result = closeTab(tabs, activeTabId, tabId, mru)
+  if (!closingTab || result.tabs === tabs) return result
+  const fallbackTabId = selectKeepModeCloseFallback(
+    result.tabs,
+    closingTab,
+    result.activeTabId !== activeTabId,
+    mru,
+    result.activeTabId,
+  )
+  return fallbackTabId === undefined ? result : { ...result, activeTabId: fallbackTabId }
 }
 
 /** 重排标签顺序（Scratch Pad 固定在第 0 位） */

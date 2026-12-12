@@ -51,7 +51,7 @@ const {
   resolveMessageBlobs,
 } = await import('./agent-session-manager')
 const { createAgentPreset, rebindAgentSessionPreset } = await import('./agent-preset-manager')
-const { getAgentSessionGraphPath, getAgentSessionMessagesPath, getPiHarnessEventsPath, getPiTranscriptDirForSession } = await import('./config-paths')
+const { getAgentSessionGraphPath, getAgentSessionMessagesPath, getAgentSessionWorkspacePath, getPiHarnessEventsPath, getPiTranscriptDirForSession } = await import('./config-paths')
 const { resolvePiTranscriptPath } = await import('./pi-session-files')
 const { appendGraphEvent } = await import('./project-graph-service')
 const { invalidateWorkspaceLocation } = await import('./workspace-locator')
@@ -94,6 +94,19 @@ function projectEntry(slug: string, rootPath: string): Record<string, unknown> {
 
 function managedEntry(slug: string): Record<string, unknown> {
   return { id: `id-${slug}`, name: slug, slug, createdAt: 1, updatedAt: 1, type: 'personal', storageMode: 'managed' }
+}
+
+/** 写一个只含单个自定义预设、并把它设为默认的工作区预设文件。 */
+function writePresetFile(slug: string, presetId: string): void {
+  const dir = join(configRoot, 'agent-workspaces', slug)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'agent-presets.json'), JSON.stringify({
+    presets: [{ id: presetId, name: presetId, isBuiltin: false, version: '1.0.0', createdAt: 1, updatedAt: 1 }],
+    defaultPresetId: presetId,
+    defaultPresetReference: { presetId, presetScope: 'workspace', workspaceSlug: slug },
+    disabledGlobalPresetIds: [],
+    disabledWorkspacePresetIds: [],
+  }), 'utf-8')
 }
 
 function appendUserMessage(sessionId: string, text: string): void {
@@ -188,6 +201,71 @@ describe('会话存储布局', () => {
 
     appendUserMessage(session.id, 'after-move')
     expect(readFileSync(newPath, 'utf-8')).toContain('after-move')
+  })
+
+  test('Given 会话带着源工作区的预设引用 When 移动到另一个工作区 Then 预设引用重绑到目标工作区', () => {
+    // 现场回归：chat→agent 迁移/移动工作区后，会话仍带 `workspace/<源slug>` 的预设引用，
+    // 发送时用目标工作区上下文解析 → 报「预设不存在: workspace/<id>」，会话从此发不出去。
+    writeWorkspaces([managedEntry('ws-a'), managedEntry('ws-b')])
+    writePresetFile('ws-a', 'preset-a')
+    writePresetFile('ws-b', 'preset-b')
+
+    const session = createAgentSession('carry preset', undefined, 'id-ws-a', undefined, 'pi', false, 'preset-a')
+    expect(getAgentSessionMeta(session.id)?.presetReference).toMatchObject({ presetId: 'preset-a', presetScope: 'workspace', workspaceSlug: 'ws-a' })
+
+    const moved = moveSessionToWorkspace(session.id, 'id-ws-b')
+
+    // 目标工作区没有同 id 预设：回退到目标工作区的默认预设，绝不能继续带着源工作区的引用。
+    expect(moved.presetReference?.presetId).toBe('preset-b')
+    expect(moved.presetReference?.presetScope).toBe('workspace')
+    expect(moved.presetReference?.workspaceSlug).toBe('ws-b')
+    expect(moved.presetId).toBe('preset-b')
+    expect(getAgentSessionMeta(session.id)?.presetReference?.workspaceSlug).toBe('ws-b')
+  })
+
+  test('Given 会话带着目标工作区也存在的同名预设 When 移动 Then 保留同一预设 id 并改绑作用域', () => {
+    writeWorkspaces([managedEntry('ws-a'), managedEntry('ws-b')])
+    writePresetFile('ws-a', 'shared-preset')
+    writePresetFile('ws-b', 'shared-preset')
+
+    const session = createAgentSession('twin preset', undefined, 'id-ws-a', undefined, 'pi', false, 'shared-preset')
+    const moved = moveSessionToWorkspace(session.id, 'id-ws-b')
+
+    expect(moved.presetReference).toMatchObject({ presetId: 'shared-preset', presetScope: 'workspace', workspaceSlug: 'ws-b' })
+    expect(moved.permissionModeSource).toBe('preset')
+  })
+
+  test('Given 会话带附件 When 移动到另一个工作区 Then 附件引用跟着会话目录重写，用户项目文件不动', () => {
+    // 回归：整目录 rename 会把附件文件带走，但 meta.attachedFiles 与消息里的绝对路径
+    // 仍指向旧目录（已不存在）——附件 chip 与 [附件] 路径全部失效。
+    writeWorkspaces([managedEntry('ws-a'), managedEntry('ws-b')])
+    const session = createAgentSession('附件会话', undefined, 'id-ws-a', undefined, 'pi', false, 'standard')
+    const oldDir = getAgentSessionWorkspacePath('ws-a', session.id)
+    mkdirSync(join(oldDir, 'attachments'), { recursive: true })
+    const oldAttachment = join(oldDir, 'attachments', 'pic.png')
+    writeFileSync(oldAttachment, 'bytes', 'utf-8')
+    // 用户自己加进工作区的文件：不属于会话目录，迁移不该改写它
+    const userFile = join(configRoot, 'agent-workspaces', 'ws-a', 'notes.md')
+    writeFileSync(userFile, 'notes', 'utf-8')
+    updateAgentSessionMeta(session.id, { attachedFiles: [oldAttachment, userFile] })
+    appendAgentMessage(session.id, {
+      id: 'msg-attach',
+      role: 'user',
+      content: `看图\n\n[附件] pic.png（${oldAttachment}）`,
+      createdAt: 1,
+      attachments: [{ filename: 'pic.png', path: oldAttachment, mediaType: 'image/png' }],
+    })
+
+    const moved = moveSessionToWorkspace(session.id, 'id-ws-b')
+    const newDir = getAgentSessionWorkspacePath('ws-b', session.id)
+
+    expect(existsSync(join(newDir, 'attachments', 'pic.png'))).toBe(true)
+    expect(moved.attachedFiles).toContain(join(newDir, 'attachments', 'pic.png'))
+    expect(moved.attachedFiles).toContain(userFile)
+
+    const raw = readFileSync(getAgentSessionMessagesPath(session.id), 'utf-8')
+    expect(raw).not.toContain(oldDir)
+    expect(raw).toContain(join(newDir, 'attachments', 'pic.png'))
   })
 
   test('Given project 会话 When 解析 Pi transcript Then 落在会话数据目录的 pi/ 下', () => {

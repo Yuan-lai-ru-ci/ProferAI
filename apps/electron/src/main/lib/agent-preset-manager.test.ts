@@ -1351,6 +1351,39 @@ describe('会话预设兜底（缺失引用不再拦死发送）', () => {
     expect(resolveSessionPresetReference({ presetReference: explicit }, WS_A)).toEqual(explicit)
   })
 
+  test('工作区级引用属于别的工作区时改绑到当前工作区，而不是报「预设不存在」', async () => {
+    // 现场形态：会话从 A 工作区移动到 B（或跨项目导入），引用里仍是 A 的 workspaceSlug。
+    // 原实现原样返回旧引用 → validatePreset 拿 B 的上下文去查 A 的预设 → 报「预设不存在」，会话锁死。
+    const { resolveSessionPresetReference } = await import('./agent-preset-manager')
+    const mine = createAgentPreset(WS_A, { name: 'A区岗位', description: '' })
+    const stale: PresetReference = { presetId: mine.id, presetScope: 'workspace', workspaceSlug: WS_A }
+
+    const rebound = resolveSessionPresetReference({ presetReference: stale, presetId: mine.id }, WS_B)
+    expect(rebound?.presetScope).toBe('builtin-meta')
+    expect(rebound?.presetId).toBe(DEFAULT_PRESET_ID)
+
+    // 同 id 在目标工作区也存在时要改绑成目标工作区的引用，而不是丢掉用户的岗位选择。
+    const twin = createAgentPreset(WS_B, { name: '同名岗位', description: '' })
+    writeFileSync(join(tmpDir, WS_B, 'agent-presets.json'), JSON.stringify({
+      presets: [
+        ...listAgentPresets(WS_B).filter((preset) => preset.isBuiltin !== true && preset.scope !== 'user-global'),
+        { ...twin, id: mine.id, name: '同名岗位' },
+      ],
+      defaultPresetId: DEFAULT_PRESET_ID,
+    }))
+    const reboundTwin = resolveSessionPresetReference(
+      { presetReference: stale, presetId: mine.id },
+      WS_B,
+    )
+    expect(reboundTwin).toMatchObject({ presetId: mine.id, presetScope: 'workspace', workspaceSlug: WS_B })
+  })
+
+  test('内置/全局引用不因会话换工作区而被重绑', async () => {
+    const { resolveSessionPresetReference } = await import('./agent-preset-manager')
+    const builtin: PresetReference = { presetId: BUILTIN_PRESET_CODE, presetScope: 'builtin-meta' }
+    expect(resolveSessionPresetReference({ presetReference: builtin }, WS_B)).toEqual(builtin)
+  })
+
   test('工作区默认被清除时仍回落到首个可用预设', async () => {
     const { resolveSessionPresetReference } = await import('./agent-preset-manager')
     setDefaultPresetId(WS_A, '')

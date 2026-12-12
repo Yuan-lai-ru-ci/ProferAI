@@ -139,6 +139,26 @@ export function isSessionConsistentGroup(
   return groupSessionId(group, tabs) !== null
 }
 
+/**
+ * 组合两栏是否各自渲染了同一会话视图。
+ *
+ * 会话 Tab 由 openTab 保证唯一（同一 sessionId + type 复用同一个 Tab），
+ * 所以两栏出现同一个会话视图只可能是迁移/切工作区/恢复持久化时的异常写入，
+ * 必须解散——否则两栏各挂一个 ChatView，顶栏动作与 composer 都会出两份。
+ * 只比较 Chat / Agent；预览、浏览器、终端本来就允许同会话多实例。
+ */
+export function hasDuplicateSessionViewMembers(
+  group: TabGroupState | null,
+  tabs: readonly { id: string, sessionId: string, type?: string }[],
+): boolean {
+  const sessionIds = groupTabIds(group)
+    .map((id) => tabs.find((tab) => tab.id === id))
+    .filter((tab): tab is { id: string, sessionId: string, type?: string } =>
+      !!tab && (tab.type === 'chat' || tab.type === 'agent'))
+    .map((tab) => tab.sessionId)
+  return new Set(sessionIds).size < sessionIds.length
+}
+
 /** 两侧是否都已就位（用于"空栏提示"的判定） */
 export function isGroupComplete(group: TabGroupState | null): boolean {
   return !!group && !!group.leftTabId && !!group.rightTabId

@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import type { BrowserLinkSaveResult } from '@profer/shared'
 
 const pipeline = promisify(streamPipeline)
-export const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
+export const MAX_DOWNLOAD_BYTES = 128 * 1024 ** 3
 const DOWNLOAD_TIMEOUT_MS = 120_000
 const DOWNLOAD_TOO_LARGE = 'too-large'
 

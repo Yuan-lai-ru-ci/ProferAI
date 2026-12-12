@@ -179,15 +179,37 @@ export const resolvedThemeAtom = atom<'light' | 'dark'>((get) => {
 })
 
 let skinsCache: SkinInfo[] | null = null
+/** 空结果自动重试：启动早期主进程可能还在换装资源（升级安装后首启），最多 2 次。 */
+let skinReloadTimer: ReturnType<typeof setTimeout> | null = null
+let skinReloadAttempts = 0
+function scheduleSkinReload(): void {
+  if (skinReloadTimer || skinReloadAttempts >= 2) return
+  skinReloadAttempts += 1
+  skinReloadTimer = setTimeout(() => {
+    skinReloadTimer = null
+    void loadSkins().catch(() => { /* 重试失败保持现状，不弹错 */ })
+  }, 800 * skinReloadAttempts)
+}
+
 export async function loadSkins(force = false): Promise<SkinInfo[]> {
   if (skinsCache && !force) return skinsCache
   try {
     const skins = force ? await window.electronAPI.refreshSkins() : await window.electronAPI.getSkins()
+    if (skins.length === 0) {
+      // 内置皮肤随安装包分发，正常至少有默认皮肤；空结果视为启动早期资源未就绪，
+      // 不进缓存并安排自动重试，避免必须手动刷新皮肤库才恢复。
+      scheduleSkinReload()
+      getDefaultStore().set(skinsAtom, skins)
+      return skins
+    }
+    skinReloadAttempts = 0
     skinsCache = skins
     getDefaultStore().set(skinsAtom, skins)
     return skins
   } catch {
-    skinsCache = []
+    // 失败时绝不缓存空数组：否则整个进程生命周期都只剩手动刷新一条路。
+    scheduleSkinReload()
+    if (skinsCache) return skinsCache
     getDefaultStore().set(skinsAtom, [])
     return []
   }

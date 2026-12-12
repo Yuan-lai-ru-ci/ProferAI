@@ -22,6 +22,7 @@ import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { getConfigDir, getAgentSessionMessagesPath } from './config-paths'
 import { readJsonFileSafe, writeJsonFileAtomic } from './safe-file'
+import { readHeatmapLedger, rebuildHeatmapLedger, seedHeatmapLedger } from './workspace-heatmap-ledger'
 
 // ── 类型 ──────────────────────────────────────────────────
 
@@ -256,24 +257,22 @@ export function getWorkspaceHeatmapDaily(
   const yesterday = yesterdayDate()
   const cache = readCache(workspaceId)
 
-  // No cache: build history once, explicitly excluding today.
-  if (!cache) {
-    const daily = buildWorkspaceTokenDaily(workspaceId, selectedSessions, yesterday)
+  // The old daily cache is a valid display baseline. Seed the ledger from it so an
+  // upgrade never blanks the card while a cold full-history rebuild is running.
+  const ledger = readHeatmapLedger(getConfigDir(), workspaceId)
+  if (!ledger) {
+    if (cache) {
+      seedHeatmapLedger(getConfigDir(), workspaceId, cache.daily)
+      return cache.daily
+    }
+    const daily = rebuildHeatmapLedger(getConfigDir(), workspaceId, selectedSessions, getAgentSessionMessagesPath)
     writeCache(workspaceId, { version: CACHE_VERSION, lastFinalizedDate: yesterday, daily, cachedAt: Date.now() })
     return daily
   }
-
-  // Crossed one or more local dates: finalize all missing dates through yesterday.
-  if (cache.lastFinalizedDate < yesterday) {
-    const fromDate = nextDay(cache.lastFinalizedDate)
-    const incremental = incrementalScan(selectedSessions, fromDate, yesterday)
-    const daily = mergeDaily(cache.daily, incremental)
-    writeCache(workspaceId, { version: CACHE_VERSION, lastFinalizedDate: yesterday, daily, cachedAt: Date.now() })
-    return daily
+  if (cache && (ledger.length !== cache.daily.length || ledger.some((entry, index) => entry.date !== cache.daily[index]?.date || entry.tokens !== cache.daily[index]?.tokens))) {
+    writeCache(workspaceId, { ...cache, daily: ledger, cachedAt: Date.now() })
   }
-
-  // Same day: return fixed values without touching any session JSONL file.
-  return cache.daily
+  return ledger
 }
 
 /** Return the next local calendar date for an ISO date string. */

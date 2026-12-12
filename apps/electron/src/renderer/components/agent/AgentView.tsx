@@ -187,6 +187,7 @@ import { chatContentWidthAtom, longTextPasteAsAttachmentEnabledAtom } from '@/at
 import { ComposerWidthGrip } from '../chat/ComposerWidthGrip'
 import { upsertAgentSession } from '@/lib/agent-session-list'
 import { resolveForkActionAvailability } from '@/lib/exploration-session'
+import { buildGoalToastDescription } from '@/lib/goal-toast'
 import { getUserTextFromSDKMessage, resolveRegenerateTarget, resolveRewriteSubmitBlock, resolveRewriteTarget, type RewriteSubmitBlock } from '@/lib/agent-regenerate-anchor'
 import type { EditResendRequest } from './SDKMessageRenderer'
 import type { RewindClient } from '@/lib/agent-rewind-client'
@@ -2022,7 +2023,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             return
           }
           if (result.state) setCurrentGoal(result.state)
-          toast.success('Goal 已启动', { description: `${goalCommand.goal} · 沿用当前会话上下文与工作历史` })
+          toast.success('Goal 已启动', { description: buildGoalToastDescription(goalCommand.goal) })
         }
         clearComposer()
       } catch (error) {

@@ -3744,8 +3744,17 @@ export function registerIpcHandlers(): void {
           const reference = resolveSessionPresetReference(session, workspaceSlug)
           if (!reference) throw new Error('AGENT_PRESET_REQUIRED: 当前工作区还没有可用预设，请先在设置中创建或启用一个 Agent 预设')
           // 不能只在这里使用兜底引用：编排器会重新读取 session meta。
-          // 将旧会话/回归期间生成的空引用自愈为正确引用，避免下一阶段再次失败。
-          if (session.presetReference?.presetId !== reference.presetId || session.presetId !== reference.presetId) {
+          // 将旧会话/回归期间生成的错引用自愈为正确引用，避免下一阶段再次失败。
+          // 比较必须覆盖作用域与 workspaceSlug：会话移工作区后 presetId 可能不变、
+          // 但引用仍指向旧工作区（运行时靠 rebind 能跑，但 meta 与权限模式会停在旧值）。
+          const current = session.presetReference
+          if (
+            !current
+            || current.presetId !== reference.presetId
+            || current.presetScope !== reference.presetScope
+            || current.workspaceSlug !== reference.workspaceSlug
+            || session.presetId !== reference.presetId
+          ) {
             updateAgentSessionUiMeta(session.id, { presetId: reference.presetId, presetReference: reference })
           }
           getAgentPresetByReference(reference, workspaceSlug)
@@ -5381,6 +5390,56 @@ export function registerIpcHandlers(): void {
         return null
       }
       return result ? { url: registerProferFilePath(result), resolvedPath: result } : null
+    }
+  )
+
+  // 预览图导出：只接受主进程签发的 profer-file URL，不接收任意路径。
+  // 复制走主进程 `clipboard.writeImage`——渲染层 navigator.clipboard.write 在 macOS
+  // 会受窗口焦点/剪贴板权限影响而静默失败，而且附件安全根之外的图也不在
+  // chat:copy-image / chat:save-image-as 的可读范围内。
+  ipcMain.handle(
+    'file:copy-preview-image',
+    async (_, url: string): Promise<boolean> => {
+      const { resolveRegisteredProferFileUrlPath } = await import('./lib/local-file-protocol')
+      const filePath = resolveRegisteredProferFileUrlPath(String(url ?? ''))
+      if (!filePath) throw new Error('图片地址已失效，请重新打开会话后再试')
+      const [{ readFileSync }, { clipboard, nativeImage }] = await Promise.all([
+        import('node:fs'),
+        import('electron'),
+      ])
+      const image = nativeImage.createFromBuffer(readFileSync(filePath))
+      if (image.isEmpty()) return false
+      clipboard.writeImage(image)
+      return true
+    }
+  )
+
+  ipcMain.handle(
+    'file:save-preview-image-as',
+    async (event, url: string, defaultFilename: string): Promise<boolean> => {
+      const { resolveRegisteredProferFileUrlPath } = await import('./lib/local-file-protocol')
+      const filePath = resolveRegisteredProferFileUrlPath(String(url ?? ''))
+      if (!filePath) throw new Error('图片地址已失效，请重新打开会话后再试')
+      const [{ readFileSync, writeFileSync }, { extname, basename }, { dialog, BrowserWindow }] = await Promise.all([
+        import('node:fs'),
+        import('node:path'),
+        import('electron'),
+      ])
+      const filename = String(defaultFilename ?? '').replace(/.*[/\\]/, '') || basename(filePath) || 'image.png'
+      const ext = (extname(filename) || extname(filePath)).replace('.', '').toLowerCase()
+      const filterMap: Record<string, string> = { jpg: 'JPEG', jpeg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', bmp: 'BMP' }
+      const options: Electron.SaveDialogOptions = {
+        defaultPath: filename,
+        filters: [
+          { name: `${filterMap[ext] ?? 'Image'} 图片`, extensions: [ext || 'png'] },
+          { name: '所有文件', extensions: ['*'] },
+        ],
+      }
+      const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow()
+      const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+      if (result.canceled || !result.filePath) return false
+      writeFileSync(result.filePath, readFileSync(filePath))
+      return true
     }
   )
 

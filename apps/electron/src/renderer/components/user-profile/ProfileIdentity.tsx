@@ -253,10 +253,10 @@ export function ProfileIdentity({
   return (
     <section
       aria-label="个人身份"
-      className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm dark:bg-surface-raised"
+      className="profile-identity rounded-2xl border border-border/80 bg-card p-4 shadow-sm dark:bg-surface-raised sm:p-5"
     >
-      <div className="flex flex-col gap-6">
-        <div className="flex min-w-0 items-start gap-4 lg:flex-col">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+        <div className="profile-identity-head flex min-w-0 flex-col items-start gap-4">
           <AvatarEditor avatar={avatar} saving={savingAvatar} onSave={onSaveAvatar} />
 
           <div className="min-w-0 flex-1">
@@ -264,31 +264,35 @@ export function ProfileIdentity({
               PROFILE · 个人画像
             </p>
 
-            <div className="mt-2">
+            <div className="mt-1.5">
               <EditableName name={name} saving={savingName} onSave={onSaveName} />
             </div>
 
-            <p className="mt-2 max-w-[440px] text-[13px] leading-6 text-muted-foreground">
-              {summaryLine || '一份写给所有工作区 Agent 的简短自我介绍。'}
-            </p>
+            <div className="mt-1 h-12 max-w-[620px] text-[13px] leading-6 text-muted-foreground">
+              {summaryLine ? (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button type="button" aria-label="查看身份摘要全文" className="flex h-full w-full items-start gap-2 rounded-sm text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30">
+                      <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">{summaryLine}</span>
+                      <span className="shrink-0 text-xs leading-6 underline">全文</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent aria-label="身份摘要全文" align="start" tabIndex={0} className="max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {summaryLine}
+                  </PopoverContent>
+                </Popover>
+              ) : (
+                <p className="line-clamp-2">一份写给所有工作区 Agent 的简短自我介绍。</p>
+              )}
+            </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <Check className="size-3 text-success" aria-hidden="true" />
                 仅保存在本机
               </span>
-              {updatedAt && (
-                <>
-                  <span aria-hidden="true" className="text-muted-foreground/40">·</span>
-                  <span>更新于 {updatedAt}</span>
-                </>
-              )}
-              {inferredCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-muted-foreground/40">·</span>
-                  <span>含 {inferredCount} 项本地推断</span>
-                </>
-              )}
+              {updatedAt && <><span aria-hidden="true" className="text-muted-foreground/40">·</span><span>更新于 {updatedAt}</span></>}
+              {inferredCount > 0 && <><span aria-hidden="true" className="text-muted-foreground/40">·</span><span>含 {inferredCount} 项本地推断</span></>}
               {(savingName || savingAvatar) && (
                 <span role="status" className="inline-flex items-center gap-1 text-foreground">
                   <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
@@ -299,7 +303,7 @@ export function ProfileIdentity({
           </div>
         </div>
 
-        <div className="border-t border-border/60 pt-5">
+        <div className="w-full border-t border-border/60 pt-4 sm:w-48 sm:shrink-0 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
           <Completeness filled={filledCount} total={totalCount} />
         </div>
       </div>

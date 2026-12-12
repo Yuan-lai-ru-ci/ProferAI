@@ -8,6 +8,8 @@ import { developerModeEnabledAtom } from '@/atoms/developer-mode'
 import { Blocks, ExternalLink, FolderOpen, Loader2, PackagePlus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ProferInstalledPlugin } from '@profer/plugin-api'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+
 import { Button } from '@profer/ui/primitives/button'
 import { Badge } from '@profer/ui/primitives/badge'
 import { Switch } from '@profer/ui/primitives/switch'
@@ -201,10 +203,9 @@ function PluginSettingsContent(): React.ReactElement {
       <SettingsSection title="已安装插件" description="插件停用后不会删除配置数据；卸载也会保留 plugin-data。">
         <div aria-busy={loading} aria-live="polite">
           {loading && (
-            <SettingsCard divided={false} className="p-6 text-center text-sm text-muted-foreground">
-              <Loader2 className="mx-auto mb-2 animate-spin" aria-hidden="true" />
-              正在读取插件列表…
-            </SettingsCard>
+            <SkeletonGroup label="正在读取插件列表" className="space-y-3">
+              {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-16 w-full rounded-xl" />)}
+            </SkeletonGroup>
           )}
           {!loading && error && (
             <SettingsCard divided={false} className="p-6 text-center">

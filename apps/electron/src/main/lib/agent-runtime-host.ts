@@ -29,7 +29,7 @@ import { appendSDKMessages, enqueueSDKMessages, getAgentSessionMessages, getAgen
 import { resolveRuntimeCredentials } from './agent-runtime-credentials'
 import { getVisibleChannelById } from './channel-manager'
 import { getEffectiveWorkspaceMcpConfig, getWorkspaceSkills, getAgentWorkspace, readWorkspaceProfile } from './agent-workspace-manager'
-import { prepareRuntimeSkills } from './global-skill-manager'
+import { prepareRuntimeSkillsSafe } from './global-skill-manager'
 import { buildPiMcpTools, mcpToolName } from './adapters/pi-mcp-tools'
 import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
 import { buildSkillCatalog } from './skill-routing'
@@ -672,7 +672,7 @@ export async function withPiProductToolAssemblyFields(
   const snapshot = agentRuntimePolicyRuns.getForRun(sessionId)
   const fields = projectPiProductToolAssemblyFields(capabilities)
   if (base.skinInstallAllowed === undefined && snapshot && capabilities['image-output-roots'] && typeof base.workspaceSlug === 'string') {
-    fields.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkills(base.workspaceSlug))
+    fields.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkillsSafe(base.workspaceSlug))
   }
   const additions = Object.entries(fields)
     .filter(([key]) => base[key] === undefined)
@@ -715,7 +715,7 @@ export async function loadProductMcpResources(
   const runtime = meta?.agentRuntime ?? DEFAULT_AGENT_RUNTIME
   const planInput = productMcpPlanInputFromContext(context, runtime, 'standard', snapshot.policy.disabledToolGroups, snapshot.policy.pptCapabilityActive)
   if (runtime === 'claude' && workspaceSlug && cwd && capabilities['image-output-roots']) {
-    planInput.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkills(workspaceSlug))
+    planInput.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkillsSafe(workspaceSlug))
   }
   const outcome = await runProductMcpInjection(port, {
     context,
@@ -728,6 +728,26 @@ export async function loadProductMcpResources(
     console.warn(`${PRODUCT_MCP_UNAVAILABLE_LOG_PREFIX}: ${JSON.stringify(outcome.unavailable)}`)
   }
   return Object.entries(productMcpServers).map(([name, config]) => ({ name, ...config }))
+}
+
+/**
+ * 读取「可降级的工作区增强资源」。
+ *
+ * 三处调用（项目说明 / Skill 清单 / 工作区 MCP 配置）都只是给模型补充上下文：
+ * 任何一个读不出来都不该让本轮 run 失败——否则一个工作区配置损坏（或项目卷临时不可用）
+ * 就会表现成「发不出消息」，与「关掉一个工作区里的东西导致整体不可用」同类。
+ * 真正的会话前提（cwd / 存储目录 / 权限快照）不走这里，仍然 fail-closed。
+ */
+function safeWorkspaceRead<T>(workspaceSlug: string, label: string, read: () => T, fallback: T): T {
+  try {
+    return read()
+  } catch (error) {
+    console.warn(
+      `[Agent Runtime] 工作区 ${workspaceSlug} 的 ${label} 读取失败，本轮按空值继续:`,
+      error instanceof Error ? error.message : error,
+    )
+    return fallback
+  }
 }
 
 export function createElectronResourcePort(options: ElectronResourcePortOptions = {}): ResourcePort {
@@ -767,9 +787,11 @@ export function createElectronResourcePort(options: ElectronResourcePortOptions 
       const injectedMcpResources = [...builtinMcpResources, ...productMcpResources]
       if (!workspaceSlug) return injectedMcpResources.length > 0 ? { mcpResources: injectedMcpResources } : {}
 
-      const profile = readWorkspaceProfile(workspaceSlug)
-      const skills = getWorkspaceSkills(workspaceSlug)
-      const mcpConfig = getEffectiveWorkspaceMcpConfig(workspaceSlug)
+      // 这三项都是「给模型补充上下文」的增强资源：单个工作区读不出来（项目属性/技能目录/MCP 配置
+      // 损坏，或项目卷临时不可用）时只降级本轮增强，不能让会话发不出消息。
+      const profile = safeWorkspaceRead(workspaceSlug, 'workspace-profile', () => readWorkspaceProfile(workspaceSlug), { content: '' } as ReturnType<typeof readWorkspaceProfile>)
+      const skills = safeWorkspaceRead(workspaceSlug, 'skills', () => getWorkspaceSkills(workspaceSlug), [] as ReturnType<typeof getWorkspaceSkills>)
+      const mcpConfig = safeWorkspaceRead(workspaceSlug, 'mcp-config', () => getEffectiveWorkspaceMcpConfig(workspaceSlug), { servers: {} } as ReturnType<typeof getEffectiveWorkspaceMcpConfig>)
       const enabledSkills = skills.filter((skill) => skill.enabled).map((skill) => skill.slug)
       const enabledMcpResources = Object.entries(mcpConfig.servers ?? {})
         .filter(([, value]) => value.enabled)
@@ -785,7 +807,7 @@ export function createElectronResourcePort(options: ElectronResourcePortOptions 
       if (meta?.agentRuntime === 'pi' && snapshot) {
         try {
           const routing = await prepareAgentSkillRouting({
-            projection: prepareRuntimeSkills(workspaceSlug),
+            projection: prepareRuntimeSkillsSafe(workspaceSlug),
             policy: snapshot.policy,
             toolNames: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', ...enabledMcpResources.map(resource => String(resource.name ?? ''))],
           })
@@ -868,7 +890,7 @@ export async function finalizeRuntimeResourcePreparation(
   const tools = mergeTools(prepared.tools ?? [])
   const toolNames = tools.flatMap(tool => tool && typeof tool === 'object' && 'name' in tool && typeof tool.name === 'string' ? [tool.name] : [])
   const routing = await prepareAgentSkillRouting({
-    ...(workspaceSlug ? { projection: prepareRuntimeSkills(workspaceSlug) } : {}),
+    ...(workspaceSlug ? { projection: prepareRuntimeSkillsSafe(workspaceSlug) } : {}),
     policy: snapshot.policy,
     toolNames: input.runtime === 'pi' ? toolNames : ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash'],
   })

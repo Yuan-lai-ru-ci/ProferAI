@@ -2,6 +2,7 @@ import { parentPort } from 'node:worker_threads'
 import { readFile, appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { SDKMessage } from '@profer/shared'
+import { markHeatmapLedgerIncomplete, recordHeatmapBatch } from './workspace-heatmap-ledger'
 import { setBlobRootDirDirect, setBlobRootDirForWorker } from './blob-store'
 import { externalizeSerializedSessionLine, sanitizeSerializedSessionLine } from './session-payload-externalize'
 
@@ -17,6 +18,7 @@ interface AppendBatch {
   messagesPath?: string
   /** 主进程按会话布局算好的 blob 根目录（project 会话在 <root>/.profer/blobs）。 */
   blobRoot?: string
+  workspaceId?: string
 }
 
 if (!parentPort) throw new Error('会话持久化 Worker 缺少 parentPort')
@@ -46,6 +48,7 @@ export async function persistBatch(batch: AppendBatch): Promise<void> {
   if (batch.blobRoot) setBlobRootDirDirect(batch.blobRoot)
   const path = batch.messagesPath ?? join(batch.sessionsDir, `${batch.sessionId}.jsonl`)
   await mkdir(dirname(path), { recursive: true })
+  if (batch.workspaceId) markHeatmapLedgerIncomplete(batch.configDir, batch.workspaceId)
   let existing = ''
   try { existing = await readFile(path, 'utf8') }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -73,6 +76,7 @@ export async function persistBatch(batch: AppendBatch): Promise<void> {
     stored._proferPersistence = { batchId: batch.batchId, index, count: batch.messages.length }
     await appendFile(path, `${JSON.stringify(stored)}\n`, 'utf8')
   }
+  if (batch.workspaceId) recordHeatmapBatch(batch.configDir, batch.workspaceId, batch.batchId, batch.messages)
 }
 
 // message 事件的 async handler 本身不会串行；显式串联以隔离全局 blob 根和同批次重放。

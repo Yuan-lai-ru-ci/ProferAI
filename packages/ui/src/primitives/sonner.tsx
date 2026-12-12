@@ -17,7 +17,7 @@ const Toaster = ({ theme = "system", ...props }: ToasterProps) => {
         classNames: {
           toast:
             "group toast group-[.toaster]:bg-surface-raised group-[.toaster]:text-foreground group-[.toaster]:border-surface-border group-[.toaster]:shadow-lg",
-          description: "group-[.toast]:text-muted-foreground",
+          description: "group-[.toast]:text-muted-foreground group-[.toast]:max-h-32 group-[.toast]:overflow-y-auto group-[.toast]:break-words",
           actionButton:
             "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground",
           cancelButton:

@@ -24,6 +24,61 @@ interface ChatHeaderProps {
   onOpenHistory?: () => void
 }
 
+/** 顶栏对话动作的 DOM 特征（由 actions 根节点提供，新旧实例都能被识别）。 */
+const TOPBAR_ACTIONS_SELECTOR = '[role="toolbar"][aria-label="对话操作"]'
+/** 实例归属标记：没有该属性的节点视为“旧版本残留”，排在所有新实例之前。 */
+const TOPBAR_OWNER_ATTR = 'data-chat-topbar-owner'
+
+/**
+ * 顶栏动作槽位的仲裁规则：宿主里已有比自己“小”的实例时让位。
+ *
+ * 用真实 DOM 里的 owner 标记做依据，不猜 React 的 effect 执行顺序；空串代表旧版本残留的
+ * 无标记节点，按最小处理——已经在场地里的那一份留下，避免新实例把它顶成两份。
+ */
+export function shouldOwnTopBarSlot(ownerIds: readonly string[], ownId: string): boolean {
+  return ownerIds
+    .filter((owner) => owner !== ownId)
+    .every((owner) => owner > ownId)
+}
+
+/**
+ * 顶栏对话动作在同一个宿主里只允许一份。
+ *
+ * 视图树重建（热更新、迁移会话后切工作区、恢复持久化标签）时，旧 ChatView 可能晚一步卸载，
+ * 两个实例会各自把动作 portal 到同一个宿主：顶栏按钮从 4 个变 8 个，composer 也会出现两份。
+ * 单靠“两栏去重”拦不住这类残留，因为重复发生在同一棵树的旧实例里。
+ *
+ * 仲裁用宿主里真实存在的 DOM 做依据，不猜 effect 执行顺序：
+ * - 已有实例（包括无标记的旧版本节点）比自己“小”时让位，保证只留一份且结果确定；
+ * - 占用者卸载后由 MutationObserver 重新评估，自己接管，不会留下空顶栏。
+ */
+function useTopBarActionsSlot(
+  hostElement: HTMLElement | null,
+  enabled: boolean,
+): { owns: boolean; ownerId: string } {
+  const ownerId = React.useId()
+  const [owns, setOwns] = React.useState(true)
+
+  React.useLayoutEffect(() => {
+    if (!enabled || !hostElement) {
+      setOwns(true)
+      return
+    }
+    const evaluate = (): void => {
+      const owners = Array.from(hostElement.querySelectorAll<HTMLElement>(TOPBAR_ACTIONS_SELECTOR))
+        .map((node) => node.getAttribute(TOPBAR_OWNER_ATTR) ?? '')
+      setOwns(shouldOwnTopBarSlot(owners, ownerId))
+    }
+    evaluate()
+    const observer = new MutationObserver(evaluate)
+    // portal 内容直接是宿主的子节点；不递归监听，避开工具栏内部重绘带来的无意义评估。
+    observer.observe(hostElement, { childList: true })
+    return () => observer.disconnect()
+  }, [enabled, hostElement, ownerId])
+
+  return { owns, ownerId }
+}
+
 export function ChatHeader({ conversation, onOpenHistory, standalone = false }: ChatHeaderProps): React.ReactElement | null {
   const setConversations = useSetAtom(conversationsAtom)
   const host = useAtomValue(chatTopBarHostAtom)
@@ -31,6 +86,11 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
   const [editing, setEditing] = React.useState(false)
   const [editTitle, setEditTitle] = React.useState('')
   const inputRef = React.useRef<HTMLInputElement>(null)
+  const conversationId = conversation?.id ?? null
+  const { owns: ownsTopBarSlot, ownerId } = useTopBarActionsSlot(
+    host?.element ?? null,
+    !standalone && !!conversationId && host?.conversationId === conversationId,
+  )
 
   if (!conversation) return null
 
@@ -71,7 +131,7 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
   }
 
   const actions = (
-    <div className="topbar-tool-group relative z-10 flex h-7 items-center gap-0.5 titlebar-no-drag" role="toolbar" aria-label="对话操作">
+    <div data-chat-topbar-owner={ownerId} className="topbar-tool-group relative z-10 flex h-7 items-center gap-0.5 titlebar-no-drag" role="toolbar" aria-label="对话操作">
       {onOpenHistory && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -127,6 +187,8 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
   )
 
   if (!standalone) {
+    // 只保留一份：宿主里已经有更早的实例时，本次不 portal，避免顶栏动作翻倍。
+    if (!ownsTopBarSlot) return null
     return host?.conversationId === conversation.id ? createPortal(actions, host.element) : null
   }
 

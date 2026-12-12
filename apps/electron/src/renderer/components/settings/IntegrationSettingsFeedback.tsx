@@ -1,6 +1,8 @@
 import * as React from 'react'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+
 
 /** 集成设置的读取、保存错误与重试；不把未知状态当成空配置。 */
 export function IntegrationSettingsFeedback({ loading = false, message, onRetry }: {
@@ -9,10 +11,20 @@ export function IntegrationSettingsFeedback({ loading = false, message, onRetry 
   onRetry?: () => void
 }): React.ReactElement {
   return (
-    <div role={loading ? 'status' : 'alert'} aria-busy={loading} className="flex flex-wrap items-center gap-3 rounded-xl bg-muted/50 px-4 py-4 text-sm">
-      {loading ? <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" /> : <AlertTriangle className="size-4 shrink-0 text-destructive" />}
-      <span className="min-w-0 flex-1 break-words text-muted-foreground">{message}</span>
-      {onRetry && <Button size="sm" variant="outline" onClick={onRetry} disabled={loading}>重试</Button>}
+    <div role={loading ? undefined : 'alert'} aria-busy={loading} className="rounded-xl bg-muted/30 px-4 py-4">
+      {loading ? (
+        <SkeletonGroup label={message} className="space-y-3">
+          <Skeleton className="h-3 w-2/5" />
+          <Skeleton className="h-3 w-4/5" />
+          <Skeleton className="h-3 w-3/5" />
+        </SkeletonGroup>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <AlertTriangle className="size-4 shrink-0 text-destructive" />
+          <span className="min-w-0 flex-1 break-words text-muted-foreground">{message}</span>
+          {onRetry && <Button size="sm" variant="outline" onClick={onRetry}>重试</Button>}
+        </div>
+      )}
     </div>
   )
 }

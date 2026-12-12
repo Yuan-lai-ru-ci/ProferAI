@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { Worker } from 'node:worker_threads'
 import type { SDKMessage } from '@profer/shared'
 import { resolvePersistenceWorkerPath, SessionPersistenceQueue } from './session-persistence-queue'
+import { readHeatmapLedger, rebuildHeatmapLedger } from './workspace-heatmap-ledger'
 
 class FakeWorker extends EventEmitter {
   posts: Array<{ id: number; sessionId: string; messages: SDKMessage[] }> = []
@@ -47,6 +48,34 @@ describe('SessionPersistenceQueue', () => {
       expect(reference.hash).toBe(`sha256:${hash}`)
       const blobPath = join(root, 'blobs', hash.slice(0, 2), hash.slice(2, 4), hash)
       expect(readFileSync(blobPath, 'utf8')).toBe(payload)
+    } finally {
+      queue.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('increments heatmap ledger only after the real worker persists a result batch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'profer-heatmap-persist-'))
+    const sessionsDir = join(root, 'sessions')
+    const workerPath = await buildWorker(root)
+    const timestamp = new Date(2026, 11, 11, 12).getTime()
+    const queue = new SessionPersistenceQueue({
+      configDir: root,
+      sessionsDir,
+      workerPath,
+      resolveWorkspaceId: sessionId => sessionId === 'tracked' ? 'workspace-a' : undefined,
+    })
+    try {
+      rebuildHeatmapLedger(root, 'workspace-a', [], () => '')
+      queue.enqueue('tracked', [{ type: 'result', _createdAt: timestamp, usage: { input_tokens: 12, output_tokens: 8 } } as unknown as SDKMessage])
+      expect(await queue.flush(5_000)).toBe(true)
+      expect(readHeatmapLedger(root, 'workspace-a')?.[0]?.tokens).toBe(20)
+      const content = readFileSync(join(sessionsDir, 'tracked.jsonl'), 'utf8')
+      expect(JSON.parse(content).type).toBe('result')
+      expect(rebuildHeatmapLedger(root, 'workspace-a', [{ id: 'tracked' }], id => join(sessionsDir, `${id}.jsonl`))).toEqual([
+        { date: `${new Date(timestamp).getFullYear()}-${String(new Date(timestamp).getMonth() + 1).padStart(2, '0')}-${String(new Date(timestamp).getDate()).padStart(2, '0')}`, tokens: 20 },
+      ])
+      expect(readHeatmapLedger(root, 'workspace-a')?.[0]?.tokens).toBe(20)
     } finally {
       queue.dispose()
       rmSync(root, { recursive: true, force: true })

@@ -93,11 +93,47 @@ export function configureGlobalSkillSystem(bundleRoot: string): void {
 export function ensureGlobalSkillSystemReady(): void {
   if (globalSkillSystemInitialized) return
   if (!bundledSkillsRoot) return
-  seedBuiltinGlobalSkills(bundledSkillsRoot)
-  const migration = migrateLegacyWorkspaceSkills(bundledSkillsRoot)
-  migrateRoutingSidecars()
+  // 技能系统是**增强能力**，不是会话可用性的前提：seed / 迁移 / 旧路由侧车任何一步失败
+  // 都只记日志并保持「未就绪」，由下一次 run 重试。
+  // 反过来（让错误穿出去）会让一个坏掉的工作区把**所有**工作区的 run 全部打断，
+  // 这正是「拔掉一个外接项目 → 其他项目发不出消息」的根因之一。
+  let seedFailed = false
+  try {
+    seedBuiltinGlobalSkills(bundledSkillsRoot)
+  } catch (error) {
+    seedFailed = true
+    console.warn('[全局 Skill] 内置 Skill 播种失败，本轮降级继续:', error instanceof Error ? error.message : error)
+  }
+  let migrationFailed = true
+  try {
+    const migration = migrateLegacyWorkspaceSkills(bundledSkillsRoot)
+    migrationFailed = migration.failed.length > 0
+  } catch (error) {
+    console.warn('[全局 Skill] Skill 迁移失败，下一轮重试:', error instanceof Error ? error.message : error)
+  }
+  try {
+    migrateRoutingSidecars()
+  } catch (error) {
+    console.warn('[全局 Skill] 路由侧车迁移失败，下一轮重试:', error instanceof Error ? error.message : error)
+  }
   // 有失败项时下一个 Agent run 仍会重试；成功后才缓存本进程就绪状态。
-  globalSkillSystemInitialized = migration.failed.length === 0
+  globalSkillSystemInitialized = !seedFailed && !migrationFailed
+}
+
+/**
+ * 跑 run 前的技能投影（失败降级）。
+ *
+ * 调用方全部是「给模型补充 Skill 清单/插件路径」的增强路径：投影拿不到时本轮应当
+ * 没有 skill、但对话必须能继续。只有真正的会话前提（cwd / 存储 / 权限）才该拦下本轮。
+ */
+export function prepareRuntimeSkillsSafe(workspaceSlug: string | undefined): RuntimeSkillsProjection | undefined {
+  if (!workspaceSlug) return undefined
+  try {
+    return prepareRuntimeSkills(workspaceSlug)
+  } catch (error) {
+    console.warn(`[全局 Skill] 工作区 ${workspaceSlug} 的 Skill 投影不可用，本轮不加载 Skill:`, error instanceof Error ? error.message : error)
+    return undefined
+  }
 }
 
 /** 测试用目录替身；生产代码不调用。 */
@@ -983,10 +1019,26 @@ function writeWorkspaceSkillOverrides(workspaceSlug: string, value: WorkspaceSki
 }
 /** 把用户全局与各工作区 Skill 的旧路由侧车迁入 SKILL.json；内置库只读，不在此处理。迁不了的原样保留，路由仍兼容读取。 */
 function migrateRoutingSidecars(): void {
-  const roots = [userRoot(), ...listWorkspaceSlugs().flatMap((slug) => [workspaceSkillsRoot(slug), workspaceInactiveRoot(slug)])]
+  const roots: string[] = [userRoot()]
+  for (const slug of listWorkspaceSlugs()) {
+    try {
+      roots.push(workspaceSkillsRoot(slug), workspaceInactiveRoot(slug))
+    } catch (error) {
+      // 工作区在枚举与使用之间失效（项目卷被拔/目录被删）：跳过该工作区，
+      // 不能让它把整轮 Skill 初始化带崩——那会让所有工作区的首个 run 都失败。
+      console.warn(`[全局 Skill] 跳过不可用的工作区 Skill 目录 (${slug}):`, error instanceof Error ? error.message : error)
+    }
+  }
   for (const root of roots) {
-    if (!existsSync(root)) continue
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
+    let entries: import('node:fs').Dirent[]
+    try {
+      if (!existsSync(root)) continue
+      entries = readdirSync(root, { withFileTypes: true })
+    } catch (error) {
+      console.warn(`[全局 Skill] 无法读取 Skill 目录，跳过: ${root}`, error instanceof Error ? error.message : error)
+      continue
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const result = migrateRoutingSidecar(join(root, entry.name))
       if (result === 'migrated') console.log(`[全局 Skill] 路由侧车已迁入 SKILL.json: ${join(root, entry.name)}`)
@@ -996,23 +1048,40 @@ function migrateRoutingSidecars(): void {
 }
 
 /**
+ * 项目根已不可用（卷被拔/目录被移走）的 project 工作区 slug。
+ *
+ * project 工作区在中央 `agent-workspaces/<slug>` 仍有会话运行时目录，所以它**也会出现在
+ * 目录枚举里**；判定必须按索引，不能只看目录是否存在，否则「离线项目」会被当成 managed
+ * 工作区去解析 `<rootPath>/.profer`，直接抛 WorkspaceRootMissingError。
+ */
+function unavailableProjectWorkspaceSlugs(): Set<string> {
+  const slugs = new Set<string>()
+  const index = readJsonFileSafe<{ workspaces?: Array<{ slug?: string; storageMode?: string; rootPath?: string }> }>(getAgentWorkspacesIndexPath())
+  for (const workspace of index?.workspaces ?? []) {
+    if (!workspace || typeof workspace.slug !== 'string' || workspace.slug.length === 0) continue
+    if (workspace.storageMode !== 'project') continue
+    const rootPath = workspace.rootPath
+    if (typeof rootPath === 'string' && rootPath.length > 0 && existsSync(rootPath)) continue
+    slugs.add(workspace.slug)
+  }
+  return slugs
+}
+
+/**
  * 索引登记的工作区 slug（只读、容错）。
  *
  * project 工作区的配置目录在项目内的 `.profer/`，不在 `agent-workspaces/` 下；
  * 只扫目录会让它们从全局技能引用/删除阻断与旧路由侧车迁移里消失（审计 §7.3）。
  */
-function readIndexWorkspaceSlugs(): string[] {
+function readIndexWorkspaceSlugs(unavailableProjects: Set<string>): string[] {
   const slugs: string[] = []
   const index = readJsonFileSafe<{ workspaces?: Array<{ slug?: string; isDeleted?: boolean; storageMode?: string; rootPath?: string }> }>(getAgentWorkspacesIndexPath())
+  // 项目目录已被移走/删除（rootPath 失效）：没有任何可枚举的技能，
+  // 跳过而不是让后续工作区路径解析抛 WorkspaceRootMissingError。
   for (const workspace of index?.workspaces ?? []) {
     if (!workspace || typeof workspace.slug !== 'string' || workspace.slug.length === 0) continue
     if (workspace.isDeleted) continue
-    // 项目目录已被移走/删除（rootPath 失效）：没有任何可枚举的技能，
-    // 跳过而不是让后续工作区路径解析抛 WorkspaceRootMissingError。
-    if (workspace.storageMode === 'project'
-      && (typeof workspace.rootPath !== 'string' || workspace.rootPath.length === 0 || !existsSync(workspace.rootPath))) {
-      continue
-    }
+    if (unavailableProjects.has(workspace.slug)) continue
     try {
       // slug 会直接拼进目录：损坏索引项跳过，而不是让整个枚举抛错。
       assertSafeSkillSegment(workspace.slug, 'workspaceSlug')
@@ -1034,13 +1103,19 @@ function readIndexWorkspaceSlugs(): string[] {
 function listWorkspaceSlugs(): string[] {
   const slugs = new Set<string>()
   const root = rootsOverride?.workspacesRoot ?? getAgentWorkspacesDir()
+  // 离线 project 工作区在中央目录下仍有 runtimeDir，目录枚举会把它们当 managed 工作区收进来；
+  // 必须在并集前剔除，否则 workspaceSkillsRoot()/overridesPath() 会为它们解析项目内 `.profer`
+  // 并抛 WorkspaceRootMissingError —— 一个被拔掉的外接项目会让**所有**工作区的首个 Agent run 失败。
+  const unavailableProjects = rootsOverride ? new Set<string>() : unavailableProjectWorkspaceSlugs()
   if (existsSync(root)) {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.name.startsWith('.')) slugs.add(entry.name)
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      if (unavailableProjects.has(entry.name)) continue
+      slugs.add(entry.name)
     }
   }
   if (!rootsOverride) {
-    for (const slug of readIndexWorkspaceSlugs()) slugs.add(slug)
+    for (const slug of readIndexWorkspaceSlugs(unavailableProjects)) slugs.add(slug)
   }
   return [...slugs].sort((left, right) => left.localeCompare(right))
 }
@@ -1055,8 +1130,12 @@ function listKnownWorkspaces(): Array<{ slug: string; name: string }> {
   const workspaces = new Map(listWorkspaceSlugs().map((slug) => [slug, { slug, name: slug }]))
   if (!rootsOverride) {
     const index = readJsonFileSafe<{ workspaces?: Array<{ slug?: string; name?: string; isDeleted?: boolean }> }>(getAgentWorkspacesIndexPath())
+    // 离线 project 工作区没有可读的 Skill，也没法被引用：把它纳入「删除阻断检查」只会对
+    // 一个不存在的路径调用 getAgentWorkspacePath()，让整个检查报错。与 listWorkspaceSlugs 同口径。
+    const unavailableProjects = unavailableProjectWorkspaceSlugs()
     for (const workspace of index?.workspaces ?? []) {
       if (!workspace.slug || workspace.isDeleted) continue
+      if (unavailableProjects.has(workspace.slug)) continue
       try {
         assertSafeSkillSegment(workspace.slug, 'workspaceSlug')
         workspaces.set(workspace.slug, { slug: workspace.slug, name: workspace.name?.trim() || workspace.slug })

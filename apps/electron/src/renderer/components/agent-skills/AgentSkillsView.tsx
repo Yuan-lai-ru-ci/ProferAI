@@ -18,6 +18,7 @@ import { useSetAtom, useAtomValue } from "jotai";
 import { toast } from "sonner";
 import { Blocks, Search, Plus, Globe2 } from "lucide-react";
 import { Button } from "@profer/ui/primitives/button";
+import { Skeleton, SkeletonGroup } from "@profer/ui";
 import { ConfirmDialog } from "@profer/ui/primitives/confirm-dialog";
 import { activeViewAtom } from "@/atoms/active-view";
 import { workspaceCapabilitiesVersionAtom } from "@/atoms/agent-atoms";
@@ -58,6 +59,23 @@ import {
 } from "./skillListSections";
 
 type CapabilityTab = "skills" | "mcp" | "presets";
+
+function SkillsLoadingSkeleton(): React.ReactElement {
+  return (
+    <SkeletonGroup label="正在加载 Agent 技能" className="grid grid-cols-1 gap-3 py-3 sm:grid-cols-2 xl:grid-cols-3">
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} className="rounded-xl border border-border/70 bg-card p-4 dark:bg-surface-raised">
+          <div className="flex items-start gap-3">
+            <Skeleton className="size-10 rounded-lg" />
+            <div className="min-w-0 flex-1 space-y-2 pt-1"><Skeleton width="64%" height={15} /><Skeleton width="88%" height={11} /></div>
+          </div>
+          <div className="mt-4 space-y-2"><Skeleton count={2} containerClassName="block" /></div>
+          <div className="mt-4 flex gap-2"><Skeleton width={62} height={20} borderRadius={6} /><Skeleton width={72} height={20} borderRadius={6} /></div>
+        </div>
+      ))}
+    </SkeletonGroup>
+  );
+}
 
 export function AgentSkillsView(): React.ReactElement {
   const target = useAtomValue(coreTargetsAtom);
@@ -366,9 +384,7 @@ function AgentSkillsBody(): React.ReactElement {
               <Button size="sm" variant="outline" className="mt-3" onClick={data.retry}>重试</Button>
             </div>
           ) : data.loading ? (
-            <div className="py-20 text-center text-sm text-muted-foreground">
-              加载中...
-            </div>
+            <SkillsLoadingSkeleton />
           ) : tab === "skills" ? (
             <>
               {data.skillsWorkspaceSlug === data.workspaceSlug && (

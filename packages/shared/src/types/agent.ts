@@ -1089,6 +1089,13 @@ export interface AgentSessionMeta {
   /** 创建该会话的来源会话/执行轮次与派工关系。 */
   sourceSessionId?: string
   sourceRunId?: string
+  /**
+   * 该会话由哪个 Chat 对话迁移而来。
+   *
+   * 用来防止「同一个 Chat 再点一次切换到 Agent」时重复建会话、重复搬历史，
+   * 也给「从 Chat 补迁」提供可追溯的来源（迁移不删除原 Chat 对话）。
+   */
+  sourceConversationId?: string
   delegationRelation?: 'subtask' | 'independent'
   delegationPlacement?: 'current' | 'child' | 'independent'
   /** 父会话 ID（委派子会话使用，指向母会话） */
@@ -1188,6 +1195,46 @@ export interface AgentMessage {
   durationMs?: number
   /** Token 用量明细（assistant 消息完成时记录） */
   usage?: AgentEventUsage
+  /**
+   * 模型思考内容（仅历史展示）。
+   *
+   * Chat→Agent 迁移会把它写进来：Chat 侧 `reasoning` 是用户可见的思考过程，
+   * 丢掉会让迁移后的历史「只剩结论、没有过程」。
+   */
+  reasoning?: string
+  /**
+   * 消息附件（仅历史展示 + 会话读权限登记）。
+   *
+   * `path` 是迁移后复制到 Agent 会话存储目录的绝对路径；文件同时登记进
+   * `AgentSessionMeta.attachedFiles`，保证 Agent 能读到原附件内容。
+   */
+  attachments?: AgentMessageAttachment[]
+  /**
+   * 工具活动（仅历史展示）。
+   *
+   * Chat 侧按 `start` / `result` 成对记录，迁移后按同一顺序还原成
+   * `tool_use` / `tool_result` 内容块，让历史保留「当时调用了什么工具」。
+   */
+  toolActivities?: AgentMessageToolActivity[]
+}
+
+/** 从 Chat 迁入的附件。 */
+export interface AgentMessageAttachment {
+  filename: string
+  /** 迁移后落在 Agent 会话存储目录内的绝对路径 */
+  path: string
+  mediaType?: string
+  size?: number
+}
+
+/** 从 Chat 迁入的工具活动（与 ChatToolActivity 同形，避免跨类型耦合）。 */
+export interface AgentMessageToolActivity {
+  toolCallId: string
+  toolName: string
+  type: 'start' | 'result'
+  result?: string
+  isError?: boolean
+  input?: Record<string, unknown>
 }
 
 // ===== Agent 消息搜索 =====

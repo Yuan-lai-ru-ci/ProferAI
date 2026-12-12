@@ -1497,6 +1497,12 @@ export interface ElectronAPI {
   /** 仅解析文件路径（供 PDF/图片等用 profer-file:// 加载） */
   resolveFilePath: (filePath: string, access?: import('@profer/shared').FileAccessOptions) => Promise<import('@profer/shared').ResolvedFileUrl | null>
 
+  /** 复制预览图到剪贴板：只接受主进程签发的 profer-file URL，走主进程剪贴板 */
+  copyPreviewImage: (url: string) => Promise<boolean>
+
+  /** 预览图另存为：只接受主进程签发的 profer-file URL，弹原生保存对话框 */
+  savePreviewImageAs: (url: string, defaultFilename: string) => Promise<boolean>
+
   /** 在当前 Agent 会话授权范围内异步搜索一个同名候选。 */
   searchFileCandidate: (request: import('@profer/shared').FileSearchCandidateRequest) => Promise<import('@profer/shared').FileSearchCandidateResult>
   /** 取消当前文件候选搜索。 */
@@ -3671,6 +3677,14 @@ const electronAPI: ElectronAPI = {
 
   resolveFilePath: (filePath: string, access?: import('@profer/shared').FileAccessOptions) => {
     return ipcRenderer.invoke('file:resolve-path', filePath, access) as Promise<import('@profer/shared').ResolvedFileUrl | null>
+  },
+
+  copyPreviewImage: (url: string) => {
+    return ipcRenderer.invoke('file:copy-preview-image', url) as Promise<boolean>
+  },
+
+  savePreviewImageAs: (url: string, defaultFilename: string) => {
+    return ipcRenderer.invoke('file:save-preview-image-as', url, defaultFilename) as Promise<boolean>
   },
 
   searchFileCandidate: (request: import('@profer/shared').FileSearchCandidateRequest) => {

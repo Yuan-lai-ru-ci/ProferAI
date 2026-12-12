@@ -166,11 +166,33 @@ export function AppearanceSettings({ revealAdvanced = false }: { revealAdvanced?
     await run(readSkins, '读取皮肤库失败，请重试')
   }, [readSkins, run])
   React.useEffect(() => {
-    const request = ++skinRequestRef.current
-    window.electronAPI.getSkins().then((next) => { if (request === skinRequestRef.current) setSkins(next) })
-      .catch((cause: unknown) => { if (request === skinRequestRef.current) setSkinError(`读取皮肤库失败：${cause instanceof Error ? cause.message : String(cause)}`) })
-      .finally(() => { if (request === skinRequestRef.current) setSkinLoading(false) })
-    return () => { skinRequestRef.current += 1 }
+    let disposed = false
+    let retry: ReturnType<typeof setTimeout> | null = null
+    let attempts = 0
+    const load = async (): Promise<void> => {
+      const request = ++skinRequestRef.current
+      try {
+        const next = await window.electronAPI.getSkins()
+        if (disposed || request !== skinRequestRef.current) return
+        setSkins(next)
+        // 内置皮肤随安装包分发，空列表只可能是启动早期资源未就绪（升级安装后首启）；
+        // 主进程不会缓存不完整扫描，稍后重试即可恢复，不用等用户手动刷新。
+        if (next.length === 0 && attempts < 2) {
+          attempts += 1
+          retry = setTimeout(() => { retry = null; void load() }, 800 * attempts)
+        }
+      } catch (cause) {
+        if (!disposed && request === skinRequestRef.current) setSkinError(`读取皮肤库失败：${cause instanceof Error ? cause.message : String(cause)}`)
+      } finally {
+        if (!disposed && request === skinRequestRef.current) setSkinLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      disposed = true
+      if (retry) clearTimeout(retry)
+      skinRequestRef.current += 1
+    }
   }, [setSkins])
   const importSkin = React.useCallback(async (kind: 'zip' | 'folder', replace = false, existingPath?: string) => {
     await run(async () => {

@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // skin-service 经 config-paths 导入 Electron；manifest 单测只需最小主进程 mock。
+const fakeApp = { getPath: () => tmpdir(), isPackaged: false }
 mock.module('electron', () => ({
-  app: { getPath: () => tmpdir(), isPackaged: false },
+  app: fakeApp,
   net: {},
 }))
 
-const { parseSkinManifestText, readManifest } = await import('./skin-service')
+const { parseSkinManifestText, readManifest, scanSkins, invalidateSkinCache, __setBuiltinSkinDirForTest } = await import('./skin-service')
 
 function withSkinManifest(manifest: object, run: (dir: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), 'profer-skin-manifest-'))
@@ -55,5 +56,46 @@ describe('皮肤 manifest Surface Contract 版本', () => {
     withSkinManifest({ id: 'compat-skin', name: 'Compat skin', tone: 'dark', contractVersion }, (dir) => {
       expect(readManifest(dir, false)?.contractVersion).toBe(1)
     })
+  })
+})
+
+describe('注册表缓存只在完整扫描上生效', () => {
+  test('内置皮肤暂不可读时不缓存空结果，资源恢复后自动重新扫描', () => {
+    const root = mkdtempSync(join(tmpdir(), 'profer-skins-'))
+    const skinDir = join(root, 'skins', 'sunset')
+    mkdirSync(skinDir, { recursive: true })
+    // 模拟升级安装后的首启：内置目录已存在，但 manifest 暂时读不到（被杀软占用/未落盘）。
+    writeFileSync(join(skinDir, 'manifest.json'), '{', 'utf8')
+    __setBuiltinSkinDirForTest(join(root, 'skins'))
+    invalidateSkinCache()
+    try {
+      expect(scanSkins().some((skin) => skin.id === 'sunset')).toBe(false)
+      // 资源恢复可用：不完整的首次结果不能进缓存，否则内置皮肤会整个进程周期掉线。
+      writeFileSync(join(skinDir, 'manifest.json'), JSON.stringify({ id: 'sunset', tone: 'dark' }), 'utf8')
+      expect(scanSkins().map((skin) => skin.id)).toContain('sunset')
+    } finally {
+      __setBuiltinSkinDirForTest(null)
+      invalidateSkinCache()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('完整扫描结果继续走进程缓存', () => {
+    const root = mkdtempSync(join(tmpdir(), 'profer-skins-'))
+    const skinDir = join(root, 'skins', 'sunset')
+    mkdirSync(skinDir, { recursive: true })
+    writeFileSync(join(skinDir, 'manifest.json'), JSON.stringify({ id: 'sunset', tone: 'dark' }), 'utf8')
+    __setBuiltinSkinDirForTest(join(root, 'skins'))
+    invalidateSkinCache()
+    try {
+      expect(scanSkins().map((skin) => skin.id)).toContain('sunset')
+      // 缓存生效：撤掉文件后同一进程内仍返回上次的完整注册表。
+      rmSync(join(skinDir, 'manifest.json'))
+      expect(scanSkins().map((skin) => skin.id)).toContain('sunset')
+    } finally {
+      __setBuiltinSkinDirForTest(null)
+      invalidateSkinCache()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

@@ -211,9 +211,9 @@ export function GlobalMemoryFilesView(): React.ReactElement {
       />
 
       <ViewBody width="standard" className="pb-5">
-        <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/60 bg-surface-raised shadow-sm">
-          <div className="flex min-h-0 flex-1 flex-col min-[900px]:flex-row">
-            <aside className="flex min-h-0 flex-col border-b border-border/60 min-[900px]:w-[240px] min-[900px]:shrink-0 min-[900px]:border-b-0 min-[900px]:border-r">
+        <section className="memory-files-layout flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/60 bg-surface-raised shadow-sm">
+          <div className="memory-files-split flex min-h-0 flex-1 flex-col">
+            <aside className="memory-files-sidebar flex min-h-0 flex-col border-b border-border/60">
               <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5">
                 <div className="text-[13px] font-medium text-foreground/80">记忆文件</div>
                 <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => void load(selectedPath)} aria-label="刷新记忆文件列表">

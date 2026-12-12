@@ -13,6 +13,8 @@ import { Button } from '@profer/ui/primitives/button'
 import { Switch } from '@profer/ui/primitives/switch'
 import { PROVIDER_LABELS, isChannelEnabledForAnyRuntime, isChannelEnabledForRuntime } from '@profer/shared'
 import type { Channel, OfficialChannelHealth, ProviderType } from '@profer/shared'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+
 import { getChannelLogo } from '@/lib/model-logo'
 import { resolvePiCoreState } from '@/lib/channel-model-groups'
 import { agentChannelIdAtom, agentModelIdAtom, agentChannelIdsAtom, agentRuntimeAtom } from '@/atoms/agent-atoms'
@@ -336,7 +338,9 @@ export function ChannelSettings(): React.ReactElement {
         }
       >
         {loading ? (
-          <div className="text-sm text-muted-foreground py-8 text-center">加载中...</div>
+          <SkeletonGroup label="正在加载模型配置" className="space-y-3 py-3">
+            {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-16 w-full rounded-xl" />)}
+          </SkeletonGroup>
         ) : loadError ? (
           <SettingsCard divided={false}>
             <div className="flex flex-col items-center gap-3 py-10 text-center">

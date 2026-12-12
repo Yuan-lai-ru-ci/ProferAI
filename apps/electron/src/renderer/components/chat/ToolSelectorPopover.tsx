@@ -76,11 +76,12 @@ export function ToolSelectorPopover({ composerTool = false }: { composerTool?: b
     setSettingsTab('tools')
   }
 
+  // 工具标签由外层 Tooltip 统一提供（它会在弹层打开时关闭）；
+  // 这里不能再给触发器传 tooltip，否则会嵌套两层 Tooltip 同时弹出。
   const trigger = composerTool ? (
     <AgentComposerToolTrigger
       label="工具"
       disabled={Boolean(unavailableReason)}
-      tooltip={unavailableReason ?? '工具'}
       className={hasActiveTools ? 'text-blue-500 hover:text-blue-500' : undefined}
     >
       <Wrench className="size-5" />

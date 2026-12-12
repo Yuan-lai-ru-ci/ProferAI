@@ -72,6 +72,7 @@ import type {
   Channel,
 } from "@profer/shared";
 import { isChannelEnabledForAnyRuntime } from "@profer/shared";
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 
 function BuiltinPresetTag(): React.ReactElement {
   return (
@@ -1094,7 +1095,9 @@ export function AgentPresetSettings({
       )}
       <SettingsCard divided>
         {presets.length === 0 && loading && (
-          <div className="p-4 text-sm text-muted-foreground">加载中…</div>
+          <SkeletonGroup label="正在加载预设" className="space-y-3 p-4">
+            {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-20 w-full rounded-xl" />)}
+          </SkeletonGroup>
         )}
         {!loading && presets.length === 0 && (
           <div className="p-6 text-center text-sm text-muted-foreground">

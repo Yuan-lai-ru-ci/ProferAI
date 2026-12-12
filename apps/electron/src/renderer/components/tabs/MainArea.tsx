@@ -11,7 +11,7 @@ import * as React from 'react'
 import { useAtomValue, useSetAtom, useAtom, useStore } from 'jotai'
 import { coreSessionNavigationPhaseAtom, coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { WelcomeEmptyState } from '@/components/welcome/WelcomeEmptyState'
-import { tabsAtom, activeTabIdAtom, activeTabAtom, tabIndicatorMapAtom, createBrowserTabId } from '@/atoms/tab-atoms'
+import { tabsAtom, activeTabIdAtom, activeTabAtom, tabIndicatorMapAtom, createBrowserTabId, dedupeSessionViewPanes } from '@/atoms/tab-atoms'
 import { BrowserShortcutBridge } from '@/components/browser/BrowserShortcutBridge'
 import { isWorkTabVisible, rightWorkspaceFocusAtom, workSurfacesUncoveredAtom } from '@/lib/right-workspace'
 import { agentSessionsAtom, currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
@@ -39,6 +39,7 @@ import {
   focusGroupMember,
   groupSessionId,
   groupTabIds,
+  hasDuplicateSessionViewMembers,
   isSessionConsistentGroup,
   reconcileTabGroups,
   removeTabGroup,
@@ -275,6 +276,21 @@ return subscribe(state => {
       : contentTabId
   // 右栏内容：组合时是右成员；单栏右置时是刚收起左栏后留下的标签（同一个 TabContent 位置）。
   const rightPaneTab = rightGroupTab ?? singlePaneTab
+  // 会话视图去重：同一窗口里一个会话只能占一个渲染位（规则见 dedupeSessionViewPanes）。
+  // 迁移会话、切工作区、恢复持久化标签会同时改写 tabs 与组合，两个位置可能挑到同一会话；
+  // 那样会同时挂两个 ChatView：顶栏动作 portal 两份、composer 两份、外层高度约束一破就整页可滚。
+  const paneSessionDedup = React.useMemo(
+    () => dedupeSessionViewPanes([leftPaneTabId, rightPaneTab?.id ?? null], tabs),
+    [leftPaneTabId, rightPaneTab, tabs],
+  )
+  const leftPaneRenderTabId = paneSessionDedup.paneTabIds[0] ?? null
+  const rightPaneRenderTabId = paneSessionDedup.paneTabIds[1] ?? null
+  // 同一个异常状态不重复刷日志：只在被去重的标签集合变化时记一次。
+  const dedupedPaneTabKey = paneSessionDedup.deduped.join(',')
+  React.useEffect(() => {
+    if (!dedupedPaneTabKey) return
+    console.warn('[TAB-DEDUP] 同一会话出现两个渲染位，已只保留主区/左栏:', dedupedPaneTabKey.split(','))
+  }, [dedupedPaneTabKey])
   // ResizeObserver 首次回调前宽度是 0。此时必须用 CSS 等分兜底，不能把右栏写成 0px；
   // 否则初次合并会只剩一条窄边界，用户也很难命中分隔条。
   const groupGeometryReady = groupContainerWidth > GROUP_SPLIT_GAP
@@ -324,6 +340,8 @@ return subscribe(state => {
     // 顶栏 Tab 属于同一会话，组合只允许同会话成员并排。
     const reconciled = reconcileTabGroups(tabGroups, new Set(tabs.filter(tab => tab.workSurface !== 'right').map(tab => tab.id)))
       .filter((group) => isSessionConsistentGroup(group, tabs))
+      // 两栏各自渲染同一会话视图是异常状态（会话 Tab 由 openTab 保证唯一）：解散，不走“双 ChatView”。
+      .filter((group) => !hasDuplicateSessionViewMembers(group, tabs))
     const unchanged = reconciled.length === tabGroups.length
       && reconciled.every((group, index) => group === tabGroups[index])
     if (!unchanged) setTabGroups(reconciled)
@@ -616,9 +634,9 @@ return subscribe(state => {
                     <React.Suspense fallback={LAZY_VIEW_FALLBACK}>
                       <WelcomeView />
                     </React.Suspense>
-                  ) : leftPaneTabId ? (
+                  ) : leftPaneRenderTabId ? (
                     <div className="flex-1 min-h-0 titlebar-no-drag">
-                      <TabContent tabId={leftPaneTabId} />
+                      <TabContent tabId={leftPaneRenderTabId} />
                     </div>
                   ) : groupViewActive && tabGroup ? (
                     <EmptyPanePlaceholder
@@ -673,9 +691,14 @@ return subscribe(state => {
                       onPointerDownCapture={() => focusGroupSide('right')}
                     >
                       {rightPaneTab ? (
-                        <div className="flex-1 min-h-0 titlebar-no-drag">
-                          <TabContent tabId={rightPaneTab.id} />
-                        </div>
+                        rightPaneRenderTabId ? (
+                          <div className="flex-1 min-h-0 titlebar-no-drag">
+                            <TabContent tabId={rightPaneRenderTabId} />
+                          </div>
+                        ) : (
+                          // 同一会话已被主区/左栏占用：这里不再挂第二份会话视图。
+                          <div className="h-full w-full" data-session-view-dedup-placeholder />
+                        )
                       ) : tabGroup ? (
                         <EmptyPanePlaceholder
                           excludeTabIds={groupTabIds(tabGroup)}

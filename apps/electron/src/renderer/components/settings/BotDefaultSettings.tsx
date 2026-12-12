@@ -13,6 +13,7 @@ import { SettingsSection } from './primitives/SettingsSection'
 import { SettingsCard } from './primitives/SettingsCard'
 import { SettingsSelect } from './primitives/SettingsSelect'
 import { Button } from '@profer/ui/primitives/button'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 
 export function BotDefaultSettings(): React.ReactElement {
   const allWorkspaces = useAtomValue(agentWorkspacesAtom)
@@ -56,7 +57,7 @@ export function BotDefaultSettings(): React.ReactElement {
     }
   }, [defaultWorkspaceId])
 
-  if (loading) return <div className="py-8 text-center text-muted-foreground text-sm" role="status">加载中...</div>
+  if (loading) return <SkeletonGroup label="正在加载默认配置" className="space-y-3 py-3"><Skeleton className="h-14 w-full rounded-xl" /></SkeletonGroup>
 
   return (
     <>

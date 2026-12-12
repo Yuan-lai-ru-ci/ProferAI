@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createStore } from 'jotai'
-import { closeArchivedSessionTabs, closeTab, closeTabs, tabMinimapCacheAtom, tabMinimapItemsAtomFamily, createPluginTabId, deleteTabMinimapCacheEntry, detachTab, ensureScratchPadTab, getPersistableTabState, isMovableSessionTab, openPluginTab, openTab, reconcileAgentTabTitles, selectSameModeCloseFallback, tabContextSessionId, TAB_MINIMAP_CACHE_LIMIT, writeTabMinimapCache, FRP_GUIDE_TAB_ID, FRP_GUIDE_TAB_TITLE, TUTORIAL_TAB_ID, SCRATCH_PAD_ID, type TabItem, type TabMinimapItem } from './tab-atoms'
+import { closeArchivedSessionTabs, closeTab, closeTabKeepingMode, closeTabs, tabMinimapCacheAtom, tabMinimapItemsAtomFamily, createPluginTabId, dedupeSessionViewPanes, deleteTabMinimapCacheEntry, detachTab, ensureScratchPadTab, getPersistableTabState, isMovableSessionTab, openPluginTab, openTab, reconcileAgentTabTitles, selectSameModeCloseFallback, tabContextSessionId, TAB_MINIMAP_CACHE_LIMIT, writeTabMinimapCache, FRP_GUIDE_TAB_ID, FRP_GUIDE_TAB_TITLE, TUTORIAL_TAB_ID, SCRATCH_PAD_ID, type TabItem, type TabMinimapItem } from './tab-atoms'
 
 const tab = (id: string): TabItem => ({ id, type: 'agent', sessionId: id, title: id })
 
@@ -247,6 +247,49 @@ test('归档当前 Chat 对话：对称保持模式，关掉最后一个对话�
   expect(kept.activeTabId).toBe('chat-2')
 })
 
+test('会话迁移关 Tab：旁边有 Chat 时保持 Agent 空态，不跳进 Chat', () => {
+  // MRU 首位是刚关掉的会话，下一个是 Chat：普通 closeTab 会落到 chat-1，
+  // 用户看到界面整体变成 Chat，以为迁移把会话变回了对话。
+  const tabs = [
+    { id: SCRATCH_PAD_ID, type: 'scratch' as const, sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+    chat('chat-1'),
+    tab('agent-1'),
+  ]
+  const result = closeTabKeepingMode(tabs, 'agent-1', 'agent-1', ['agent-1', 'chat-1'])
+  expect(result.tabs.map((item) => item.id)).toEqual([SCRATCH_PAD_ID, 'chat-1'])
+  expect(result.activeTabId).toBeNull()
+  expect(result.mru).toEqual(['chat-1'])
+})
+
+test('会话迁移关 Tab：还有其它 Agent 会话时落到同类会话', () => {
+  const tabs = [
+    { id: SCRATCH_PAD_ID, type: 'scratch' as const, sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+    chat('chat-1'),
+    tab('agent-1'),
+    tab('agent-2'),
+  ]
+  const result = closeTabKeepingMode(tabs, 'agent-1', 'agent-1', ['chat-1', 'agent-2', 'agent-1'])
+  expect(result.activeTabId).toBe('agent-2')
+  expect(result.tabs.find((item) => item.id === result.activeTabId)?.type).toBe('agent')
+})
+
+test('会话迁移关 Chat Tab：对称保持 Chat，不跳 Agent', () => {
+  const tabs = [
+    { id: SCRATCH_PAD_ID, type: 'scratch' as const, sessionId: SCRATCH_PAD_ID, title: 'Scratch Pad' },
+    tab('agent-1'),
+    chat('chat-1'),
+  ]
+  const result = closeTabKeepingMode(tabs, 'chat-1', 'chat-1', ['chat-1', 'agent-1'])
+  expect(result.activeTabId).toBeNull()
+})
+
+test('会话迁移关非当前 Tab：活动标签不变', () => {
+  const tabs = [tab('agent-1'), tab('agent-2')]
+  const result = closeTabKeepingMode(tabs, 'agent-2', 'agent-1', ['agent-2', 'agent-1'])
+  expect(result.activeTabId).toBe('agent-2')
+  expect(result.tabs.map((item) => item.id)).toEqual(['agent-2'])
+})
+
 test('归档连带关闭该会话的工作 Tab（预览/终端）并从 MRU 移除', () => {
   const withPreview = openTab(archiveFixture(), { type: 'preview', sessionId: 'agent-1', title: '预览：a.ts', filePath: '/w/a.ts' })
   const tabs = withPreview.tabs
@@ -449,4 +492,39 @@ test('终端工作页：按 terminalId 唯一登记、不参与持久化、可�
   expect(closedTerminal.tabs.some((item) => item.id === '__terminal__:s1:t1')).toBe(true)
   const closedSession = closeTab(second.tabs, second.activeTabId, 's1')
   expect(closedSession.tabs.some((item) => item.type === 'terminal')).toBe(false)
+})
+
+test('dedupeSessionViewPanes：同一会话只能占一个渲染位，后面的 pane 让位', () => {
+  const tabs: TabItem[] = [
+    { id: 'c1', type: 'chat', sessionId: 'conv-1', title: '对话' },
+    { id: 'dup', type: 'chat', sessionId: 'conv-1', title: '对话副本' },
+    { id: 'a2', type: 'agent', sessionId: 'sess-2', title: 'Agent' },
+  ]
+
+  // 迁移/切工作区后的异常状态：左右两栏都挑到了同一会话的 chat 标签。
+  const duplicated = dedupeSessionViewPanes(['c1', 'dup'], tabs)
+  expect(duplicated.paneTabIds).toEqual(['c1', null])
+  expect(duplicated.deduped).toEqual(['dup'])
+
+  // 不同会话正常并排，顺序不变。
+  const normal = dedupeSessionViewPanes(['c1', 'a2'], tabs)
+  expect(normal.paneTabIds).toEqual(['c1', 'a2'])
+  expect(normal.deduped).toEqual([])
+
+  // 空栏与找不到的 Tab 原样返回，不占会话名额。
+  const holes = dedupeSessionViewPanes([null, 'ghost', 'c1'], tabs)
+  expect(holes.paneTabIds).toEqual([null, 'ghost', 'c1'])
+  expect(holes.deduped).toEqual([])
+})
+
+test('dedupeSessionViewPanes：同会话的预览/浏览器/终端不算重复渲染位', () => {
+  const tabs: TabItem[] = [
+    { id: 'c1', type: 'chat', sessionId: 'conv-1', title: '对话' },
+    { id: '__preview__:conv-1:f.md', type: 'preview', sessionId: 'conv-1', title: 'f.md', filePath: 'f.md' },
+    { id: '__browser__:conv-1:t1', type: 'browser', sessionId: 'conv-1', title: '网页', browserTabId: 't1' },
+  ]
+
+  const result = dedupeSessionViewPanes([tabs[0]!.id, tabs[1]!.id, tabs[2]!.id], tabs)
+  expect(result.paneTabIds).toEqual([tabs[0]!.id, tabs[1]!.id, tabs[2]!.id])
+  expect(result.deduped).toEqual([])
 })

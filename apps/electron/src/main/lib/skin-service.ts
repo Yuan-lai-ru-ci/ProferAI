@@ -267,7 +267,13 @@ export function auditSkinCss(css: string): SkinCssAuditResult {
 }
 
 /** 内置皮肤目录：dev 为 dist/resources/skins（build:resources 拷贝），打包为 process.resourcesPath/skins */
+let builtinSkinDirForTest: string | null = null
+/** 仅供测试：覆盖内置皮肤目录，避免测试依赖 Electron 的 resourcesPath。 */
+export function __setBuiltinSkinDirForTest(dir: string | null): void {
+  builtinSkinDirForTest = dir
+}
 function getBuiltinSkinDir(): string {
+  if (builtinSkinDirForTest) return builtinSkinDirForTest
   return app.isPackaged
     ? join(process.resourcesPath, 'skins')
     : join(__dirname, 'resources', 'skins')
@@ -403,12 +409,25 @@ export function readManifest(dir: string, builtin: boolean): SkinInfo | null {
 /**
  * 扫描皮肤注册表：内置优先，用户皮肤不与内置重名。
  * 用户目录存在损坏条目/权限异常时降级跳过，不让整个注册表静默变空。
- * 结果进程级缓存，invalidateSkinCache 时失效。
+ *
+ * 只有「完整」的扫描结果才进进程缓存：内置皮肤随安装包分发，升级安装后的首启
+ * （Windows 上尤其常见）资源目录可能短暂不可读或被杀软占用，一次不完整扫描
+ * 如果被永久缓存，内置皮肤就会在整个进程生命周期里全部掉线，只能手动刷新皮肤库恢复。
  */
 export function scanSkins(): SkinInfo[] {
   if (skinsRegistryCache) return skinsRegistryCache
+  const { skins, complete } = scanSkinsOnce()
+  if (complete) skinsRegistryCache = skins
+  // 注册表信息量大且每次扫描都打印；降为 debug 级避免噪音（只在开发/排查时需要）
+  console.debug('[皮肤] 注册表:', skins.map((s) => `${s.id}(${s.tone}${s.builtin ? ',内置' : ',用户'})`).join(', '))
+  return skins
+}
+
+/** 单次扫描；complete=false 表示内置皮肤可能没读全（目录缺失/读取失败/条目无效）。 */
+function scanSkinsOnce(): { skins: SkinInfo[]; complete: boolean } {
   const skins: SkinInfo[] = []
   const seen = new Set<string>()
+  let complete = true
   const builtinDir = getBuiltinSkinDir()
   const userDir = getUserSkinDir()
 
@@ -416,18 +435,29 @@ export function scanSkins(): SkinInfo[] {
     [builtinDir, true],
     [userDir, false],
   ] as const) {
-    if (!existsSync(dir)) continue
+    if (!existsSync(dir)) {
+      // 内置目录缺失只可能是安装/升级中的瞬时状态，不能当成「没有内置皮肤」缓存下来。
+      if (builtin) complete = false
+      continue
+    }
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
     } catch (err) {
       console.warn('[皮肤] 扫描目录失败，跳过:', dir, err)
+      if (builtin) complete = false
       continue
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const info = readManifest(join(dir, entry.name), builtin)
-      if (!info) continue
+      if (!info) {
+        if (builtin) {
+          complete = false
+          console.warn('[皮肤] 内置皮肤暂时读不到，本次结果不缓存:', entry.name)
+        }
+        continue
+      }
       if (seen.has(info.id)) {
         if (!info.builtin) {
           console.warn('[皮肤] 跳过与内置同名的用户皮肤:', info.id)
@@ -438,10 +468,7 @@ export function scanSkins(): SkinInfo[] {
       skins.push(info)
     }
   }
-  skinsRegistryCache = skins
-  // 注册表信息量大且每次扫描都打印；降为 debug 级避免噪音（只在开发/排查时需要）
-  console.debug('[皮肤] 注册表:', skins.map((s) => `${s.id}(${s.tone}${s.builtin ? ',内置' : ',用户'})`).join(', '))
-  return skins
+  return { skins, complete }
 }
 
 /** 按 id 定位皮肤目录（内置优先）；id 必须通过白名单校验，防路径穿越 */

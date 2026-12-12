@@ -248,13 +248,13 @@ export function FreeTextCard({
               <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[12px] font-medium text-foreground">{entry.label}</span>
-                <span className="mt-1 block line-clamp-2 text-[12.5px] leading-6 text-muted-foreground">
+                <span className="mt-1 block h-12 line-clamp-2 [overflow-wrap:anywhere] text-[12.5px] leading-6 text-muted-foreground">
                   {entry.text || entry.sections.map((title) => `· ${title}`).join('  ')}
                 </span>
                 {entry.sections.length > 0 && (
-                  <span className="mt-2 flex flex-wrap gap-1.5">
+                  <span className="mt-2 flex h-5 gap-1.5 overflow-hidden">
                     {entry.sections.map((title) => (
-                      <span key={title} className="rounded-full border border-border/70 bg-background px-2 py-0.5 text-[10px] text-muted-foreground">
+                      <span key={title} className="max-w-full shrink-0 truncate rounded-full border border-border/70 bg-background px-2 py-0.5 text-[10px] text-muted-foreground">
                         {title}
                       </span>
                     ))}

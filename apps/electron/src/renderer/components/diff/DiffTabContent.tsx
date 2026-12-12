@@ -19,7 +19,7 @@ import { markdownTocOpenAtom } from '@/atoms/markdown-toc'
 import { useShortcut } from '@/hooks/useShortcut'
 import { initShortcutRegistry } from '@/lib/shortcut-registry'
 import { getFileBaseName } from '@/lib/file-utils'
-import { useSmoothZoom } from '@profer/ui'
+import { useSmoothZoom, Skeleton, SkeletonGroup } from '@profer/ui'
 import { DiffView } from './DiffView'
 import { MarkdownRichEditor } from './MarkdownRichEditor'
 import { getPreviewCandidateBasePaths, isAbsoluteFilePath } from './preview-open-path'
@@ -1130,7 +1130,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
         )}
         <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full flex-1 min-w-0 overflow-auto scrollbar-thin relative">
           {loading ? (
-            <div className="flex items-center justify-center h-full text-muted-foreground text-[12px]">加载中...</div>
+            <SkeletonGroup label="正在加载文件预览" className="mx-auto max-w-4xl space-y-3 p-6"><Skeleton className="h-7 w-2/5" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-11/12" /><Skeleton className="h-4 w-4/5" /><Skeleton className="mt-5 h-40 w-full rounded-lg" /><Skeleton className="h-4 w-10/12" /><Skeleton className="h-4 w-3/4" /></SkeletonGroup>
           ) : previewOnly ? (
             pathKind === 'directory' ? (
               <PreviewDirectoryView

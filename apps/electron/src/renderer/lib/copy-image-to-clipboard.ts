@@ -5,8 +5,8 @@
  * - `copyAttachmentImage`：已落盘附件（消息附件 / Agent 工具产出图）→ 主进程 IPC，
  *   `clipboard.writeImage` 不依赖渲染层焦点与剪贴板权限，最稳；
  * - `copyPreviewUrlImage`：只有预览 URL（待发送附件的 blob:/data: URL、markdown 内嵌图的
- *   profer-file:// URL）→ renderer fetch + `ClipboardItem`。`profer-file` 协议注册时带
- *   `supportFetchAPI`，可被 fetch；调用点均在用户手势中，窗口聚焦，可用。
+ *   profer-file:// URL）→ 先试主进程按 token 读文件写剪贴板（macOS 最稳），再回退
+ *   renderer fetch + `ClipboardItem`。`profer-file` 协议注册时带 `supportFetchAPI`，可被 fetch。
  *
  * Chromium 的 `ClipboardItem` 只接受 `image/png`，其他类型（jpeg/webp/gif…）在
  * `navigator.clipboard.write` 时抛 `NotAllowedError: Type image/xxx not supported on write`，
@@ -40,6 +40,19 @@ async function convertImageToPng(blob: Blob): Promise<Blob> {
 
 /** 复制预览 URL 图片（blob: / data: / profer-file: 等可 fetch 的地址） */
 export async function copyPreviewUrlImage(src: string): Promise<void> {
+  // profer-file 是主进程签发的受控地址：优先让主进程直接读文件写剪贴板。
+  // macOS 上 renderer 的 navigator.clipboard.write 会受窗口焦点/剪贴板权限影响
+  // 而静默失败，右键菜单关闭后恰好就是这种时机。
+  if (/^profer-file:\/\//i.test(src)) {
+    try {
+      const ok = await window.electronAPI.copyPreviewImage(src)
+      if (!ok) throw new Error('图片数据为空或格式不受支持')
+      return
+    } catch (error) {
+      // token 过期或主进程拒绝时继续走 renderer 路径，保留原有的可恢复范围。
+      console.warn('[copy-image] 主进程复制失败，回退 ClipboardItem:', error)
+    }
+  }
   const response = await fetch(src)
   if (!response.ok) throw new Error(`读取图片失败: HTTP ${response.status}`)
   const blob = await response.blob()
@@ -58,8 +71,14 @@ export interface CopyChatImageOptions {
 /** 统一入口：优先 localPath，回退预览 URL，两者皆无则抛错 */
 export async function copyChatImage(options: CopyChatImageOptions): Promise<void> {
   if (options.localPath) {
-    await copyAttachmentImage(options.localPath)
-    return
+    try {
+      await copyAttachmentImage(options.localPath)
+      return
+    } catch (error) {
+      // 聊天正文引用的本地图（如工作区里的 chart.png）不在附件安全根内，
+      // 主进程会拒绝读取；有预览 URL 时改用 renderer 的 ClipboardItem 路径。
+      if (!options.src) throw error
+    }
   }
   if (options.src) {
     await copyPreviewUrlImage(options.src)

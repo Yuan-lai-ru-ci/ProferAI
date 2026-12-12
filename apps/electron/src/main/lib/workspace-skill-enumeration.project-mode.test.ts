@@ -13,11 +13,12 @@ import { join } from 'node:path'
 const configRoot = mkdtempSync(join(tmpdir(), 'profer-skill-enum-'))
 process.env.PROFER_CONFIG_DIR = configRoot
 
-const { __listWorkspaceSlugsForTest } = await import('./global-skill-manager')
+const { __listWorkspaceSlugsForTest, configureGlobalSkillSystem, ensureGlobalSkillSystemReady } = await import('./global-skill-manager')
 const { countMasterSyncedAll } = await import('./skill-master-manager')
 
 const projectRoot = join(configRoot, 'project-root')
 const indexPath = join(configRoot, 'agent-workspaces.json')
+const bundleRoot = join(configRoot, 'bundle', 'default-skills')
 
 afterAll(() => {
   delete process.env.PROFER_CONFIG_DIR
@@ -28,6 +29,8 @@ beforeEach(() => {
   rmSync(indexPath, { force: true })
   rmSync(join(configRoot, 'agent-workspaces'), { recursive: true, force: true })
   rmSync(projectRoot, { recursive: true, force: true })
+  rmSync(bundleRoot, { recursive: true, force: true })
+  mkdirSync(bundleRoot, { recursive: true })
 })
 
 function writeIndex(workspaces: Array<Record<string, unknown>>): void {
@@ -92,6 +95,29 @@ describe('技能枚举：索引里的工作区 ∪ 目录', () => {
 
     expect(__listWorkspaceSlugsForTest()).toEqual([])
     expect(countMasterSyncedAll().size).toBe(0)
+  })
+
+  test('Given 项目根缺失但中央 runtimeDir 仍在 When 枚举 Then 仍跳过该 project 工作区', () => {
+    // 真实形态：project 工作区的会话运行时数据落在 ~/.profer/agent-workspaces/<slug>/，
+    // 所以目录枚举能看到这个 slug。它不能被当成 managed 工作区（会把项目内 `.profer` 路径
+    // 算成 ~/.profer/agent-workspaces/<slug>/.profer，反过来就抛 WorkspaceRootMissingError）。
+    mkdirSync(join(configRoot, 'agent-workspaces', 'gone-ws', 'sessions'), { recursive: true })
+    writeIndex([projectEntry('gone-ws', join(configRoot, 'missing-project-root')), projectEntry('live-ws', projectRoot)])
+    mkdirSync(projectRoot, { recursive: true })
+
+    expect(__listWorkspaceSlugsForTest()).toEqual(['live-ws'])
+  })
+
+  test('Given 一个离线 project 工作区 When 首次 Agent run 前初始化技能系统 Then 不抛错', () => {
+    // 回归：曾因 listWorkspaceSlugs 把离线项目的中央 runtimeDir 当 managed 工作区，
+    // migrateRoutingSidecars → workspaceSkillsRoot → WorkspaceRootMissingError
+    // 从 ensureGlobalSkillSystemReady 抛出，导致**所有**工作区的首个 run 失败。
+    mkdirSync(join(configRoot, 'agent-workspaces', 'gone-ws', 'sessions'), { recursive: true })
+    mkdirSync(join(configRoot, 'agent-workspaces', 'managed-ws', 'skills'), { recursive: true })
+    writeIndex([projectEntry('gone-ws', join(configRoot, 'missing-project-root'))])
+    configureGlobalSkillSystem(bundleRoot)
+
+    expect(() => ensureGlobalSkillSystemReady()).not.toThrow()
   })
 
   test('Given project 工作区的 skills 含 .source.json When 统计元 Skill 同步 Then 计入该项目工作区', () => {

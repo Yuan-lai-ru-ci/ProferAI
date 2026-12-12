@@ -52,16 +52,38 @@ export function MigrateToAgentButton({ conversationId }: MigrateToAgentButtonPro
       return
     }
 
-    const agentChannelId = store.get(agentChannelIdAtom)
-    if (!agentChannelId) {
-      toast.error('请先在设置中配置 Agent 渠道')
-      return
-    }
+    // 不在这里用 atom 判「有没有渠道」：atom 只在设置页挂载时才被赋值，
+    // 首次启动直接迁移会误报「请先在设置中配置 Agent 渠道」。
+    // 后端 createAgentSession 会按 会话值 → 设置 agentChannelId → 首个可用渠道 解析绑定，
+    // 真的没有可用渠道时，会话界面会给出可操作的配置提示。
+    const agentChannelId = store.get(agentChannelIdAtom) ?? undefined
 
     setMigrating(true)
     let createdSessionId: string | undefined
     let migrated = false
     try {
+      // 同一个 Chat 已经迁移过：直接打开那个 Agent 会话，不再新建、不再搬一遍历史
+      // （迁移是复制而不是移动，Chat 对话仍在，重复点击会产出两份相同历史）。
+      const knownSessions = await window.electronAPI.listAgentSessions()
+      const alreadyMigrated = knownSessions
+        .find((item) => item.sourceConversationId === conversationId && !item.archived)
+      if (alreadyMigrated) {
+        store.set(agentSessionsAtom, knownSessions)
+        store.set(appModeAtom, 'agent')
+        store.set(activeViewAtom, 'conversations')
+        const tabs = store.get(tabsAtom)
+        const result = openTab(tabs, {
+          type: 'agent',
+          sessionId: alreadyMigrated.id,
+          title: alreadyMigrated.title ?? 'Agent 会话',
+        })
+        store.set(tabsAtom, result.tabs)
+        store.set(activeTabIdAtom, result.activeTabId)
+        store.set(currentAgentSessionIdAtom, alreadyMigrated.id)
+        toast.success('该对话已在 Agent 模式中', { description: '已为你打开之前的会话' })
+        return
+      }
+
       const workspaces = store.get(agentWorkspacesAtom)
       // 不能用 workspaces[0]：索引首项可能是已收纳工作区，会话建完会因不可见而打不开。
       const defaultWorkspaceId = resolvePreferredAgentWorkspaceId(

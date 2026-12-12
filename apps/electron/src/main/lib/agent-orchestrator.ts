@@ -162,7 +162,7 @@ import { getAgentWorkspacePath, getAgentSessionWorkspacePath, getPiTranscriptDir
 import { createElectronSessionStorePaths } from './session-store-host'
 import { loadPiRewindTracker, persistPiRewindTracker } from './agent-rewind-pi'
 import { buildRewindNoticePrompt } from './agent-rewind-notice'
-import { prepareRuntimeSkills } from './global-skill-manager'
+import { prepareRuntimeSkillsSafe } from './global-skill-manager'
 import { buildSkillRoutingNotice, routeSkillsForTask, type SkillRoutingResult, type SkillRoutingSnapshot } from './skill-routing'
 import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
 import { captureSkillToolInventory } from './skill-tool-inventory'
@@ -1822,7 +1822,7 @@ export class AgentOrchestrator {
       })
       this.activePromptModes.set(sessionId, promptMode)
 
-      const runtimeSkills = promptMode === 'standard' && workspaceSlug ? prepareRuntimeSkills(workspaceSlug) : undefined
+      const runtimeSkills = promptMode === 'standard' ? prepareRuntimeSkillsSafe(workspaceSlug) : undefined
       const skinInstallAllowed = await canInstallSkin(presetPolicy, runtimeSkills)
       const disabledToolGroups = new Set(presetPolicy.disabledToolGroups)
       const disabledTools = presetPolicy.disabledTools ? [...presetPolicy.disabledTools] : undefined

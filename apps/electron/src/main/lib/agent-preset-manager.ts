@@ -456,14 +456,62 @@ export function resolveFallbackPresetReference(workspaceSlug: string | undefined
   return undefined
 }
 
-/** 解析会话的有效预设引用：已有引用/裸 ID 优先，缺失时落工作区默认预设。 */
+/**
+ * 把「会话的工作区级预设引用」对齐到会话当前所属工作区。
+ *
+ * 为什么必要：预设引用带 `workspaceSlug`，而会话的 `workspaceId` 会因移动工作区、
+ * 导入项目会话、chat→agent 迁移等操作变化。两者一旦拆开，解析器会拿「别人的工作区」
+ * 去查预设，报 `预设不存在: workspace/<id>`，用户在该会话里再也发不出消息。
+ *
+ * 规则（唯一实现，所有“会话改了工作区”的入口都应走这里）：
+ * - 内置/全局引用与工作区无关：原样返回；
+ * - 已属于当前工作区（或没有上下文工作区）：原样返回；
+ * - 目标工作区存在同一 id（工作区预设或同名全局/内置）：改绑到目标工作区；
+ * - 目标工作区没有该 id：回退目标工作区的默认预设 / 首个可用预设。
+ */
+export function rebindSessionPresetReference(
+  reference: PresetReference | undefined,
+  workspaceSlug: string | undefined,
+): PresetReference | undefined {
+  if (!reference?.presetId) return reference
+  if (reference.presetScope !== 'workspace') return reference
+  if (!workspaceSlug || reference.workspaceSlug === workspaceSlug) return reference
+  try {
+    return presetReferenceForId(workspaceSlug, reference.presetId)
+  } catch {
+    // 目标工作区没有该预设 id：按目标工作区的真实能力回退，而不是把旧引用带下去变成永久报错。
+    return resolveFallbackPresetReference(workspaceSlug)
+  }
+}
+
+/** 解析会话的有效预设引用：已有引用/裸 ID 优先，且必须属于会话当前工作区；缺失时落工作区默认预设。 */
 export function resolveSessionPresetReference(
   session: { presetReference?: PresetReference; presetId?: string } | undefined,
   workspaceSlug: string | undefined,
 ): PresetReference | undefined {
-  if (session?.presetReference?.presetId) return session.presetReference
+  // 工作区级引用跨工作区时必须重绑：直接返回旧引用会让 validatePreset / runtime 用错上下文解析，
+  // 报「预设不存在」并把发送拦死（会话被移动/迁移后的典型症状）。
+  if (session?.presetReference?.presetId) return rebindSessionPresetReference(session.presetReference, workspaceSlug)
   if (session?.presetId?.trim()) return presetReferenceForId(workspaceSlug, session.presetId)
   return resolveFallbackPresetReference(workspaceSlug)
+}
+
+/**
+ * 会话工作区变更（移动会话 / 导入项目会话）后的有效预设引用。
+ *
+ * 与 `resolveSessionPresetReference` 的区别：这里把「解析失败」也收敛成目标工作区的默认预设——
+ * 迁移动作本身不能因为源预设在新工作区不存在而失败；目标工作区确实没有可用预设时才返回 undefined，
+ * 由调用方给出可操作的配置提示。
+ */
+export function resolvePresetReferenceForWorkspaceChange(
+  session: { presetReference?: PresetReference; presetId?: string } | undefined,
+  workspaceSlug: string,
+): PresetReference | undefined {
+  try {
+    return resolveSessionPresetReference(session, workspaceSlug)
+  } catch {
+    return resolveFallbackPresetReference(workspaceSlug)
+  }
 }
 
 function assertPresetRouting(channelId: string | null | undefined, modelId: string | null | undefined): void {

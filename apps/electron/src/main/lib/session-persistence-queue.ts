@@ -27,6 +27,7 @@ interface Batch {
   estimatedBytes: number
   messagesPath?: string
   blobRoot?: string
+  workspaceId?: string
   batchId: string
   retryAt: number
   settle: (ack: PersistenceAck) => void
@@ -81,6 +82,8 @@ export interface SessionPersistenceQueueOptions {
   resolveMessagesPath?: (sessionId: string) => string
   /** 按会话布局解析 blob 根目录，同样必须由主进程注入。 */
   resolveBlobRoot?: (sessionId: string) => string
+  /** 会话所属工作区，用于写入时增量更新 Token 热力图。 */
+  resolveWorkspaceId?: (sessionId: string) => string | undefined
 }
 
 /** 运行消息的有界、进程内 FIFO 持久化旁路。 */
@@ -96,6 +99,7 @@ export class SessionPersistenceQueue {
   private readonly onStatus?: SessionPersistenceQueueOptions['onStatus']
   private readonly resolveMessagesPath?: SessionPersistenceQueueOptions['resolveMessagesPath']
   private readonly resolveBlobRoot?: SessionPersistenceQueueOptions['resolveBlobRoot']
+  private readonly resolveWorkspaceId?: SessionPersistenceQueueOptions['resolveWorkspaceId']
   private disposed = false
   private quarantined?: string
   private readonly failedSessions = new Set<string>()
@@ -114,6 +118,7 @@ export class SessionPersistenceQueue {
     this.onStatus = options.onStatus
     this.resolveMessagesPath = options.resolveMessagesPath
     this.resolveBlobRoot = options.resolveBlobRoot
+    this.resolveWorkspaceId = options.resolveWorkspaceId
   }
 
   enqueue(sessionId: string, messages: readonly SDKMessage[]): PersistenceReceipt {
@@ -142,6 +147,11 @@ export class SessionPersistenceQueue {
       batch.blobRoot = this.resolveBlobRoot?.(sessionId)
     } catch {
       batch.blobRoot = undefined
+    }
+    try {
+      batch.workspaceId = this.resolveWorkspaceId?.(sessionId)
+    } catch {
+      batch.workspaceId = undefined
     }
     this.queue.push(batch)
     this.status(sessionId, 'pending')
@@ -257,7 +267,7 @@ export class SessionPersistenceQueue {
     try {
       worker.postMessage({ type: 'append', id: batch.id, batchId: batch.batchId,
         configDir: this.configDir, sessionsDir: this.sessionsDir, sessionId: batch.sessionId,
-        messages: batch.messages, messagesPath: batch.messagesPath, blobRoot: batch.blobRoot })
+        messages: batch.messages, messagesPath: batch.messagesPath, blobRoot: batch.blobRoot, workspaceId: batch.workspaceId })
     } catch (error) { finish(String(error), true) }
   }
 

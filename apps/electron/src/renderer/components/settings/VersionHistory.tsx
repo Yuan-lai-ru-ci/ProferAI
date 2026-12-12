@@ -12,6 +12,7 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Button } from '@profer/ui/primitives/button'
 import { CodeBlock } from '@profer/ui'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { cn } from '@/lib/utils'
 import { SettingsCard } from './primitives'
 
@@ -146,7 +147,7 @@ export function VersionHistory(): React.ReactElement {
 
   const content = (): React.ReactNode => {
     if (loading && entries.length === 0) {
-      return <div className="py-7 text-center text-sm text-muted-foreground">正在加载更新历史…</div>
+      return <SkeletonGroup label="正在加载更新历史" className="space-y-3 px-3 py-5">{Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-20 w-full rounded-xl" />)}</SkeletonGroup>
     }
     if (error) {
       return <div className="py-7 text-center text-sm text-destructive">{error}</div>

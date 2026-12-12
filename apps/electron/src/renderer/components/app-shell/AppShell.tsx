@@ -451,7 +451,11 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
     const handleMouseDown = (event: MouseEvent): void => {
       if (event.button !== 0) return
       const target = event.target as Element | null
-      if (!target || !target.closest('.titlebar-drag-region')) return
+      if (!target) return
+      // 标签栏的滚动视口在拖动底层之上，空白处的事件目标不是 drag 层本身。
+      // 按实际顶栏容器命中空白，先排除标签、操作按钮和明确的 no-drag 区域。
+      if (target.closest('.titlebar-no-drag, .mac-traffic-lights, [data-tab-id], button, input, textarea, select, a, [contenteditable="true"], [role="button"], [role="tab"]')) return
+      if (!target.closest('.titlebar-drag-region, [data-tab-surface="main"]')) return
       pressed = true
       dragging = false
       startX = event.screenX

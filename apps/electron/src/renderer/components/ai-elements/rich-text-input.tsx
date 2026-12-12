@@ -266,6 +266,17 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
   sendWithCmdEnter = false,
 }: RichTextInputProps, ref: React.Ref<RichTextInputHandle>): React.ReactElement {
   const [isExpanded, setIsExpanded] = useState(false)
+  // 编辑器空态：由 onUpdate 里的 ed.isEmpty 同步更新，供幽灵建议层判断。
+  // 不能直接用 value 判断——正文落稿有 180ms 合并延迟，输入第一个字符后幽灵建议
+  // 仍会压在新输入的文字上停留一瞬；而 shouldRerenderOnTransaction 已关闭，
+  // 只有这里主动 setState 才能让幽灵层立刻消失。
+  const [editorEmpty, setEditorEmpty] = useState(() => value.trim() === '')
+  const editorEmptyRef = useRef(editorEmpty)
+  const syncEditorEmpty = (next: boolean): void => {
+    if (editorEmptyRef.current === next) return
+    editorEmptyRef.current = next
+    setEditorEmpty(next)
+  }
   const inputIdRef = useRef(`rich-text-input-${Math.random().toString(36).slice(2)}`)
   // 手动折叠状态：用户主动折叠输入框
   const [isManuallyCollapsed, setIsManuallyCollapsed] = useState(false)
@@ -743,6 +754,8 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
       // 不在每个按键序列化整个文档（getHTML 是全文档遍历）；只记录空态，
       // 正文 HTML 推迟到 180ms 落稿时统一取。
       const isEmpty = ed.isEmpty
+      // 幽灵建议层只看这个同步空态：输入首字就下一帧隐藏，不等 180ms 正文落稿。
+      syncEditorEmpty(isEmpty)
       if (draftPresenceRef.current !== !isEmpty) {
         draftPresenceRef.current = !isEmpty
         onDraftPresenceChangeRef.current?.(!isEmpty)
@@ -865,6 +878,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         latestHtmlRef.current = ''
         hasPendingLocalDraftRef.current = false
         draftPresenceRef.current = false
+        syncEditorEmpty(true)
         onDraftPresenceChangeRef.current?.(false)
         setIsExpanded(false)
         setIsManuallyCollapsed(false)
@@ -879,6 +893,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         latestHtmlRef.current = htmlValue
         hasPendingLocalDraftRef.current = false
         draftPresenceRef.current = controllerValue.trim().length > 0
+        syncEditorEmpty(currentEditor.isEmpty)
       } else {
         // 受控值是 Markdown，富文本模式下要经过同一套 Markdown → HTML 管线；
         // 纯文本模式则转义后再放进段落，避免原始 HTML 被 TipTap 当成 DOM 解析。
@@ -891,6 +906,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         latestHtmlRef.current = html
         hasPendingLocalDraftRef.current = false
         draftPresenceRef.current = controllerValue.trim().length > 0
+        syncEditorEmpty(currentEditor.isEmpty)
       }
     }
   }, [editor, value, htmlValue, richTextEnabled])
@@ -1012,6 +1028,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
       lastEditorValueRef.current = ''
       lastSyncedValueRef.current = ''
       latestHtmlRef.current = ''
+      syncEditorEmpty(true)
       if (draftPresenceRef.current) {
         draftPresenceRef.current = false
         onDraftPresenceChangeRef.current?.(false)
@@ -1034,7 +1051,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
       className={cn(
         // 保留 class 供 CSS 选择器（.rich-text-input .tiptap）和调用方 className 覆盖尺寸
         'rich-text-input relative w-full overflow-y-auto scrollbar-thin',
-        suggestion && !disabled && value.trim() === '' && 'has-suggestion',
+        suggestion && !disabled && editorEmpty && 'has-suggestion',
         disabled && 'opacity-50 cursor-not-allowed',
         className
       )}
@@ -1049,7 +1066,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
     >
       <EditorContent editor={editor} className="w-full" />
       {/* 回合结束建议：自己画幽灵文本，不依赖 Placeholder 的动态更新（TipTap 不会随选项变更重算装饰）。 */}
-      {suggestion && !disabled && value.trim() === '' && (
+      {suggestion && !disabled && editorEmpty && (
         <>
           <div className="pointer-events-none absolute left-[15px] right-24 top-[9px] z-[1] truncate text-[15px] leading-[1.6] text-muted-foreground/55">
             {suggestion}

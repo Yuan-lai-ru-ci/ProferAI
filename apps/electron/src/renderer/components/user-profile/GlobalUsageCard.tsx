@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useAtomValue } from 'jotai'
 import { Activity, RefreshCw } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { SkeletonGroup } from '@profer/ui'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
 import { agentWorkspacesAtom } from '@/atoms/agent-atoms'
 import { aggregateHeatmapEntries, isScrolledToEnd, toCalendarData, type WorkspaceHeatmapEntry } from '@/lib/heatmap-utils'
@@ -10,6 +11,38 @@ const GAP = 3
 const WEEKS = 53
 const DAYS = ['一', '', '三', '', '五', '', '日']
 const LEVELS = ['bg-muted', 'bg-primary/20', 'bg-primary/40', 'bg-primary/65', 'bg-primary']
+
+function HeatmapSkeleton({ months }: { months: Array<{ label: string; col: number }> }): React.ReactElement {
+  return (
+    <SkeletonGroup label="正在加载热力图" className="mt-5">
+      <div style={{ containerType: 'inline-size' }}>
+        <div className="mx-auto flex gap-2" style={{ width: 'min(100%, 1138px)', '--heatmap-cell': 'clamp(10px, calc((100cqw - 184px) / 53), 18px)' } as React.CSSProperties}>
+          <div className="mt-[20px] flex shrink-0 flex-col" style={{ gap: GAP }}>
+            {DAYS.map((day, index) => <span key={index} className="flex w-5 items-center text-[9px] text-muted-foreground" style={{ height: 'var(--heatmap-cell)' }}>{day}</span>)}
+          </div>
+          <div className="min-w-0 flex-1 overflow-hidden pb-1">
+            <div className="relative mb-2 h-3">
+              {months.map((month) => <span key={`${month.label}-${month.col}`} className="absolute top-0 whitespace-nowrap text-[9px] text-muted-foreground" style={{ left: `calc(${month.col} * (var(--heatmap-cell) + ${GAP}px))` }}>{month.label}</span>)}
+            </div>
+            <div className="grid w-max grid-flow-col grid-rows-7" style={{ gap: GAP }}>
+              {Array.from({ length: WEEKS * 7 }, (_, index) => {
+                const week = Math.floor(index / 7)
+                const day = index % 7
+                // 旧日期大多留空，近期呈现稀疏活动，避免骨架看起来像均匀噪点。
+                const pattern = (week * 17 + day * 11 + Math.floor(week / 3) * 7) % 23
+                const level = week < 36
+                  ? (pattern === 22 ? 1 : 0)
+                  : pattern < 11 ? 0 : pattern < 16 ? 1 : pattern < 20 ? 2 : 3
+                const color = ['bg-muted/70', 'bg-primary/10', 'bg-primary/20', 'bg-primary/30'][level]
+                return <div key={index} aria-hidden="true" className={`rounded-[2px] ${color}`} style={{ width: 'var(--heatmap-cell)', height: 'var(--heatmap-cell)' }} />
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </SkeletonGroup>
+  )
+}
 
 function buildGrid(entries: WorkspaceHeatmapEntry[]) {
   const today = new Date()
@@ -58,6 +91,12 @@ export function GlobalUsageCard(): React.ReactElement {
   const personalWorkspaces = React.useMemo(() => workspaces.filter((workspace) =>
     !workspace.isDeleted && (workspace as { type?: string }).type !== 'team',
   ), [workspaces])
+
+  React.useEffect(() => window.electronAPI.onAgentStreamEvent((event) => {
+    if (event.payload.kind === 'profer_event' && event.payload.event.type === 'session_persistence' && event.payload.event.status === 'saved') {
+      setReload((value) => value + 1)
+    }
+  }), [])
 
   React.useEffect(() => {
     let cancelled = false
@@ -120,7 +159,7 @@ export function GlobalUsageCard(): React.ReactElement {
           {error && <Button variant="ghost" size="icon" onClick={() => setReload((value) => value + 1)} aria-label="重新加载热力图"><RefreshCw className="size-4" /></Button>}
         </div>
       </div>
-      {error ? <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive"><span>热力图读取失败：{error}</span><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>重试</Button></div> : loading ? <div aria-busy="true" className="mt-5 h-[112px] animate-pulse rounded-md bg-muted/40 motion-reduce:animate-none" /> : (
+      {loading && !error ? <HeatmapSkeleton months={months} /> : error ? <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive"><span>热力图读取失败：{error}</span><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>重试</Button></div> : (
         <>
           <div className="mt-5" style={{ containerType: 'inline-size' }}>
             {/* 宽屏放大方格至多 18px，超宽时整体居中；窄屏保留 10px 并允许横向滚动。 */}

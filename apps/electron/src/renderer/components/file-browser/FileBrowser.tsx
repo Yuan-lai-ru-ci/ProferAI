@@ -30,6 +30,7 @@ import {
   LayoutList,
   LayoutGrid,
 } from 'lucide-react'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { Button } from '@profer/ui/primitives/button'
 import { ScrollArea } from '@profer/ui/primitives/scroll-area'
 import {
@@ -474,10 +475,11 @@ export function FileBrowser({ rootPath, hideToolbar, embedded, hideEmpty, emptyH
 
   const fileTree = (
     <div className="py-1" onClick={handleBackgroundClick}>
-      {error && (
+      {loading ? <SkeletonGroup label="正在加载文件列表" className="space-y-1 px-1">{Array.from({ length: 7 }, (_, index) => <div key={index} className="flex h-8 items-center gap-2 px-2"><Skeleton circle width={16} height={16} /><Skeleton height={12} width={`${48 + ((index * 13) % 42)}%`} /></div>)}</SkeletonGroup> : null}
+      {!loading && error && (
         <div className="px-3 py-2 text-xs text-destructive">{error}</div>
       )}
-      {!error && entries.length === 0 && !loading && !hideEmpty && (
+      {!loading && !error && entries.length === 0 && !loading && !hideEmpty && (
         <div className="px-3 py-4 text-xs text-muted-foreground text-center leading-relaxed">
           {emptyHint ?? '目录为空'}
         </div>
@@ -658,7 +660,7 @@ function FileGridView({ entries, loading, error, emptyHint, onSelect, onDelete, 
     document.addEventListener('click', close)
     return () => document.removeEventListener('click', close)
   }, [menuOpen])
-  if (loading) return <div className="flex items-center justify-center h-full text-muted-foreground text-xs">加载中...</div>
+  if (loading) return <SkeletonGroup label="正在加载文件列表" className="grid h-full content-start grid-cols-2 gap-2 p-2 sm:grid-cols-3 lg:grid-cols-4"><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-24 rounded-xl" /><Skeleton className="h-24 rounded-xl" /></SkeletonGroup>
   if (error) return <div className="px-3 py-2 text-xs text-destructive">{error}</div>
   if (entries.length === 0) return <div className="px-3 py-4 text-xs text-muted-foreground text-center leading-relaxed">{emptyHint ?? '目录为空'}</div>
 

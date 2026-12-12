@@ -66,6 +66,26 @@ export function registerProferFilePath(path: string): string {
   return registerEntry(path, false)
 }
 
+/**
+ * 把主进程自己签发的 profer-file URL 反解为受控文件路径。
+ *
+ * 只接受单文件 token：未注册、已过期或指向目录 token 都返回 null。
+ * 用于“预览图导出”（复制到剪贴板 / 另存为）这类不能依赖附件安全根的场景：
+ * 渲染层拿到 URL 本就可以 fetch 这张图，导出不扩大权限。
+ */
+export function resolveRegisteredProferFileUrlPath(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'profer-file:') return null
+  const entry = registeredEntries.get(parsed.hostname)
+  if (!entry || entry.isDirectory) return null
+  return entry.root
+}
+
 export function registerProferDirectoryPath(path: string): string {
   return registerEntry(path, true)
 }

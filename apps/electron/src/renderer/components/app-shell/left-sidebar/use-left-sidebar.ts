@@ -84,7 +84,7 @@ import {
   activeTabIdAtom,
   activeSessionIdAtom,
   sidebarCollapsedAtom,
-  closeTab,
+  closeTabKeepingMode,
   closeArchivedSessionTabs,
   updateTabTitle,
   tabMruAtom,
@@ -1968,17 +1968,29 @@ export function useLeftSidebar() {
   /** 迁移会话到另一个项目后的回调 */
   const handleSessionMoved = (updatedSession: AgentSessionMeta, targetWorkspaceName: string): void => {
     setAgentSessions((prev) => replaceAgentSessionInFreshnessOrder(prev, updatedSession))
-    // 如果迁移的是当前选中的会话，取消选中并关闭标签页
-    if (currentAgentSessionId === updatedSession.id) {
-      const tabResult = closeTab(tabs, activeTabId, updatedSession.id, store.get(tabMruAtom))
+    // 迁移的是当前打开的会话：关掉旧 Tab 并跟随到目标项目。
+    // 关闭必须保持模式：按 MRU 无条件回退会把界面丢进旁边的 Chat 标签，
+    // 用户看到的是「迁移把 Agent 会话变回了普通对话」。
+    const wasActiveSession = currentAgentSessionId === updatedSession.id
+    if (wasActiveSession) {
+      const tabResult = closeTabKeepingMode(tabs, activeTabId, updatedSession.id, store.get(tabMruAtom))
       setTabs(tabResult.tabs)
       setActiveTabId(tabResult.activeTabId)
       store.set(tabMruAtom, tabResult.mru)
       setCurrentAgentSessionId(null)
+      // 会话已不在当前项目，把它所在的项目选上，用户能直接看到会话去了哪里。
+      if (updatedSession.workspaceId) {
+        setCurrentWorkspaceId(updatedSession.workspaceId)
+        if (!isRemoteCore) {
+          window.electronAPI.updateSettings({ agentWorkspaceId: updatedSession.workspaceId }).catch(console.error)
+        }
+      }
     }
     setMoveTargetId(null)
     toast.success('会话已迁移', {
-      description: `已迁移到「${targetWorkspaceName}」，请切换项目查看`,
+      description: wasActiveSession
+        ? `已迁移到「${targetWorkspaceName}」并切换到该项目，会话在列表中`
+        : `已迁移到「${targetWorkspaceName}」，请切换项目查看`,
     })
   }
 

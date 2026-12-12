@@ -92,6 +92,11 @@ function TabContentView({ tabId, surface = 'main' }: TabContentProps): React.Rea
     return <MarkdownDocTab load={loadFrpGuideContent} errorText="教程加载失败" />
   }
 
+  // 展示归属先于类型判断：Chat / Agent 分支此前排在这行之前，右栏（surface='right'）
+  // 一旦拿到会话 Tab 就会再挂一份 ChatView，与主区叠加出两套 composer 和两套顶栏动作。
+  // 会话视图只归它被声明的那个 surface。
+  if ((tab.workSurface ?? 'main') !== surface) return LAZY_TAB_FALLBACK
+
   if (tab.type === 'chat') {
     return (
       <TabErrorBoundary key={tab.sessionId} sessionId={tab.sessionId}>
@@ -99,8 +104,6 @@ function TabContentView({ tabId, surface = 'main' }: TabContentProps): React.Rea
       </TabErrorBoundary>
     )
   }
-
-  if ((tab.workSurface ?? 'main') !== surface) return LAZY_TAB_FALLBACK
 
   if (tab.type === 'preview') {
     return (

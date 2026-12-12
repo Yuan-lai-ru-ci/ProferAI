@@ -5,6 +5,8 @@
  * 管理联网搜索、生图与自定义工具配置。
  */
 
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+
 import { isCommercialBuild } from '@/lib/build-target'
 import * as React from 'react'
 import { useSetAtom, useAtomValue } from 'jotai'
@@ -161,11 +163,7 @@ function WebSearchSettings(): React.ReactElement {
   }
 
   if (loading) {
-    return (
-      <div className="text-sm text-muted-foreground py-8 text-center">
-        加载中...
-      </div>
-    )
+    return <SkeletonGroup label="正在加载工具配置" className="space-y-3 py-3">{Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-16 w-full rounded-xl" />)}</SkeletonGroup>
   }
 
   if (loadError) return <div role="alert" className="space-y-3 py-6 text-sm text-destructive"><p>{loadError}</p><Button type="button" variant="outline" onClick={() => setLoadVersion((version) => version + 1)}>重试加载</Button></div>
@@ -487,11 +485,7 @@ function GptImageSettings(): React.ReactElement {
     }
   }
   if (loading)
-    return (
-      <div className="text-sm text-muted-foreground py-8 text-center">
-        加载中...
-      </div>
-    )
+    return <SkeletonGroup label="正在加载工具配置" className="space-y-3 py-3">{Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-16 w-full rounded-xl" />)}</SkeletonGroup>
 
   if (loadError) return <div role="alert" className="space-y-3 py-6 text-sm text-destructive"><p>{loadError}</p><Button type="button" variant="outline" onClick={() => setLoadVersion((version) => version + 1)}>重试加载</Button></div>
 

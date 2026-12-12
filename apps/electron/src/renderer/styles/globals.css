@@ -650,6 +650,17 @@
   * {
     @apply border-border;
   }
+  /* 主窗口与各独立窗口的根都是 h-screen：视口外的任何残留（视图树重建时未卸载的旧树、
+     误挂的第二个界面）不得把页面撑出滚动条。历史故障里“一上一下两个聊天界面、
+     整页可上下滚”就是多余节点把根撑高；这里由 #root 统一裁剪，滚动只发生在内部容器。 */
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  #root {
+    overflow: hidden;
+  }
   body {
     @apply bg-background text-foreground;
   }
@@ -3639,4 +3650,64 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow:
     0 25px 50px -12px rgb(0 0 0 / 0.25),
     0 0 0 100vmax hsl(var(--overlay) / 0.5);
+}
+
+
+
+/* ===== 我的画像：容器查询布局 =====
+ * 侧栏会占掉 200+px，所以「我的画像」的列切换必须跟随内容区实际宽度，而不是
+ * viewport 断点：1024–1280 宽的窗口在内容区只剩 ~800px 时仍套 252/1fr/252 三栏，
+ * 中间列被挤到 ~200px，标题、说明和动作按钮叠在一起。
+ * Tailwind 这次不生成 @container 变体（实测 3.4.19 产物里没有 container-type），
+ * 因此按项目既有做法用 inline container-type + 原生 @container 规则。 */
+.profile-layout {
+  container-type: inline-size;
+}
+
+.profile-layout-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 1000px) {
+  .profile-layout-grid {
+    grid-template-columns: 252px minmax(0, 1fr) 252px;
+  }
+}
+
+/* 身份卡：252px 左栏里纵向（头像在上），单列全宽时才头像 + 文字横排。 */
+.profile-identity {
+  container-type: inline-size;
+}
+
+.profile-identity-head {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+@container (min-width: 320px) {
+  .profile-identity-head {
+    flex-direction: row;
+  }
+}
+
+/* 记忆文件：内容区 ≥900px 才左右分栏，否则上下堆叠。 */
+.memory-files-layout {
+  container-type: inline-size;
+}
+
+.memory-files-split {
+  flex-direction: column;
+}
+
+@container (min-width: 900px) {
+  .memory-files-split {
+    flex-direction: row;
+  }
+
+  .memory-files-sidebar {
+    width: 240px;
+    flex-shrink: 0;
+    border-bottom-width: 0;
+    border-right-width: 1px;
+  }
 }

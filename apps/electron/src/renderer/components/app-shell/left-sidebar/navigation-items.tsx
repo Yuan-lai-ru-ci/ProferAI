@@ -152,7 +152,7 @@ export function SidebarWindowDragStrip({ height }: { height: number }): React.Re
   return (
     <div
       aria-hidden="true"
-      className="sidebar-window-drag-strip"
+      className="sidebar-window-drag-strip titlebar-drag-region"
       style={{ height }}
     />
   )
