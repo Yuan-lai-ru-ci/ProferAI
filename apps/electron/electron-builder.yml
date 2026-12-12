@@ -117,6 +117,11 @@ extraResources:
     to: profer-logos
     filter:
       - "**/*"
+  # 开屏字标动效（startup-splash 把 video/png 内联成 data URL；splash-media 打包路径 process.resourcesPath/splash）
+  - from: resources/splash
+    to: splash
+    filter:
+      - "**/*"
   # 内置皮肤包（设置 → 外观设置 → 特殊风格；skin-service 打包路径 process.resourcesPath/skins）
   - from: resources/skins
     to: skins

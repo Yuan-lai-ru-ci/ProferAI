@@ -62,9 +62,25 @@ export default function App(): React.ReactElement {
     initialize()
   }, [])
 
-  // 等 React 真正提交掉“正在初始化...”后，再允许主进程撤掉原生启动页。
+  // 等主界面首帧真正画出来后再允许主进程撤掉原生启动页。
+  // effect 在 commit 后、浏览器 paint 前执行，直接回报会让主窗口先露出空白壳（白闪），
+  // 所以连等两帧：rAF#1 早于首帧 paint，rAF#2 时主界面已经上屏。
   React.useEffect(() => {
-    if (!isLoading) window.electronAPI.notifyRendererReady()
+    if (isLoading) return
+    let cancelled = false
+    let sent = false
+    const signal = (): void => {
+      if (cancelled || sent) return
+      sent = true
+      window.electronAPI.notifyRendererReady()
+    }
+    requestAnimationFrame(() => requestAnimationFrame(signal))
+    // 兜底：隐藏窗口的 rAF 若被节流，定时器保证主进程仍能收到就绪信号。
+    const fallback = window.setTimeout(signal, 300)
+    return () => {
+      cancelled = true
+      window.clearTimeout(fallback)
+    }
   }, [isLoading])
 
   // 完成 onboarding 回调：创建欢迎对话，可选打开教程 Tab

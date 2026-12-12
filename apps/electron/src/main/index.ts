@@ -131,6 +131,7 @@ function registerProtocolsAndHandlers(): void {
 import { getSettings, updateSettings } from './lib/settings-service'
 import { resolveAppThemeIsDark } from './lib/app-theme-service'
 import { createCenteredStartupSplashBounds, createStartupSplashHtml, SPLASH_READY_TITLE, SPLASH_REVEAL_FALLBACK_MS } from './lib/startup-splash'
+import { readSplashMedia } from './lib/splash-media'
 import { resolveWindowsAngleBackend, summarizeGpuFeatureStatus } from './lib/windows-graphics'
 import { handleProferFileRequest } from './lib/local-file-protocol'
 import { handleProferSkinRequest } from './lib/skin-service'
@@ -347,11 +348,22 @@ let startupSplashWindow: BrowserWindow | null = null
 // 真正的展示时长由 renderer 加载速度决定——加载得越快，小窗消失得越早。
 const STARTUP_SPLASH_MIN_MS = 240
 
-/** 小窗交接淡出时长（ms），需与 startup-splash 的页内淡出保持一致 */
-const STARTUP_SPLASH_FADE_OUT_MS = 160
+/**
+ * 小窗交接时保持可见的时长（ms）。
+ *
+ * 启动页是不透明的独立窗口，做透明度淡出会露出一张空白卡（字标先消失、底色后消失），
+ * 正是用户看到的「白一下」。主窗口此时已经在下面画好，直接关掉更干净；
+ * 留一帧多的时间确保主窗口已经合成，避免关窗瞬间露出桌面。
+ */
+const STARTUP_SPLASH_HANDOFF_MS = 60
 
 /** 启动闪屏的背景明暗：与「Agent 打开的本地预览」共用同一套解析（皮肤 tone 优先于 id 后缀启发式） */
 const resolveStartupSplashDark = resolveAppThemeIsDark
+
+/** 开屏动效资源目录：打包后由 electron-builder 放到 resourcesPath/splash，开发态是 dist/resources/splash */
+function resolveSplashResourceDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'splash') : join(__dirname, 'resources', 'splash')
+}
 
 /** 获取主窗口实例（供其他模块使用）。 */
 export { getMainWindow }
@@ -716,14 +728,13 @@ function createWindow(): void {
       if (restoreFullScreen) createdWindow?.setFullScreen(true)
 
       // renderer 已经 ready：先显示主窗口（保持隐藏阶段已设好的尺寸/全屏状态），
-      // 再同步原生最大化，最后淡出并关闭 Splash。
+      // 再同步原生最大化，最后隐藏并关闭 Splash。
       createdWindow?.showInactive()
       // 仅当上次退出时确实是最大化才最大化；普通窗口保持 savedState 的 bounds。
       if (!isRefreshReload && restoreMaximized && createdWindow && !createdWindow.isMaximized()) {
         createdWindow.maximize()
       }
-      // 交接：先让 splash 淡出再关窗，避免窗口消失瞬间露出桌面。
-      // 淡出期间主窗口已经在后面完整可见，视觉上是同一张纸铺开。
+      // 交接：主窗口已在后面完整可见，直接隐藏再关窗，避免窗口消失瞬间露出桌面。
       const splashWindow = startupSplashWindow
       startupSplashWindow = null
       console.info('[启动] 交接', {
@@ -734,14 +745,12 @@ function createWindow(): void {
         savedState: savedState ? { isMaximized: savedState.isMaximized, isFullScreen: savedState.isFullScreen } : null,
       })
       if (splashWindow && !splashWindow.isDestroyed()) {
-        splashWindow.webContents.executeJavaScript(
-          "document.querySelector('.sheet')?.classList.add('fading')",
-        ).catch(() => {
-          // 页面已不可用（关闭中/导航中）时忽略，直接走下面的关窗
-        })
+        // 不做透明度淡出：不透明窗口淡出会留下一张空白卡。主窗口已经在下面画好，
+        // 先隐藏再关闭，避免关窗瞬间内容被丢弃后露出的纯色底。
+        splashWindow.hide()
         setTimeout(() => {
           if (!splashWindow.isDestroyed()) splashWindow.close()
-        }, STARTUP_SPLASH_FADE_OUT_MS)
+        }, STARTUP_SPLASH_HANDOFF_MS)
       }
       // 兜底：隐藏窗口阶段 setFullScreen 未生效时（个别平台），show 后立即再恢复一次全屏
       if (isRefreshReload && refreshWasFullScreen && createdWindow && !createdWindow.isFullScreen()) {
@@ -771,6 +780,7 @@ function createWindow(): void {
     const bounds = createCenteredStartupSplashBounds(display.workArea)
     const minWidth = Math.min(800, bounds.width)
     const minHeight = Math.min(600, bounds.height)
+    const splashDark = resolveStartupSplashDark()
     startupSplashWindow = new BrowserWindow({
       x: bounds.x,
       y: bounds.y,
@@ -782,9 +792,9 @@ function createWindow(): void {
       resizable: true,
       movable: true,
       show: false,
-      // 与暖纸页面的中位纸色一致：首帧未画出来前露出这一层，视觉上就是同一张纸。
-      // 旧值 #f4f4f2 / #101010 与暖纸（#f6f4ee）偏差很小但仍能看出色差，这里对齐。
-      backgroundColor: resolveStartupSplashDark() ? '#101114' : '#f6f4ee',
+      // 与开屏页的纯色底一致：首帧未画出来前露出这一层，视觉上无缝。
+      // 底色必须和字标视频里玻璃的折射基准同色（#141416 / #faf9f6），否则玻璃边缘会出圈。
+      backgroundColor: splashDark ? '#141416' : '#faf9f6',
       // 首帧信号靠页面内的 requestAnimationFrame 循环发出。窗口在 show 之前是隐藏的，
       // 默认的后台节流会把隐藏窗口的 rAF 降频甚至暂停，那样信号永远到不了、只能等兜底超时。
       // 这里显式关掉节流，保证首帧能在窗口显示前画完并回报。
@@ -819,7 +829,7 @@ function createWindow(): void {
       // 首帧可能在 load 完成前就已提交，此时 page-title-updated 已经错过，补一次状态检查。
       if (splashWindow.webContents.getTitle() === SPLASH_READY_TITLE) revealSplash()
     })
-    void splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(createStartupSplashHtml(resolveStartupSplashDark()))}`)
+    void splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(createStartupSplashHtml(splashDark, readSplashMedia(resolveSplashResourceDir(), splashDark)))}`)
   }
 
   /**
