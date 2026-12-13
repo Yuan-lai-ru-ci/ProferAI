@@ -2,7 +2,7 @@
  * TutorialBanner - 教程推荐卡片
  *
  * 从右下角浮出，给两条真正能点的上手路径：
- *  - 打开教程（设置 → 帮助 → Profer 教程 的同一入口）
+ *  - 打开教程（设置 → 应用与支持 → Profer 教程 的同一入口）
  *  - 重播界面导览（Coach Tour）
  *
  * 关闭按钮放在标题行内，与卡片内边距同一条基线；不再绝对定位到角落。
@@ -112,7 +112,7 @@ export function TutorialBanner({ skip = false }: TutorialBannerProps = {}): Reac
         </div>
 
         <p className="border-t border-border/60 px-4 py-2 text-center text-[10px] text-muted-foreground/60">
-          之后可从「设置 → 帮助 → Profer 教程」重新打开
+          之后可从「设置 → 应用与支持 → Profer 教程」重新打开
         </p>
       </div>
     </div>
