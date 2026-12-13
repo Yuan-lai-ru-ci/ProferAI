@@ -559,7 +559,9 @@ export function quitAndInstall(): void {
     if (enforceManualUpdatePolicy()) return
     const version = (currentStatus as { version?: string }).version
     logLifecycle('update.install-start', { version })
-    autoUpdater.quitAndInstall(true, true)
+    // Windows 更新包使用带进度页的 NSIS assisted installer；静默模式会把安装过程完全隐藏，
+    // 用户只看到旧窗口关闭。显示安装进度，并由安装器完成页启动新版。
+    autoUpdater.quitAndInstall(false, false)
     cancelInstallForceExit()
     installForceExitTimer = setTimeout(() => {
       installForceExitTimer = null
