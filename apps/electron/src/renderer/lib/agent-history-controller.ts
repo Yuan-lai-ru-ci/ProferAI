@@ -5,7 +5,7 @@ import { agentSDKMessagesCacheAtom, agentSessionsAtom, agentStreamingStatesAtom,
 import { coreTargetsAtom } from '../atoms/core-target-atoms'
 import { canReplaceAgentHistory, decideAgentHistoryLoad } from './agent-persistence'
 import { normalizeAgentHistoryResult, normalizeAgentHistoryRefresh, prependAgentCoreHistoryWindow, refreshAgentCoreHistoryWindow } from '../components/agent/agent-history-pagination'
-import { historyScope, sameHistoryScope, pendingHistoryEntry, retainedHistoryEntry, projectedHistoryMessages, storedHistoryMessages, historyCursor, messageUuid, type AgentHistoryCacheEntry } from './agent-history-state'
+import { AGENT_HISTORY_PAGE_TURNS, retainedTurnOffset, historyScope, sameHistoryScope, pendingHistoryEntry, retainedHistoryEntry, projectedHistoryMessages, storedHistoryMessages, historyCursor, messageUuid, type AgentHistoryCacheEntry } from './agent-history-state'
 import { isTaskProgressTool } from '../components/agent/task-progress'
 
 type Store = ReturnType<typeof createStore>
@@ -29,7 +29,7 @@ export function createAgentHistoryController(options: HistoryPorts & {
   const { store } = options
   const pageSize = options.pageSize ?? 60
   // 首屏按“对话组”切：用户一句 + AI 回复算一组；向上每次再补同样组数。
-  const turnsPerPage = 2
+  const turnsPerPage = AGENT_HISTORY_PAGE_TURNS
   /** tail 模式用于刷新已展开窗口；上限与 Core 的 tail 校验保持一致。 */
   const MAX_TAIL = 1000
   let inputs = { sessionId: options.sessionId, workspaceId: options.workspaceId }
@@ -143,9 +143,10 @@ export function createAgentHistoryController(options: HistoryPorts & {
     const generationAtLoad = store.get(agentStreamingStatesAtom).get(inputs.sessionId)?.startedAt
     emit({ loadingEarlier: earlier, error: undefined })
     try {
+      const refreshExpandedWindow = !earlier && retainedTurnOffset(storedHistoryMessages(base)) > 0
       const value = await options.readPage(entry.scope.sessionId,
         earlier ? { turns: turnsPerPage, before }
-          : span > 0 ? { tail: Math.min(MAX_TAIL, Math.max(pageSize, span + 100)) }
+          : refreshExpandedWindow ? { tail: Math.min(MAX_TAIL, Math.max(pageSize, span + 100)) }
             : { turns: turnsPerPage })
       if (!valid()) return false
       const streamNow = store.get(agentStreamingStatesAtom).get(entry.scope.sessionId)
@@ -181,12 +182,12 @@ export function createAgentHistoryController(options: HistoryPorts & {
       let next: AgentHistoryCacheEntry
       if (normalized.kind === 'core' && base.kind === 'core') {
         const window = earlier && base.window ? prependAgentCoreHistoryWindow(normalized.window, base.window).window
-          : refreshAgentCoreHistoryWindow(normalized.window, base.window).window
+          : refreshAgentCoreHistoryWindow(normalized.window, refreshExpandedWindow ? base.window : null).window
         next = { ...entry, kind: 'core', window, optimistic,
           hydration: base.window?.revision === window.revision ? base.hydration : new Map() }
       } else if (normalized.kind === 'legacy' && base.kind === 'legacy') {
         const history = earlier ? { ...normalized, messages: [...normalized.messages, ...storedHistoryMessages(base)] }
-          : normalizeAgentHistoryRefresh(normalized, base.history?.cursor.startIndex ?? null)
+          : normalizeAgentHistoryRefresh(normalized, refreshExpandedWindow ? base.history?.cursor.startIndex ?? null : null)
         if (history.kind !== 'legacy') throw new Error('INVALID_LEGACY_HISTORY')
         next = { ...entry, kind: 'legacy', history, optimistic }
       } else throw new Error('INVALID_HISTORY_OWNER')

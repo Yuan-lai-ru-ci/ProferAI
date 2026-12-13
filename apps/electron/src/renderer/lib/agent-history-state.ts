@@ -1,7 +1,8 @@
-import type { CoreMessagePage, CoreMessagePayload, SDKMessage } from '@profer/shared'
+import type { CoreMessagePage, CoreMessagePayload, SDKMessage, SDKUserMessage } from '@profer/shared'
 import type { CoreTargetsSnapshot } from '../../types/settings'
 import type { AgentHistoryLoadResult } from '../components/agent/agent-history-pagination'
-import { trimAgentCoreHistoryWindow } from '../components/agent/agent-history-pagination'
+import { isUserInputMessage } from '@profer/session-core'
+import { refreshAgentCoreHistoryWindow } from '../components/agent/agent-history-pagination'
 import { ownsCoreResources } from '../atoms/core-target-atoms'
 
 export interface AgentHistoryScope {
@@ -52,16 +53,31 @@ export function historyCursor(entry: AgentHistoryCacheEntry | undefined) {
   return entry?.kind === 'core' ? { startIndex: entry.window?.startIndex ?? 0, hasMore: entry.window?.hasMore ?? false }
     : entry?.history?.cursor ?? { startIndex: 0, hasMore: false }
 }
+/** 缓存和首屏使用同一页大小，只按真实用户输入划分轮次。 */
+export const AGENT_HISTORY_PAGE_TURNS = 2
+
+export function retainedTurnOffset(messages: SDKMessage[]): number {
+  let remaining = AGENT_HISTORY_PAGE_TURNS
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.type === 'user' && isUserInputMessage(message as SDKUserMessage) && --remaining === 0) return i
+  }
+  return 0
+}
+
 export function retainedHistoryEntry(entry: AgentHistoryCacheEntry): AgentHistoryCacheEntry {
+  const offset = retainedTurnOffset(storedHistoryMessages(entry))
+  if (offset === 0) return entry
   if (entry.kind === 'legacy') {
     if (!entry.history) return entry
-    const dropped = Math.max(0, entry.history.messages.length - 160)
-    const startIndex = entry.history.cursor.startIndex + dropped
-    return { ...entry, history: { ...entry.history, messages: entry.history.messages.slice(-160),
-      cursor: { startIndex, hasMore: entry.history.cursor.hasMore || dropped > 0 } } }
+    const startIndex = entry.history.cursor.startIndex + offset
+    return { ...entry, history: { ...entry.history, messages: entry.history.messages.slice(offset),
+      cursor: { startIndex, hasMore: true } } }
   }
-  if (!entry.window) return entry
-  const window = trimAgentCoreHistoryWindow(entry.window, 160).window
+  // 旧 Core 无原始位置映射时保留整页，避免用解析后的位置猜测分页游标。
+  const startIndex = entry.window?.messageIndexes?.[offset]
+  if (!entry.window || startIndex === undefined) return entry
+  const window = refreshAgentCoreHistoryWindow(entry.window, { revision: entry.window.revision, startIndex }).window
   const ids = new Set(window.messages.map(messageUuid))
   return { ...entry, window, hydration: new Map([...entry.hydration].filter(([id]) => ids.has(id))) }
 }

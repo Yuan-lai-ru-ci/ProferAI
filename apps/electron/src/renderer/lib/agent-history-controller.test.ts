@@ -58,7 +58,7 @@ describe('actual Jotai/controller admission and raw windows', () => {
       expect(c.getSnapshot().loaded).toBe(false)
     } finally { c.dispose() }
   })
-  test('raw span refresh/cache160 excludes optimistic and live; pending/failed ACK preserves live, saved cleans', async () => {
+  test('turn-based refresh/cache excludes optimistic and live; pending/failed ACK preserves live, saved cleans', async () => {
     const f = fixture(); const c = f.controller
     try {
       f.store.set(agentPersistenceMapAtom, new Map([['s', { status: 'pending', startedAt: 5, runId: 'r' }]]))
@@ -68,11 +68,11 @@ describe('actual Jotai/controller admission and raw windows', () => {
       f.reads[0]!.response.resolve(page()); await first
       c.appendOptimistic(msg('optimistic'))
       const cached = f.store.get(agentSDKMessagesCacheAtom).get('s')!
-      expect(cached.kind === 'core' && cached.window?.startIndex).toBe(140)
+      expect(cached.kind === 'core' && cached.window?.startIndex).toBe(0)
       expect(cached.kind === 'core' && cached.window?.messages.map(row => (row as {uuid:string}).uuid)).toEqual(['persisted'])
       expect(c.getSnapshot().messages).toHaveLength(2)
       expect(f.store.get(liveMessagesMapAtom).get('s')).toHaveLength(1)
-      const refresh = c.refresh(); expect(f.reads[1]!.options).toEqual({ tail: 400 })
+      const refresh = c.refresh(); expect(f.reads[1]!.options).toEqual({ turns: 2 })
       f.reads[1]!.response.resolve(page()); await refresh
       expect(c.getSnapshot().messages).toHaveLength(2)
       f.store.set(agentPersistenceMapAtom, new Map([['s', { status: 'saved', startedAt: 5, runId: 'r' }]]))
@@ -80,6 +80,35 @@ describe('actual Jotai/controller admission and raw windows', () => {
       expect(f.store.get(liveMessagesMapAtom).has('s')).toBe(false)
       expect(c.getSnapshot().entry?.optimistic.has('optimistic')).toBe(true)
     } finally { c.dispose() }
+  })
+  test('切走再切回时立即显示最近两轮，长工具轮刷新后仍从用户发言开始', async () => {
+    const f = fixture(), c = f.controller
+    const toolResults = Array.from({ length: 104 }, (_, i) => ({ ...userMsg(`tool-${i}`),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `call-${i}`, content: 'ok' }] },
+    }) as SDKMessage)
+    const recent = [userMsg('second'), msg('second-answer'), userMsg('long-question'),
+      ...toolResults.flatMap((result, i) => [msg(`call-${i}`), result]), msg('last-answer')]
+    const total = recent.length + 2
+    const lastPage = page(2, total, { total, messages: recent, messageIndexes: recent.map((_, i) => i + 2) })
+    const first = c.refresh(); f.reads[0]!.response.resolve(lastPage); await first
+    const earlier = c.loadEarlier()
+    f.reads[1]!.response.resolve(page(0, 2, { total, messages: [userMsg('first'), msg('first-answer')], messageIndexes: [0, 1] }))
+    await earlier
+    expect(c.getSnapshot().messages).toHaveLength(total)
+    c.dispose()
+    const reopened = f.create(true)
+    try {
+      expect(reopened.getSnapshot().messages).toEqual(recent)
+      const refresh = reopened.refresh()
+      expect(f.reads[2]!.options).toEqual({ turns: 2 })
+      f.reads[2]!.response.resolve(lastPage); await refresh
+      expect(reopened.getSnapshot().messages).toEqual(recent)
+      const more = reopened.loadEarlier()
+      expect(f.reads[3]!.options).toEqual({ turns: 2, before: 2 })
+      f.reads[3]!.response.resolve(page(0, 2, { total, messages: [userMsg('first'), msg('first-answer')], messageIndexes: [0, 1] }))
+      await more
+      expect(reopened.getSnapshot().messages).toHaveLength(total)
+    } finally { reopened.dispose() }
   })
   test('refresh tail begins with assistant: fetch and prepend its preceding user turn', async () => {
     const f = fixture(), c = f.create(true)
@@ -92,7 +121,7 @@ describe('actual Jotai/controller admission and raw windows', () => {
       }))
       await initial
       const refresh = c.refresh()
-      expect(f.reads[1]!.options).toEqual({ tail: 300 })
+      expect(f.reads[1]!.options).toEqual({ turns: 2 })
       f.reads[1]!.response.resolve(page(150, 300, { messages: [msg('latest')], messageIndexes: [299] }))
       await Promise.resolve()
       expect(f.reads[2]!.options).toEqual({ turns: 1, before: 150 })
