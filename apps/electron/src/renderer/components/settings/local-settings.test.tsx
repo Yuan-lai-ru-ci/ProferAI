@@ -533,11 +533,9 @@ test('真实 React SSR：头像触发器为按钮、提示词编辑标签关联�
   }
   expect(html).toContain('aria-pressed="true"')
   const usage = renderToStaticMarkup(<UsageSettings />)
-  // 首屏只显示「当前会话最多显示」；三个紧凑档高度收在低频区块中。
-  expect(usage.match(/<input[^>]*type="number"[^>]*disabled=""/g)).toHaveLength(1)
-  expect(usage).toContain('aria-expanded="false"')
-  const expandedUsage = renderToStaticMarkup(<UsageSettings revealAdvanced />)
-  expect(expandedUsage.match(/<input[^>]*type="number"[^>]*disabled=""/g)).toHaveLength(4)
+  // 首屏所有基础选项默认展开；低频区块可手动收起。
+  expect(usage.match(/<input[^>]*type="number"[^>]*disabled=""/g)).toHaveLength(4)
+  expect(usage).toContain('aria-expanded="true"')
 })
 
 test('四页源码不再保留裸 label，工具显隐按钮可命名且可 Tab 聚焦', () => {

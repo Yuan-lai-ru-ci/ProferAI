@@ -10,6 +10,7 @@ import * as React from 'react'
 import { toast } from 'sonner'
 import { Plus, Copy, Pencil, Trash2, ChevronDown, KeyRound, Check } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { Input } from '@profer/ui/primitives/input'
 import { Switch } from '@profer/ui/primitives/switch'
 import {
@@ -39,7 +40,8 @@ const quotaToPoints = (q: number | null): number => {
 
 export function OpenApiSettings(): React.ReactElement {
   const [keys, setKeys] = React.useState<ApiKey[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [loading, setLoading] = React.useState(true)
+  const [loaded, setLoaded] = React.useState(false)
   const [docOpen, setDocOpen] = React.useState(false)
   const [baseUrl, setBaseUrl] = React.useState<string>('')
 
@@ -78,7 +80,7 @@ export function OpenApiSettings(): React.ReactElement {
         setKeys(d.keys ?? [])
       }
     } catch { /* 静默 */ }
-    finally { setLoading(false) }
+    finally { setLoading(false); setLoaded(true) }
   }, [api])
 
   React.useEffect(() => { void load() }, [load])
@@ -199,11 +201,13 @@ export function OpenApiSettings(): React.ReactElement {
           </Button>
         }
       >
-        {keys.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
-            {loading ? '加载中…' : '还没有 API Key，点击右上角创建'}
-          </div>
+        {!loaded && keys.length === 0 ? (
+          <div className="rounded-xl border border-border"><SettingsLoadingRows label="正在加载 API Key" rows={2} /></div>
+        ) : keys.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border py-10 text-center text-sm text-muted-foreground">还没有 API Key，点击右上角创建</div>
         ) : (
+          <div aria-busy={loading} className="space-y-2">
+          {loading && <SettingsLoadingRows label="正在刷新 API Key" rows={1} />}
           <div className="rounded-xl border border-border overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -263,6 +267,7 @@ export function OpenApiSettings(): React.ReactElement {
                 ))}
               </tbody>
             </table>
+          </div>
           </div>
         )}
       </SettingsSection>

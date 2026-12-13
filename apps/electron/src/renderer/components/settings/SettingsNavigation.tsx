@@ -12,6 +12,8 @@ export interface SettingsTabItem {
   icon: React.ReactNode
   /** 页面内配置名称及同义词。 */
   searchTerms?: readonly string[]
+  /** 精确搜索后的页面内定位锚点。 */
+  searchAnchor?: string
 }
 
 export interface SettingsTabGroup {

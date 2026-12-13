@@ -1,4 +1,6 @@
 import { afterEach, expect, mock, test } from 'bun:test'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createLoadedHost, nodeText } from '../../../../scripts/settings-loaded-visual-host'
 import type { RechargeConfig } from '../../domains/credits/credits-types'
 
@@ -19,6 +21,14 @@ const { RechargeSection } = await import('./RechargeSection')
 const hosts: Array<ReturnType<typeof createLoadedHost>> = []
 const mount = () => { const host = createLoadedHost(RechargeSection, new Set()); hosts.push(host); return host }
 afterEach(() => { hosts.splice(0).forEach((host) => host.dispose()); orders = 0; reloads = 0 })
+
+test('充值配置未返回时只显示骨架，不展示兜底汇率或下单入口', () => {
+  const html = renderToStaticMarkup(<RechargeSection />)
+  expect(html).toContain('正在加载充值与套餐配置')
+  expect(html).toContain('react-loading-skeleton')
+  expect(html).not.toContain('立即充值')
+  expect(html).not.toContain('1 元 =')
+})
 
 test('配置读取失败或空配置不显示默认充值表单，重试成功才允许选择', async () => {
   readConfig = async () => null

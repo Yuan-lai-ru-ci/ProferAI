@@ -57,6 +57,44 @@ function deferred<T>() {
 afterEach(() => { hosts.splice(0).forEach((host) => host.dispose()); delete (globalThis as { __PROFER_BUILD_TARGET__?: string }).__PROFER_BUILD_TARGET__ })
 
 describe('设置面板可见集合与导航协议', () => {
+  test('Given 五组设置导航 When 打开面板 Then 偏好入口按五个使用场景展开并保留旧入口', async () => {
+    reset(); (globalThis as { __PROFER_BUILD_TARGET__?: string }).__PROFER_BUILD_TARGET__ = 'commercial'; store.set(authStatusAtom, { isLoggedIn: true })
+    const fixture = mount()
+    await fixture.host.settle()
+    const groups = fixture.nav().props.groups as Array<{ title?: string; items: SettingsTabItem[] }>
+    expect(groups.map((group) => group.title)).toEqual(['账户与方案', '偏好与界面', '模型与行为', '连接与设备', '应用与支持'])
+    expect(groups[0]?.items.map((item) => item.id)).toEqual(['account', 'credits', 'subscription'])
+    expect(groups[1]?.items.map((item) => item.id)).toEqual(['general', 'notifications', 'sidebar', 'reading', 'input', 'session', 'appearance', 'shortcuts', 'composer-toolbar'])
+    expect(groups[1]?.items.some((item) => item.id === 'usage')).toBe(false)
+    const old = mount([{ id: 'usage', label: '使用偏好', icon: null }])
+    await old.host.settle()
+    expect(old.ids()).toEqual(['usage'])
+  })
+
+  test('登录设备仅在账户页管理，搜索仍可直达，设备与连接独立保留', async () => {
+    reset(); (globalThis as { __PROFER_BUILD_TARGET__?: string }).__PROFER_BUILD_TARGET__ = 'commercial'
+    store.set(authStatusAtom, { isLoggedIn: true })
+    const fixture = mount()
+    await fixture.host.settle()
+    expect(fixture.ids()).not.toContain('devices')
+    expect(fixture.ids()).toContain('bots')
+    ;(fixture.nav().props.onQueryChange as (value: string) => void)('登录设备')
+    await fixture.host.settle()
+    expect(fixture.nav().props.activeTab).toBe('account')
+  })
+
+  test('Given 搜索具体偏好项 When 搜索 Then 唯一分类可直达且旧入口可见性不受影响', async () => {
+    reset(); (globalThis as { __PROFER_BUILD_TARGET__?: string }).__PROFER_BUILD_TARGET__ = 'commercial'; store.set(authStatusAtom, { isLoggedIn: true })
+    const fixture = mount()
+    await fixture.host.settle()
+    ;(fixture.nav().props.onQueryChange as (value: string) => void)('自动归档')
+    await fixture.host.settle()
+    expect(fixture.nav().props.activeTab).toBe('session')
+    ;(fixture.nav().props.onQueryChange as (value: string) => void)('平滑滚动')
+    await fixture.host.settle()
+    expect(fixture.nav().props.activeTab).toBe('reading')
+  })
+
   test('Given OSS 脏登录态 When 显示 Then 不暴露商业页，模式和开发者门禁继续生效', async () => {
     reset(); store.set(authStatusAtom, { isLoggedIn: true })
     const fixture = mount(); await fixture.host.settle()
@@ -80,7 +118,7 @@ describe('设置面板可见集合与导航协议', () => {
     store.set(authStatusAtom, { isLoggedIn: false }); await fixture.host.settle()
     expect(fixture.ids()).toContain('account')
     expect(fixture.ids()).not.toContain('credits')
-    expect(fixture.nav().props.activeTab).toBe('general')
+    expect(fixture.nav().props.activeTab).toBe('account')
   })
 
   test('Given 白名单 When 默认门禁不同 Then 保留白名单顺序且空列表不回落通用页', async () => {

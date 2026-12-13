@@ -6,6 +6,7 @@
  */
 
 import * as React from 'react'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { useAtom, useSetAtom } from 'jotai'
 import { Globe, Loader2, CheckCircle2, XCircle, RefreshCw } from 'lucide-react'
 import {
@@ -45,15 +46,13 @@ export function ProxySettings(): React.ReactElement {
 
   if (!config) {
     return (
-      <div className="flex items-center justify-center h-64 text-muted-foreground">
+      <div className="min-w-0">
         {loadError ? (
-          <div className="space-y-3 text-center">
-            <p role="alert" className="text-destructive">{loadError}</p>
+          <div role="alert" className="space-y-3 text-center text-sm text-destructive">
+            <p>{loadError}</p>
             <button type="button" onClick={reload} className="rounded-md border border-border px-3 py-2 hover:bg-control">重试</button>
           </div>
-        ) : (
-          <><Loader2 size={24} className="animate-spin" /><span className="ml-2">加载中...</span></>
-        )}
+        ) : <SettingsLoadingRows label="正在加载代理设置" rows={3} />}
       </div>
     )
   }

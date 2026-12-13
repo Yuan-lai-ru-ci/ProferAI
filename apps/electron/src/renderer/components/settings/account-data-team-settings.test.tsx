@@ -34,6 +34,7 @@ const pricingFixture: PricingData = {
 let pricingReader: () => Promise<PricingData | null> = async () => pricingFixture
 let usageReader: () => Promise<{ logs?: []; modelUsage?: [] }> = async () => ({ logs: [], modelUsage: [] })
 let purchases = 0
+let lastPurchase: unknown = null
 let purchaseReader: () => Promise<unknown> = async () => ({ kind: 'failed', message: 'fixture purchase failure' })
 let statusReader: () => Promise<{ status?: string } | null> = async () => ({ status: 'paid' })
 let paymentPages = 0
@@ -43,12 +44,13 @@ let redeems = 0
 mock.module('../../domains/credits/credits-api', () => ({
   requestSubscriptionPricing: () => pricingReader(), requestCreditsUsage: () => usageReader(),
   requestCredits: async () => ({ kind: 'disabled' }),
-  createSubscriptionPurchase: async () => { purchases += 1; return purchaseReader() },
+  createSubscriptionPurchase: async (input: unknown) => { purchases += 1; lastPurchase = input; return purchaseReader() },
   createSubscriptionStatusReader: async () => statusReader,
   openCreditsPaymentPage: async () => { paymentPages += 1 }, redeemCredits: async () => { redeems += 1; return { kind: 'failed' } },
   claimCreditsDrip: async () => { claims += 1; return claimReader() },
 }))
 const { CreditsSettings } = await import('./CreditsSettings')
+const { DevicesSettings } = await import('./DevicesSettings')
 const { SubscriptionSettings } = await import('./SubscriptionSettings')
 const { DataManagementSettings } = await import('./DataManagementSettings')
 const { creditsBalanceAtom, creditsLoadingAtom, subscriptionAtom } = await import('../../domains/credits/credits-state')
@@ -116,7 +118,7 @@ function mount(component: () => React.ReactElement | null) {
   const host = {
     render, text: () => text(tree), elements: () => elements(tree),
     field: (label: string) => elements(tree).find((item) => item.props.label === label || item.props['aria-label'] === label)!.props,
-    button: (label: string) => elements(tree).find((item) => item.props.onClick && (text(item) === label || item.props['aria-label'] === label))!.props,
+    button: (label: string) => elements(tree).find((item) => item.props.onClick && (text(item).includes(label) || item.props['aria-label'] === label))!.props,
     dispose: () => slots.forEach((slot) => slot.cleanup?.()),
   }
   hosts.push(host); return host
@@ -147,7 +149,19 @@ function api(overrides: Props = {}) {
 function childComponent(parent: () => React.ReactElement, name: string) {
   return elements(parent()).find((item) => typeof item.type === 'function' && item.type.name === name)!.type as () => React.ReactElement
 }
-afterEach(() => { hosts.splice(0).forEach((host) => host.dispose()); errors.length = 0; reloads = 0; purchases = 0; claims = 0; redeems = 0 })
+afterEach(() => { hosts.splice(0).forEach((host) => host.dispose()); errors.length = 0; reloads = 0; purchases = 0; lastPurchase = null; claims = 0; redeems = 0 })
+
+test('登录设备在标题下方预留通栏列表，首次读取不显示空态或登出操作', () => {
+  const html = renderToStaticMarkup(<DevicesSettings />)
+  expect(html).toContain('id="settings-account-devices"')
+  expect(html).toContain('aria-label="正在加载登录设备"')
+  expect(html).toContain('react-loading-skeleton')
+  expect(html).not.toContain('暂无登录设备')
+  expect(html).not.toContain('登出该设备')
+  expect(html.indexOf('登录设备')).toBeLessThan(html.indexOf('aria-label="正在加载登录设备"'))
+  const styles = readFileSync(new URL('../../styles/globals.css', import.meta.url), 'utf8')
+  expect(styles).not.toContain('account-settings-devices .settings-section {\n    display: grid')
+})
 
 describe('CreditsSettings 余额与用量互不冒充', () => {
   test('SSR 未加载不展示 0 余额或分桶，不错误断言免费账户', () => {
@@ -189,10 +203,29 @@ describe('SubscriptionSettings 只用真实报价', () => {
   test('初始 SSR 不展示硬编码价格；价格失败禁用 VIP 且重试成功使用服务端分值', async () => {
     api(); pricingReader = async () => null
     const html = renderToStaticMarkup(<SubscriptionSettings />)
-    expect(html).not.toContain('¥29')
-    expect(html).not.toContain('¥698')
-    expect(html).toContain('价格暂不可用')
+    expect(html).toContain('aria-label="正在获取套餐价格"')
+    expect(html).toContain('aria-label="正在加载会员权益"')
+    expect(html.match(/border-radius:50%/g)).toHaveLength(4)
+    expect((html.match(/react-loading-skeleton/g) ?? []).length).toBeGreaterThan(12)
+    expect(html).not.toContain('价格暂不可用')
+    expect(html).not.toContain('免费方案')
+    expect(html).not.toContain('¥')
+    expect(html).not.toContain('购买 VIP')
+    expect(html).not.toContain('升级到')
+    const pending = deferred<PricingData>()
+    pricingReader = () => pending.promise
+    const pendingHost = mount(SubscriptionSettings)
+    expect(pendingHost.text()).not.toContain('Free')
+    expect(pendingHost.text()).not.toContain('免费方案')
+    expect(pendingHost.text()).not.toContain('正在获取套餐价格')
+    expect(pendingHost.text()).toContain('月付')
+    pending.reject(new Error('fixture pricing failure')); await tick(); pendingHost.render()
+    expect(pendingHost.text()).toContain('价格加载失败')
+    expect(pendingHost.text()).not.toContain('免费方案')
+    pendingHost.dispose()
+    pricingReader = async () => null
     const host = mount(SubscriptionSettings); await tick(); host.render()
+    expect(host.text()).toContain('价格暂不可用')
     expect(host.button('购买 VIP').disabled).toBe(true)
     await click(host.button('购买 VIP'))
     expect(purchases).toBe(0)
@@ -200,10 +233,23 @@ describe('SubscriptionSettings 只用真实报价', () => {
     pricingReader = async () => pricingFixture
     click(host.button('重试价格')); await tick(); host.render()
     expect(host.text()).toContain('¥29.15')
-    expect(host.text()).toContain('首购红包 73 积分')
+    expect(host.text()).toContain('首购红包73 积分')
     expect(host.text()).toContain('8.5 折')
     expect(host.text()).not.toContain('85折')
     expect(host.button('购买 VIP').disabled).toBe(false)
+  })
+  test('刷新时保留已加载的四档，报价更新后恢复购买', async () => {
+    api(); pricingReader = async () => pricingFixture
+    const host = mount(SubscriptionSettings); await tick(); host.render()
+    const next = deferred<PricingData>()
+    pricingReader = () => next.promise
+    click(host.button('刷新')); host.render()
+    for (const name of ['Free', 'Standard', 'Plus', 'Pro']) expect(host.text()).toContain(name)
+    expect(host.button('升级到 Standard').disabled).toBe(true)
+    expect(host.button('购买 VIP').disabled).toBe(true)
+    next.resolve(pricingFixture); await tick(); host.render()
+    expect(host.button('升级到 Standard').disabled).toBe(false)
+    expect(purchases).toBe(0)
   })
   test('损坏/非有限报价阻断；购买重复事件只创建一单，失败后可重试', async () => {
     api(); pricingReader = async () => ({ ...pricingFixture, vip: { ...pricingFixture.vip, price: Number.NaN } })
@@ -213,10 +259,13 @@ describe('SubscriptionSettings 只用真实报价', () => {
     const pending = deferred<unknown>()
     purchaseReader = () => pending.promise
     const host = mount(SubscriptionSettings); await tick(); host.render()
-    const button = host.button('月付 · ¥29.15')
+    const initialMonthly = host.elements().find((item) => item.props['aria-pressed'] === true && text(item) === '月付')!
+    await click(initialMonthly.props); await tick(); host.render()
+    const button = host.button('升级到 Standard')
     click(button); click(button); expect(purchases).toBe(1)
+    expect(lastPurchase).toMatchObject({ product: 'subscription', plan: 'standard', cycle: 'monthly' })
     pending.resolve({ kind: 'failed', message: 'fixture failure' }); await tick(); host.render()
-    expect(host.button('月付 · ¥29.15').disabled).toBe(false)
+    expect(host.button('升级到 Standard').disabled).toBe(false)
     expect(errors).toContain('fixture failure')
   })
   test('兑换失败保留输入，未显示伪成功，真实充值组件入口保持', async () => {
@@ -240,21 +289,26 @@ describe('SubscriptionSettings 只用真实报价', () => {
     Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: (callback: () => void) => { queueMicrotask(callback); return 1 } })
     try {
       const paid = mount(SubscriptionSettings); await tick(); paid.render()
-      const done = click(paid.button('月付 · ¥29.15'))
-      await done; paid.render()
-      expect(purchases).toBe(1); expect(paymentPages).toBe(1); expect(reloads).toBe(1)
+      const monthly = paid.elements().find((item) => item.props['aria-pressed'] === true && text(item) === '月付')!
+      await click(monthly.props); await tick(); paid.render()
+      await click(paid.button('升级到 Standard')); await tick(); paid.render()
+      expect(purchases).toBe(1); expect(lastPurchase).toMatchObject({ product: 'subscription', plan: 'standard', cycle: 'monthly' }); expect(paymentPages).toBe(1); expect(reloads).toBe(1)
       expect(paid.text()).not.toContain('等待支付：')
 
       statusReader = async () => null
       const waiting = mount(SubscriptionSettings); await tick(); waiting.render()
-      await click(waiting.button('年付 · ¥301')); waiting.render()
+      await click(waiting.button('年付')); waiting.render()
+      expect(waiting.button('年付')['aria-pressed']).toBe(true)
+      expect(waiting.text()).toContain('¥301')
+      await click(waiting.button('升级到 Standard')); waiting.render()
+      expect(lastPurchase).toMatchObject({ product: 'subscription', plan: 'standard', cycle: 'yearly' })
       expect(waiting.text()).toContain('等待支付：')
-      expect(waiting.button('月付 · ¥29.15').disabled).toBe(true)
+      expect(waiting.button('升级到 Standard').disabled).toBe(true)
       expect(waiting.button('检查支付结果').disabled).toBe(false)
       statusReader = async () => ({ status: 'paid' })
       click(waiting.button('检查支付结果')); await tick(); waiting.render()
       expect(reloads).toBe(2)
-      expect(waiting.button('月付 · ¥29.15').disabled).toBe(false)
+      expect(waiting.button('升级到 Standard').disabled).toBe(false)
     } finally { Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: originalTimer }) }
   })
   test('手动订单与取消订单保留既有分支，不伪称开通', async () => {
@@ -375,9 +429,15 @@ test('SSR 分层/响应式结构保持', () => {
   expect(data).toContain('grid-cols-1 sm:grid-cols-2')
   expect(data).toContain('aria-pressed="true"')
   const subscription = renderToStaticMarkup(<SubscriptionSettings />)
-  expect(subscription).toContain('minmax(min(100%,180px),1fr)')
+  expect(subscription).toContain('subscription-plans')
+  expect(subscription).toContain('aria-label=\"正在获取套餐价格\"')
+  const styles = readFileSync(new URL('../../styles/globals.css', import.meta.url), 'utf8')
+  expect(styles).toContain('@container (min-width: 48rem)')
+  expect(styles).toContain('grid-template-columns: repeat(4, minmax(0, 1fr))')
   const panel = readFileSync(new URL('./SettingsPanel.tsx', import.meta.url), 'utf8')
   expect(panel).not.toContain('team management settings')
+  expect(readFileSync(new URL('./SettingsDialog.tsx', import.meta.url), 'utf8')).not.toContain("activeTab === 'subscription'")
+  expect(readFileSync(new URL('./SettingsPanel.tsx', import.meta.url), 'utf8')).not.toContain('id: \"devices\"')
 })
 
 test('文件检查点分类展示已归档占用，回收是独立的显式动作', async () => {

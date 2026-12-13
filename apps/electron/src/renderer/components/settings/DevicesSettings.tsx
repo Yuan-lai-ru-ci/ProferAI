@@ -8,6 +8,7 @@ import * as React from 'react'
 import { Monitor, Loader2, LogOut, RefreshCw, AlertCircle } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { SettingsSection, SettingsCard } from './primitives'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { Alert, AlertDescription } from '@profer/ui/primitives/alert'
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from '@profer/ui/primitives/alert-dialog'
 
@@ -76,17 +77,21 @@ export function DevicesSettings(): React.ReactElement {
   }, [])
 
   return (
-    <div>
+    <>
       <SettingsSection
+        id="settings-account-devices"
         title="登录设备"
-        description="管理此账号已登录的设备。达到设备上限时，可在这里登出不再使用的设备以腾出名额。"
+        description="登出不再使用的设备，可释放登录名额。"
+        action={
+          <Button variant="ghost" size="sm" disabled={loading || revoking !== null} onClick={load}>
+            <RefreshCw size={14} aria-hidden="true" className={loading ? 'motion-safe:animate-spin' : undefined} />刷新
+          </Button>
+        }
       >
-        <SettingsCard>
-          {loading ? (
-            <div className="flex items-center justify-center py-10 text-sm text-muted-foreground gap-2">
-              <Loader2 size={16} className="animate-spin" /> 加载中...
-            </div>
-          ) : error ? (
+        <SettingsCard className="w-full min-w-0">
+          {loading && devices.length === 0 ? (
+            <SettingsLoadingRows label="正在加载登录设备" />
+          ) : error && devices.length === 0 ? (
             <div className="flex flex-col gap-3 p-1">
               <Alert variant="destructive">
                 <AlertCircle size={16} />
@@ -99,27 +104,28 @@ export function DevicesSettings(): React.ReactElement {
           ) : devices.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">暂无登录设备</div>
           ) : (
-            <div className="flex flex-col gap-2 p-1">
+            <div aria-busy={loading} className="divide-y divide-surface-border/60">
+              {loading && <SettingsLoadingRows label="正在刷新登录设备" rows={1} />}
               {devices.map((d) => {
                 const isCurrent = !!d.deviceId && d.deviceId === currentDeviceId
                 return (
-                  <div key={d.id} className="flex items-center gap-3 p-3 rounded-lg border border-border">
+                  <div key={d.id} className="flex min-w-0 items-center gap-3 px-4 py-4">
                     <Monitor size={18} className="text-muted-foreground shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium truncate flex items-center gap-2">
-                        {d.deviceName}
+                      <div className="flex items-center gap-2 text-sm font-medium">
+                        <span className="truncate" title={d.deviceName}>{d.deviceName}</span>
                         {isCurrent && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0">本机</span>
                         )}
                       </div>
-                      <div className="text-[11px] text-muted-foreground truncate">
+                      <div className="mt-1 text-xs leading-5 text-muted-foreground">
                         {platformLabel(d.platform)}{d.appVersion ? ` · v${d.appVersion}` : ''} · 最近活跃 {new Date(d.lastUsedAt).toLocaleString()}
                       </div>
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={isCurrent || revoking !== null}
+                      disabled={loading || isCurrent || revoking !== null}
                       onClick={() => setRevokeTarget(d)}
                       title={isCurrent ? '当前设备请使用「退出登录」' : '登出该设备'}
                     >
@@ -131,9 +137,6 @@ export function DevicesSettings(): React.ReactElement {
                   </div>
                 )
               })}
-              <Button variant="ghost" size="sm" onClick={load} className="self-start mt-1">
-                <RefreshCw size={14} className="mr-1.5" /> 刷新
-              </Button>
             </div>
           )}
         </SettingsCard>
@@ -155,6 +158,6 @@ export function DevicesSettings(): React.ReactElement {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </>
   )
 }

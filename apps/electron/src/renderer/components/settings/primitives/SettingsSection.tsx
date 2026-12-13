@@ -11,6 +11,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@profer/ui/
 import { SECTION_TITLE_CLASS, SECTION_DESCRIPTION_CLASS } from './SettingsUIConstants'
 
 interface SettingsSectionProps {
+  /** 区块定位锚点，供设置搜索直达。 */
+  id?: string
   /** 区块标题 */
   title: React.ReactNode
   /** 区块描述（可选） */
@@ -28,6 +30,7 @@ interface SettingsSectionProps {
 }
 
 export function SettingsSection({
+  id,
   title,
   description,
   action,
@@ -65,7 +68,7 @@ export function SettingsSection({
 
   if (!collapsible) {
     return (
-      <section className="settings-section space-y-3">
+      <section id={id} className="settings-section space-y-3">
         {header}
         {children}
       </section>
@@ -74,7 +77,7 @@ export function SettingsSection({
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="settings-section space-y-3">
-      <section>
+      <section id={id}>
         {header}
         <CollapsibleContent className="mt-3">{children}</CollapsibleContent>
       </section>

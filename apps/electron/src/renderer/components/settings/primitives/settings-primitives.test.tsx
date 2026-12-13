@@ -78,10 +78,22 @@ describe('设置基础控件真实 React 渲染语义', () => {
 
   test('Given 可折叠设置区块 When 渲染 Then 说明独占一行且触发器保留焦点反馈', () => {
     const html = renderToStaticMarkup(<SettingsSection title="连接" description="管理服务地址" collapsible><div>字段</div></SettingsSection>)
-    expect(html).toContain('class="block text-sm text-muted-foreground mt-1"')
+    expect(html).toContain('class="block text-sm leading-6 text-muted-foreground mt-1"')
     expect(html).toContain('aria-expanded="true"')
     expect(html).toContain('focus-visible:ring-2')
     expect(html).toContain('focus-visible:ring-focus')
+  })
+
+  test('Given 可折叠设置区块 When 未设置初始状态 Then 首次展开且仍可手动收起', async () => {
+    const host = createLoadedHost(() => <SettingsSection title="会话整理" collapsible><div>自动归档配置</div></SettingsSection>, new Set(['SettingsSection']))
+    const root = () => host.elements().find((node) => node.type === Collapsible)!
+    try {
+      await host.settle()
+      expect(root().props.open).toBe(true)
+      ;(root().props.onOpenChange as (open: boolean) => void)(false)
+      await host.settle()
+      expect(root().props.open).toBe(false)
+    } finally { host.dispose() }
   })
 
   test('Given 低频区块 When 搜索展开后手动收起 Then 搜索不锁死展开状态且可再次展开', async () => {

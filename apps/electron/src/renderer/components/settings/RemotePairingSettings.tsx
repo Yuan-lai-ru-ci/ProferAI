@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useSetAtom } from 'jotai'
 import { Loader2, RefreshCw, Smartphone, Unplug } from 'lucide-react'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { Button } from '@profer/ui/primitives/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@profer/ui/primitives/alert-dialog'
 import { pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
@@ -51,7 +52,7 @@ export function RemotePairingView({ qr, remaining, bindings, busy, error, device
     <section className="space-y-3 border-t border-border/60 pt-4" aria-label="已配对设备">
       <div><h3 className="text-sm font-medium">已配对设备{bindings ? ` · ${bindings.length}` : ''}</h3></div>
       {devicesError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">{devicesError}<Button variant="ghost" size="sm" disabled={busy} onClick={onRetryDevices}>重新读取设备</Button></div>}
-      {bindings === null ? <p role="status" className="text-sm text-muted-foreground">正在读取配对设备…</p> : bindings.length === 0 ? <p className="rounded-lg bg-muted/40 p-4 text-sm text-muted-foreground">暂无配对设备</p> : <ul className="divide-y divide-border/60">{bindings.map((binding) => <li key={binding.id} className="flex items-center gap-3 py-3">
+      {bindings === null ? !devicesError && <SettingsLoadingRows label="正在读取配对设备" /> : bindings.length === 0 ? <p className="rounded-lg bg-muted/40 p-4 text-sm text-muted-foreground">暂无配对设备</p> : <ul className="divide-y divide-border/60">{bindings.map((binding) => <li key={binding.id} className="flex items-center gap-3 py-3">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/50"><Smartphone className="size-4 text-muted-foreground" aria-hidden="true" /></span><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{binding.name}</p><p className="mt-1 text-xs text-muted-foreground">配对于 {new Date(binding.createdAt).toLocaleDateString()}</p></div>
         <Button variant="ghost" size="sm" className="shrink-0" disabled={busy} aria-label={`撤销 ${binding.name} 的配对`} onClick={() => onRevoke(binding)}><Unplug className="size-4" />撤销</Button>
       </li>)}</ul>}
