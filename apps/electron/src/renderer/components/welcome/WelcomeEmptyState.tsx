@@ -14,6 +14,7 @@ import * as React from 'react'
 import { useAtomValue } from 'jotai'
 import { Lightbulb } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { DEFAULT_USER_NAME } from '../../../types/user-profile'
 import { userProfileAtom } from '@/atoms/user-profile'
 
 import { getRandomTip, getPlatform, type Tip } from '@/lib/tips'
@@ -47,7 +48,7 @@ export function WelcomeEmptyState({ variant = 'centered', children }: WelcomeEmp
 
   const hour = new Date().getHours()
   const greeting = getGreeting(hour)
-  const displayName = userProfile.userName || '用户'
+  const displayName = userProfile.userName?.trim()
 
   return (
     <div
@@ -60,12 +61,12 @@ export function WelcomeEmptyState({ variant = 'centered', children }: WelcomeEmp
     >
       {/* 问候语 */}
       <h1 className="text-[26px] font-semibold tracking-tight text-foreground">
-        {displayName}，{greeting}
+        {displayName && displayName !== DEFAULT_USER_NAME ? `${displayName}，${greeting}` : `${greeting}，今天想做点什么？`}
       </h1>
 
       {/* Tips */}
-      <div className="flex items-center gap-2.5 rounded-full bg-muted/50 px-4 py-2 text-[13px] text-muted-foreground">
-        <Lightbulb size={14} className="flex-shrink-0 text-amber-500/80" />
+      <div className="flex max-w-full items-center gap-2 text-[13px] leading-relaxed text-muted-foreground">
+        <Lightbulb size={14} className="flex-shrink-0 text-primary" />
         <span>{tip.text}</span>
       </div>
 

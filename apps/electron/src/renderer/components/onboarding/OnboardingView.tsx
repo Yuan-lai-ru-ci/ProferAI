@@ -25,6 +25,7 @@ import { isShellEnvironmentOkAtom } from '@/atoms/environment'
 import { detectIsWindows } from '@profer/ui'
 import { migrationImportDialogOpenAtom } from '@/atoms/migration-atoms'
 import { FeatureTour } from './FeatureTour'
+import proferLogo from '@/assets/models/profer.png'
 
 type OnboardingStep = 'welcome' | 'featureTour' | 'environment' | 'migration'
 
@@ -74,7 +75,7 @@ export function OnboardingView({
   }
 
   const totalSteps = isWindows ? 3 : 2
-  const stepIndex = step === 'welcome' ? 1 : step === 'environment' ? 2 : isWindows ? 3 : 2
+  const stepIndex = step === 'welcome' ? 0 : step === 'environment' ? 1 : totalSteps - 1
   const stepLabel = step === 'welcome' ? '欢迎' : step === 'environment' ? '环境检查' : '导入数据'
 
   return (
@@ -85,18 +86,13 @@ export function OnboardingView({
       onSkip={() => void handleFinish()}
     >
       {step === 'welcome' && (
-        <div className="w-full max-w-xl rounded-xl border border-border bg-card p-8 text-card-foreground shadow-sm">
-          <div className="flex items-center gap-2">
-            <span className="grid size-7 place-items-center rounded-md bg-primary text-[11px] font-semibold text-primary-foreground">
-              P
-            </span>
-            <span className="text-[12px] font-medium tracking-tight">Profer</span>
+        <div className="w-full max-w-xl rounded-2xl border border-surface-border bg-card p-8 text-card-foreground shadow-sm sm:p-10">
+          <div className="flex items-center gap-3">
+            <img src={proferLogo} alt="" className="size-10" />
+            <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-foreground">欢迎使用 Profer</h1>
           </div>
-
-          <h1 className="mt-5 text-[24px] font-semibold leading-tight tracking-[-0.02em]">把事交给它，拿结果回来</h1>
-          <p className="mt-2.5 text-[13px] leading-relaxed text-muted-foreground">
-            通用 Agent：能聊天，也能读你的文件、跑命令、按计划把事做完。
-            先用一分钟看看它能做什么；不想看也可以直接开始，之后随时在设置里重播。
+          <p className="mt-5 text-sm leading-relaxed text-muted-foreground">
+            从一个问题或一份文件开始。比如，发来一份会议记录，让 Profer 整理出会议决定、负责人和截止日期。
           </p>
 
           <div className="mt-6 flex items-center gap-2">
@@ -107,22 +103,22 @@ export function OnboardingView({
             <Button
               variant="ghost"
               size="sm"
-              className="h-9 px-3 text-[12px] text-muted-foreground"
+              className="h-9 px-3 text-[13px] text-foreground"
               onClick={() => void handleFinish()}
             >
               直接开始
             </Button>
           </div>
 
-          <dl className="mt-7 grid grid-cols-3 gap-4 border-t border-border pt-5">
+          <dl className="mt-8 grid grid-cols-3 gap-4 border-t border-border pt-5">
             {[
-              { term: 'Agent', desc: '拆步骤、改文件、交付结果' },
-              { term: 'Chat', desc: '轻问答，不绑工作区' },
-              { term: '工作区', desc: '文件、记忆、技能各自独立' },
+              { term: 'Agent', desc: '分步骤处理任务' },
+              { term: 'Chat', desc: '提问、翻译与改写' },
+              { term: '工作区', desc: '按项目管理资料' },
             ].map((item) => (
               <div key={item.term}>
-                <dt className="text-[11px] font-medium text-foreground">{item.term}</dt>
-                <dd className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{item.desc}</dd>
+                <dt className="text-[13px] font-semibold text-foreground">{item.term}</dt>
+                <dd className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{item.desc}</dd>
               </div>
             ))}
           </dl>
@@ -179,7 +175,7 @@ export function OnboardingView({
             <Button
               variant="ghost"
               size="sm"
-              className="h-9 px-3 text-[12px] text-muted-foreground"
+              className="h-9 px-3 text-[13px] text-foreground"
               onClick={() => void handleFinish()}
             >
               先空着
@@ -227,22 +223,22 @@ function OnboardingStage({
         </Button>
       </header>
 
-      <div className="flex shrink-0 items-center gap-1 px-6 pt-3" aria-hidden="true">
+      <div className="mx-auto flex w-24 shrink-0 items-center gap-1.5 pt-5" aria-hidden="true">
         {Array.from({ length: totalSteps }, (_, index) => (
           <span
             key={index}
             className={
               index < stepIndex
-                ? 'h-1 flex-1 rounded-full bg-foreground/60'
+                ? 'h-1 flex-1 rounded-full bg-primary/60'
                 : index === stepIndex
-                  ? 'h-1 flex-1 rounded-full bg-foreground'
-                  : 'h-1 flex-1 rounded-full bg-muted'
+                  ? 'h-1 flex-1 rounded-full bg-primary'
+                  : 'h-1 flex-1 rounded-full bg-surface-border'
             }
           />
         ))}
       </div>
 
-      <main className="flex min-h-0 flex-1 items-center justify-center px-6 py-8">{children}</main>
+      <main className="flex min-h-0 flex-1 items-center justify-center px-6 py-6">{children}</main>
     </div>
   )
 }
