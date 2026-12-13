@@ -1,102 +1,75 @@
 # Profer 文档索引
 
-> 本目录收录 Profer 桌面端的设计、计划、调研与操作指南。
-> 最近核对：2026-11-30（新增 Core 职责边界与连接方案、P0 自动执行入口盘点、P1–P6 实施记录；此前目录核对为 2026-11-15；状态只描述文档生命周期，具体实现仍以源码、测试和发布记录为准）。
->
-> **约定**
-> - 目录分类：`guides/`（随代码维护的操作/契约文档）、`design/`（设计）、`plans/`（实施计划）、`research/`（调研）、`archive/`（生命周期已终结）。
-> - 命名：设计/计划/调研文档统一 `YYYY-MM-DD-<topic>.md`；常青指南不加日期。
-> - 新计划按 `default-skills/brainstorming`、`default-skills/writing-plans` 的约定写入 [`plans/`](./plans/)。
-> - 归档文档在正文顶部保留 `归档状态` 标注，**不代表当前产品能力**。
+## 先按用途找入口
 
----
+| 要解决的问题 | 从这里开始 | 核对依据 |
+| --- | --- | --- |
+| 安装、配置、第一次使用 | [中文快速开始](../README.zh-CN.md) · [English](../README.md) · [客户端教程](../apps/electron/resources/tutorial.md) | [设置导航](../apps/electron/src/renderer/components/settings/SettingsPanel.tsx)；[打包同步稿](../tutorial/tutorial-v2.md)不单独编辑 |
+| 在哪台机器执行？如何停服？ | [独立 Core 部署与生命周期](../apps/core/resources/HEADLESS-README.md) | [桌面本地启动](../apps/electron/src/main/lib/core-local-bootstrap.ts) · [Core 启动配置](../apps/core/src/config.ts) |
+| 用手机连接桌面 | [Pocket 与桌面远程服务](./guides/profer-remote-service.md) | [Remote Service](../apps/electron/src/main/lib/remote-service.ts)，区别于独立 Core |
+| 会话和附件如何随项目迁移？ | [客户端教程](../apps/electron/resources/tutorial.md)中的「工作区两态」及备份说明 | [会话路径](../packages/session-store/src/paths.ts) · [项目复制验收](../apps/electron/src/main/lib/project-session-copy-acceptance.test.ts) |
+| 开发插件、配置 Skill | [插件 API](./guides/plugins.md) · [Skill 路由与门禁](./guides/skill-routing.md) | [公开类型](../packages/plugin-api/src/index.ts) · [示例](../examples/plugins/) |
+| 验收与打包 | [Windows 执行验收](./guides/windows-execution-acceptance-guide.md) · [主进程打包约束](./guides/main-process-bundle-constraints.md) · [开源版 CI 与签名](./guides/oss-ci-packaging-and-signing.md) | [桌面构建命令](../apps/electron/package.json) · [工作流](../.github/workflows/) |
+| 查版本或准备发布说明 | [发布说明维护](../release-notes/README.md) · [GitHub Releases](https://github.com/Yuan-lai-ru-ci/ProferAI/releases) | 开发版本查 [Electron](../apps/electron/package.json) / [Core](../apps/core/package.json)；下载查对应平台已发布的资产 |
+| 开发与协作 | [项目约定](../AGENTS.md) · [Claude Code 约定](../CLAUDE.md) | 命令与依赖查 [根清单](../package.json) 和各工作区清单，不沿用说明里的版本快照 |
 
-## 常青指南（`guides/`，随代码持续维护）
+**桌面本地任务由 Electron 直接执行。** 独立 Core 是单独部署的执行端，退出桌面不会将它停掉。不要按旧计划切换内嵌 Core、恢复桌面管道或让两个执行端共写同一数据目录。
 
-| 文档 | 内容 |
-|------|------|
-| [`guides/plugins.md`](./guides/plugins.md) | 通用插件宿主 API、安装授权与生命周期契约 |
-| [`guides/skill-routing.md`](./guides/skill-routing.md) | Skill 可用范围与任务推荐的分离、双运行时门禁 |
-| [`guides/profer-remote-service.md`](./guides/profer-remote-service.md) | 桌面端远程服务（HTTP + WebSocket）使用说明 |
-| [`guides/windows-execution-acceptance-guide.md`](./guides/windows-execution-acceptance-guide.md) | Windows 执行能力（ShellSnapshot / ProcessHandle）验收指南 |
-| [`guides/oss-ci-packaging-and-signing.md`](./guides/oss-ci-packaging-and-signing.md) | OSS CI 构建、签名输入与发布边界；线上 Secrets/证书状态须另行核验 |
-| [`guides/main-process-bundle-constraints.md`](./guides/main-process-bundle-constraints.md) | 主进程 CJS bundle 的模块约束（纯 ESM 只能 `await import`）与构建期/启动冒烟两道发版门禁 |
+## 界面规范
 
-## 设计（`design/`）
+- [滚动区域与滚动条](./design/2026-10-27-scrollbar-spec.md)：统一组件、横向滚动与外观。
+- [Rail 全屏页顶栏](./design/2026-11-07-rail-view-header-spec.md)：一级页与二级页布局。
+- [浮起标签与防误触](./design/2026-11-22-elevated-tabs-spec.md)：选中态、右栏工作区与命中区域。
+- [文件路径标签搜索需求](../specs/gui/file-path-chip-search/requirements.md) · [设计](../specs/gui/file-path-chip-search/design.md)：专项规格。
 
-| 文档 | 状态 |
-|------|------|
-| [`design/2026-07-22-project-start-page-design.md`](./design/2026-07-22-project-start-page-design.md) | 已实现 |
-| [`design/2026-06-20-proactive-center-design.md`](./design/2026-06-20-proactive-center-design.md) | 部分实现（Automation Recommendation MVP 已落地；Proactive Center / Monitor 未完成） |
-| [`design/2026-10-27-scrollbar-spec.md`](./design/2026-10-27-scrollbar-spec.md) | 交互规范；随 renderer 实现变化复核 |
-| [`design/2026-11-07-rail-view-header-spec.md`](./design/2026-11-07-rail-view-header-spec.md) | 设计规格；实施状态以对应组件和测试为准 |
+## 按主题查设计、实施和验收记录
 
-## 计划（`plans/`）
+以下是决策过程与当时的证据。计划中的勾选、遗留项和测试数字不代表当前待办、验收结果或已发布能力。
 
-| 文档 | 状态 |
-|------|------|
-| [`plans/2026-09-07-xai-grok-adaptation-design.md`](./plans/2026-09-07-xai-grok-adaptation-design.md) | 已实现 |
-| [`plans/2026-09-28-settings-subdivision-plan.md`](./plans/2026-09-28-settings-subdivision-plan.md) | 已实施 |
-| [`plans/2026-08-30-ollama-local-channel.md`](./plans/2026-08-30-ollama-local-channel.md) | 已落地并附验证记录 |
-| [`plans/2026-09-27-profer-agent-fabric-design.md`](./plans/2026-09-27-profer-agent-fabric-design.md) | 架构确认，Phase 0/1 已落地，端到端冒烟待手工验收 |
-| [`plans/2026-09-03-agent-preview-design.md`](./plans/2026-09-03-agent-preview-design.md) · [implementation](./plans/2026-09-03-agent-preview-implementation.md) | 已实现；两篇为设计/施工历史记录，验收须回到当前源码/测试 |
-| [`plans/2026-08-27-cross-platform-process-monitoring.md`](./plans/2026-08-27-cross-platform-process-monitoring.md) | 平台适配实现存在；操作系统级验收状态需现场确认 |
-| [`plans/2026-08-20-agent-planning-todo-tools.md`](./plans/2026-08-20-agent-planning-todo-tools.md) | 已实现；历史施工计划 |
-| [`plans/2026-09-05-capability-gating-unification.md`](./plans/2026-09-05-capability-gating-unification.md) | registry 实现存在；完整工具/发行版矩阵仍需验收 |
-| [`plans/2026-06-02-im-model-switch-design.md`](./plans/2026-06-02-im-model-switch-design.md) | 设计（IM 模型切换） |
-| [`plans/2026-10-19-workspace-project-mode-design.md`](./plans/2026-10-19-workspace-project-mode-design.md) | Project Mode 设计/历史取舍；细节被后续会话自包含方案修订 |
-| [`plans/2026-11-03-workspace-project-mode-implementation.md`](./plans/2026-11-03-workspace-project-mode-implementation.md) | 主链路已实现；历史规格 I3 已被会话自包含设计取代 |
-| [`plans/2026-10-27-model-reasoning-capability-matrix.md`](./plans/2026-10-27-model-reasoning-capability-matrix.md) | 能力矩阵记录；模型/Provider 更新后需复核 |
-| [`plans/2026-10-30-task-origins-and-session-dispatch-design.md`](./plans/2026-10-30-task-origins-and-session-dispatch-design.md) · [`delivery`](./plans/2026-11-01-task-origins-and-session-dispatch-delivery.md) | 设计与交付快照；不是当前 runtime 入口 |
-| [`plans/2026-11-04-project-session-self-contained.md`](./plans/2026-11-04-project-session-self-contained.md) | 已实施记录；当前路径与布局以 `packages/session-store` 为准 |
-| [`plans/2026-11-07-agent-rewind-d4.md`](./plans/2026-11-07-agent-rewind-d4.md) · [`simple-git`](./plans/2026-11-08-rewind-simple-git.md) | Rewind 方案演进记录；simple-git 方向由 Shadow Git 方案取代，不作为现行实施入口 |
-| [`plans/2026-11-08-shadow-git-design.md`](./plans/2026-11-08-shadow-git-design.md) · [`changes`](./plans/2026-11-09-shadow-git-changes.md) · [`handoff`](./plans/2026-11-09-shadow-git-handoff.md) | Shadow Git 设计、审查清单、历史交接；未完成项必须回到当前 todo/源码核验 |
-| [`plans/2026-11-09-runtime-default-chain-plan.md`](./plans/2026-11-09-runtime-default-chain-plan.md) · [`handoff`](./plans/2026-11-09-runtime-default-chain-handoff.md) | 新 Runtime 默认链方案与交接快照；以当前实现及后续提交为准 |
-| [`plans/2026-11-15-task-graph-work-facts-design.md`](./plans/2026-11-15-task-graph-work-facts-design.md) | 任务图重审：执行事实追踪与宿主无关方向已确认；详细模型、迁移与验收建议待评审，未实施 |
-| [`plans/2026-11-30-core-responsibility-and-connection.md`](./plans/2026-11-30-core-responsibility-and-connection.md) | Core 职责边界与连接方案（dsh / Claude 对照）；设计待评审，未实施 |
-| [`plans/2026-11-30-core-p1-delivery.md`](./plans/2026-11-30-core-p1-delivery.md) | P1 实施记录：合并窗口写、镜像物化、单写者收敛；已回归验证并提交 |
-| [`plans/2026-11-30-core-p2a-executor-process.md`](./plans/2026-11-30-core-p2a-executor-process.md) | P2 实施记录：Pi 每会话执行器进程、帧协议、桥接与回环端到端；env 开关默认关闭 |
-| [`plans/2026-11-30-core-p3-profile-assembly.md`](./plans/2026-11-30-core-p3-profile-assembly.md) | P3 实施记录：profile 化组装（embedded 启动零执行 / independent 维持调度） |
-| [`plans/2026-11-30-core-p4-environment.md`](./plans/2026-11-30-core-p4-environment.md) | P4 实施记录：Environment 抽象层（执行目标、迁移、设置页；SSH 打开待 P5） |
-| [`plans/2026-11-30-core-p5-ssh-environment.md`](./plans/2026-11-30-core-p5-ssh-environment.md) | P5 实施记录：SSH 环境（远端部署/启动/转发、target 绑定；真实 sshd 待验收） |
-| [`plans/2026-11-30-core-p6-relay-deeplink.md`](./plans/2026-11-30-core-p6-relay-deeplink.md) | P6 实施记录：盲转发中继参考实现、Core 中继代理、邀请中继线路与配对深链；W8 后置 |
+### Agent、权限与任务
 
-## 调研（`research/`）
+| 主题 | 阅读顺序与适用范围 |
+| --- | --- |
+| 工作策略 | [单轮范围与验收 P1–P7](./plans/2026-12-13-work-policy-p1.md)：公文包、下次直发限制与验收视图；不代表长期授权 |
+| 运行时与能力 | [门禁统一](./plans/2026-09-05-capability-gating-unification.md) · [默认执行链方案](./plans/2026-11-09-runtime-default-chain-plan.md) → [交接](./plans/2026-11-09-runtime-default-chain-handoff.md) |
+| 行为指导 | [GPT with Taste 调整记录](./guides/agent-taste-behavior.md)：提示词实验和当次验证，不是固定提示词副本 |
+| 任务图 | [Agent Fabric](./plans/2026-09-27-profer-agent-fabric-design.md) → [任务图与执行事实](./plans/2026-11-15-task-graph-work-facts-design.md) |
+| 任务来源与分发 | [设计](./plans/2026-10-30-task-origins-and-session-dispatch-design.md) → [交付记录](./plans/2026-11-01-task-origins-and-session-dispatch-delivery.md) |
+| 主动任务与规划 | [主动中心构想](./design/2026-06-20-proactive-center-design.md) · [规划 Todo 工具](./plans/2026-08-20-agent-planning-todo-tools.md) |
 
-Codex Visualize / Skills 机制核验系列（2026-10-04 ~ 10-05），按时间顺序阅读：
+### 工作区、回退与界面
 
-1. [`research/2026-10-04-codex-visualize-comparison.md`](./research/2026-10-04-codex-visualize-comparison.md)（早期判断）
-2. [`research/2026-10-04-codex-open-source-harness.md`](./research/2026-10-04-codex-open-source-harness.md)（harness 核验）
-3. [`research/2026-10-04-codex-source-verified-visualize-and-skills.md`](./research/2026-10-04-codex-source-verified-visualize-and-skills.md)（源码逐文件核验，结论以此为准）
-4. [`research/2026-10-05-visualization-charset-fix.md`](./research/2026-10-05-visualization-charset-fix.md)（中文乱码修复）
+| 主题 | 阅读顺序与适用范围 |
+| --- | --- |
+| 项目工作区 | [设计](./plans/2026-10-19-workspace-project-mode-design.md) → [实施](./plans/2026-11-03-workspace-project-mode-implementation.md) → [会话自包含](./plans/2026-11-04-project-session-self-contained.md)。早期「会话只留中央目录」已被修订 |
+| 会话与文件回退 | [D4](./plans/2026-11-07-agent-rewind-d4.md) → [simple-git](./plans/2026-11-08-rewind-simple-git.md) 已被 [Shadow Git](./plans/2026-11-08-shadow-git-design.md) 取代；另见 [审查清单](./plans/2026-11-09-shadow-git-changes.md) · [交接](./plans/2026-11-09-shadow-git-handoff.md) |
+| 桌面入口 | [项目起始页](./design/2026-07-22-project-start-page-design.md) · [早期设置分区](./plans/2026-09-28-settings-subdivision-plan.md)，菜单位置查上方设置导航 |
+| 预览 | [Agent 预览设计](./plans/2026-09-03-agent-preview-design.md) → [实施](./plans/2026-09-03-agent-preview-implementation.md) |
+| 可视化调研 | [初步对比](./research/2026-10-04-codex-visualize-comparison.md) → [Harness 核验](./research/2026-10-04-codex-open-source-harness.md) → [源码核验](./research/2026-10-04-codex-source-verified-visualize-and-skills.md) → [中文乱码修复](./research/2026-10-05-visualization-charset-fix.md) |
 
-- [`research/2026-11-30-core-auto-execution-inventory.md`](./research/2026-11-30-core-auto-execution-inventory.md)：P0 启动自动执行入口盘点、写放大基线与指标使用说明。
+### Core、执行环境与平台
 
-## 归档（`archive/`）
+| 主题 | 阅读顺序与适用范围 |
+| --- | --- |
+| 边界演进 | [CLI 与独立 Core 早期方案](./plans/2026-11-22-core-cli.md) → [职责与连接方案](./plans/2026-11-30-core-responsibility-and-connection.md)。桌面退出、同根接入与管道部分已变更 |
+| 运行与存储 | [P0 自动执行盘点](./research/2026-11-30-core-auto-execution-inventory.md) → [P1 合并写与镜像](./plans/2026-11-30-core-p1-delivery.md) → [P2 执行器进程](./plans/2026-11-30-core-p2a-executor-process.md) → [P3 Profile 组装](./plans/2026-11-30-core-p3-profile-assembly.md) |
+| 连接与审查 | [P4 执行环境](./plans/2026-11-30-core-p4-environment.md) → [P5 SSH](./plans/2026-11-30-core-p5-ssh-environment.md) → [P6 中继与深链](./plans/2026-11-30-core-p6-relay-deeplink.md) → [P0–P6 审计](./plans/2026-11-30-p0-p6-audit.md) |
+| 宿主进程 | [跨平台进程监控](./plans/2026-08-27-cross-platform-process-monitoring.md) |
 
-| 文档 | 归档状态 |
-|------|---------|
-| [`archive/2026-08-07-tablet-settings-design.md`](./archive/2026-08-07-tablet-settings-design.md) | 已废弃（tablet 线 2026-09-11 退役） |
-| [`archive/2026-08-16-agent-preset-phase-b-plan.md`](./archive/2026-08-16-agent-preset-phase-b-plan.md) | 历史计划（Harness 自动续轮等已移除） |
-| [`archive/2026-08-16-session-handoff.md`](./archive/2026-08-16-session-handoff.md) | 历史交接快照 |
-| [`archive/2026-08-24-student-pptx-design.md`](./archive/2026-08-24-student-pptx-design.md) | 已被取代 |
-| [`archive/2026-08-24-student-pptx-implementation.md`](./archive/2026-08-24-student-pptx-implementation.md) | 已被取代 |
-| [`archive/2026-08-24-student-pptx-v1-freeze.md`](./archive/2026-08-24-student-pptx-v1-freeze.md) | 已冻结 |
-| [`archive/2026-10-05-goal-flow-alignment-handoff.md`](./archive/2026-10-05-goal-flow-alignment-handoff.md) | 已交付（合并 eea0292f） |
-| [`archive/team-workspace-file-management.md`](./archive/team-workspace-file-management.md) | 已废弃（团队运行时 2026-10-11 移除） |
+### 模型与渠道
 
----
+- 兼容性查 [Provider 能力定义](../packages/shared/src/types/provider-capability.ts)。[推理能力矩阵](./plans/2026-10-27-model-reasoning-capability-matrix.md)与[模型刷新记录](./plans/2026-11-20-model-refresh.md)仅针对当时的型号和请求协议。
+- 专项设计：[IM 模型切换](./plans/2026-06-02-im-model-switch-design.md) · [Ollama](./plans/2026-08-30-ollama-local-channel.md) · [xAI / Grok](./plans/2026-09-07-xai-grok-adaptation-design.md)。
 
-## 相关入口
+## 归档：只用于追溯
 
-- 仓库根 `README.md` / `README.zh-CN.md`：产品介绍与快速开始
-- 仓库根 `AGENTS.md` / `CLAUDE.md`：项目约束、架构说明与开发命令
-- `apps/electron/resources/tutorial.md`：客户端内教程真源（`tutorial/tutorial-v2.md` 为同步稿）
-- `docs/assets/`：README 与文档引用的图片资源
+- 已移除的本地 Core 路径：[新旧核切换验收](./guides/core-handoff-wip-acceptance-2026-11-23.md) · [内嵌管道设计](./design/2026-11-28-desktop-core-pipe.md)。保留原路径供旧交接引用。
+- 已退役的产品线：[平板设置](./archive/2026-08-07-tablet-settings-design.md) · [团队工作区文件管理](./archive/team-workspace-file-management.md)。
+- 旧预设和阶段交接：[预设 Phase B](./archive/2026-08-16-agent-preset-phase-b-plan.md) · [会话交接](./archive/2026-08-16-session-handoff.md) · [Goal 流程对齐](./archive/2026-10-05-goal-flow-alignment-handoff.md)。
+- 已冻结的学生演示稿方案：[设计](./archive/2026-08-24-student-pptx-design.md) · [实施](./archive/2026-08-24-student-pptx-implementation.md) · [冻结说明](./archive/2026-08-24-student-pptx-v1-freeze.md)。
 
-## 生命周期约定
+## 维护方法
 
-- 本索引列出 `docs/` 当前全部 Markdown 文件；新增/重命名文档时同步更新此表。
-- `plans/` 与 handoff 是有日期的设计/交付证据，不自动等于当前 backlog；明确写出 `superseded`、后继文档或仍待验收项。
-- 交付记录中的分支、提交、未提交状态和测试数字只代表记录当时，不作为当前状态。当前状态要现场对照代码、测试、Git 与 Release。
-- `archive/` 保留决策与历史证据，不作为当前能力说明；常青操作/协议契约放在 `guides/`。
+1. 用户操作变化，改教程和对应 `guides/` 指南；中英文 README 只写快速开始和必要差异，其他地方链接过去。版本、依赖、测试数量不在索引另记一份。
+2. 新指南用稳定文件名；`design/`、`plans/`、`research/` 用 `YYYY-MM-DD-主题.md`。新增或改名时在本页按主题登记。被替代时在旧文开头注明变化和后继入口，保留原始证据。移入 `archive/` 时在开头写明「归档状态」并更新引用。
+3. 在仓库根目录运行 `bun test --isolate ./scripts/docs-contract.test.ts ./apps/electron/scripts/tutorial-contract.test.ts`。检查索引覆盖、本地文件链接、归档标记及教程同步与入口。外链、页内锚点和产品语义仍需按变更核对。

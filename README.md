@@ -74,9 +74,9 @@ Use your phone to trigger desktop agents or review their work. The current mobil
 
 ### 🔒 Local-first by default
 
-Workspaces, sessions, skills and files stay on your machine—no account required.
+Local execution stores workspaces and sessions on your computer. You can use your own model without a Profer account. Check what data you send to remote models and tools.
 
-> **2026-10-11 变更**：桌面端内置的团队工作区运行时已移除（产品入口、IPC 与同步链路一并下线），本仓库不再分发团队功能。
+> The built-in team workspace runtime was retired on 2026-10-11. See [Team backend](#team-backend-separate-repository).
 
 ---
 
@@ -155,48 +155,31 @@ These are configurable workflow examples, not built-in Git/Jira, competitor-moni
 
 ## Architecture
 
-Profer is a **local-first Electron app**: workspaces, sessions and files stay on your machine.
+Profer is a **local-first Electron app**: the desktop runs local tasks directly, while an independent Core runs tasks on the selected remote host.
 
 <img src="./docs/assets/architecture-diagram.svg" alt="Profer architecture diagram" width="100%" />
 
 ### Tech stack
 
 - **Runtime**: Bun
-- **Desktop**: Electron 43
-- **Frontend**: React 18 + TypeScript + Jotai state
+- **Desktop**: Electron
+- **Frontend**: React + TypeScript + Jotai state
 - **UI**: Tailwind CSS + Radix primitives
 - **Rich content**: TipTap editor, Beautiful Mermaid, KaTeX math, Shiki syntax highlighting
 - **Agent SDKs**:
-  - [`@anthropic-ai/claude-agent-sdk@0.3.316`](https://github.com/anthropics/claude-agent-sdk)
-  - [`@earendil-works/pi-agent-core@0.86.1`](https://www.npmjs.com/package/@earendil-works/pi-agent-core)
+  - [`@anthropic-ai/claude-agent-sdk`](https://github.com/anthropics/claude-agent-sdk)
+  - [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core)
 - **Mobile**: Native Android is the current maintenance line; the legacy Capacitor app remains in the [Profer-pocket repo](https://github.com/Yuan-lai-ru-ci/Profer-pocket) as a separate historical/protocol reference
 
 ---
 
 ## Development
 
-Profer is a Bun workspace monorepo:
+Profer uses [Bun workspaces](./package.json). Start with the component you want to change:
 
-```text
-profer/
-├── packages/
-│   ├── shared/                # Shared types, IPC contracts, config, utils
-│   ├── core/                  # Provider adapters, SSE, syntax highlighting
-│   ├── ui/                    # Shared React component library
-│   ├── session-core/          # Headless session read / group / search / render
-│   ├── session-store/         # Node-only session persistence: index, messages, events, workspace blobs
-│   ├── project-core/          # Headless project orchestration: graph build, state replay, query
-│   ├── agent-runtime/         # Host-independent agent execution contracts and runtime lifecycle
-│   ├── agent-provider-claude/ # Claude Agent SDK provider: query stream, permissions, background tasks
-│   ├── agent-provider-pi/     # Pi Agent SDK provider: adapter, message conversion, Pi tools
-│   ├── agent-fabric/          # Agent Node / Task Graph / Capability / Policy contracts
-│   ├── edition-contract/      # Edition capability contract: account session, managed credentials, edition id
-│   ├── office-engine/         # DOCX / PPTX / XLSX dual-plane layout parsing engine
-│   └── plugin-api/            # Public contracts for third-party plugins
-└── apps/
-    ├── electron/              # Electron desktop app
-    └── cli/                   # CLI: progressive session reading (list / info / outline / search / export)
-```
+- [Desktop](./apps/electron/) runs local tasks and the UI. [Headless Core](./apps/core/) runs independently. The [CLI](./apps/cli/) provides session, profile, Core and channel commands.
+- [Shared packages](./packages/) include [runtime contracts](./packages/agent-runtime/), [session storage](./packages/session-store/), [user memory](./packages/user-memory/), [shared types](./packages/shared/) and [UI](./packages/ui/). The [provider library](./packages/core/) is distinct from the headless app.
+- See the [root](./package.json) and [desktop](./apps/electron/package.json) manifests for dependency versions, and the [documentation index](./docs/README.md) for guides and design records.
 
 ### Setup
 
@@ -204,15 +187,15 @@ profer/
 bun install        # Install dependencies
 bun run dev        # Renderer HMR; main/preload changes need an Electron restart
 bun run typecheck  # Type check all packages
-bun test           # Run tests
+bun test --isolate # Run tests with module isolation
 ```
 
 ### Build for production
 
 ```bash
 cd apps/electron
-bun run dist:mac       # macOS binary（当前架构）
-bun run dist:win       # Windows installer（需在 Windows 主机执行，见 verify:packaging-host:win）
+bun run dist:mac       # macOS binary for the current architecture
+bun run dist:win       # Windows installer (run on Windows; see verify:packaging-host:win)
 ```
 
 Artifacts appear in `apps/electron/out`.
@@ -235,9 +218,7 @@ See [AGENTS.md](./AGENTS.md) for repository conventions and contribution guideli
 
 ## Team backend (separate repository)
 
-> **2026-10-11 变更**：桌面端团队工作区运行时已移除，本仓库内**没有** `server/` 目录，也不再包含团队后端。
-
-团队后端维护在独立仓库（`profer-server`，Hono + better-sqlite3 + JWT），**不随本公开仓库发布**。如需自托管，请从该独立仓库获取部署说明。
+The team backend is maintained separately in `profer-server` and is not included in this repository. Use that repository for self-hosting instructions.
 
 ---
 

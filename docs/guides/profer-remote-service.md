@@ -1,65 +1,26 @@
-# Profer 远程服务（Remote Service）使用说明
+# 用 Pocket 连接 Profer 桌面
 
-> 2026-09-11 修订：原桌面仓库内的平板 Web UI（`renderer/tablet/`）与 `tablet-app/`（Capacitor 壳）
-> 已随 tablet 线退役移除，客户端改由独立仓库 **Profer-pocket** 承担。
-> 本文档只描述仍然保留在桌面端的远程服务本身。历史设计见 `docs/archive/2026-08-07-tablet-settings-design.md`。
-
-## 这是什么
-
-在不传输图像的前提下，把 Agent 的**工作过程与用户输入**投递到手机/平板等外部设备。
-电脑继续跑 Agent（算力在下沉），移动端只是客户端 UI。
-
-- 电脑端：Electron 主进程内的 HTTP + WebSocket 服务（`remote-service`），默认绑定 `0.0.0.0`，由访问 Token 鉴权
-- 客户端：独立仓库 Profer-pocket（Capacitor 移动端），复用桌面端能力与主题
-- 交互协议：客户端 `WsClient` ↔ `remote-service`，通过 `agentEventBus` 广播 Agent 事件，通过指令下发输入
-
-## 目录结构
-
-```text
-apps/electron/src/main/lib/remote-service.ts   # 主进程网络服务（HTTP+WS+token+指令）
-```
-
-## 构建与启动
-
-```bash
-cd apps/electron
-bun run build:main     # 主进程（含 remote-service）
-bun run build          # 全量构建
-```
-
-服务不再托管任何静态 UI 产物（原 `dist/renderer/tablet/` 已随 tablet 退役移除）；
-除 `/health` 之外的 HTTP 请求一律返回 404，能力全部经 WebSocket 提供。
-
-启动（默认不监听，需要显式开启）：
-
-> **推荐：设置页自动恢复**。在「设置 → 远程连接 → 移动模式」里打开「启用移动端连接」后，
-> Profer 每次启动都会自动开启连接（正式版与开发版一致），无需每次手动开启；
-> 关闭开关后，下次启动不再自动开启。
-
-也可以用环境变量临时开启（不持久化，仅本次启动生效）：
-
-```bash
-PROFER_REMOTE=1 <启动Profer命令>
-```
-
-启动后控制台会打印：
-
-```text
-[Remote] 本机访问:  http://127.0.0.1:7788
-[Remote] 移动端访问:  http://<电脑局域网IP>:7788
-[Remote] 访问 Token: xxxx（首次在客户端输入一次）
-```
-
-> 默认端口 7788，可用 `PROFER_REMOTE_PORT` 修改（设置页保存的端口优先于环境变量）。
-> Token 默认生成并持久化；可用 `PROFER_REMOTE_TOKEN` 指定固定值。
-> 监听地址可用 `PROFER_REMOTE_HOST` 覆盖（设为 `127.0.0.1` 即仅本机可访问）。
+手机查看或继续电脑上的任务，使用桌面的「移动端连接」。如果要从桌面把任务交给另一台机器执行，请改看[独立 Core 指南](../../apps/core/resources/HEADLESS-README.md)。
 
 ## 客户端接入
 
-1. 确保客户端设备与电脑在同一局域网。
-2. 在客户端填入 `http://<电脑局域网IP>:7788`。
-3. 首次输入启动时打印的访问 Token，之后由客户端自行记忆。
-4. 进入会话列表 → 选择/新建会话 → 发消息并实时查看 Agent 工作过程。
+1. 在电脑上打开 **设置 → 连接与设备 → 设备与连接 → 移动端连接**，打开「启用移动端连接」。等待服务就绪。该开关会保存，下次启动桌面时自动恢复。
+2. 让手机和电脑接入同一可信局域网。在「设备配对」中，用 [Profer Pocket](https://github.com/Yuan-lai-ru-ci/Profer-pocket) 扫描一次性二维码。过期后点击「刷新配对码」。当前 Android 客户端使用原生工程，旧 Capacitor 工程仅供参考。
+3. 在手机上选择会话并查看消息。需要手动连接时，展开「手动连接地址与凭据」，采用页面显示的地址和端口，不要从日志寻找凭据。
+4. 不再使用某台设备时，在配对设备列表撤销它。关闭「启用移动端连接」会断开当前连接。
+
+**不要转发配对码、凭据或包含它们的截图。** 这是远程操作入口，不是只读投屏。服务默认不开启；启用后默认监听 `0.0.0.0`，只需本机访问时可将 `PROFER_REMOTE_HOST` 设为 `127.0.0.1`。
+
+## 构建与启动
+
+- **端口不一致**：正式版默认 `7788`，开发版默认 `7789`。设置页保存的端口优先于 `PROFER_REMOTE_PORT`。端口被占用时可能顺延，以实际监听地址为准。
+- **无法配对**：先看桌面服务状态；端口异常时按提示重试或更换端口。二维码失效要重新生成。桌面不托管旧平板 Web UI，用浏览器打开站点根路径不是配对步骤。
+- **临时启动**：可为本次桌面进程设置 `PROFER_REMOTE=1`，不修改设置页的持久开关。需要固定连接凭据的受管环境可用 `PROFER_REMOTE_TOKEN`，不要写入项目或日志。
+- **从源码构建**：在 `apps/electron/` 下运行 `bun run build:main` 构建主进程，或 `bun run build` 执行完整构建。
+
+## 与桌面版的关系
+
+[桌面服务](../../apps/electron/src/main/lib/remote-service.ts)使用 HTTP 与 WebSocket，通过 `agentEventBus` 广播 Agent 事件。配对与设备身份见 [remote-identity.ts](../../apps/electron/src/main/lib/remote-identity.ts)，界面见 [PocketModeSettings](../../apps/electron/src/renderer/components/settings/PocketModeSettings.tsx)。[旧平板设计](../archive/2026-08-07-tablet-settings-design.md)仅供追溯。
 
 ## 每日 Token 热力图查询
 
@@ -75,13 +36,4 @@ Pocket 欢迎页通过以下 WS 命令读取普通工作区的每日 Token 聚�
 [{"date":"2026-08-21","tokens":3400}]
 ```
 
-不存在的工作区或 team 工作区返回空数组；缺少、空字符串或非字符串 `workspaceId` 返回命令错误。Pocket 只在 remote client 尚未注入时使用空数组首屏降级；client 已就绪后的连接失败、旧桌面端不支持该命令或非法响应会保持 Promise reject。欢迎页沿用既有错误处理：刷新失败时保留已经显示的热力图，首屏失败保持空态。
-
-> 警告：服务默认监听 `0.0.0.0`，请务必保管好 Token，防止同网段设备误连；
-> 如需限制访问范围，可用 `PROFER_REMOTE_HOST=127.0.0.1` 并配合本机端口转发。
-
-## 与桌面版的关系
-
-- 桌面版 **完全不受影响**：remote-service 是独立文件，默认不启动、不监听端口。
-- Agent 事件通过 `agentEventBus` 监听（旁路），不改动原 IPC 分发逻辑。
-- 客户端发消息走 `runAgentHeadless`，若桌面主窗口存在也会同步到桌面端展示。
+不存在的工作区或 team 工作区返回空数组；缺少、空字符串或非字符串 `workspaceId` 返回命令错误。筛选口径见[共享查询](../../apps/electron/src/main/lib/workspace-heatmap-query.ts)。

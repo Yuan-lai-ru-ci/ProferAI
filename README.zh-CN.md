@@ -71,7 +71,7 @@ Agent 可以记录子任务和依赖，把可独立的工作委派给并行会�
 
 ### 🔒 默认本地优先
 
-工作区、会话、技能与文件全部留在本机——无需注册账号。
+本机执行时，工作区和会话存储在这台电脑上。自配模型无需注册 Profer 账号；调用远程模型或工具时，请留意会发送哪些内容。
 
 > **2026-10-11 变更**：桌面端内置的团队工作区运行时已移除（产品入口、IPC 与同步链路一并下线），本仓库不再分发团队功能。
 
@@ -98,7 +98,7 @@ Agent 可以记录子任务和依赖，把可独立的工作委派给并行会�
 
 ### 2. 配置模型
 
-启动 Profer → **设置** → **模型配置**
+打开 **设置 → 模型与行为 → 模型配置**
 
 渠道类型决定可用协议；具体模型 ID 以供应商目录或渠道配置为准，不维护过期的型号清单。Chat 使用渠道配置的对话协议，Agent 则按下表选择 Runtime。
 
@@ -117,15 +117,9 @@ Agent 可以记录子任务和依赖，把可独立的工作委派给并行会�
 
 上表只描述未显式勾选 Runtime 时的默认推导；显式 `agentRuntimes` 优先，独立 `agentBaseUrl` 可提供 Anthropic 兼容端点，但 xAI 和 OpenAI Codex 仍只支持 Pi。静态协议归属见 [`provider-capability.ts`](./packages/shared/src/types/provider-capability.ts)，Runtime/Chat 可用性见 [`channel.ts`](./packages/shared/src/types/channel.ts)。这不是在线模型逐项验收清单；实际可用性还受模型启用、凭据、端点与预设门禁约束。Codex/xAI OAuth 订阅凭据仅供 Agent，不可直接用于 Chat。
 
-### 3. 创建工作区
+### 3. 选择工作区
 
-**工作区** = 隔离的环境，带独立的会话历史、技能库和配置。
-
-```text
-设置 → 工作区 → 新建工作区
-```
-
-为不同项目/客户端/实验使用独立工作区。
+切换到 **Agent 模式**，选择工作区。独立工作区可以分开管理会话、技能和配置，但不等于文件系统隔离。要在已有仓库中工作，先看[客户端教程](./apps/electron/resources/tutorial.md)中的「工作区两态」：项目工作区会在 `.profer/` 中保存会话数据。
 
 ### 4. 运行你的第一个 Agent
 
@@ -152,43 +146,26 @@ Agent 将：
 
 ## 架构
 
-Profer 是一个**本地优先的 Electron 应用**：工作区、会话与文件全部留在本机。
+Profer 是一个**本地优先的 Electron 应用**：本机任务由桌面直接执行，远程任务由所选的独立 Core 执行。
 
 <img src="./docs/assets/architecture-diagram.svg" alt="Profer 架构图" width="100%" />
 
 ### 目录结构
 
-Profer 是 Bun workspace monorepo：
+Profer 使用 [Bun 工作区](./package.json)。按任务查看源码：
 
-```text
-profer/
-├── packages/
-│   ├── shared/                # 共享类型、IPC 契约、配置、工具函数
-│   ├── core/                  # Provider 适配器、SSE、代码高亮
-│   ├── ui/                    # 共享 React 组件库
-│   ├── session-core/          # headless 会话读取 / 分组 / 搜索 / 渲染
-│   ├── session-store/         # Node-only 会话持久化：索引 / 消息 / 事件 / 工作区资产
-│   ├── project-core/          # headless 项目编排：图构建、状态回放、查询
-│   ├── agent-runtime/         # 宿主无关的 Agent 执行契约与运行时生命周期
-│   ├── agent-provider-claude/ # Claude Agent SDK provider：query 流、权限、后台任务
-│   ├── agent-provider-pi/     # Pi Agent SDK provider：适配器、消息转换、Pi 工具
-│   ├── agent-fabric/          # Agent Node / Task Graph / Capability / Policy 契约
-│   ├── edition-contract/      # 发行版能力契约：账号会话 / 代管凭据 / 发行版标识
-│   ├── office-engine/         # DOCX / PPTX / XLSX 双平面版式解析引擎
-│   └── plugin-api/            # 第三方插件公开契约
-└── apps/
-    ├── electron/              # Electron 桌面应用
-    └── cli/                   # 命令行：会话渐进式读取（list / info / outline / search / export）
-```
+- [桌面应用](./apps/electron/)负责本机执行与界面；[独立 Core](./apps/core/) 可单独部署；[CLI](./apps/cli/) 提供会话、画像、Core 和渠道命令。
+- [共享包](./packages/)按职责拆分：[执行契约](./packages/agent-runtime/)、[会话存储](./packages/session-store/)、[用户记忆](./packages/user-memory/)、[共享类型](./packages/shared/)和 [UI](./packages/ui/)。[Provider 适配层](./packages/core/) 与独立 Core 不是同一个模块。
+- 依赖版本查[根清单](./package.json)和[桌面清单](./apps/electron/package.json)，具体开发与验收说明见[文档索引](./docs/README.md)。
 
 ### 技术栈
 
 **桌面端（Electron）**
 - **Agent Runtime**:
-  - [Claude Agent SDK 0.3.316](https://github.com/anthropics/claude-agent-sdk)
-  - [Pi Agent SDK 0.86.1](https://www.npmjs.com/package/@earendil-works/pi-agent-core)
+  - [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk)
+  - [Pi Agent SDK](https://www.npmjs.com/package/@earendil-works/pi-agent-core)
   - 任务依赖记录、子 Agent 委派、MCP 集成
-- **前端**: React 18 + TypeScript + Jotai（状态）+ Tailwind + Radix UI
+- **前端**: React + TypeScript + Jotai（状态）+ Tailwind + Radix UI
 - **存储**: 会话使用 JSONL、索引和文件系统；规划数据使用 SQLite；工作区文件留在文件系统
 - **IPC**: 类型安全的渲染器 ↔ 主进程通信
 
@@ -326,7 +303,7 @@ Profer 跨执行步骤维护上下文：
 
 4. **运行测试**
    ```bash
-   bun test
+   bun test --isolate
    ```
 
 5. **提交信息格式**

@@ -1,5 +1,7 @@
 # 项目会话数据自包含（Project Session Self-Contained）
 
+> **后续修订。** 第 7 节「blobs / checkpoints 仍留中央」是当时的边界。项目会话的[消息大载荷](../../apps/electron/src/main/lib/blob-store.ts)写入 `.profer/blobs/`，[恢复包](../../packages/session-store/src/paths.ts)位于 `.profer/rewind/<id>/`。复制或分享项目时注意这些隐藏数据。
+
 > 日期：2026-11-04（GMT+8）
 > 状态：已实现（v0.17.x）
 > 关联：`2026-10-19-workspace-project-mode-design.md` §3 L4 的定向修订

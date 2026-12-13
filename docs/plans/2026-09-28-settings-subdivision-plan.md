@@ -1,5 +1,7 @@
 # Profer 设置页细分规划：拆分「使用偏好」
 
+> **历史布局。** 下表记录拆分前后的设置页，不能用于查找现行菜单。操作见[客户端教程](../../apps/electron/resources/tutorial.md)第 13 节，分组见 [SettingsPanel](../../apps/electron/src/renderer/components/settings/SettingsPanel.tsx)。
+
 日期：2026-09-28
 状态：已实施（2026-09-28，typecheck 与 settings-macos-contract 契约测试通过）
 
