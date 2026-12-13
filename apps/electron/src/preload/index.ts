@@ -269,6 +269,7 @@ export interface ElectronAPI {
       updateOpenAIThinkingLevel: (sessionId: string, level: AgentThinkingLevel | null) => Promise<AgentSessionMeta>
       updateEffort: (sessionId: string, effort: AgentEffort | null) => Promise<AgentSessionMeta>
       updateRuntime: (sessionId: string, runtime: AgentRuntime) => Promise<AgentSessionMeta>
+      getWorkPolicy: (sessionId: string) => Promise<import('@profer/shared').WorkPolicySummary | null>
       listPresets: (workspaceSlug?: string, includeInactiveGlobal?: boolean) => Promise<AgentPreset[]>
       rebindPreset: (sessionId: string, reference: PresetReference, expectedRevision?: number) => Promise<AgentSessionMeta>
       openFileDialog: () => Promise<FileDialogResult>

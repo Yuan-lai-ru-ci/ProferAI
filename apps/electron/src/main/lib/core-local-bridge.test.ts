@@ -27,6 +27,21 @@ function dependencies(credentials: CredentialPort) {
 }
 
 describe('本地 Core 每轮请求', () => {
+  test('单轮限制送达本机桥；旧 Core 只查询能力，不发送消息', async () => {
+    const deps = dependencies({ async resolve() { return { ok: true, credentials: { apiKey: 'fixture', provider: 'anthropic', baseUrl: undefined, forceBearerAuth: false } } } })
+    const prepared = await prepareLocalCoreMessage({ ...input, skipSkillsOnce: true }, deps)
+    expect(prepared.skipSkillsOnce).toBe(true)
+    expect(await prepareLocalCoreMessage(input, deps)).not.toHaveProperty('skipSkillsOnce')
+    const paths: string[] = []
+    attachLocalCoreClient(new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', reconnect: false,
+      fetchImpl: async (url, init) => { paths.push(`${init?.method} ${new URL(url).pathname}`); return Response.json({ capabilities: [] }) },
+    }))
+    // 挂接宿主时已有一次身份读取；单独核对发送阶段的请求。
+    expect(paths).toEqual(['GET /identity'])
+    await expect(sendLocalCoreMessage(session.id, input.userMessage, prepared)).rejects.toThrow('不支持单轮关闭 Skill')
+    expect(paths.slice(1)).toEqual(['GET /identity'])
+  })
+
   test('每次解析最新凭据，使用本次渠道和模型，并保留真实作者/UUID/展示正文', async () => {
     let credentials: RuntimeCredential = { apiKey: 'first-test-key', provider: 'anthropic', baseUrl: 'https://first.test', forceBearerAuth: false }
     const calls: unknown[] = []

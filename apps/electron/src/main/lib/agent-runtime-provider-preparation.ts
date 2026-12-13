@@ -124,6 +124,7 @@ export function createElectronProviderQueryPreparation(
         ...((providerInput.disallowedTools as readonly string[] | undefined) ?? []),
         ...(prepared.disallowedTools ?? []),
         ...(snapshot ? collectPolicyDisallowedTools(snapshot) : []),
+        ...(input.runtime === 'claude' && snapshot?.policy.skipDelegationOnce ? ['Agent', 'Task'] : []),
       ].map(canonicalAgentToolName))]
       const chipSlug = workspaceSlugFromQuery(input)
       let chipStorageDir: string | undefined
@@ -138,7 +139,10 @@ export function createElectronProviderQueryPreparation(
       if (input.runtime === 'claude') {
         // project 下 cwd 是用户项目根：storageDir 那份 `.claude/settings.json` 对 SDK 是惰性的，
         // 必须把同一组设置内联成 flag settings 层（与旧链 P1-8 同一 builder、同一值）。
-        const inlineSdkSettings = claudeInlineSdkSettingsFromQuery(input)
+        const defaults = claudeInlineSdkSettingsFromQuery(input)
+        const inlineSdkSettings = snapshot?.policy.skipMemoryReadOnce || snapshot?.policy.disabledToolGroups.includes('memory')
+          ? { ...defaults, autoMemoryEnabled: false }
+          : defaults
         // 与旧链同源：完整 SDK env（PATH / 代理 / CLAUDE_CONFIG_DIR / 随包 CLI /
         // Windows Git Bash|WSL / CLAUDE_BASH_NO_LOGIN / ANTHROPIC_* 回流加固），
         // 不再只生成认证变量。凭证只进入本次 query 的 env 副本。

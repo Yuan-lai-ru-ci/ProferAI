@@ -1,8 +1,10 @@
+import type { TurnResourcePolicy } from '@profer/shared'
+import { WORK_CONTRACT_KEYS, turnResourceOptions } from '@profer/shared'
 import { PROVIDER_CAPABILITIES, parseCodexCredentials, parseXaiCredentials, type ProviderType } from '@profer/shared'
 import type { AgentRunContext, RuntimeCredential } from '@profer/agent-runtime'
 
 /** 仅用于单轮请求；不能存入会话元数据、运行台账或事件。 */
-export interface CoreMessageOptions {
+export interface CoreMessageOptions extends TurnResourcePolicy {
   channelId?: string
   modelId?: string
   uuid?: string
@@ -94,19 +96,30 @@ function credentials(value: unknown): RuntimeCredential {
 }
 
 /** context/credentials 是已鉴权宿主信息，不接收匿名身份声明或任意 prepared/providerInput。 */
-export function parseCoreMessageOptions(body: Record<string, unknown>, authenticated: boolean): CoreMessageOptions {
+export function parseCoreMessageOptions(body: Record<string, unknown>, authenticated: boolean, pairedUserContext?: AgentRunContext): CoreMessageOptions {
   if (!authenticated && (body.credentials !== undefined || body.context !== undefined)) throw new Error('authenticated_host_required')
   const channelId = text(body.channelId)
   if (body.credentials !== undefined && !channelId) throw new Error('channel_required')
   if (body.compactRequest !== undefined && typeof body.compactRequest !== 'boolean') throw new Error('invalid compact request')
+  for (const key of ['skipSkillsOnce', 'skipUserMcpOnce', ...WORK_CONTRACT_KEYS]) {
+    if (body[key] !== undefined && body[key] !== true) throw new Error(`invalid turn policy: ${key}`)
+  }
+  const policy = turnResourceOptions(body)
+  const runContext = pairedUserContext ?? (body.context !== undefined ? context(body.context) : undefined)
+  const trigger = runContext?.trigger
+  if (Object.keys(policy).length && (trigger?.kind !== 'user_message' || trigger.actor.type !== 'user'
+    || (runContext?.messageAuthor && runContext.messageAuthor.type !== 'user'))) {
+    throw new Error('turn policy requires user message')
+  }
   return {
+    ...policy,
     ...(body.compactRequest !== undefined ? { compactRequest: body.compactRequest } : {}),
     ...(channelId !== undefined ? { channelId } : {}),
     ...(body.modelId !== undefined ? { modelId: text(body.modelId) } : {}),
     ...(body.uuid !== undefined ? { uuid: text(body.uuid) } : {}),
     ...(body.rawUserMessage !== undefined ? { rawUserMessage: text(body.rawUserMessage) } : {}),
     ...(typeof body.startedAt === 'number' && Number.isFinite(body.startedAt) && body.startedAt > 0 ? { startedAt: body.startedAt } : {}),
-    ...(body.context !== undefined ? { context: context(body.context) } : {}),
+    ...(runContext && { context: runContext }),
     ...(body.credentials !== undefined ? { credentials: credentials(body.credentials) } : {}),
   }
 }

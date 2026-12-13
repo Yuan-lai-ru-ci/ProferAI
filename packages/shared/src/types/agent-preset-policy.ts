@@ -17,6 +17,8 @@ import type { AgentEffort, ProferPermissionMode } from './agent'
 import { PROFER_DEFAULT_PERMISSION_MODE } from './agent'
 import {
   AGENT_PRESET_CAPABILITY_GROUPS,
+  getAgentPresetCapabilityTool,
+  getAgentPresetCapabilityTools,
   AGENT_PRESET_TOOL_GROUP_SUPPRESS_MAP,
 } from './agent-preset'
 
@@ -37,7 +39,18 @@ export type EffectiveAgentPresetSnapshot = Omit<
   readonly mcpServerNames?: readonly string[]
 }
 
-export interface EffectiveAgentPresetPolicy {
+/** 单次手动直发只允许收紧范围，字段缺省时沿用岗位与运行环境。 */
+export interface TurnResourcePolicy {
+  readonly skipSkillsOnce?: true
+  readonly skipUserMcpOnce?: true
+  readonly skipMemoryReadOnce?: true
+  readonly skipMemoryWriteOnce?: true
+  readonly skipDelegationOnce?: true
+  readonly skipAutomationOnce?: true
+  readonly skipGoalOnce?: true
+}
+
+export interface EffectiveAgentPresetPolicy extends TurnResourcePolicy {
   /** 当前运行使用的、已经完成基座合并的预设快照。 */
   readonly preset: EffectiveAgentPresetSnapshot
   /** 解析该预设时使用的稳定引用。 */
@@ -189,6 +202,70 @@ export function createEffectiveAgentPresetPolicy(
   return Object.freeze(policy)
 }
 
+export const WORK_CONTRACT_LABELS = {
+  skipMemoryReadOnce: '记忆读取',
+  skipMemoryWriteOnce: '全局记忆追加',
+  skipDelegationOnce: '子任务委派',
+  skipAutomationOnce: '定时任务',
+  skipGoalOnce: 'Goal 提议',
+} as const
+
+export const WORK_CONTRACT_KEYS = Object.keys(WORK_CONTRACT_LABELS) as (keyof typeof WORK_CONTRACT_LABELS)[]
+
+export function hasWorkContract(input: TurnResourcePolicy): boolean {
+  return WORK_CONTRACT_KEYS.some(key => input[key] === true)
+}
+
+export function describeTurnResources(input: TurnResourcePolicy): string {
+  const skipped = [input.skipSkillsOnce && 'Skill', input.skipUserMcpOnce && '用户 MCP'].filter(Boolean)
+  const restricted = WORK_CONTRACT_KEYS.filter(key => input[key]).map(key => WORK_CONTRACT_LABELS[key])
+  return [skipped.length && `不加载 ${skipped.join('、')}`, restricted.length && `关闭${restricted.join('、')}`].filter(Boolean).join('；')
+}
+
+/** 仅传递单轮选项，不复制消息上下文。 */
+export function turnResourceOptions(input: TurnResourcePolicy): TurnResourcePolicy {
+  return {
+    ...(input.skipSkillsOnce === true && { skipSkillsOnce: true as const }),
+    ...(input.skipUserMcpOnce === true && { skipUserMcpOnce: true as const }),
+    ...Object.fromEntries(WORK_CONTRACT_KEYS.filter(key => input[key] === true).map(key => [key, true])),
+  }
+}
+
+function taskRestrictions(input: TurnResourcePolicy) {
+  const tools = new Set<string>()
+  const groups = new Set<AgentPresetToolGroup>()
+  if (input.skipMemoryReadOnce && input.skipMemoryWriteOnce) groups.add('memory')
+  if (input.skipMemoryReadOnce) ['search_memory', 'search_global_memory', 'read_global_memory'].forEach(name => tools.add(name))
+  if (input.skipMemoryWriteOnce) tools.add('append_global_memory')
+  if (input.skipDelegationOnce) groups.add('collaboration')
+  if (input.skipAutomationOnce) {
+    for (const name of ['list_automations', 'get_automation', 'create_automation', 'update_automation', 'delete_automation', 'run_automation_now']) tools.add(name)
+  }
+  if (input.skipGoalOnce) tools.add('propose_goal')
+  return { tools, groups }
+}
+
+/** 在岗位与委派策略收敛后只收紧当前轮次，不改写预设。 */
+export function applyTurnResourcePolicy(policy: EffectiveAgentPresetPolicy, input?: TurnResourcePolicy): EffectiveAgentPresetPolicy {
+  if (!input || (!input.skipSkillsOnce && !input.skipUserMcpOnce && !hasWorkContract(input))) return policy
+  const choices = { ...turnResourceOptions(policy), ...turnResourceOptions(input) }
+  const { tools, groups } = taskRestrictions(choices)
+  const suppress = new Set(policy.suppressPromptSections)
+  for (const group of groups) {
+    const section = AGENT_PRESET_TOOL_GROUP_SUPPRESS_MAP[group]
+    if (section) suppress.add(section)
+  }
+  return Object.freeze({
+    ...policy,
+    ...choices,
+    ...(choices.skipSkillsOnce && { allowedSkillSlugs: Object.freeze([]) }),
+    ...(choices.skipUserMcpOnce && { allowedMcpServerNames: Object.freeze([]) }),
+    ...(choices.skipDelegationOnce && { allowSubagents: false, sessionCanUseSubagents: false }),
+    ...(tools.size > 0 && { disabledTools: uniqueStrings([...(policy.disabledTools ?? []), ...tools]) }),
+    ...(groups.size > 0 && { disabledToolGroups: Object.freeze([...new Set([...policy.disabledToolGroups, ...groups])]), suppressPromptSections: Object.freeze([...suppress]) }),
+  })
+}
+
 export function withLoadedMcpServerNames(
   policy: EffectiveAgentPresetPolicy,
   loadedMcpServerNames: readonly string[],
@@ -252,4 +329,130 @@ export function isEffectiveAgentPresetMcpServerAllowed(
   serverName: string,
 ): boolean {
   return policy.allowedMcpServerNames === undefined || policy.allowedMcpServerNames.includes(serverName)
+}
+
+export type WorkPolicyRestriction = 'preset-group' | 'preset-tool' | 'runtime' | 'dependency' | 'session' | 'task'
+export interface WorkPolicyGroup {
+  id: AgentPresetToolGroup | 'other'
+  label: string
+  tools: { name: string; label: string; reason: WorkPolicyRestriction | null }[]
+}
+
+/** 仅投影策略边界。null 表示不额外限制，[] 表示全部关闭；不代表工具已加载。 */
+export interface WorkPolicySummary extends TurnResourcePolicy {
+  supportsTurnSkills?: true
+  supportsTurnUserMcp?: true
+  supportsWorkContract?: true
+  phase: 'running' | 'preview'
+  presetName: string
+  source: EffectiveAgentPresetPolicySource
+  permissionMode: ProferPermissionMode
+  canDelegate: boolean
+  /** 旧版 Core 只提供禁用摘要，无逐项说明。 */
+  groups?: WorkPolicyGroup[]
+  defaultMode?: ProferPermissionMode
+  delegationReason?: 'runtime' | 'preset' | 'session' | 'tools' | 'task'
+  skills: readonly string[] | null
+  mcpServers: readonly string[] | null
+  disabledGroups: string[]
+  disabledTools: string[]
+}
+
+/** 预览只收紧已有策略；运行中始终显示已冻结的范围。 */
+export function previewTurnPolicy(policy: WorkPolicySummary, choices: TurnResourcePolicy): WorkPolicySummary {
+  if (policy.phase !== 'preview') return policy
+  const selected = turnResourceOptions(choices)
+  if (!Object.keys(selected).length) return policy
+  const { tools, groups } = taskRestrictions(selected)
+  const catalog = policy.groups?.map(group => ({
+    ...group,
+    tools: group.tools.map(tool => {
+      if (tool.reason) return tool
+      if (tools.has(tool.name) || (group.id !== 'other' && groups.has(group.id))) return { ...tool, reason: 'task' as const }
+      if (selected.skipSkillsOnce && tool.name === 'create_skin') return { ...tool, reason: 'dependency' as const }
+      return tool
+    }),
+  }))
+  const other = catalog?.find(group => group.id === 'other')
+  if (selected.skipGoalOnce && other && !other.tools.some(tool => tool.name === 'propose_goal')) {
+    other.tools.push({ name: 'propose_goal', label: '提议 Goal', reason: 'task' })
+  }
+  const disabledGroups = new Set(policy.disabledGroups)
+  const disabledTools = new Set(policy.disabledTools)
+  for (const group of catalog ?? []) for (const tool of group.tools) {
+    if (group.id !== 'other' && groups.has(group.id)) disabledTools.delete(tool.label)
+    else if (tool.reason === 'task' || tool.reason === 'dependency') disabledTools.add(tool.label)
+  }
+  for (const group of catalog ?? []) if (group.id !== 'other' && groups.has(group.id)) disabledGroups.add(group.label)
+  return {
+    ...policy,
+    ...selected,
+    groups: catalog,
+    disabledGroups: [...disabledGroups],
+    disabledTools: [...disabledTools],
+    ...(selected.skipSkillsOnce && { skills: [] }),
+    ...(selected.skipUserMcpOnce && { mcpServers: [] }),
+    ...(selected.skipDelegationOnce && policy.canDelegate && { canDelegate: false, delegationReason: 'task' as const }),
+  }
+}
+
+export function projectWorkPolicy(
+  policy: EffectiveAgentPresetPolicy,
+  phase: WorkPolicySummary['phase'],
+  permissionMode = policy.permissionMode,
+): WorkPolicySummary {
+  const groups = AGENT_PRESET_CAPABILITY_GROUPS.filter(group => policy.disabledToolGroups.includes(group.id))
+  const grouped = new Set(groups.flatMap(group => group.toolNames))
+  const disabled = new Set(getEffectiveDisabledToolNames(policy))
+  const preset = policy.preset
+  const task = taskRestrictions(policy)
+  const delegationReason = !policy.runtimeSupportsSubagents ? 'runtime'
+    : preset.allowSubagents === false || preset.disabledToolGroups?.includes('collaboration') ? 'preset'
+    : policy.skipDelegationOnce ? 'task'
+    : !policy.sessionCanUseSubagents ? 'session'
+    : disabled.has('delegate_agent') && disabled.has('delegate_agents') ? 'tools' : undefined
+
+  // 仅解释已有规则。不把“未被裁剪”当成已注册、已连接或已批准。
+  function reasonFor(name: string, group?: AgentPresetToolGroup): WorkPolicyRestriction | null {
+    if (group && preset.disabledToolGroups?.includes(group)) return 'preset-group'
+    if (group === 'collaboration' && preset.allowSubagents === false) return 'preset-group'
+    if (group === 'collaboration' && !policy.runtimeSupportsSubagents) return 'runtime'
+    if (preset.disabledTools?.includes(name) && disabled.has(name)) return 'preset-tool'
+    if (task.tools.has(name) || (group && task.groups.has(group))) return 'task'
+    if (group && policy.disabledToolGroups.includes(group)) return 'session'
+    if (group === 'collaboration' && !policy.sessionCanUseSubagents && (name === 'delegate_agent' || name === 'delegate_agents')) return 'session'
+    if (!disabled.has(name)) return null
+    if (name === 'create_skin' && !policy.disabledTools?.includes(name)) return 'dependency'
+    return 'session'
+  }
+  const groupLabel = (group: { id: AgentPresetToolGroup; label: string }) => group.id === 'mcp' ? 'MCP 连接管理' : group.label
+  const catalog: WorkPolicyGroup[] = AGENT_PRESET_CAPABILITY_GROUPS.map(group => ({
+    id: group.id, label: groupLabel(group),
+    tools: group.tools.map(({ name, label }) => ({ name, label, reason: reasonFor(name, group.id) })),
+  }))
+  const known = new Set(catalog.flatMap(group => group.tools.map(tool => tool.name)))
+  const other = new Set([...getAgentPresetCapabilityTools().map(tool => tool.name), ...disabled].filter(name => !known.has(name)))
+  if (other.size) catalog.push({ id: 'other', label: '其他工具', tools: [...other].map(name => ({
+    name, label: name === 'propose_goal' ? '提议 Goal' : name.startsWith('mcp__') ? name : getAgentPresetCapabilityTool(name)?.label ?? name, reason: reasonFor(name),
+  })) })
+  return {
+    phase,
+    supportsTurnSkills: true,
+    supportsTurnUserMcp: true,
+    supportsWorkContract: true,
+    ...turnResourceOptions(policy),
+    presetName: policy.preset.name,
+    source: policy.source,
+    permissionMode,
+    canDelegate: !delegationReason,
+    delegationReason,
+    groups: catalog,
+    defaultMode: preset.permissionMode ?? PROFER_DEFAULT_PERMISSION_MODE,
+    skills: policy.allowedSkillSlugs ?? null,
+    mcpServers: policy.allowedMcpServerNames ?? null,
+    disabledGroups: groups.map(groupLabel),
+    disabledTools: [...disabled]
+      .filter(name => !grouped.has(name))
+      .map(name => name === 'propose_goal' ? '提议 Goal' : name.startsWith('mcp__') ? name : getAgentPresetCapabilityTool(name)?.label ?? name),
+  }
 }

@@ -97,6 +97,40 @@ function createSkillProjection(slugs: readonly string[]) {
   return { path: root, skills, diagnostics: [] }
 }
 
+test.each(['automation', 'delegation', 'external', 'goal', 'user'] as const)('没有 triggeredBy 时仍按规范来源识别单轮限制：%s', initiator => {
+  const sessionId = `contract-${initiator}`
+  try {
+    const built = createRuntimeEntryQuery({ sessionId, channelId: 'fixture', agentRuntime: 'pi', initiator,
+      userMessage: 'fixture', skipGoalOnce: true, skipMemoryReadOnce: true }, {
+      runtime: 'pi', policy: { preset: preset(), presetReference: reference }, toolAssemblyContext: { sessionId },
+    })
+    expect(built.snapshot?.policy.skipGoalOnce).toBe(initiator === 'user' ? true : undefined)
+    expect(built.snapshot?.policy.skipMemoryReadOnce).toBe(initiator === 'user' ? true : undefined)
+  } finally {
+    agentRuntimePolicyRuns.releaseRun(sessionId)
+    clearAgentRuntimeRunFacts(sessionId)
+  }
+})
+
+test.each(['pi', 'claude'] as const)('单次关闭 Skill 仅对本轮快照生效：%s', runtime => {
+  const sessionId = `one-shot-${runtime}`
+  const policy = { preset: preset({ skillSlugs: ['review'], mcpServerNames: ['github'] }), presetReference: reference }
+  for (const [skip, mcp] of [[true, false], [false, true], [true, true], [false, false]]) {
+    try {
+      const built = createRuntimeEntryQuery({ sessionId, channelId: 'fixture', agentRuntime: runtime,
+        userMessage: 'fixture', ...(skip && { skipSkillsOnce: true as const }), ...(mcp && { skipUserMcpOnce: true as const }) },
+      { runtime, policy, toolAssemblyContext: { sessionId } })
+      expect(filterPolicySkills(built.snapshot!, ['review', 'other'])).toEqual(skip ? [] : ['review'])
+      expect(built.snapshot?.policy.allowedMcpServerNames).toEqual(mcp ? [] : ['github'])
+      expect(policy.preset.mcpServerNames).toEqual(['github'])
+      expect(policy.preset.skillSlugs).toEqual(['review'])
+    } finally {
+      agentRuntimePolicyRuns.releaseRun(sessionId)
+      clearAgentRuntimeRunFacts(sessionId)
+    }
+  }
+})
+
 describe('权限模式来源', () => {
   test('Given 可信用户已放宽 plan When 解析快照 Then 使用 user 模式且工具禁用保留', () => {
     const snapshot = resolveAgentRuntimePolicySnapshot({

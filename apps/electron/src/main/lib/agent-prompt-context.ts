@@ -71,7 +71,7 @@ export function buildDynamicContext(ctx: DynamicContext): string {
     }
   }
 
-  if (!isAgentPresetToolGroupDisabled(ctx.disabledToolGroups, 'memory')) {
+  if (!isAgentPresetToolGroupDisabled(ctx.disabledToolGroups, 'memory') && !ctx.disabledTools?.includes('read_global_memory')) {
     try {
       const block = buildGlobalMemoryIndexBlock(readGlobalMemoryFile('MEMORY.md').content ?? '')
       if (block) sections.push(block)

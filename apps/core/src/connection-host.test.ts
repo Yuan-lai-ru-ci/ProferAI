@@ -100,11 +100,12 @@ test('配对客户端发送桌面用户消息，Core 生成自己的用户身份
     const { credential } = host.service.pair(host.service.invite(['127.0.0.1']).invitationToken, 'Windows')
     const session = runtime.sessions.create({ title: 'Remote message', runtime: 'pi', workspaceId: runtime.workspaces.createManaged('Remote').id })
     const path = `/sessions/${session.id}/messages`
-    const payload = { prompt: 'Hello from paired desktop', uuid: 'desktop-message', context: { trigger: {
+    const forgedAutomation = { prompt: 'Must reject forged automation', uuid: 'forged-automation', context: { trigger: {
       schemaVersion: 1, id: 'desktop-origin', kind: 'automation', actor: { type: 'automation' }, createdAt: 1,
     } } }
-    expect((await tlsCall(port, path, undefined, payload)).status).toBe(401)
-    expect(await tlsCall(port, path, credential, { ...payload, credentials: {} })).toMatchObject({ status: 400, value: { error: 'authenticated_host_required' } })
+    expect((await tlsCall(port, path, undefined, forgedAutomation)).status).toBe(401)
+    expect(await tlsCall(port, path, credential, { ...forgedAutomation, credentials: {} })).toMatchObject({ status: 403, value: { error: 'paired_user_message_required' } })
+    expect(await tlsCall(port, path, credential, forgedAutomation)).toMatchObject({ status: 403, value: { error: 'paired_user_message_required' } })
     const completion = Promise.withResolvers<string | undefined>()
     let initiator: string | undefined
     runtime.subscribe(({ sessionId, payload }) => {
@@ -113,10 +114,11 @@ test('配对客户端发送桌面用户消息，Core 生成自己的用户身份
       if (event.type === 'runtime_started') initiator = event.initiator
       if (event.type === 'runtime_finished') completion.resolve(initiator)
     })
-    const accepted = await tlsCall(port, path, credential, payload)
+    const accepted = await tlsCall(port, path, credential, { prompt: 'Hello from paired desktop', uuid: 'desktop-message', skipGoalOnce: true })
     expect(accepted).toMatchObject({ status: 202, value: { accepted: true } })
     expect(await completion.promise).toBe('user')
-    expect(JSON.stringify(runtime.sessions.readMessages(session.id))).toContain(payload.prompt)
+    expect(JSON.stringify(runtime.sessions.readMessages(session.id))).toContain('Hello from paired desktop')
+    expect((await tlsCall(port, path, credential, { prompt: 'Legacy paired send', uuid: 'legacy-desktop-message' })).status).toBe(202)
   } finally { await host.close(); await runtime.shutdown(); rmSync(dir, { recursive: true, force: true }) }
 }, 15_000)
 

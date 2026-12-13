@@ -196,6 +196,9 @@ export function createCoreServer(options: CoreServerOptions): Server {
           ...(runtime ? ['sessions.read', 'sessions.write', 'workspaces.read',
             // paired 只允许读取与新建工作区，不能改写或删除；桌面宿主 RPC 同样仅限 owner。
             ...(principal === 'owner' ? ['workspaces.write', 'desktop.host'] : []),
+            'agent.turn-skills.v1',
+            'agent.work-contract.v1',
+            'agent.turn-user-mcp.v1',
             'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
             'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
           // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
@@ -685,6 +688,13 @@ export function createCoreServer(options: CoreServerOptions): Server {
         sendJson(response, 201, runtime.importSessionFile(sessionId, body.filename, body.base64))
         return
       }
+      if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/work-policy')) {
+        const sessionId = sessionIdFromPath(url.pathname, '/work-policy')
+        const session = sessionId ? runtime.sessions.getMeta(sessionId) : undefined
+        if (!session || runtime.deletions.isDeleting(session.id)) { sendJson(response, 404, { error: 'session_not_found' }); return }
+        sendJson(response, 200, runtime.getWorkPolicy(session))
+        return
+      }
       if (request.method === 'GET' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/detail')) {
         const sessionId = sessionIdFromPath(url.pathname, '/detail')
         const session = sessionId ? runtime.sessions.getMeta(sessionId) : undefined
@@ -877,9 +887,15 @@ export function createCoreServer(options: CoreServerOptions): Server {
         if (!prompt) { sendJson(response, 400, { error: 'prompt_required' }); return }
         // 共享入口已经校验了设备绑定，但它不是 owner。允许桌面发起用户轮次，
         // 由 Core 按真实会话生成来源；不采用客户端声明的身份、授权或凭据。
-        const pairedContext = principal === 'paired' && body.context !== undefined
-        const input = parseCoreMessageOptions(pairedContext ? { ...body, context: undefined } : body, principal === 'owner' && Boolean(options.apiKey))
-        if (pairedContext) input.context = createAgentRunContext({ sessionId: session.id, uuid: input.uuid, initiator: 'user' }, () => crypto.randomUUID())
+        const pairedContext = principal === 'paired'
+        if (pairedContext && body.context !== undefined) {
+          const claimed = body.context as { trigger?: { kind?: unknown; actor?: { type?: unknown } } }
+          if (claimed.trigger?.kind !== 'user_message' || claimed.trigger.actor?.type !== 'user') {
+            sendJson(response, 403, { error: 'paired_user_message_required' }); return
+          }
+        }
+        const input = parseCoreMessageOptions(pairedContext ? { ...body, context: undefined } : body, principal === 'owner' && Boolean(options.apiKey),
+          pairedContext ? createAgentRunContext({ sessionId: session.id, uuid: typeof body.uuid === 'string' ? body.uuid : undefined, initiator: 'user' }, () => crypto.randomUUID()) : undefined)
         const actor = input.context?.trigger.actor.type
         const initiator = actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : actor === 'system' || actor === 'external' ? 'external' : 'user'
         runtime.assertAcceptingRuns()

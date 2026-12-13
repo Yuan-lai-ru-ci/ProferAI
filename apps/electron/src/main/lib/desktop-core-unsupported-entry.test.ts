@@ -3,7 +3,7 @@ import { ipcMain } from 'electron'
 import { readFileSync } from 'node:fs'
 import { AGENT_IPC_CHANNELS, type AgentWorkspace, type GlobalMcpDefinition } from '@profer/shared'
 import type { CoreTargetsSnapshot } from '../../types/settings'
-import type { CoreClient } from './core-client'
+import { CoreClient } from './core-client'
 import * as targets from './core-target-service'
 import * as localBridge from './core-local-bridge'
 import * as ownership from './core-business-ownership'
@@ -108,14 +108,14 @@ describe('Core资源不可用时fail closed，只有真正legacy访问桌面', (
 })
 
 /** Only execute the actual current context IPC registration, not a copied branch. */
-function contextHandler(desktopRead: (id: string) => Promise<unknown>) {
+function contextHandler(desktopRead: (id: string) => Promise<unknown>, channel: 'GET_CONTEXT_USAGE_SNAPSHOT' | 'GET_WORK_POLICY' = 'GET_CONTEXT_USAGE_SNAPSHOT') {
   const source = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
-  const start = source.indexOf('  ipcMain.handle(AGENT_IPC_CHANNELS.GET_CONTEXT_USAGE_SNAPSHOT,')
+  const start = source.indexOf(`  ipcMain.handle(AGENT_IPC_CHANNELS.${channel},`)
   const end = source.indexOf('\n  })', start)
   if (start < 0 || end < start) throw new Error('Actual context IPC registration boundary changed')
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end + 5))
   let handler: Handler | undefined
-  const deps = { ipcMain: { handle: (_channel: string, listener: Handler) => { handler = listener } }, AGENT_IPC_CHANNELS, captureCoreNativeRoute, getAgentContextUsageSnapshot: desktopRead }
+  const deps = { ipcMain: { handle: (_channel: string, listener: Handler) => { handler = listener } }, AGENT_IPC_CHANNELS, captureCoreNativeRoute, getAgentContextUsageSnapshot: desktopRead, getAgentWorkPolicy: desktopRead }
   new Function(...Object.keys(deps), js)(...Object.values(deps))
   if (!handler) throw new Error('Actual context IPC did not register')
   const invoke = handler
@@ -172,5 +172,27 @@ describe('上下文快照执行当前IPC和真实Core native route', () => {
     route.switchGeneration(); release({ inputTokens: 84 })
     expect((await result)?.message).toContain('Core 已切换')
     expect(reads).toBe(0)
+  })
+})
+
+
+describe('会话工作策略 IPC', () => {
+  test('桌面会话读取本机策略', async () => {
+    const route = nativeRoute('local', false, null)
+    const read = contextHandler(async id => ({ id, phase: 'preview' }), 'GET_WORK_POLICY')
+    expect(await read(route.id)).toEqual({ id: 's', phase: 'preview' })
+  })
+  test.each(['local', 'remote'] as const)('%s 使用所属 Core，切换后丢弃结果', async targetId => {
+    const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', fetchImpl: async url => {
+      expect(String(url)).toEndWith('/sessions/s/work-policy')
+      return Response.json({ phase: 'running' })
+    } })
+    const route = nativeRoute(targetId, true, client)
+    const read = contextHandler(async () => { throw new Error('不应回退到桌面') }, 'GET_WORK_POLICY')
+    expect(await read(route.id)).toEqual({ phase: 'running' })
+    const pending = read(route.id)
+    await Promise.resolve()
+    route.switchGeneration()
+    await expect(pending).rejects.toThrow('Core 已切换')
   })
 })

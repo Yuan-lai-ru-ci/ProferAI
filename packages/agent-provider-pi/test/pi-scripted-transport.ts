@@ -7,7 +7,7 @@
  */
 
 import type { AssistantMessage, AssistantMessageEvent, JsonObject, Model, ToolCall, Usage } from '@earendil-works/pi-ai'
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, normalizeContext, type Context } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, normalizeContext, type Context } from '@earendil-works/pi-ai'
 // 跨包集成测试从 provider 的依赖作用域加载同一份真实 SDK，避免解析到其他版本。
 export { ModelRuntime } from '@earendil-works/pi-coding-agent'
 
@@ -32,7 +32,7 @@ export interface ScriptedTransport {
   /** 注入到真实 ModelRuntime 实例上的脚本化 streamSimple。 */
   streamSimple(model: Model<never>, context: unknown, options?: { signal?: AbortSignal }): unknown
   /** 已发起的模型请求数、消息数及测试用的 system/user 文本快照。 */
-  calls: Array<{ turn: number; messageCount: number; systemPrompt?: string; userTexts: string[] }>
+  calls: Array<{ turn: number; messageCount: number; systemPrompt?: string; userTexts: string[]; toolNames: string[] }>
   /** 手动释放 pending 轮（取消场景的兜底，避免测试悬挂）。 */
   releasePending(): void
   /** 剩余未消费脚本轮次。 */
@@ -82,6 +82,7 @@ export function createScriptedTransport(turns: ScriptedTurn[]): ScriptedTranspor
       turn: turnIndex,
       messageCount: Array.isArray(contextMessages) ? contextMessages.length : 0,
       systemPrompt: getCurrentSystemPrompt(transcript.messages),
+      toolNames: getCurrentTools(transcript.messages).map(tool => tool.name),
       userTexts: (contextMessages ?? [])
         .filter(message => message.role === 'user')
         .map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)),

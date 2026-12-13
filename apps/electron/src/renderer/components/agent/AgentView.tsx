@@ -1,5 +1,6 @@
 import { useAgentPayloadHistory } from './use-agent-payload-history'
 import { AgentHistoryContext } from './agent-history-context'
+import { SentWorkContext, type SentWorkScope } from './WorkPolicyReceipt'
 import { isTargetInteractive, reportWindowPhase } from '@/lib/window-phase'
 import { windowBootstrapAtom } from '@/atoms/app-windows'
 /**
@@ -18,7 +19,8 @@ import { windowBootstrapAtom } from '@/atoms/app-windows'
  */
 
 import * as React from 'react'
-import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
+import { atom, useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
+import { Button } from '@profer/ui/primitives/button'
 import { toast } from 'sonner'
 import { Square, Settings, Paperclip, FolderPlus, X, Copy, Check, Sparkles, GitBranch } from 'lucide-react'
 import { AgentMessages } from './AgentMessages'
@@ -146,8 +148,9 @@ import { resolveDelegationConversationRunState, resolveDelegationRuntimeDisplay 
 import { AgentModelReasoningPicker } from './AgentModelReasoningPicker'
 import { sendWithCmdEnterAtom } from '@/atoms/shortcut-atoms'
 import { useOpenPreview } from '@/components/diff/preview-opener'
-import type { AgentRunInitiator, AgentRuntime, AgentSendInput, AgentPendingFile, FileDialogLargeFile, ModelOption, SDKMessage, SDKUserMessage, AgentSessionMeta, Channel } from '@profer/shared'
+import type { AgentRunInitiator, AgentRuntime, AgentSendInput, AgentPendingFile, FileDialogLargeFile, ModelOption, SDKMessage, SDKUserMessage, AgentSessionMeta, Channel, TurnResourcePolicy } from '@profer/shared'
 import { isUserInputMessage } from '@profer/session-core'
+import { describeTurnResources, hasWorkContract } from '@profer/shared'
 
 
 /** 无待发送引用时复用的稳定空数组，避免每次渲染产生新引用 */
@@ -405,6 +408,13 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const setActiveView = useSetAtom(activeViewAtom)
   const globalWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
   const coreTarget = useAtomValue(coreTargetsAtom)
+  // 临时选项仅绑定当前窗口的会话与 Core 代次，旧请求失败不能恢复到新会话。
+  const turnResourcesAtom = React.useMemo(() => atom<TurnResourcePolicy>({}), [sessionId, coreTarget.currentId, coreTarget.generation])
+  const [turnResources, setTurnResources] = useAtom(turnResourcesAtom)
+  const sentWorkAtom = React.useMemo(() => atom<SentWorkScope | null>(null), [turnResourcesAtom])
+  const sentWork = useAtomValue(sentWorkAtom)
+  const restrictions = describeTurnResources(turnResources)
+  const resourceSummary = restrictions && `下次直发${restrictions}`
   const isRemoteCore = coreTarget.currentId !== 'local'
   const sessions = useAtomValue(agentSessionsAtom)
   const runningDelegationCount = React.useMemo(
@@ -1986,6 +1996,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
   /** 发送消息 */
   const handleSend = React.useCallback(async (latestText = richTextInputRef.current?.getMarkdown() ?? inputContent): Promise<void> => {
+    const pendingResources = store.get(turnResourcesAtom)
+    const restricted = pendingResources.skipSkillsOnce || pendingResources.skipUserMcpOnce || hasWorkContract(pendingResources)
     if (runtimeSwitchInFlightRef.current) {
       toast.info('内核选择正在保存，请稍候发送')
       return
@@ -2044,6 +2056,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     if (!messagesLoaded || (!effectiveText && pendingFilesSnapshot.length === 0 && !hasQuotedSelections) || !agentChannelId || !hasAvailableModel) return
     if (streamState?.stopping) {
       toast.info('Agent 正在停止', { description: '停止完成前不会发送或清除你的草稿。' })
+      return
+    }
+
+    if (restricted && (streaming || backgroundWaiting)) {
+      toast.info('请等当前任务结束后再发送，或取消本次资源限制。')
       return
     }
 
@@ -2292,6 +2309,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       startedAt: streamStartedAt,
       uuid: messageUuid,
       permissionModeOverride: permissionMode,
+      ...pendingResources,
       ...(additionalDirectoriesForRun.size > 0 && { additionalDirectories: Array.from(additionalDirectoriesForRun) }),
       // 解析用户消息中的 Skill/MCP/会话引用，传递结构化元数据给后端
       ...(() => {
@@ -2307,9 +2325,22 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     }
 
     clearComposer()
+    // 每次选择、消费都产生新对象；只有本次消费仍是最新状态时才可回退。
+    const consumed: TurnResourcePolicy = {}
+    if (restricted) setTurnResources(previous => previous === pendingResources ? consumed : previous)
+    const previousWork = store.get(sentWorkAtom)
+    const submitted = { uuid: messageUuid, resources: pendingResources }
+    store.set(sentWorkAtom, submitted)
 
     window.electronAPI.sendAgentMessage(input).then(revealRendererDraft).catch(async (error) => {
+      store.set(sentWorkAtom, current => current === submitted ? previousWork : current)
       // 发送失败：草稿（含引用节点）原样还原，避免用户重选一遍
+      if (restricted) {
+        setTurnResources(previous => previous === consumed ? pendingResources : previous)
+        removeOptimisticPersistedMessage(messageUuid)
+        setInputContent(effectiveText)
+        toast.error('未能按本次资源限制发送', { description: error instanceof Error ? error.message : String(error) })
+      }
       setInputHtmlContent(draftHtmlSnapshot)
       if (isAgentRunAlreadyActiveError(error)) {
         // renderer 曾短暂误判为空闲；先恢复 owner run 的代次，使其后续事件和真实
@@ -2326,6 +2357,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           })
           return map
         })
+        if (restricted) return
         try {
           await window.electronAPI.queueAgentMessage({
             sessionId,
@@ -2386,7 +2418,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
     })
-  }, [attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
+  }, [turnResourcesAtom, setTurnResources, attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
 
   // 输入框用 memo 隔离流式重渲染；提交入口必须保持引用稳定，否则 memo 永远失效。
   // 内部通过 ref 取最新 handleSend，旧闭包不会读到过期的 streaming/草稿状态。
@@ -3124,7 +3156,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       ),
     },
     { key: 'permission-mode', node: <PermissionModeSelector sessionId={sessionId} presetPermissionMode={sessionBoundPreset?.permissionMode} persistedRevision={sessionMeta?.revision} composerTool /> },
-    { key: 'preset', node: <PresetSelector sessionId={sessionId} persistedPresetId={sessionMeta?.presetId} persistedPresetReference={sessionMeta?.presetReference} persistedRevision={sessionMeta?.revision} workspaceSlug={workspaceSlug ?? undefined} open={presetMenuOpen} onOpenChange={setPresetMenuOpen} onManagePresets={openWorkspacePresets} /> },
+    { key: 'preset', node: <PresetSelector sessionId={sessionId} persistedPresetId={sessionMeta?.presetId} persistedPresetReference={sessionMeta?.presetReference} persistedRevision={sessionMeta?.revision} workspaceSlug={workspaceSlug ?? undefined} open={presetMenuOpen} onOpenChange={setPresetMenuOpen} onManagePresets={openWorkspacePresets}
+      turnResources={turnResources} onTurnResourcesChange={setTurnResources} /> },
     ...(voiceDictationEnabled ? [{ key: 'speech', node: <SpeechButton composerTool /> }] : []),
     {
       key: 'attach',
@@ -3184,6 +3217,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     runtimeSwitchInFlight,
     handleCompact,
     presetMenuOpen,
+    turnResources,
+    setTurnResources,
     workspaceSlug,
     openWorkspacePresets,
     sessionBoundPreset,
@@ -3287,6 +3322,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
             {/* 建议新开会话：命中轮数阈值或上下文告警线时出现，点击触发交接 */}
             <HandoffSuggestion sessionId={sessionId} />
+            {resourceSummary && <div className="flex min-w-0 items-center gap-2 px-3 pt-1 text-xs text-muted-foreground">
+              <span className="truncate" title={resourceSummary}>{resourceSummary}</span>
+              <Button size="icon-sm" variant="ghost" className="shrink-0" onClick={() => setTurnResources({})} aria-label="取消本次资源限制" title="取消本次资源限制">
+                <X />
+              </Button>
+            </div>}
 
             <AgentMessageQueue
               items={queuedMessages}
@@ -3400,6 +3441,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     />
     <AgentSessionProvider sessionId={sessionId}>
     <AgentHistoryContext.Provider value={payloadHistory}>
+    <SentWorkContext.Provider value={sentWork}>
       <div
         ref={minimapHostRef}
         className="relative flex h-full min-h-0 min-w-0 w-full flex-1"
@@ -3531,6 +3573,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         )}
       </div>
       </div>
+    </SentWorkContext.Provider>
     </AgentHistoryContext.Provider>
     </AgentSessionProvider>
 

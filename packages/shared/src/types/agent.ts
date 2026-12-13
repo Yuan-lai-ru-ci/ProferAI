@@ -4,6 +4,7 @@
  * 包含 Agent SDK 集成所需的事件类型、会话管理、消息持久化和 IPC 通道常量。
  */
 
+import type { TurnResourcePolicy } from './agent-preset-policy'
 import type { AgentRuntime } from './agent-provider'
 import type { AgentRewindNotice } from './agent-rewind'
 import type { ActorRef, MessageProvenance, TaskAuthorization, TaskOrigin } from '@profer/agent-fabric'
@@ -1823,7 +1824,7 @@ export type AgentGoalContinuation =
 /**
  * Agent 发送消息的输入参数
  */
-export interface AgentSendInput {
+export interface AgentSendInput extends TurnResourcePolicy {
   /** 宿主入口核实的来源；Renderer/外部 payload 不可直接提供受信身份。 */
   taskOrigin?: TaskOrigin
   /** 启动依据只作追溯，不改变既有权限与能力门禁。 */
@@ -2633,6 +2634,7 @@ export const AGENT_IPC_CHANNELS = {
   GET_SDK_MESSAGES: 'agent:get-sdk-messages',
   /** 按当前Core权威revision解析单条显示全文；不接受blob路径/hash。 */
   RESOLVE_MESSAGE_PAYLOAD: 'agent:resolve-message-payload',
+  GET_WORK_POLICY: 'agent:get-work-policy',
   GET_CONTEXT_USAGE_SNAPSHOT: 'agent:get-context-usage-snapshot',
   /** 获取会话「消息导航」的全量轮次索引（一轮一行，覆盖整个会话；只读） */
   GET_NAVIGATION_INDEX: 'agent:get-navigation-index',

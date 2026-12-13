@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { atom, createStore } from 'jotai/vanilla'
-import type { AgentPreset, AgentSessionMeta, PresetReference } from '@profer/shared'
+import type { AgentPreset, AgentSessionMeta, PresetReference, WorkPolicySummary } from '@profer/shared'
 import { createLoadedHost, nodeText } from '../../../../scripts/settings-loaded-visual-host'
 
 // 执行真实组件回调和 Jotai store；复用已有隔离 hook 宿主，不声称为真实 DOM/GUI。
@@ -26,13 +26,13 @@ mock.module('sonner', () => ({ Toaster: () => null, toast: { success: (text: str
 const { PresetSelector } = await import('./PresetSelector')
 const { coreTargetsAtom } = await import('../../atoms/core-target-atoms')
 const { agentPresetsAtom, agentPresetsLoadedAtom } = await import('../../atoms/agent-preset-atoms')
-const { agentSessionsAtom, agentPermissionModeMapAtom } = await import('../../atoms/agent-atoms')
+const { agentSessionsAtom, agentPermissionModeMapAtom, agentStreamingStatesAtom } = await import('../../atoms/agent-atoms')
 const { resolveSelectableSessionPreset, isLegacyUnsetPreset, selectablePresetKey } = await import('./preset-selector-utils')
-
 const candidate: AgentPreset = { id: 'code', name: '代码岗位', description: '', scope: 'workspace', workspaceSlug: 'a', version: '2', isBuiltin: false, createdAt: 1, updatedAt: 1 }
 const original: AgentSessionMeta = { id: 's', title: 's', createdAt: 1, updatedAt: 1, revision: 4, presetId: 'code', presetReference: { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'a', presetVersion: '1' }, permissionMode: 'auto' }
 const target = (currentId = 'local', generation = 1) => ({ currentId, generation, targets: [] })
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
+let readPolicy: (id: string) => Promise<WorkPolicySummary | null>
 let list: () => Promise<AgentPreset[]>
 let rebind: (sessionId: string, reference: PresetReference, expectedRevision?: number) => Promise<AgentSessionMeta>
 let props: React.ComponentProps<typeof PresetSelector>
@@ -40,6 +40,7 @@ let host: ReturnType<typeof createLoadedHost> | undefined
 let oldWindow: PropertyDescriptor | undefined
 let oldFrame: PropertyDescriptor | undefined
 beforeEach(() => {
+  store.set(agentStreamingStatesAtom, new Map())
   store.set(coreTargetsAtom, target())
   store.set(agentPresetsAtom, new Map())
   store.set(agentPresetsLoadedAtom, new Set())
@@ -47,11 +48,12 @@ beforeEach(() => {
   store.set(agentPermissionModeMapAtom, new Map([['s', 'auto']]))
   errors.length = 0; successes.length = 0
   props = { sessionId: 's', workspaceSlug: 'a', persistedPresetId: 'code', persistedPresetReference: original.presetReference, persistedRevision: 4 }
+  readPolicy = async () => null
   list = async () => [candidate]
   rebind = async () => ({ ...original, revision: 5, presetReference: { ...original.presetReference!, presetVersion: '2' }, permissionMode: 'plan' })
   oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   oldFrame = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame')
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { setTimeout, clearTimeout, electronAPI: { composer: { agent: { listPresets: () => list(), rebindPreset: (...args: Parameters<typeof rebind>) => rebind(...args) } } } } })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { setTimeout, clearTimeout, electronAPI: { composer: { agent: { getWorkPolicy: (id: string) => readPolicy(id), listPresets: () => list(), rebindPreset: (...args: Parameters<typeof rebind>) => rebind(...args) } } } } })
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: () => 0 })
 })
 afterEach(() => {
@@ -59,7 +61,13 @@ afterEach(() => {
   if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else Reflect.deleteProperty(globalThis, 'window')
   if (oldFrame) Object.defineProperty(globalThis, 'requestAnimationFrame', oldFrame); else Reflect.deleteProperty(globalThis, 'requestAnimationFrame')
 })
-async function mount() { host = createLoadedHost(() => React.createElement(PresetSelector, props), new Set(['PresetSelector'])); await host.settle(); return host }
+async function mount() { host = createLoadedHost(() => React.createElement(PresetSelector, props), new Set(['PresetSelector', 'WorkPolicyPanel', 'WorkPolicyDetails', 'ToolCatalog', 'Switch'])); await host.settle(); return host }
+async function selectPolicyPage(value: string) {
+  const tabs = host!.elements().find(el => typeof el.props.onValueChange === 'function' && el.props.value === 'policy')!
+  ;(tabs.props.onValueChange as (page: string) => void)(value)
+  await host!.settle()
+}
+
 function clickPreset() {
   const item = host!.elements().find(node => typeof node.props.onClick === 'function' && nodeText(node).includes('代码岗位'))!
   expect(item).toBeDefined()
@@ -67,6 +75,129 @@ function clickPreset() {
 }
 
 describe('PresetSelector 实际回调', () => {
+  test('工作策略按需读取，失败后可以刷新，返回列表不改绑预设', async () => {
+    props.open = true
+    const calls: string[] = []
+    readPolicy = async id => { calls.push(id); throw new Error('offline') }
+    const panel = await mount()
+    expect(calls).toEqual([])
+    await panel.click('查看工作策略')
+    expect(calls).toEqual(['s'])
+    expect(nodeText(panel.tree())).toContain('无法读取工作策略')
+    readPolicy = async () => null
+    await panel.click('刷新工作策略')
+    expect(nodeText(panel.tree())).toContain('尚未就绪')
+    const dialog = panel.elements().find(el => el.props.open === true && !el.props.trigger && typeof el.props.onOpenChange === 'function')!
+    ;(dialog.props.onOpenChange as (open: boolean) => void)(false)
+    await panel.settle()
+    expect(nodeText(panel.tree())).not.toContain('尚未就绪')
+    expect(nodeText(panel.tree())).toContain('查看工作策略')
+    expect(successes).toHaveLength(0)
+  })
+  test.each(['running', 'preview'] as const)('%s：开关只作用于下次直发，本轮名单不变', async phase => {
+    const currentPolicy: WorkPolicySummary = {
+      phase, presetName: '当前预设', source: 'workspace', permissionMode: 'plan',
+      canDelegate: false, skills: ['fixture-skill'], mcpServers: ['fixture-mcp'], disabledGroups: [], disabledTools: [],
+      supportsTurnSkills: true, supportsTurnUserMcp: true,
+    }
+    if (phase === 'running') store.set(agentStreamingStatesAtom, new Map([['s', { running: true, runId: 'run', startedAt: 1, content: '', toolActivities: [] }]]))
+    readPolicy = async () => currentPolicy
+    props.onTurnResourcesChange = update => { props = { ...props, turnResources: update(props.turnResources ?? {}) } }
+    props.open = true
+    const panel = await mount()
+    await panel.click('查看工作策略')
+    const toggle = () => panel.elements().find(el => el.props['aria-label'] === '下次直发不加载 Skill')!
+    const mcp = () => panel.elements().find(el => el.props['aria-label'] === '下次直发不加载用户 MCP')!
+    expect(toggle().props.checked).toBe(false)
+    expect(mcp().props.checked).toBe(false)
+    ;(toggle().props.onCheckedChange as (value: boolean) => void)(true)
+    ;(mcp().props.onCheckedChange as (value: boolean) => void)(true)
+    await panel.settle()
+    expect(toggle().props.checked).toBe(true)
+    expect(mcp().props.checked).toBe(true)
+    expect(props.turnResources).toEqual({ skipSkillsOnce: true, skipUserMcpOnce: true })
+    expect(nodeText(panel.tree())).toContain(phase === 'running' ? '本轮生效' : '下轮预览')
+    await selectPolicyPage('details')
+    const visible = (name: string) => panel.elements().some(el => Array.isArray(el.props.names) && el.props.names.includes(name))
+    expect(visible('fixture-mcp')).toBe(phase === 'running')
+    if (phase === 'running') expect(visible('fixture-skill')).toBe(true)
+    else expect(panel.elements().some(el => el.props.status === '下次直发跳过')).toBe(true)
+    ;(toggle().props.onCheckedChange as (value: boolean) => void)(false)
+    await panel.settle()
+    expect(toggle().props.checked).toBe(false)
+    expect(mcp().props.checked).toBe(true)
+    expect(props.turnResources).toEqual({ skipUserMcpOnce: true })
+    expect(visible('fixture-skill')).toBe(true)
+    expect(currentPolicy.skipSkillsOnce).toBeUndefined()
+  })
+  test('任务范围复用最新选择，同一次渲染连续点选五项时保留原 Skill 限制', async () => {
+    props.open = true
+    props.turnResources = { skipSkillsOnce: true }
+    props.onTurnResourcesChange = update => { props = { ...props, turnResources: update(props.turnResources ?? {}) } }
+    readPolicy = async () => ({ phase: 'preview', presetName: '标准', source: 'builtin', permissionMode: 'auto',
+      canDelegate: true, skills: null, mcpServers: null, disabledGroups: [], disabledTools: [], supportsTurnSkills: true, supportsWorkContract: true })
+    const panel = await mount()
+    await panel.click('查看工作策略')
+    await selectPolicyPage('task')
+    const switches = panel.elements().filter(el => String(el.props['aria-label']).startsWith('下次直发关闭'))
+    expect(switches.length).toBe(5)
+    for (const element of switches) (element.props.onCheckedChange as (checked: boolean) => void)(true)
+    await panel.settle()
+    expect(props.turnResources).toEqual({ skipSkillsOnce: true, skipMemoryReadOnce: true, skipMemoryWriteOnce: true,
+      skipDelegationOnce: true, skipAutomationOnce: true, skipGoalOnce: true })
+  })
+  test('仅支持 Skill 的旧 Core 不出现用户 MCP 开关', async () => {
+    readPolicy = async () => ({ phase: 'preview', presetName: '标准', source: 'builtin', permissionMode: 'auto',
+      canDelegate: false, skills: null, mcpServers: null, disabledGroups: [], disabledTools: [], supportsTurnSkills: true })
+    props.onTurnResourcesChange = () => {}
+    props.open = true
+    const panel = await mount()
+    await panel.click('查看工作策略')
+    const labels = panel.elements().map(el => el.props['aria-label'])
+    expect(labels).toContain('下次直发不加载 Skill')
+    expect(labels).not.toContain('下次直发不加载用户 MCP')
+  })
+  test('点击单项直接定位受限组，管理预设复用原入口', async () => {
+    let managed = 0
+    props.onManagePresets = () => { managed++ }
+    readPolicy = async () => ({ phase: 'preview', presetName: '研发', source: 'global', permissionMode: 'plan', canDelegate: false,
+      skills: null, mcpServers: null, disabledGroups: [], disabledTools: ['生成图片'], groups: [{ id: 'image', label: '图片',
+        tools: [{ name: 'generate_image', label: '生成图片', reason: 'preset-tool' }] }] })
+    const panel = await mount()
+    await panel.click('查看工作策略')
+    await panel.click('生成图片')
+    const search = () => panel.elements().find(el => el.props['aria-label'] === '搜索工具')!
+    expect(search().props.value).toBe('生成图片')
+    ;(search().props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'generate_image' } })
+    await panel.settle()
+    const snapshot = await readPolicy('s')
+    const pending = deferred<WorkPolicySummary | null>()
+    readPolicy = () => pending.promise
+    await panel.click('刷新工作策略')
+    pending.resolve(snapshot)
+    await panel.settle()
+    expect(search().props.value).toBe('generate_image')
+    expect(panel.elements().some(el => el.props['aria-pressed'] === true)).toBe(true)
+    await panel.click('管理预设')
+    expect(managed).toBe(1)
+    expect(nodeText(panel.tree())).not.toContain('预设默认')
+    expect(successes).toHaveLength(0)
+  })
+  test('会话切换后旧策略即使晚到也不覆盖当前预览', async () => {
+    props.open = true
+    const pending = deferred<WorkPolicySummary>()
+    const policy: WorkPolicySummary = { phase: 'preview', presetName: '当前预设', source: 'global', permissionMode: 'auto', canDelegate: false, skills: [], mcpServers: null, disabledGroups: [], disabledTools: [] }
+    readPolicy = id => id === 's' ? pending.promise : Promise.resolve(policy)
+    const panel = await mount()
+    await panel.click('查看工作策略')
+    expect(nodeText(panel.tree())).toContain('正在读取')
+    props = { ...props, sessionId: 'new' }
+    await panel.settle()
+    pending.resolve({ ...policy, presetName: '上一会话的预设' })
+    await panel.settle()
+    expect(nodeText(panel.tree())).toContain('当前预设')
+    expect(nodeText(panel.tree())).not.toContain('上一会话的预设')
+  })
   test('Given 显式过期版本 When 点击同 ID 新版 Then 真正改绑并使用权威 revision/permission', async () => {
     const calls: Array<Parameters<typeof rebind>> = []
     const execute = rebind
