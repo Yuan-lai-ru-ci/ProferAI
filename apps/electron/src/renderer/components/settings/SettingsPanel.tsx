@@ -14,6 +14,7 @@ import {
   Info,
   Plug,
   BookOpen,
+  BookOpenText,
   Wrench,
   Cable,
   GraduationCap,
@@ -29,6 +30,10 @@ import {
   SlidersHorizontal,
   Laptop,
   Monitor,
+  Volume2,
+  PanelLeft,
+  TextCursorInput,
+  ListTodo,
 } from "lucide-react";
 import { ScrollRegion } from "@/components/ai-elements/scroll-region";
 import { Button } from '@profer/ui/primitives/button';
@@ -68,22 +73,28 @@ import { OpenApiSettings } from "./OpenApiSettings";
 import { ProxySettings } from "./ProxySettings";
 import { PluginSettings } from "./PluginSettings";
 import { DeveloperSettings } from "./DeveloperSettings";
-import { DevicesSettings } from "./DevicesSettings";
 import { ComposerToolbarSettings } from "./ComposerToolbarSettings";
 import { ExecutionEnvironmentsSettings } from "./ExecutionEnvironmentsSettings";
 import { ComputerUseSettings } from "./ComputerUseSettings";
 import { SettingsNavigation, type SettingsTabItem, type SettingsTabGroup } from "./SettingsNavigation";
+import { matchesSettingsSearch } from "./settings-search";
 import { filterSettingsGroups } from "./settings-visibility";
 import { isCommercialBuild } from "@/lib/build-target";
 
 export type { SettingsTabItem, SettingsTabGroup } from "./SettingsNavigation";
 
-/** 账户：身份、额度、订阅和团队能力。开放 API 暂不开放入口。 */
-const ACCOUNT_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "account", label: "账户与资料", icon: <UserRound size={16} />, searchTerms: ["登录", "注册", "用户名", "头像", "个人信息", "团队账户"] },
-  { id: "credits", label: "额度与用量", icon: <Coins size={16} />, searchTerms: ["积分", "余额", "用量", "API 请求", "请求历史"] },
-  { id: "subscription", label: "订阅方案", icon: <CreditCard size={16} />, searchTerms: ["套餐", "会员", "VIP", "兑换码", "价格"] },
-];
+function resolveSettingsSearchAnchor(item: SettingsTabItem, rawQuery: string): string | undefined {
+  const query = rawQuery.normalize('NFKC').toLocaleLowerCase()
+  if (item.id === 'account' && /设备/.test(query)) return 'settings-account-devices'
+  if (item.id === 'general') {
+    if (/浏览器|首页|新标签/.test(query)) return 'settings-general-browser'
+    if (/shell|终端|命令执行|执行环境/.test(query)) return 'settings-general-execution'
+    if (/语言|引导/.test(query)) return 'settings-general-language'
+  }
+  if (item.id === 'reading' && /预览|文件|执行过程/.test(query)) return 'settings-reading-files'
+  if (item.id === 'input' && /紧凑|矮窗口/.test(query)) return 'settings-input-compact'
+  return item.searchAnchor
+}
 
 /** 模型与能力：渠道 / Agent / 提示词 / Chat 工具 */
 const MODEL_GROUP_ITEMS: SettingsTabItem[] = [
@@ -93,24 +104,35 @@ const MODEL_GROUP_ITEMS: SettingsTabItem[] = [
   { id: "tools", label: "Chat 工具", icon: <Wrench size={16} />, searchTerms: ["工具", "联网搜索", "Tavily", "AI 图片生成", "图片", "自定义工具", "HTTP API"] },
 ];
 
-/** 工作偏好：通用、使用偏好和界面呈现。 */
-const PREFERENCE_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "general", label: "通用", icon: <Settings size={16} />, searchTerms: ["语言", "启动", "开机启动", "快速任务", "快捷任务", "引导", "Shell", "终端", "新标签页", "URL", "悬浮预览", "迷你地图", "悬停", "侧栏预览"] },
-  { id: "usage", label: "使用偏好", icon: <SlidersHorizontal size={16} />, searchTerms: ["通知", "声音", "音效", "归档", "会话", "对话", "用户消息", "头像", "左右", "输入框", "粘贴", "Markdown", "预览", "紧凑模式", "侧栏", "侧边栏", "当前会话", "显示", "隐藏", "语音", "豆包", "Goal", "空闲自检", "滚动", "已读"] },
-  { id: "appearance", label: "外观设置", icon: <Palette size={16} />, searchTerms: ["主题", "深色", "浅色", "暗色", "亮色", "缩放", "字体", "字号", "皮肤", "Logo", "图标", "Dock"] },
-  { id: "shortcuts", label: "快捷键管理", icon: <Keyboard size={16} />, searchTerms: ["快捷键", "键盘", "快捷方式", "录制"] },
-  { id: "composer-toolbar", label: "输入工具栏", icon: <SlidersHorizontal size={16} />, searchTerms: ["工具栏", "排序", "显示", "隐藏", "输入区", "Chat", "Agent"] },
-];
-
-/** 连接：环境 / 远程连接 / 代理（公网 FRP 暂不开放） */
+/** 连接：执行环境 / 设备与远程平台 / 桌面操控 / 代理。 */
 const CONNECTION_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "environments", label: "环境", icon: <Laptop size={16} />, searchTerms: ["环境", "执行目标", "本机", "远程内核", "SSH", "主机", "文件夹", "worktree", "环境变量"] },
-  { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "工作区", "默认工作区", "绑定", "远程内核", "内核连接", "Core", "HTTPS", "Token", "线路", "设备", "移动端", "移动版", "Pocket", "配对"] },
+  { id: "environments", label: "执行环境", icon: <Laptop size={16} />, searchTerms: ["环境", "执行目标", "本机", "远程内核", "SSH", "主机", "文件夹", "worktree", "环境变量"], searchAnchor: "settings-environments-targets" },
+  { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "远程内核", "内核连接", "工作区", "绑定", "Core", "HTTPS", "Token", "线路", "设备", "移动端", "Pocket", "配对"] },
+  { id: "computer", label: "电脑操控", icon: <Monitor size={16} />, searchTerms: ["电脑操控", "桌面操作", "Cua Driver", "辅助功能", "屏幕录制", "驱动路径"] },
   { id: "proxy", label: "代理设置", icon: <Network size={16} />, searchTerms: ["网络代理", "HTTP proxy", "HTTPS proxy", "代理地址", "端口"] },
 ];
 
-/**
- * 设置里的文档入口：不渲染在设置右侧，而是打开主区单例 Tab。
+/** 账户：身份 / 用量 / 方案。 */
+const ACCOUNT_GROUP_ITEMS: SettingsTabItem[] = [
+  { id: "account", label: "账户与资料", icon: <UserRound size={16} />, searchTerms: ["登录", "注册", "用户名", "头像", "个人信息", "团队账户", "登录设备", "设备管理", "会话设备"] },
+  { id: "credits", label: "额度与用量", icon: <Coins size={16} />, searchTerms: ["积分", "余额", "用量", "API 请求", "请求历史"] },
+  { id: "subscription", label: "订阅方案", icon: <CreditCard size={16} />, searchTerms: ["套餐", "会员", "VIP", "兑换码", "价格"] },
+];
+
+/** 工作偏好：通用、通知、侧栏、阅读、输入与会话。 */
+const PREFERENCE_GROUP_ITEMS: SettingsTabItem[] = [
+  { id: "general", label: "通用", icon: <Settings size={16} />, searchTerms: ["开机自启动", "快速任务", "会话悬浮预览", "新标签页默认首页", "Agent Shell 环境", "语言与引导", "浏览器首页", "首次引导"], searchAnchor: "settings-general-daily" },
+  { id: "notifications", label: "通知与声音", icon: <Volume2 size={16} />, searchTerms: ["通知", "声音", "音效", "桌面通知", "通知提示音", "任务完成音效", "权限审批音效", "计划审批音效"], searchAnchor: "settings-notifications" },
+  { id: "sidebar", label: "侧栏", icon: <PanelLeft size={16} />, searchTerms: ["侧栏", "侧边栏", "当前会话", "积分", "显示数量", "显示当前会话", "当前会话最多显示"], searchAnchor: "settings-sidebar" },
+  { id: "reading", label: "阅读与文件", icon: <BookOpenText size={16} />, searchTerms: ["对话阅读", "平滑滚动", "触控板", "悬浮置顶条", "已读", "手动确认已读", "预览", "文件", "执行过程", "用户消息位置", "自动预览修改中文件", "预览打开方式", "输出完保持展开"], searchAnchor: "settings-reading" },
+  { id: "input", label: "输入与语音", icon: <TextCursorInput size={16} />, searchTerms: ["输入框", "粘贴", "Markdown", "紧凑模式", "紧凑输入框", "矮窗口压缩输入框", "豆包", "语音", "热词", "输出方式"], searchAnchor: "settings-input" },
+  { id: "session", label: "会话与任务", icon: <ListTodo size={16} />, searchTerms: ["归档", "自动归档", "会话整理", "每个工作区保留", "Goal", "持续任务", "空闲自检", "保留数量"], searchAnchor: "settings-session" },
+  { id: "appearance", label: "外观设置", icon: <Palette size={16} />, searchTerms: ["主题模式", "界面缩放", "界面大小", "Markdown 字号", "深色", "浅色", "皮肤", "Logo", "Dock 图标"], searchAnchor: "settings-appearance-theme" },
+  { id: "shortcuts", label: "快捷键管理", icon: <Keyboard size={16} />, searchTerms: ["快捷键", "键盘", "快速任务快捷键", "录制"] },
+  { id: "composer-toolbar", label: "输入工具栏", icon: <SlidersHorizontal size={16} />, searchTerms: ["工具栏", "排序", "显示", "隐藏", "工具栏模式"] },
+];
+
+/** 设置里的文档入口：不渲染在设置右侧，而是打开主区单例 Tab。
  * 与 `openTab` 的类型/标题保持一致，避免两处各自演化。
  */
 const DOC_SETTINGS_TABS: Partial<Record<SettingsTab, OpenTabInput>> = {
@@ -120,7 +142,6 @@ const DOC_SETTINGS_TABS: Partial<Record<SettingsTab, OpenTabInput>> = {
 
 /** 系统：数据管理 / 隐藏插件入口 */
 const SYSTEM_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "computer", label: "电脑操控", icon: <Monitor size={16} />, searchTerms: ["电脑操控", "桌面操作", "Cua Driver", "辅助功能", "屏幕录制", "驱动路径"] },
   { id: "data-management", label: "数据管理", icon: <Database size={16} />, searchTerms: ["备份", "导入", "导出", "迁移", "存储", "自动清理", "孤儿数据", "历史数据"] },
 ];
 
@@ -150,11 +171,14 @@ function renderTabContent(tab: SettingsTab, revealAdvanced: boolean): React.Reac
     case "general":
       return <GeneralSettings revealAdvanced={revealAdvanced} />;
     case "usage":
-      return <UsageSettings revealAdvanced={revealAdvanced} />;
+    case "notifications":
+    case "sidebar":
+    case "reading":
+    case "input":
+    case "session":
+      return <UsageSettings section={tab === "usage" ? "all" : tab} revealAdvanced={revealAdvanced} />;
     case "account":
       return <AccountSettings />;
-    case "devices":
-      return <DevicesSettings />;
     case "channels":
       return <ChannelSettings />;
     case "prompts":
@@ -291,15 +315,15 @@ export function SettingsPanel({
       : MODEL_GROUP_ITEMS.filter((item) => item.id !== "agent")
 
     const systemItems = developerModeEnabled
-      ? [SYSTEM_GROUP_ITEMS[0]!, DEVELOPER_MODE_ITEM, PLUGIN_SYSTEM_ITEM, ...SYSTEM_GROUP_ITEMS.slice(1)]
+      ? [DEVELOPER_MODE_ITEM, PLUGIN_SYSTEM_ITEM, ...SYSTEM_GROUP_ITEMS]
       : SYSTEM_GROUP_ITEMS
 
     const allGroups: SettingsTabGroup[] = [
-      { title: "工作偏好", items: PREFERENCE_GROUP_ITEMS },
-      { title: "模型与能力", items: modelItems },
-      { title: "连接", items: CONNECTION_GROUP_ITEMS },
-      { title: "账户", items: ACCOUNT_GROUP_ITEMS },
-      { title: "应用", items: [...systemItems, ...HELP_GROUP_ITEMS] },
+      { title: "账户与方案", items: ACCOUNT_GROUP_ITEMS },
+      { title: "偏好与界面", items: PREFERENCE_GROUP_ITEMS },
+      { title: "模型与行为", items: modelItems },
+      { title: "连接与设备", items: CONNECTION_GROUP_ITEMS },
+      { title: "应用与支持", items: [...systemItems, ...HELP_GROUP_ITEMS] },
     ]
 
     return filterSettingsGroups(allGroups, { isLoggedIn: authStatus.isLoggedIn, commercial })
@@ -323,8 +347,41 @@ export function SettingsPanel({
       setPendingAction({ type: 'tab', tabId })
       return
     }
+    setNavQuery('')
     navigateToTab(tabId)
   }
+
+  const handleSettingsSearch = (query: string): void => {
+    setNavQuery(query)
+    const normalized = query.trim().normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, '')
+    if (!normalized) return
+    const directMatches = groups.flatMap((group) => group.items
+      .filter((item) => matchesSettingsSearch(item, undefined, normalized)))
+    const matches = directMatches.length > 0
+      ? directMatches
+      : groups.flatMap((group) => group.items
+        .filter((item) => matchesSettingsSearch(item, group.title, normalized)))
+    if (matches.length !== 1) return
+    const target = matches[0]
+    if (!target || target.id === effectiveTab) return
+    if (effectiveTab === 'channels' && channelFormDirty) {
+      setPendingAction({ type: 'tab', tabId: target.id })
+      return
+    }
+    navigateToTab(target.id)
+  }
+
+  React.useEffect(() => {
+    const query = navQuery.trim().normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, '')
+    if (!query) return
+    const direct = groups.flatMap((group) => group.items.filter((item) => matchesSettingsSearch(item, undefined, query)))
+    const matches = direct.length > 0 ? direct : groups.flatMap((group) => group.items.filter((item) => matchesSettingsSearch(item, group.title, query)))
+    if (matches.length !== 1 || matches[0]?.id !== effectiveTab || !resolveSettingsSearchAnchor(matches[0]!, navQuery)) return
+    const anchor = resolveSettingsSearchAnchor(matches[0]!, navQuery)!
+    if (typeof window === 'undefined') return
+    const frame = window.requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [effectiveTab, navQuery, groups])
 
   /** 关闭设置面板时检测是否有未保存内容 */
   const handleClose = (): void => {
@@ -375,7 +432,7 @@ export function SettingsPanel({
         groups={groups}
         activeTab={effectiveTab}
         query={navQuery}
-        onQueryChange={setNavQuery}
+        onQueryChange={handleSettingsSearch}
         onTabChange={handleTabChange}
         onClose={onClose ? handleClose : undefined}
         needsAttention={hasUpdate || hasEnvironmentIssues}
@@ -384,8 +441,8 @@ export function SettingsPanel({
       <section className="settings-main flex min-h-0 min-w-0 flex-1 flex-col" aria-label={`${activeTabLabel}设置`}>
         <div className="settings-main-header flex min-h-[88px] shrink-0 items-start justify-between gap-4 px-4 py-5 sm:px-6 md:px-8 md:pt-6">
           <div className="min-w-0">
-            {activeGroupLabel && <p className="mb-1 text-xs font-medium text-muted-foreground">{activeGroupLabel}</p>}
-            <h2 className="truncate text-xl font-semibold text-foreground">{activeTabLabel}</h2>
+            {activeGroupLabel && <p className="mb-1 text-sm font-medium text-muted-foreground">{activeGroupLabel}</p>}
+            <h2 className="truncate text-2xl font-semibold tracking-tight text-foreground">{activeTabLabel}</h2>
           </div>
           {onClose && (
             <button
@@ -401,7 +458,7 @@ export function SettingsPanel({
         </div>
         <ScrollRegion key={effectiveTab} className="min-h-0 flex-1 overflow-y-auto">
           <main id="settings-main-content" tabIndex={-1} className="settings-content px-4 pb-8 pt-1 outline-none sm:px-6 md:px-8">
-            <div className="mx-auto w-full max-w-3xl">
+            <div className="mx-auto w-full max-w-4xl">
               {renderTabContent(effectiveTab, Boolean(navQuery.trim()))}
             </div>
           </main>

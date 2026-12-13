@@ -6,6 +6,8 @@
  */
 
 import * as React from 'react'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { toast } from 'sonner'
 import {
   ChevronDown,
@@ -267,7 +269,7 @@ export function SkillFilesPanel({ workspaceSlug, skillSlug, onFileCountChange }:
           {/* Tree */}
           <div className="border-r border-border bg-muted/30 p-2 overflow-y-auto">
             {loading ? (
-              <div className="px-2 py-4 text-xs text-muted-foreground">加载中...</div>
+              <SettingsLoadingRows label="正在加载 Skill 文件树" rows={5} />
             ) : tree.length === 0 && !creating ? (
               <div className="px-2 py-6 text-xs text-muted-foreground flex flex-col items-center gap-3 text-center">
                 <div>该 Skill 暂无其他资源文件</div>
@@ -314,9 +316,12 @@ export function SkillFilesPanel({ workspaceSlug, skillSlug, onFileCountChange }:
                 从左侧选择文件以查看或编辑
               </div>
             ) : loadingFile ? (
-              <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
-                加载中...
-              </div>
+              <SkeletonGroup label="正在加载文件内容" className="flex-1 space-y-3 p-6">
+                <Skeleton height={18} width="36%" />
+                <Skeleton height={12} />
+                <Skeleton height={12} width="88%" />
+                <Skeleton height={12} width="68%" />
+              </SkeletonGroup>
             ) : !fileContent ? (
               <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground p-6 text-center">
                 无法加载该文件

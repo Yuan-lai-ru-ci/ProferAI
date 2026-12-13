@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { SettingsSection, SettingsCard, SettingsRow, SettingsToggle } from './primitives'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { CoreReclaimSettings } from './CoreReclaimSettings'
 import { Button } from '@profer/ui/primitives/button'
 import {
@@ -503,10 +504,7 @@ function MigrationSection(): React.ReactElement {
               {shareDetailMode === 'custom' && (
                 <div className="rounded-lg border border-border/50">
                   {sharePreviewLoading ? (
-                    <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-                      <Loader2 size={16} className="animate-spin" />
-                      加载中...
-                    </div>
+                    <SettingsLoadingRows label="正在读取导出内容" />
                   ) : sharePreview ? (
                     <div className="divide-y divide-border/30">
                       {sharePreview.workspaces.map((ws) => {
@@ -746,7 +744,7 @@ function MigrationSection(): React.ReactElement {
 function StorageSection(): React.ReactElement {
   const store = useStore()
   const [stats, setStats] = React.useState<StorageStats | null>(null)
-  const [loading, setLoading] = React.useState(false)
+  const [loading, setLoading] = React.useState(true)
   const [cleaningKey, setCleaningKey] = React.useState<string | null>(null)
   const [lastResult, setLastResult] = React.useState<CleanupResult | null>(null)
   const [autoCleanupTemp, setAutoCleanupTemp] = React.useState(true)
@@ -772,6 +770,7 @@ function StorageSection(): React.ReactElement {
     } catch (e) {
       console.error('[存储管理] 获取统计失败:', e)
       setStatsError(true)
+      setLoading(false)
     } finally {
       setLoading(false)
     }
@@ -1004,7 +1003,7 @@ function StorageSection(): React.ReactElement {
         }
       >
         {statsError && <div role="alert" className="text-sm text-destructive">存储统计加载失败，点击刷新重试。已有结果可能已过期。</div>}
-        {loading && !stats && <p role="status" className="text-sm text-muted-foreground">正在计算存储用量…</p>}
+        {loading && !stats && <SettingsLoadingRows label="正在计算存储用量" rows={3} />}
         {!loading && !statsError && stats?.categories.length === 0 && <p className="text-sm text-muted-foreground">暂无存储数据</p>}
         {stats && (
           <div className="mb-4">

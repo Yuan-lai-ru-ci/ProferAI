@@ -9,6 +9,7 @@ import { useAtom } from 'jotai'
 import { Camera, ImagePlus, LogIn, LogOut, RefreshCw, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { SettingsSection, SettingsCard } from './primitives'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { Popover, PopoverTrigger, PopoverContent } from '@profer/ui/primitives/popover'
 import { UserAvatar } from '../chat/UserAvatar'
 import { userProfileAtom } from '@/atoms/user-profile'
@@ -190,8 +191,8 @@ export function AccountSettings(): React.ReactElement {
               <PopoverContent side="right" align="start" sideOffset={12} className="w-auto p-0 border-none shadow-xl">
                 <React.Suspense
                   fallback={
-                    <div className="flex h-[320px] w-[280px] items-center justify-center text-[13px] text-muted-foreground">
-                      正在加载表情…
+                    <div className="h-[320px] w-[280px] space-y-3 p-4">
+                      <SettingsLoadingRows label="正在加载表情列表" rows={5} />
                     </div>
                   }
                 >
@@ -276,7 +277,7 @@ export function AccountSettings(): React.ReactElement {
                 className="flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground transition-colors"
                 title="从服务端刷新登录状态"
               >
-                {refreshing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                {refreshing ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <RefreshCw size={13} />}
                 刷新
               </button>
               <button

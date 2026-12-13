@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { BookOpen, Check, Copy, FolderOpen, PackagePlus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { Button } from '@profer/ui/primitives/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@profer/ui/primitives/dialog'
 import { SettingsSection, SettingsCard } from './primitives'
@@ -34,10 +35,15 @@ export function SkinManager({ skins, themeMode, themeStyle, busy, loading = fals
         action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setGuideOpen(true)}><BookOpen size={14} />制作指南</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void onImport('zip')}><PackagePlus size={14} />导入 ZIP</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void onImport('folder')}><FolderOpen size={14} />导入文件夹</Button><Button size="icon-sm" variant="ghost" disabled={busy} onClick={() => void onRefresh()} aria-label="刷新皮肤库" title="刷新皮肤库"><RefreshCw size={15} /></Button></div>}
       >
         <div className="space-y-4" aria-busy={busy || loading}>
-          {loading && <p role="status" className="p-4 text-sm text-muted-foreground">正在读取皮肤库…</p>}
           {error && <div role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="ml-3" disabled={busy} onClick={() => void onRefresh()}>重试读取</Button></div>}
-          <SkinGroup title="内置皮肤" skins={builtin} themeMode={themeMode} themeStyle={themeStyle} onSelect={onSelect} busy={busy || loading} />
-          <SkinGroup title="我的皮肤" skins={user} themeMode={themeMode} themeStyle={themeStyle} onSelect={onSelect} onDelete={onDelete} busy={busy || loading} empty={<div className="py-8 text-center text-sm text-muted-foreground">尚未导入皮肤。可导入 ZIP，或直接选择一个皮肤文件夹。</div>} />
+          {loading && !skins.length ? (
+            <SkeletonGroup label="正在读取皮肤库" className="grid grid-cols-1 gap-3 p-4 min-[360px]:grid-cols-2 xl:grid-cols-4">
+              {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} height="7rem" />)}
+            </SkeletonGroup>
+          ) : <>
+            <SkinGroup title="内置皮肤" skins={builtin} themeMode={themeMode} themeStyle={themeStyle} onSelect={onSelect} busy={busy || loading} />
+            <SkinGroup title="我的皮肤" skins={user} themeMode={themeMode} themeStyle={themeStyle} onSelect={onSelect} onDelete={onDelete} busy={busy || loading} empty={<div className="py-8 text-center text-sm text-muted-foreground">尚未导入皮肤。可导入 ZIP，或直接选择一个皮肤文件夹。</div>} />
+          </>}
           <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={onOpenFolder}><FolderOpen size={14} />打开皮肤目录</Button>
         </div>
       </SettingsSection>

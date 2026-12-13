@@ -199,7 +199,7 @@ export function GeneralSettings({ revealAdvanced = false }: { revealAdvanced?: b
   return (
     <div className="space-y-6">
       {settingsError && <p role="alert" className="text-sm text-destructive">{settingsError}</p>}
-      <SettingsSection title="日常使用">
+      <SettingsSection id="settings-general-daily" title="日常使用">
         <SettingsCard>
           <SettingsToggle
             label="开机自启动"
@@ -227,7 +227,7 @@ export function GeneralSettings({ revealAdvanced = false }: { revealAdvanced?: b
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="浏览器">
+      <SettingsSection id="settings-general-browser" title="浏览器">
         <SettingsCard>
           <SettingsInput
             label="新标签页默认首页"
@@ -247,7 +247,7 @@ export function GeneralSettings({ revealAdvanced = false }: { revealAdvanced?: b
       </SettingsSection>
 
       {isWindows && (
-        <SettingsSection title="命令执行环境" collapsible defaultOpen={false} reveal={revealAdvanced}>
+        <SettingsSection id="settings-general-execution" title="命令执行环境" collapsible defaultOpen>
           <SettingsCard>
             <SettingsSelect
               label="Agent Shell 环境"
@@ -280,7 +280,7 @@ export function GeneralSettings({ revealAdvanced = false }: { revealAdvanced?: b
         </SettingsSection>
       )}
 
-      <SettingsSection title="语言与引导" collapsible defaultOpen={false} reveal={revealAdvanced}>
+      <SettingsSection id="settings-general-language" title="语言与引导" collapsible defaultOpen>
         <SettingsCard>
           <SettingsRow label="当前语言"><span className="text-sm text-muted-foreground">简体中文</span></SettingsRow>
           <SettingsRow

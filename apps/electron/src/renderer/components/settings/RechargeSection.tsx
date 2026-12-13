@@ -8,6 +8,7 @@
  * 汇率：1 元 = rate 积分（默认 10）。
  */
 import * as React from 'react'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { toast } from 'sonner'
 import { Zap, Copy, ExternalLink, Loader2, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -31,7 +32,7 @@ const DEFAULT_CONFIG: RechargeConfig = {
   adminWechat: '',
 }
 
-export function RechargeSection(): React.ReactElement {
+export function RechargeSection({ pricingLoading = false }: { pricingLoading?: boolean } = {}): React.ReactElement {
   const { reload: reloadCredits } = useCreditsLoader(0)
   const [config, setConfig] = React.useState<RechargeConfig>(DEFAULT_CONFIG)
   const [configLoaded, setConfigLoaded] = React.useState(false)
@@ -211,11 +212,19 @@ export function RechargeSection(): React.ReactElement {
     }
   }, [pendingOrderId, configLoaded, configError, effectiveAmount, config.customMinRmb, config.customMaxRmb, config.rate, payType, openPay, pollStatus, copyWechat])
 
-  if (!configLoaded) {
+  if (!configLoaded || pricingLoading) {
     return (
-      <div className="rounded-xl border border-border bg-card p-4 flex items-center gap-2 text-muted-foreground text-sm">
-        <Loader2 size={14} className="animate-spin" /> 加载充值配置…
-      </div>
+      <SkeletonGroup label="正在加载充值与套餐配置" className="space-y-3 rounded-xl border border-border p-5">
+        <Skeleton width="36%" height={16} />
+        <div className="flex flex-wrap gap-2">
+          {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} width="3.5rem" height="2.25rem" />)}
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Skeleton width="8rem" height="2.25rem" />
+          <Skeleton width="6rem" height="2.25rem" />
+        </div>
+        <Skeleton width="76%" height={12} />
+      </SkeletonGroup>
     )
   }
 

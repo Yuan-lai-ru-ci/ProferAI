@@ -9,6 +9,8 @@ import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
 import { RefreshCw, Zap, BarChart3, Gift, Clock } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { cn } from '@/lib/utils'
 import { SettingsSection, SettingsCard } from './primitives'
 import {
@@ -144,7 +146,15 @@ export function CreditsSettings(): React.ReactElement {
           <RefreshCw size={14} className={loading || usageLoading ? 'animate-spin' : ''} />刷新账户
         </Button>
       }>
-        <div className="border-y border-border py-5" aria-busy={loading} aria-live="polite">
+        {!balanceLoaded && loading ? (
+          <SkeletonGroup label="正在同步账户余额" className="flex flex-col gap-4 border-y border-border py-5">
+            <Skeleton width="6rem" height={14} />
+            <Skeleton width="9rem" height={36} />
+            <div className="grid grid-cols-3 gap-4">
+              {[0, 1, 2].map(index => <Skeleton key={index} height={36} />)}
+            </div>
+          </SkeletonGroup>
+        ) : <div className="border-y border-border py-5" aria-busy={loading} aria-live="polite">
           <div>
             {/* 订阅状态行 */}
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground mb-3">
@@ -172,25 +182,20 @@ export function CreditsSettings(): React.ReactElement {
             <div className="mb-2">
               <div className="text-[10px] text-muted-foreground tracking-wide">总可用额度</div>
               <div className={cn('break-words text-3xl font-semibold leading-tight tabular-nums', isOverdraft && 'text-destructive')}>
-                {points === null ? (loading ? '同步中…' : '暂不可用') : fmtPointsNum(points)}
+                {points === null && loading ? <Skeleton className="inline-flex" width="9rem" height={36} /> : points === null ? '暂不可用' : fmtPointsNum(points)}
                 <span className="text-sm font-normal text-muted-foreground ml-1.5">积分</span>
               </div>
             </div>
 
             {/* 分桶明细 */}
-            {balanceLoaded && <div className="grid grid-cols-3 gap-x-4 gap-y-2 pt-3">
-              <div>
-                <div className="text-[10px] text-muted-foreground mb-0.5">套餐积分</div>
-                <div className="text-sm font-semibold tabular-nums">{fmtPointsNum(pkgPts)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-muted-foreground mb-0.5">返利积分</div>
-                <div className="text-sm font-semibold tabular-nums">{fmtPointsNum(refPts)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-muted-foreground mb-0.5">充值积分</div>
-                <div className="text-sm font-semibold tabular-nums">{fmtPointsNum(purPts)}</div>
-              </div>
+            {!balanceLoaded && loading ? (
+              <SkeletonGroup label="正在加载积分分桶" className="grid grid-cols-3 gap-x-4 gap-y-2 pt-3">
+                {[0, 1, 2].map(index => <div key={index} className="flex flex-col gap-2"><Skeleton width="68%" height={11} /><Skeleton width="48%" height={14} /></div>)}
+              </SkeletonGroup>
+            ) : balanceLoaded && <div className="grid grid-cols-3 gap-x-4 gap-y-2 pt-3">
+              <div><div className="text-[10px] text-muted-foreground mb-0.5">套餐积分</div><div className="text-sm font-semibold tabular-nums">{fmtPointsNum(pkgPts)}</div></div>
+              <div><div className="text-[10px] text-muted-foreground mb-0.5">返利积分</div><div className="text-sm font-semibold tabular-nums">{fmtPointsNum(refPts)}</div></div>
+              <div><div className="text-[10px] text-muted-foreground mb-0.5">充值积分</div><div className="text-sm font-semibold tabular-nums">{fmtPointsNum(purPts)}</div></div>
             </div>}
 
             {/* 透支告警 */}
@@ -198,7 +203,7 @@ export function CreditsSettings(): React.ReactElement {
               <div className="mt-2 text-xs text-red-500 font-medium">已透支，请尽快充值（上限 -50 积分）</div>
             )}
           </div>
-        </div>
+        </div>}
 
         {/* 进度条按当前结算周期计算；历史累计消耗不参与分母。 */}
         {balanceLoaded && (
@@ -285,10 +290,11 @@ export function CreditsSettings(): React.ReactElement {
       )}
 
       {/* 按模型用量统计 */}
-      <div aria-live="polite" aria-busy={usageLoading} className="text-sm text-muted-foreground">
-        {usageLoading && '正在加载用量明细…'}
-        {!usageLoading && !usageError && modelUsage.length === 0 && requestLogs.length === 0 && '近 30 天暂无用量记录'}
-      </div>
+      {usageLoading && !modelUsage.length && !requestLogs.length ? (
+        <SettingsLoadingRows label="正在加载用量明细" rows={3} />
+      ) : !usageLoading && !usageError && modelUsage.length === 0 && requestLogs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">近 30 天暂无用量记录</p>
+      ) : null}
       {usageError && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-destructive pl-3 text-sm">
           <span className="text-destructive">部分用量明细无法获取，已保留上次结果。</span>

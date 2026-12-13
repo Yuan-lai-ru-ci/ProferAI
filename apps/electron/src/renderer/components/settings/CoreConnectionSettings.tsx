@@ -6,6 +6,7 @@
  * 配对连接只消费邀请，不能反过来管理对方 Core。
  */
 import * as React from 'react'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { useAtomValue } from 'jotai'
 import { Check, Copy, Plus } from 'lucide-react'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
@@ -175,7 +176,7 @@ export function CoreConnectionView({ state, busy, error, message, feedbackScope 
     {state?.localDesktop ? (
       <p className="rounded-lg bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">本机由桌面直接运行，不提供设备共享。需要共享执行时，请部署独立 Core 并通过其 owner 端点连接后再管理。</p>
     ) : !state ? (
-      <p role="status" className="text-sm text-muted-foreground">正在读取设备共享状态…</p>
+      error ? <p role="alert" className="text-sm text-destructive-text">{error}</p> : <SettingsLoadingRows label="正在读取设备共享状态" rows={1} />
     ) : !manageable ? (
       <p className="rounded-lg bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">当前连接不能管理该 Core 的设备共享：只有 owner 连接（地址 + Token，或 SSH 转发的 owner 端口）可以开启共享与生成邀请。{state.local.error ? `（${state.local.error}）` : ''}</p>
     ) : (
@@ -198,7 +199,7 @@ export function CoreConnectionView({ state, busy, error, message, feedbackScope 
 export function CoreConnectionSettings({ disabled = false }: { disabled?: boolean }): React.ReactElement {
   const targets = useAtomValue(coreTargetsAtom)
   const [state, setState] = React.useState<CoreConnectionState>()
-  const [busy, setBusy] = React.useState(false)
+  const [busy, setBusy] = React.useState(true)
   const [error, setError] = React.useState<string>()
   const [message, setMessage] = React.useState<string>()
   const [feedbackScope, setFeedbackScope] = React.useState<ViewProps['feedbackScope']>('manage')

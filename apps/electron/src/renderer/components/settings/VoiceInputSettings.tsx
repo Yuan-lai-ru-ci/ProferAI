@@ -172,7 +172,7 @@ export function VoiceInputSettings(): React.ReactElement {
 
   return (
     <div className="space-y-6 min-w-0">
-      <Collapsible defaultOpen={false}>
+      <Collapsible defaultOpen>
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
           <CollapsibleTrigger
             className="group flex min-w-0 flex-1 items-start gap-2 text-left"

@@ -1721,6 +1721,28 @@ button[data-right-tab-id][data-tab-dragging='true'] {
     0 1px 3px 0 rgb(0 0 0 / 0.06);
 }
 
+/* 订阅卡片按内容区真实宽度排版，不撑大设置弹窗。 */
+.subscription-settings {
+  container-type: inline-size;
+}
+
+.subscription-plans {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 24rem) {
+  .subscription-plans {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 48rem) {
+  .subscription-plans {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+
 /* 设置卡片统一消费 v2 raised/surface-border；皮肤不再依赖 theme-* 例外。 */
 .settings-card {
   background: hsl(var(--raised-surface));

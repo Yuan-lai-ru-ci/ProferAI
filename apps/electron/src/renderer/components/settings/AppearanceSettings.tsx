@@ -241,9 +241,7 @@ export function AppearanceSettings({ revealAdvanced = false }: { revealAdvanced?
   return (
     <div className="space-y-6" aria-busy={busy}>
       {error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
-      <SettingsSection
-        title="主题与显示"
-      >
+      <SettingsSection id="settings-appearance-theme" title="主题与显示">
         <SettingsCard>
           {/* 主题模式 - 最上面 */}
           <SettingsSegmentedControl
@@ -290,7 +288,7 @@ export function AppearanceSettings({ revealAdvanced = false }: { revealAdvanced?
       <AlertDialog open={conflict !== null} onOpenChange={(open) => { if (!open && !busyRef.current) setConflict(null) }}>
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>皮肤已存在</AlertDialogTitle><AlertDialogDescription>是否以新导入的皮肤替换同名用户皮肤？原皮肤文件会被覆盖。</AlertDialogDescription></AlertDialogHeader>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<AlertDialogFooter><AlertDialogCancel disabled={busy}>取消</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={(event) => { event.preventDefault(); if (conflict) void importSkin(conflict.kind, true, conflict.path) }}>{busy ? '替换中…' : '替换皮肤'}</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
-      {SHOW_MACOS_SETTINGS && <AppIconPicker reveal={revealAdvanced} />}
+      {SHOW_MACOS_SETTINGS && <AppIconPicker reveal />}
     </div>
   )
 }
@@ -336,8 +334,7 @@ function AppIconPicker({ reveal }: { reveal: boolean }): React.ReactElement {
       title="应用图标"
       description="自定义 Dock 栏中的应用图标样式"
       collapsible
-      defaultOpen={false}
-      reveal={reveal}
+      reveal
     >
       <SettingsCard divided={false}>
         <div className="px-4 py-3">

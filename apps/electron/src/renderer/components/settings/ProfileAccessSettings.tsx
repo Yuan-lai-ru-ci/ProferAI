@@ -8,6 +8,7 @@
  * - 纯桌面档案（legacy）无需密码，不渲染本区块。
  */
 import * as React from 'react'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { KeyRound, Loader2, LockKeyhole, Unlock } from 'lucide-react'
 import { toast } from 'sonner'
@@ -74,9 +75,7 @@ export function ProfileAccessSettings(): React.ReactElement | null {
     return (
       <SettingsSection title="档案访问密码" description="配对连接访问用户档案时需要输入的密码">
         <SettingsCard>
-          <div className="flex items-center gap-2 px-4 py-4 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> 正在读取…
-          </div>
+          <SettingsLoadingRows label="正在读取档案访问设置" rows={1} />
         </SettingsCard>
       </SettingsSection>
     )

@@ -120,7 +120,11 @@ import { VoiceInputSettings } from './VoiceInputSettings'
 import { Button } from '@profer/ui/primitives/button'
 import type { NotificationSoundId, NotificationSoundType, NotificationSoundSettings, PreviewOpenMode } from '@/types/settings'
 
-export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boolean } = {}): React.ReactElement {
+/** 旧「使用偏好」入口保留兼容，新入口按场景筛选区块。 */
+type UsageSection = 'all' | 'notifications' | 'sidebar' | 'reading' | 'input' | 'session'
+
+export function UsageSettings({ section = 'all', revealAdvanced = false }: { section?: UsageSection; revealAdvanced?: boolean } = {}): React.ReactElement {
+  const show = (target: Exclude<UsageSection, 'all'>): boolean => section === 'all' || section === target
   const [notificationsEnabled, setNotificationsEnabled] = useAtom(notificationsEnabledAtom)
   const [notificationSoundEnabled, setNotificationSoundEnabled] = useAtom(notificationSoundEnabledAtom)
   const [notificationSounds, setNotificationSounds] = useAtom(notificationSoundsAtom)
@@ -463,9 +467,8 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           <Button type="button" variant="outline" size="sm" onClick={() => { void loadSettings() }}>重试加载</Button>
         </div>
       )}
-      <SettingsSection
-        title="通知与声音"
-      >
+      {show('notifications') && <>
+      <SettingsSection id="settings-notifications" title="通知与声音">
         <SettingsCard>
           <SettingsToggle
             label="桌面通知"
@@ -488,10 +491,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection
-        title="侧栏"
-      >
+      {show('sidebar') && <>
+      <SettingsSection id="settings-sidebar" title="侧栏">
         <SettingsCard>
           <SettingsToggle
             label="显示「当前会话」区域"
@@ -520,8 +523,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection title="对话阅读">
+      {show('reading') && <>
+      <SettingsSection id="settings-reading" title="对话阅读">
         <SettingsCard>
           <SettingsToggle
             label="消息悬浮置顶条"
@@ -576,10 +581,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection
-        title="文件与执行过程"
-      >
+      {show('reading') && <>
+      <SettingsSection id="settings-reading-files" title="文件与执行过程">
         <SettingsCard divided>
           <SettingsToggle
             label="自动预览修改中文件"
@@ -603,10 +608,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection
-        title="输入体验"
-      >
+      {show('input') && <>
+      <SettingsSection id="settings-input" title="输入体验">
         <SettingsCard>
           <SettingsToggle
             label="长文本粘贴转附件"
@@ -628,8 +633,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection title="紧凑输入框" description="矮窗口下的输入框高度" collapsible defaultOpen={false} reveal={revealAdvanced}>
+      {show('input') && <>
+      <SettingsSection id="settings-input-compact" title="紧凑输入框" description="矮窗口下的输入框高度" collapsible defaultOpen reveal={revealAdvanced}>
         <SettingsCard>
           <SettingsInput
             label="矮窗口压缩输入框"
@@ -666,8 +673,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection title="会话整理" description="自动归档与保留数量" collapsible defaultOpen={false} reveal={revealAdvanced}>
+      {show('session') && <>
+      <SettingsSection id="settings-session" title="会话整理" description="自动归档与保留数量" collapsible defaultOpen reveal={revealAdvanced}>
         <SettingsCard>
           <SettingsRow
             label="自动归档"
@@ -705,8 +714,10 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection title="通知音效" description="为任务完成和审批分别选择提示音" collapsible defaultOpen={false} reveal={revealAdvanced}>
+      {show('notifications') && <>
+      <SettingsSection id="settings-notification-sounds" title="通知音效" description="为任务完成和审批分别选择提示音" collapsible defaultOpen reveal={revealAdvanced}>
         <SettingsCard>
           {([
             { type: 'taskComplete', label: '任务完成音效' },
@@ -735,16 +746,19 @@ export function UsageSettings({ revealAdvanced = false }: { revealAdvanced?: boo
           ))}
         </SettingsCard>
       </SettingsSection>
+      </>}
 
-      <SettingsSection title="持续任务（Goal）" description="空闲自检与建立任务的提议方式" collapsible defaultOpen={false} reveal={revealAdvanced}>
+      {show('session') && <>
+      <SettingsSection id="settings-goal" title="持续任务（Goal）" description="空闲自检与建立任务的提议方式" collapsible defaultOpen reveal={revealAdvanced}>
         <SettingsCard>
           <GoalIdleCheckinSetting />
           <GoalProposalPolicySetting />
         </SettingsCard>
       </SettingsSection>
+      </>}
 
       {/* 语音输入（豆包流式）：从原 Chat 工具页迁入，属输入体验 */}
-      <VoiceInputSettings />
+      {show('input') && <VoiceInputSettings />}
 
       {/* 添加自定义音效弹窗 */}
       <AddSoundDialog

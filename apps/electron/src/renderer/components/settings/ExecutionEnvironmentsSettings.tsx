@@ -4,6 +4,7 @@
  * 主路径不出现 Token、pin、endpoint、隧道或 transport；这些细节由应用在打开环境时处理。
  */
 import * as React from 'react'
+import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { useAtom } from 'jotai'
 import { toast } from 'sonner'
 import { toIpcErrorText } from '@/lib/ipc-error-text'
@@ -35,9 +36,15 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
   const [editing, setEditing] = React.useState<ProferEnvironment | 'new' | null>(null)
   const [deleteTarget, setDeleteTarget] = React.useState<ProferEnvironment | null>(null)
   const [busy, setBusy] = React.useState(false)
+  const [loadError, setLoadError] = React.useState('')
 
   const reload = React.useCallback(async (): Promise<void> => {
+    setLoadError('')
     const [list, snapshot] = await Promise.all([window.electronAPI.listEnvironments(), window.electronAPI.listCoreTargets()])
+      .catch(error => {
+        setLoadError(errorMessage(error))
+        throw error
+      })
     setState({ ...list, loaded: true })
     setTargets(snapshot.targets.map(target => ({ id: target.id, name: target.name, kind: target.kind })))
   }, [setState])
@@ -92,7 +99,7 @@ export function ExecutionEnvironmentsSettings(): React.ReactElement {
       </div>
 
       {!state.loaded ? (
-        <p className="text-sm text-muted-foreground">正在加载环境…</p>
+        loadError ? <p role="alert" className="text-sm text-destructive">{loadError}</p> : <SettingsLoadingRows label="正在加载环境" />
       ) : state.environments.length === 0 ? (
         <p className="text-sm text-muted-foreground">还没有环境。新建一个开始。</p>
       ) : (

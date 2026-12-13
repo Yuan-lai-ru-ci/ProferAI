@@ -11,6 +11,7 @@ import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
 import { Check, Copy, Users, Gift, Crown, Loader2, RefreshCw } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { SettingsSection } from './primitives'
 import { cn } from '@/lib/utils'
 import { RechargeSection } from './RechargeSection'
@@ -50,6 +51,64 @@ interface PurchaseState {
   orderId: string
   label: string
   qrcode: string
+}
+
+type BillingCycle = 'monthly' | 'yearly'
+
+const PLAN_GRID = 'subscription-plans grid gap-3'
+const PLAN_CARD = 'relative flex min-w-0 flex-col rounded-lg border px-4 py-5 shadow-sm'
+
+function PlanSkeletons(): React.ReactElement {
+  return (
+    <SkeletonGroup label="正在获取套餐价格" className={PLAN_GRID}>
+      {Array.from({ length: 4 }, (_, index) => (
+        <div key={index} className={cn(PLAN_CARD, 'border-surface-border/70 bg-card')}>
+          <div className="absolute left-4 top-4"><Skeleton width={18} height={12} /></div>
+          <div className="mx-auto mb-3 grid size-[76px] place-items-center">
+            <Skeleton circle width={56} height={56} />
+          </div>
+          <div className="flex h-8 items-center"><Skeleton width="55%" height={22} /></div>
+          <div className="mb-4 mt-2 flex min-h-12 items-start"><Skeleton width="65%" height={32} /></div>
+          <div className="mb-5 flex-1 border-t border-surface-border/70">
+            {[0, 1].map(row => (
+              <div key={row} className="flex min-h-12 items-center justify-between border-b border-surface-border/70">
+                <Skeleton width="35%" height={12} />
+                <Skeleton width="28%" height={12} />
+              </div>
+            ))}
+            <div className="flex flex-col gap-2 py-3"><Skeleton height={12} /><Skeleton width="46%" height={12} /></div>
+          </div>
+          <Skeleton height="2.75rem" borderRadius="2rem" />
+        </div>
+      ))}
+    </SkeletonGroup>
+  )
+}
+
+function PlanGlyph({ plan }: { plan: PlanDef }): React.ReactElement {
+  const segments = plan.id === 'free' ? 1 : plan.id === 'standard' ? 2 : plan.id === 'plus' ? 4 : 8
+  const tone = plan.id === 'pro' ? 'text-foreground' : plan.featured ? 'text-primary' : 'text-muted-foreground'
+  return (
+    <div aria-hidden="true" className={cn('relative mx-auto mb-3 grid size-[76px] place-items-center', tone)}>
+      <span className="absolute size-[68px] rotate-45 border border-current/25 bg-current/[0.04]" />
+      <svg viewBox="0 0 72 72" className="relative size-[72px] drop-shadow-sm">
+        {segments === 1 ? (
+          <circle cx="36" cy="36" r="28" fill="currentColor" fillOpacity=".18" stroke="hsl(var(--raised-surface))" strokeWidth="2.5" />
+        ) : Array.from({ length: segments }, (_, index) => {
+          const center = 36
+          const radius = 28
+          const start = (Math.PI * 2 * index / segments) - Math.PI / 2
+          const end = (Math.PI * 2 * (index + 1) / segments) - Math.PI / 2
+          const x1 = center + Math.cos(start) * radius
+          const y1 = center + Math.sin(start) * radius
+          const x2 = center + Math.cos(end) * radius
+          const y2 = center + Math.sin(end) * radius
+          return <path key={index} d={`M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 0 1 ${x2} ${y2} Z`} fill="currentColor" fillOpacity={index % 2 ? '.12' : '.22'} stroke="hsl(var(--raised-surface))" strokeWidth="2.5" />
+        })}
+        <circle cx="36" cy="36" r="28" fill="none" stroke="currentColor" strokeOpacity=".45" strokeWidth="1" />
+      </svg>
+    </div>
+  )
 }
 
 /** 将 API 返回的分值价格转换为元（API 返回人民币分） */
@@ -139,9 +198,11 @@ export function SubscriptionSettings(): React.ReactElement {
   const inviteCode = useAtomValue(inviteCodeAtom)
 
   const [plans, setPlans] = React.useState<PlanDef[]>([FREE_PLAN])
+  const [billingCycle, setBillingCycle] = React.useState<BillingCycle>('monthly')
   const [pricing, setPricing] = React.useState<PricingData | null>(null)
   const [adminWechat, setAdminWechat] = React.useState('')
   const [pricingLoading, setPricingLoading] = React.useState(true)
+  const awaitingPricing = pricingLoading && !pricing
   const [pricingError, setPricingError] = React.useState(false)
   const [purchasing, setPurchasing] = React.useState(false)
   const purchasingRef = React.useRef(false)
@@ -290,86 +351,63 @@ export function SubscriptionSettings(): React.ReactElement {
   }, [startPurchase])
 
   return (
-    <div className="min-w-0 space-y-8">
+    <div className="subscription-settings min-w-0 space-y-8">
       {/* ---- 四档定价卡 ---- */}
-      <SettingsSection title="选择套餐" description="价格与积分权益来自当前服务端配置" action={
+      <SettingsSection title="套餐方案" description="不同套餐提供不同积分额度，可随时调整订阅周期。价格与权益来自当前服务端配置。" action={
         <Button variant="outline" size="sm" onClick={() => void loadPricing()} disabled={pricingLoading || purchasing}>
-          <RefreshCw size={14} className={pricingLoading ? 'animate-spin' : ''} />刷新价格
+          <RefreshCw size={14} className={pricingLoading ? 'animate-spin' : ''} />刷新
         </Button>
       }>
-        {pricingLoading && <p role="status" className="text-sm text-muted-foreground">正在获取套餐价格…</p>}
         {pricingError && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-destructive pl-3 text-sm">
             <span className="text-destructive">价格加载失败，套餐和 VIP 购买暂不可用。</span>
             <Button variant="outline" size="sm" onClick={() => void loadPricing()}>重试价格</Button>
           </div>
         )}
-        <div aria-busy={pricingLoading} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3">
-          {plans.map((plan) => (
-            <div
-              key={plan.id}
-              className={cn(
-                'min-w-0 rounded-lg border p-4 flex flex-col',
-                plan.featured
-                  ? 'bg-primary/5 text-foreground border-primary/40'
-                  : 'bg-card border-border',
-              )}
-            >
-              <div className="mb-2">
-                <div className="text-base font-bold">{plan.name}</div>
-                {plan.id !== 'free' && (
-                  <div className="text-xs text-muted-foreground">
-                    红包 {plan.welcomeBonus} · 日领 {plan.dailyDrip} 积分
-                  </div>
-                )}
+        <div className="flex justify-center">
+          <div role="group" aria-label="订阅周期" className="inline-flex rounded-full bg-muted p-1">
+            {(['monthly', 'yearly'] as const).map((cycle) => (
+              <button key={cycle} type="button" aria-pressed={billingCycle === cycle} onClick={() => setBillingCycle(cycle)} className={cn('min-w-24 rounded-full px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', billingCycle === cycle ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+                {cycle === 'monthly' ? '月付' : '年付'}
+              </button>
+            ))}
+          </div>
+        </div>
+        {awaitingPricing ? <PlanSkeletons /> : !pricingError && <div aria-busy={pricingLoading} className={PLAN_GRID}>
+          {plans.map((plan, index) => {
+            const price = billingCycle === 'yearly' ? plan.yearlyRmb : plan.monthlyRmb
+            const cadence = billingCycle === 'yearly' ? '年' : '月'
+            return (
+            <div key={plan.id} className={cn(PLAN_CARD, plan.featured ? 'border-primary bg-primary/[0.045] ring-1 ring-primary/25' : 'border-surface-border/70 bg-card')}>
+              <span className="absolute left-4 top-4 text-xs font-semibold tabular-nums text-muted-foreground">0{index + 1}</span>
+              {plan.featured && <span className="absolute right-3 top-3 rounded-full bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary">最常用</span>}
+              <PlanGlyph plan={plan} />
+              <h3 className="text-2xl font-bold">{plan.name}</h3>
+              <div className="mb-4 mt-2 flex min-h-12 items-baseline gap-1">
+                <span className="text-base font-medium">¥</span>
+                <span className="text-3xl font-semibold tabular-nums">{price.toLocaleString()}</span>
+                <span className="whitespace-nowrap text-sm text-muted-foreground">/ {cadence}</span>
               </div>
+              <dl className="mb-5 flex-1 border-t border-surface-border/70 text-sm">
+                <div className="flex min-h-12 items-center justify-between gap-2 border-b border-surface-border/70">
+                  <dt className="text-muted-foreground">首购红包</dt><dd className="text-right font-semibold tabular-nums">{plan.welcomeBonus ? `${plan.welcomeBonus.toLocaleString()} 积分` : '无'}</dd>
+                </div>
+                <div className="flex min-h-12 items-center justify-between gap-2 border-b border-surface-border/70">
+                  <dt className="text-muted-foreground">每日领取</dt><dd className="text-right font-semibold tabular-nums">{plan.dailyDrip ? `${plan.dailyDrip.toLocaleString()} 积分` : '无'}</dd>
+                </div>
+                {plan.features.slice(2).map((feature) => <div key={feature} className="py-2 text-xs leading-relaxed text-muted-foreground">{feature}</div>)}
+              </dl>
               {plan.id === 'free' ? (
-                <div className="mb-3">
-                  <span className="text-2xl font-bold">免费</span>
-                </div>
+                <div className="flex min-h-11 items-center justify-between rounded-full bg-muted px-4 text-sm font-medium text-muted-foreground">免费方案<Check size={17} aria-hidden="true" /></div>
               ) : (
-                <div className="mb-1">
-                  <span className="text-2xl font-bold">¥{plan.monthlyRmb}</span>
-                  <span className="text-xs ml-1 text-muted-foreground">/月</span>
-                </div>
-              )}
-              {plan.id !== 'free' && (
-                <div className="text-xs mb-3 text-muted-foreground">
-                  年付 ¥{plan.yearlyRmb}/年
-                </div>
-              )}
-              {plan.id === 'free' && <div className="mb-3" />}
-
-              <ul className="space-y-1.5 mb-4 flex-1">
-                {plan.features.map((feat) => (
-                  <li key={feat} className="flex items-start gap-1.5 text-xs">
-                    <Check size={12} className="mt-0.5 shrink-0 text-primary" />
-                    <span className="text-muted-foreground break-words">{feat}</span>
-                  </li>
-                ))}
-              </ul>
-
-              {plan.id !== 'free' && (
-                <div className="flex flex-col gap-1.5">
-                  <button
-                    onClick={() => handleSubscribe(plan, 'monthly')}
-                    disabled={purchasing || !!purchaseState || pricingLoading || pricingError}
-                    className="w-full rounded-md bg-primary py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                  >
-                    月付 · ¥{plan.monthlyRmb}
-                  </button>
-                  <button
-                    onClick={() => handleSubscribe(plan, 'yearly')}
-                    disabled={purchasing || !!purchaseState || pricingLoading || pricingError}
-                    className="w-full rounded-md bg-muted py-2 text-xs font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                  >
-                    年付 · ¥{plan.yearlyRmb}
-                  </button>
-                </div>
+                <button type="button" onClick={() => handleSubscribe(plan, billingCycle)} disabled={purchasing || !!purchaseState || pricingLoading || !!pricingError} className={cn('flex min-h-11 w-full items-center justify-between rounded-full px-3 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50', plan.featured ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'border border-surface-border bg-background text-foreground hover:bg-muted')}>
+                  <span>{purchasing ? '处理中…' : `升级到 ${plan.name}`}</span><span aria-hidden="true">→</span>
+                </button>
               )}
             </div>
-          ))}
-        </div>
+            )
+          })}
+        </div>}
       </SettingsSection>
 
       {/* ---- 待支付订单 ---- */}
@@ -392,11 +430,19 @@ export function SubscriptionSettings(): React.ReactElement {
       )}
 
       {/* ---- 充值积分块（用户自助充值） ---- */}
-      <RechargeSection />
+      <RechargeSection pricingLoading={pricingLoading} />
 
       {/* ---- VIP 叠加层 ---- */}
       <SettingsSection title="VIP 终身会员" description="VIP 为叠加权益，不替代套餐">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-y border-border py-4">
+        {awaitingPricing ? (
+          <SkeletonGroup label="正在加载会员权益" className="flex items-start justify-between gap-4 border-y border-border py-4">
+            <div className="flex flex-1 flex-col gap-3">
+              <Skeleton width="40%" height={24} />
+              {[0, 1, 2, 3].map(row => <Skeleton key={row} width="60%" height={12} />)}
+            </div>
+            <Skeleton width="6rem" height="2.5rem" />
+          </SkeletonGroup>
+        ) : <div className="flex flex-wrap items-start justify-between gap-4 border-y border-border py-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 mb-2">
               <Crown size={18} className="text-muted-foreground" />
@@ -419,7 +465,7 @@ export function SubscriptionSettings(): React.ReactElement {
           >
             购买 VIP
           </button>
-        </div>
+        </div>}
       </SettingsSection>
 
       {/* ---- 兑换码 ---- */}
