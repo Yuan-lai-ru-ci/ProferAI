@@ -538,7 +538,7 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
 
         {/* 工作台：主区与右栏合并进同一张卡片，中间只由右栏的 1px 左边线隔开。 */}
         <div className="main-area-glass-host flex flex-1 min-w-0 p-1.5 relative z-[60]">
-          <div className="flex h-full min-w-0 flex-1 overflow-hidden rounded-shell bg-content-area shadow-xl dark:shadow-sm">
+          <div className="flex h-full min-w-0 flex-1 overflow-hidden rounded-shell bg-content-area shadow-shell">
             <MainArea />
             {showRightPanel && (
               <div className="crt-sidebar relative flex shrink-0 items-stretch">

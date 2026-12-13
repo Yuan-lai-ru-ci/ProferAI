@@ -6,7 +6,7 @@ export const TOPBAR_CONTENT_HEIGHT = 37
  *
  * 三个地方必须共用同一数值，否则会出现「Tab 滚到胶囊下面」或「拖拽层压住窗口按钮」：
  * - `.topbar-actions-slot { right: 12px }`
- * - `.topbar-tabs-scroll { padding-right: calc(操作区宽度 + 12px) }`
+ * - `.topbar-tabs-viewport { right: calc(操作区宽度 + 12px) }`
  * - `.topbar-drag-surface { right: calc(操作区宽度 + 12px) }`
  */
 export const TOPBAR_ACTIONS_EDGE_GAP = 12

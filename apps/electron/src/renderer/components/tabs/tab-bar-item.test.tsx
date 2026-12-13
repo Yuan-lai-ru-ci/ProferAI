@@ -7,7 +7,7 @@ import { TabBarItem, type TabBarItemProps } from './TabBarItem'
 /**
  * 顶栏标签的防误触与状态表达：
  * - 重命名不再常驻铅笔按钮，避免高频切换标签时误点；
- * - 非激活运行标签用呼吸点表达，激活标签才保留状态环。
+ * - 普通和激活标签共用状态点；悬停和选中不能挤动相邻标签。
  */
 
 const baseProps: TabBarItemProps = {
@@ -50,17 +50,14 @@ test('没有重命名能力时标题不承诺双击行为', () => {
   expect(html).not.toContain('aria-label="重命名会话"')
 })
 
-test('非激活运行标签渲染呼吸点，而不是整圈状态环', () => {
-  const html = renderTabItem({ isStreaming: 'running' })
-  expect(html).toContain('title="运行中"')
-  expect(html).toContain('topbar-tab-status-running')
-})
-
-test('激活运行标签保留状态环，不重复渲染呼吸点', () => {
-  const html = renderTabItem({ isActive: true, isStreaming: 'running' })
-  expect(html).toContain('topbar-tab-active')
-  expect(html).toContain('topbar-tab-status-running')
-  expect(html).not.toContain('title="运行中"')
+test.each(['running', 'blocked', 'completed', 'interrupted'] as const)('切换激活态时保留唯一的 %s 状态点', (status) => {
+  const labels = { running: '运行中', blocked: '等待确认', completed: '已完成', interrupted: '已中断' }
+  for (const isActive of [false, true]) {
+    const html = renderTabItem({ isActive, isStreaming: status })
+    expect(html.match(/data-tab-status=/g)).toHaveLength(1)
+    expect(html).toContain(`title="${labels[status]}"`)
+    expect(html).not.toContain('topbar-tab-status-')
+  }
 })
 
 // 沿用仓库的受控 dispatcher：执行真实 handler，不模拟 DOM 事件分发。
@@ -198,8 +195,15 @@ test('Escape 取消不保存，blur 保存裁剪后的标题，成功退出编�
   expect(item.editing()).toBe(false)
 })
 
-test('标签保持完整圆角，不使用腰部形状；运行点使用共用类', () => {
-  expect(renderTabItem()).toContain('rounded-[8px] overflow-hidden')
-  expect(renderTabItem()).not.toContain('topbar-tab-shaped')
-  expect(renderTabItem({ isStreaming: 'running' })).toContain('topbar-tab-running-dot')
+test('普通标签悬停、选中时只改变关闭按钮可见性，草稿只保留固定入口', () => {
+  for (const isActive of [false, true]) {
+    const html = renderTabItem({ isActive })
+    expect(html).not.toContain('hover:min-w-')
+    expect(html).not.toContain('group-hover:w-')
+    expect(html).not.toContain('data-tab-status=')
+    expect(html).toContain('aria-label="关闭标签"')
+    const scratch = renderTabItem({ isActive, type: 'scratch' })
+    expect(scratch).toContain(`aria-selected="${isActive}"`)
+    expect(scratch).not.toContain('aria-label="关闭标签"')
+  }
 })

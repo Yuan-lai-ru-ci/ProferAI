@@ -68,7 +68,7 @@ function StatusDot({ status }: { status: SessionIndicatorStatus }): React.ReactE
   if (status === 'idle') return null
   return (
     <span
-      className={cn('size-1.5 shrink-0 rounded-full motion-reduce:animate-none', status === 'running' && 'topbar-tab-running-dot', SESSION_STATUS_DOT_CLASS[status])}
+      className={cn('size-1.5 shrink-0 rounded-full motion-reduce:animate-none', SESSION_STATUS_DOT_CLASS[status])}
       title={SESSION_STATUS_LABEL[status]}
       aria-hidden="true"
     />
@@ -146,12 +146,7 @@ export function TabGroupItem({
     <div
       data-tab-id={id}
       data-tab-group="true"
-      className={cn(
-        // w-fit：宽度由两个标题内容决定；min-w 只保证图标+按钮的基本可用宽度，
-        // max-w 防止超长标题把整条顶栏吃掉。中线位置由内容决定，见文件头说明。
-        'relative w-fit flex-none',
-        isActive ? 'min-w-[168px] max-w-[420px]' : 'min-w-[152px] max-w-[400px] hover:min-w-[168px]',
-      )}
+      className="relative w-fit min-w-[168px] max-w-[420px] flex-none"
       onMouseEnter={onHoverEnter}
       onMouseLeave={onHoverLeave}
     >
@@ -178,7 +173,7 @@ export function TabGroupItem({
         <span
           aria-hidden="true"
           className={cn(
-            'absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full',
+            'absolute left-1 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full',
             isActive ? 'bg-primary/60' : focusedSide === 'left' ? 'bg-primary/70' : 'bg-primary/40',
           )}
         />
@@ -224,7 +219,7 @@ export function TabGroupItem({
           tabIndex={-1}
           aria-label="解散组合"
           title="解散组合（两个标签都保留）"
-          className="hidden size-4 shrink-0 items-center justify-center rounded-sm group-hover:flex hover:bg-muted-foreground/20"
+          className="topbar-tab-action invisible flex size-4 shrink-0 items-center justify-center rounded-sm group-hover:visible group-focus-within:visible"
           onClick={(event) => {
             event.stopPropagation()
             onDissolve()
@@ -240,7 +235,7 @@ export function TabGroupItem({
               role="button"
               tabIndex={-1}
               aria-label="关闭组合（关闭两个标签）"
-              className="flex size-4 shrink-0 items-center justify-center rounded-sm opacity-60 transition-opacity hover:bg-muted-foreground/20 hover:opacity-100"
+              className="topbar-tab-action flex size-4 shrink-0 items-center justify-center rounded-sm"
               onClick={(event) => {
                 event.stopPropagation()
                 onCloseGroup()

@@ -157,7 +157,7 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
 
   const header = (
     <div className="relative" style={{ height: TOPBAR_HEIGHT }} data-tab-drop-target="right">
-      <div className="absolute inset-x-0 flex min-w-0 items-center gap-1 px-2" style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}>
+      <div className="absolute inset-x-0 z-10 flex min-w-0 items-start pl-2" style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}>
         <div className="titlebar-no-drag flex shrink-0 items-center">
           <FileViewTabs
             activeView={selected ? null : visibleTab}
@@ -177,7 +177,6 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
             }}
           />
         </div>
-        <span className="mx-0.5 h-4 w-px shrink-0 bg-foreground/10" aria-hidden="true" />
         <RightWorkTabs
           tabs={workTabs}
           selectedId={selected?.id ?? null}

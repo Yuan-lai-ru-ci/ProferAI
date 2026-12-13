@@ -273,16 +273,6 @@ export function TabBarItem({
           : type === 'plugin'
             ? <Blocks className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             : null
-  // 状态优先于聚焦态；所有边框都直接应用到 Tab 本体，确保完整贴合圆角。
-  const stateBorderClass = isStreaming === 'completed'
-    ? 'topbar-tab-status-completed'
-    : isStreaming === 'blocked'
-      ? 'topbar-tab-status-blocked'
-      : isStreaming === 'running'
-        ? 'topbar-tab-status-running'
-        : isActive
-          ? 'topbar-tab-focused'
-          : undefined
   // 仅会话 Tab 有消息预览价值；浏览器、文件预览等工作区 Tab 不显示空态面板。
   const canShowPreview = (type === 'chat' || type === 'agent') && previewItems.length > 0
   const showPreview = isHovered && !isActive && canShowPreview
@@ -299,16 +289,15 @@ export function TabBarItem({
         <button
           ref={buttonRef}
           type="button"
+          role="tab"
+          aria-selected={isActive}
           className={cn(
-            // 草稿入口是纯图标固定按钮，用略大于普通标签的圆角 + 更淡的默认描边（见 globals.css
-            // 的 .topbar-tab-scratch；顶栏规则权重高于 rounded-* 工具类，这里只做语义对齐）。
             'topbar-tab-scratch group relative flex h-[37px] w-[37px] items-center justify-center overflow-hidden rounded-[10px] px-0',
             'text-xs transition-colors select-none cursor-grab active:cursor-grabbing focus-visible:ring-0 focus-visible:ring-offset-0',
             'border border-transparent',
             isActive
               ? 'topbar-tab-active text-foreground'
               : 'topbar-tab-inactive text-muted-foreground hover:text-foreground',
-            stateBorderClass,
           )}
           onClick={handleClick}
           onMouseDown={handleMouseDown}
@@ -330,10 +319,8 @@ export function TabBarItem({
       data-tab-id={id}
       className={cn(
         // 空间宽裕时按内容自然宽度排列；拥挤时由 min-width + 横向滚动承接，不把单个标签撑满顶栏。
-        'relative w-fit max-w-[280px] flex-none transition-[min-width] duration-200 ease-out',
-        hideWorkspaceName
-          ? (isActive ? 'min-w-[144px]' : 'min-w-[128px] hover:min-w-[144px]')
-          : (isActive ? 'min-w-[132px]' : 'min-w-[116px] hover:min-w-[132px]'),
+        'relative w-fit max-w-[280px] flex-none',
+        hideWorkspaceName ? 'min-w-[144px]' : 'min-w-[132px]',
       )}
       onMouseEnter={onHoverEnter}
       onMouseLeave={onHoverLeave}
@@ -351,7 +338,6 @@ export function TabBarItem({
           isActive
             ? 'topbar-tab-active text-foreground'
             : 'topbar-tab-inactive text-muted-foreground hover:text-foreground',
-          stateBorderClass,
           isTearingOff && 'ring-2 ring-primary/70 ring-offset-0 bg-primary/10',
         )}
         onClick={handleClick}
@@ -361,17 +347,18 @@ export function TabBarItem({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
       >
-        {tabTypeIcon}
-
-        {/* 非激活标签的运行呼吸点：只提供环境感知，不抢激活标签的白色层级；
-         * 激活标签的运行状态仍由 2px 蓝色状态环表达（见 globals.css）。 */}
-        {isStreaming === 'running' && !isActive && (
-          <span
-            className={cn('topbar-tab-running-dot size-1.5 shrink-0 rounded-full motion-reduce:animate-none', SESSION_STATUS_DOT_CLASS.running)}
-            title={SESSION_STATUS_LABEL.running}
-            aria-hidden="true"
-          />
-        )}
+        <span className="relative flex shrink-0">
+          {tabTypeIcon}
+          {isStreaming !== 'idle' && (
+            <span
+              data-tab-status={isStreaming}
+              className={cn('absolute -right-0.5 -top-0.5 size-1.5 rounded-full motion-reduce:animate-none', SESSION_STATUS_DOT_CLASS[isStreaming])}
+              title={SESSION_STATUS_LABEL[isStreaming]}
+              role="img"
+              aria-label={SESSION_STATUS_LABEL[isStreaming]}
+            />
+          )}
+        </span>
 
         {/* 标题（窄状态下隐藏，用 spacer 撑开让关闭按钮靠右） */}
         {isNarrow ? (
@@ -437,22 +424,19 @@ export function TabBarItem({
         )}
 
         {workspaceName && !hideWorkspaceName && !isNarrow && (
-          <span className="shrink-0 px-1.5 py-0 rounded-full bg-primary/10 text-[10px] leading-4 workspace-badge font-medium truncate max-w-[86px]">
+          <span className="shrink-0 text-[10px] leading-4 workspace-badge truncate max-w-[86px]">
             {workspaceName}
           </span>
         )}
 
-        {/* 关闭按钮（scratch 类型不显示） */}
-        {!isScratch && (
+        {/* 始终保留关闭位，悬停时不改变标签的自然宽度。 */}
         <span
           role="button"
           tabIndex={-1}
+          aria-label="关闭标签"
           className={cn(
-            'h-4 shrink-0 rounded-sm flex items-center justify-center overflow-hidden',
-            isActive
-              ? 'w-4 opacity-60'
-              : 'w-0 opacity-0 group-hover:w-4 group-hover:opacity-100',
-            'hover:bg-muted-foreground/20 transition-[width,opacity]',
+            'topbar-tab-action flex size-4 shrink-0 items-center justify-center rounded-sm',
+            !isActive && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
           )}
           // 阻止标签按钮把关闭操作误判为拖拽开始；否则父级会 setPointerCapture，
           // 鼠标松开时关闭点击可能被拖拽流程吞掉。中键关闭不受影响。
@@ -463,10 +447,8 @@ export function TabBarItem({
             if (e.key === 'Enter' || e.key === ' ') handleCloseClick(e as unknown as React.MouseEvent)
           }}
         >
-          <X className="size-2.5" />
+          <X className="size-3" />
         </span>
-        )}
-
       </button>
 
       {/* 悬浮预览面板（Portal 渲染到 body） */}

@@ -3,13 +3,14 @@
  *
  * 会话文件 / 工作区文件 / 文件改动（远端内核再加系统文件）合并成一个「文件」Tab：
  * Tab 标题显示当前子视图，标题上的下拉切换子视图；「文件改动」有未读时在 Tab 上显示圆点。
- * 样式与右侧内容 Tab、主界面顶栏共用同一套浮起表面。
+ * 文件入口与内容标签共用融合页签外沿；视图切换按钮保持独立。
  */
 
 import * as React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { Check, ChevronDown, FileDiff, FolderOpen, FolderPlus, FolderTree, HardDrive, Paperclip } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -88,39 +89,42 @@ export function FileViewTabs({
   const views: AgentSidePanelTab[] = showSystemFiles
     ? ['workspace', 'system', ...(hideChanges ? [] : ['changes' as const])]
     : ['session', 'workspace', ...(hideChanges ? [] : ['changes' as const])]
-  const currentLabel = VIEW_META[currentView as keyof typeof VIEW_META]?.label ?? '文件'
+  const current = VIEW_META[currentView]
   const active = activeView !== null
 
   return (
     <DropdownMenu>
-      <div role="tablist" aria-label="文件视图" className="flex shrink-0 items-center">
+      <div role="tablist" aria-label="文件视图" className="topbar-tab-slot flex shrink-0 self-start items-start" style={{ height: TOPBAR_HEIGHT - TOPBAR_CONTENT_OFFSET }}>
         <div
           className={cn(
-            'relative flex h-[37px] shrink-0 items-center rounded-[8px] border border-transparent pl-2.5 pr-1 transition-colors select-none',
+            'relative flex h-[37px] shrink-0 items-center rounded-[8px] border border-transparent pr-1 transition-colors select-none',
             active
               ? 'topbar-tab-active text-foreground'
               : 'topbar-tab-inactive text-muted-foreground hover:text-foreground',
           )}
         >
-          {unseenChanges && currentView !== 'changes' && (
-            <span className="mr-1.5 size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
-          )}
           <button
             type="button"
             role="tab"
             aria-selected={active}
-            title={currentLabel}
+            title={current.label}
             onClick={() => onChangeView(currentView)}
-            className="flex h-full items-center text-xs cursor-pointer"
+            className="relative flex h-full items-center gap-1.5 pl-2.5 text-xs cursor-pointer"
           >
-            {currentLabel}
+            <span className="relative flex shrink-0">
+              {current.icon}
+              {unseenChanges && currentView !== 'changes' && (
+                <span className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-1 ring-tabbar" role="img" aria-label="有未读文件改动" />
+              )}
+            </span>
+            {current.label}
           </button>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               aria-label="切换文件视图"
               title="切换文件视图"
-              className="ml-0.5 flex size-5 items-center justify-center rounded-[4px] text-foreground/45 hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
+              className="topbar-tab-action relative ml-1 flex size-5 items-center justify-center rounded-[5px] cursor-pointer data-[state=open]:bg-foreground/10"
             >
               <ChevronDown className="size-3" />
             </button>

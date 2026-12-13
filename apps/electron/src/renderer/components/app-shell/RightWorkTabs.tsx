@@ -12,6 +12,7 @@
 
 import * as React from 'react'
 import { ArrowLeftToLine, FileText, Globe2, SquareTerminal, Volume2, X } from 'lucide-react'
+import { TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
   ContextMenu,
@@ -213,11 +214,12 @@ export function RightWorkTabs({
 }: RightWorkTabsProps): React.ReactElement {
   return (
     <div
-      className="relative flex h-[37px] min-w-0 flex-1 items-center"
+      className="relative flex min-w-0 flex-1 self-start"
+      style={{ height: TOPBAR_HEIGHT - TOPBAR_CONTENT_OFFSET }}
       data-tab-surface="right"
     >
       <ScrollRegion
-        className="flex h-[37px] min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        className="flex h-full min-w-0 flex-1 items-start gap-1 overflow-x-auto px-2"
         aria-label="右侧工作区"
       >
         {tabs.map((tab) => {
@@ -276,18 +278,20 @@ export function RightWorkTabs({
                 data-right-tab-close=""
                 aria-label={`关闭 ${tab.title}`}
                 className={cn(
-                  'flex size-4 shrink-0 items-center justify-center rounded-sm transition-opacity hover:bg-muted-foreground/20',
-                  isSelected ? 'opacity-60' : 'opacity-0 group-hover:opacity-100',
+                  'topbar-tab-action flex size-4 shrink-0 items-center justify-center rounded-sm',
+                  !isSelected && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                 )}
                 onClick={(event) => { event.stopPropagation(); onClose(tab.id) }}
               >
-                <X className="size-2.5" />
+                <X className="size-3" />
               </span>
             </button>
           )
           return (
             <ContextMenu key={tab.id}>
-              <ContextMenuTrigger asChild>{tabButton}</ContextMenuTrigger>
+              <ContextMenuTrigger asChild>
+                <div className="topbar-tab-slot flex min-w-0 shrink-0 items-start">{tabButton}</div>
+              </ContextMenuTrigger>
               <ContextMenuContent className="z-[9999] w-40 min-w-0 p-0.5">
                 <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => onMoveToMain(tab.id)}>
                   <ArrowLeftToLine size={14} />

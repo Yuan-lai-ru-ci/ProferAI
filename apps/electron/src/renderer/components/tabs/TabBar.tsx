@@ -971,8 +971,7 @@ function TabBarInner({
     return () => observer.disconnect();
   }, [visibleTopBarToolIds, showTabBarWindowControls, activeChatSessionId]);
 
-  // Tab ??????????????????????????????
-  // ????????????? flex-shrink ????????
+  // 宽度不足时先隐藏工作区名称，仍不足则横向滚动。
   type TabCompressionLevel = "full" | "title-only";
   const [tabCompressionLevel, setTabCompressionLevel] =
     React.useState<TabCompressionLevel>("full");
@@ -1006,7 +1005,7 @@ function TabBarInner({
         return;
       }
       // 用最后一个标签的右缘量两个量，而不是 clientWidth - scrollWidth：
-      // 滚动区带着 pr-1（右侧给操作胶囊让位），scrollWidth 会把那段留白也算进内容宽度，
+      // 滚动区带着 px-2（两侧给反向圆角留白），scrollWidth 会把那段留白也算进内容宽度，
       // 让空档凭空消失。rect 相减只关心标签真正的右缘，滚动时跟着 scroll 事件重算。
       const lastRight = last.getBoundingClientRect().right;
       // 标签实际占用的宽度，按视口右缘截断：滚出去的标签再长，这一层也不会越出视口。
@@ -1025,7 +1024,7 @@ function TabBarInner({
       el.removeEventListener("scroll", updateDragTail);
       observer.disconnect();
     };
-  }, [tabLayoutKey, tabCompressionLevel]);
+  }, [tabLayoutKey, tabCompressionLevel, tabGroups]);
 
   React.useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -1045,7 +1044,7 @@ function TabBarInner({
         return;
       }
 
-      // ??????????????????????????
+      // 只有完整内容能放下时才恢复徽标。
       if (
         fullTabsWidthRef.current !== null &&
         availableWidth >= fullTabsWidthRef.current
@@ -1058,7 +1057,7 @@ function TabBarInner({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [tabLayoutKey, tabCompressionLevel]);
+  }, [tabLayoutKey, tabCompressionLevel, tabGroups]);
 
   // ?? TabBar ?? ref????? tear-off ????????? TabBar ??
   const barRef = React.useRef<HTMLDivElement>(null);
@@ -1416,20 +1415,13 @@ function TabBarInner({
     };
   }, []);
 
-  // 新增 tab 时自动滚动到最右；其他布局变化回到左端，避免旧 scrollLeft 把首个 Tab 裁掉。
-  const prevTabCount = React.useRef(tabs.length);
-  const prevTabLayoutKey = React.useRef(tabLayoutKey);
+  // 只移动到足以露出选中页两侧圆角的位置。关闭或改名不再强制回到首项。
   React.useLayoutEffect(() => {
     const el = scrollRef.current;
-    const layoutChanged = prevTabLayoutKey.current !== tabLayoutKey;
-    if (el && tabs.length > prevTabCount.current) {
-      el.scrollTo({ left: el.scrollWidth, behavior: "smooth" });
-    } else if (el && layoutChanged) {
-      el.scrollLeft = 0;
-    }
-    prevTabCount.current = tabs.length;
-    prevTabLayoutKey.current = tabLayoutKey;
-  }, [tabLayoutKey, tabs.length]);
+    if (!el || el.querySelector('[data-tab-dragging="true"]')) return;
+    el.querySelector<HTMLElement>('[data-tab-id]:has(> .topbar-tab-active)')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabId, tabLayoutKey, tabCompressionLevel, tabGroups]);
 
   React.useEffect(() => {
     return () => {
@@ -1549,13 +1541,18 @@ function TabBarInner({
           aria-hidden="true"
         />
 
-        <div className="topbar-tabs-viewport absolute inset-0 overflow-hidden rounded-r-full">
+        {/* 视觉轮廓延伸到底线，按钮与拖拽层仍在原来的 37px 内容行。 */}
+        <div
+          className="topbar-tabs-viewport absolute left-0 top-0 overflow-clip"
+          style={{ bottom: TOPBAR_CONTENT_OFFSET + TOPBAR_CONTENT_HEIGHT - TOPBAR_HEIGHT }}
+        >
           <div
             ref={scrollRef}
             // 顶栏标签条把纵向滚轮换算成横向滚动，不参与全局平滑滚动
             data-smooth-wheel="off"
-            className="topbar-tabs-scroll flex min-w-0 items-center gap-1 overflow-x-auto pl-2 pr-1 scrollbar-none"
-            style={{ height: TOPBAR_CONTENT_HEIGHT }}
+            role="tablist"
+            aria-label="工作区标签"
+            className="topbar-tabs-scroll flex h-full min-w-0 items-start gap-1 overflow-x-auto px-2 scrollbar-none"
           >
             {tabs.map((tab) => {
               // 每个组合的两个成员在顶栏折叠成一个条目：跳过另一个成员，

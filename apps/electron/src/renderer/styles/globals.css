@@ -85,6 +85,8 @@
     --radius-2xl-extra: 8px;
     /* 外侧壳层圆角：左侧栏与工作台卡片共用。变量独立，避免调外层时连带放大对话框/卡片。 */
     --radius-shell: 14px;
+    /* 常驻面板之间只留 6px：轮廓不占布局，短投影不压到相邻面板正文。 */
+    --shadow-shell: 0 0 0 1px hsl(var(--foreground) / 0.07), 0 2px 5px -2px hsl(var(--overlay) / 0.12);
     --shadow-xs: 0 1px 1px 0 rgb(0 0 0 / 0.04);
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05), 0 1px 1px 0 rgb(0 0 0 / 0.04);
     --shadow-md: 0 4px 8px -2px rgb(0 0 0 / 0.08), 0 2px 4px -1px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.04);
@@ -96,6 +98,7 @@
   }
 
   .dark {
+    --shadow-shell: 0 0 0 1px hsl(var(--foreground) / 0.09), 0 2px 5px -2px hsl(var(--overlay) / 0.35);
     --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.4);
     --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.5), inset 0 1px 0 0 hsl(0 0% 100% / 0.03);
     --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.55), 0 2px 4px 0 rgb(0 0 0 / 0.35), inset 0 1px 0 0 hsl(0 0% 100% / 0.04);
@@ -652,18 +655,25 @@
   }
   /* 主窗口与各独立窗口的根都是 h-screen：视口外的任何残留（视图树重建时未卸载的旧树、
      误挂的第二个界面）不得把页面撑出滚动条。历史故障里“一上一下两个聊天界面、
-     整页可上下滚”就是多余节点把根撑高；这里由 #root 统一裁剪，滚动只发生在内部容器。 */
+     整页可上下滚”就是多余节点把根撑高；这里由 #root 统一裁剪，滚动只发生在内部容器。
+
+     必须是 clip 而不是 hidden：overflow:hidden 仍会生成滚动容器，任何
+     scrollIntoView（导航、搜索、模型选择器、消息定位都会用）都能把整个界面往上推，
+     表现为顶栏和侧栏顶部被顶出视口、又无法手动滚回来。clip 不生成滚动容器，
+     滚动位置永远是 0。 */
   html,
   body,
   #root {
     height: 100%;
-  }
-  #root {
-    overflow: hidden;
+    overflow: clip;
   }
   body {
     @apply bg-background text-foreground;
   }
+}
+
+.shadow-shell {
+  box-shadow: var(--shadow-shell);
 }
 
 /* Draggable title bar region for Electron window */
@@ -737,15 +747,6 @@ body.profer-js-window-drag .titlebar-drag-region {
   z-index: 30;
   -webkit-app-region: drag;
   app-region: drag;
-}
-
-/* 侧栏 rail：图标统一加深加粗。
- *
- * lucide 默认 stroke-width 2，在 17px 尺寸 + 58% 前景色下偏细偏淡；
- * 这里用 CSS 统一覆盖，避免每个调用点都要手写 strokeWidth，
- * 以后 rail 新增入口自动继承。 */
-[data-profer-rail] svg {
-  stroke-width: 2.2;
 }
 
 /* Windows 自定义窗口控制按钮
@@ -1186,9 +1187,53 @@ body.profer-js-window-drag .titlebar-drag-region {
   z-index: 0;
 }
 
-/* 顶部工具栏下方不保留分隔线，让它与后方区域保持一体。 */
-.topbar-editorial.tabbar-bg::after {
-  display: none;
+/* 两栏共用同一条实色底线，选中页覆盖底线并融入内容区。 */
+.topbar-editorial.tabbar-bg {
+  --page-fill: hsl(var(--content-area));
+  --page-edge: color-mix(in srgb, hsl(var(--foreground)) 13%, var(--page-fill));
+}
+
+.topbar-editorial.tabbar-bg:not([data-tab-drop-active="true"])::after {
+  background: var(--page-edge);
+}
+
+/* 默认浅色：纸面承载阅读，白色只用于可操作的前景；导航比纸面低一档。 */
+:root:not(.dark, [class*="skin-"], [class*="theme-"]) {
+  --foreground: 200 11% 16%;
+  --muted-foreground: 192 6% 37%;
+  --primary: 193 45% 29%;
+  --primary-foreground: 0 0% 100%;
+  --focus-ring: var(--primary);
+  --ring: var(--primary);
+  --shell-surface: 48 6% 86%;
+  --sidebar-surface: 48 10% 93%;
+  --tabbar-surface: 48 8% 90%;
+  --content-area: 48 18% 96%;
+  --message-surface: var(--content-area);
+  --input-surface: var(--raised-surface);
+  --surface-border: 60 4% 80%;
+  --composer-elevation: 0 2px 3px -1px hsl(var(--foreground) / 0.06), 0 9px 22px -8px hsl(var(--foreground) / 0.12);
+
+  & .topbar-editorial.tabbar-bg {
+    --page-edge: hsl(var(--surface-border));
+    --tab-label-muted: 0.68;
+    background-color: hsl(var(--tabbar-surface));
+  }
+  & [data-profer-sidebar] {
+    --muted: 48 7% 88%;
+  }
+  & :is(.mode-btn-selected, .session-item-selected, .agent-session-item-active) {
+    color: hsl(var(--primary));
+  }
+  & :is(.session-item-selected, .agent-session-item-active) {
+    background-color: hsl(var(--primary) / 0.11);
+  }
+  & .message-content .prose {
+    --tw-prose-body: hsl(var(--foreground));
+    --tw-prose-counters: hsl(var(--primary));
+  }
+  & .message-header-model { color: hsl(var(--foreground)); }
+  & .message-time { color: hsl(var(--muted-foreground)); }
 }
 
 /* 跨栏拖动落点：主顶栏与右栏顶栏/标签带共用 `data-tab-surface` 协议。
@@ -1215,113 +1260,111 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   opacity: 0.4;
 }
 
-/* 顶栏共用表面：选中态浮起，未选中态无框融入背景。颜色与阴影跟随主题。 */
-.topbar-editorial .topbar-tab-active,
-.topbar-editorial .topbar-tab-inactive {
+/* 普通、组合、文件入口与右栏工作页共用相同的按钮基线。 */
+.topbar-editorial :is(.topbar-tab-active, .topbar-tab-inactive) {
+  position: relative;
+  padding-top: 3px;
   border-radius: 8px;
   outline: none;
-}
-
-.topbar-editorial .topbar-tab-active {
-  background-color: hsl(var(--tab-active-surface));
-  border-color: transparent;
-  color: hsl(var(--foreground));
-  box-shadow: var(--shadow-tab);
-}
-
-/* 激活标签不再反白：图标、标题、徽标都保持常规前景色，只有表面层级抬升。
- * 徽标仍用 primary 淡底区分，但不再需要为深色底准备反色文字。 */
-.topbar-editorial .topbar-tab-active .workspace-badge {
-  background-color: hsl(var(--primary) / 0.10);
-  color: hsl(var(--primary));
-}
-
-.topbar-editorial .topbar-tab-inactive {
-  /* 未选中标签不再画框线：直接融进顶栏背景，只靠 hover / 激活态表达层级。 */
   border-color: transparent;
   background-color: transparent;
 }
 
-/* 草稿入口是 37×37 纯图标固定按钮：圆角 10px（比普通标签的 8px 略柔）。
- * 插在 .topbar-tab-inactive 默认值之后，同时用 :where() 把权重压回 (0,2,0)：
- * 既能盖过 inactive 的默认描边，又让本文之后的 .topbar-tab-focused /
- * .topbar-tab-status-* 语义边框（权重同为 (0,2,0)，靠顺序胜出）照常生效；
- * :hover 权重为 (0,3,0)，也依旧保留 hover 变深的反馈。
- * 反例：写成 .topbar-tab-scratch.topbar-tab-inactive 得到 (0,3,0)，
- * 会把聚焦色和 running/blocked/completed 状态环一起压掉。 */
-.topbar-editorial .topbar-tab-scratch {
-  border-radius: 10px;
+/* 悬停只画内收的 29px 底色；37px 点击区不缩小，底线仍只接入选中页。 */
+.topbar-editorial .topbar-tab-inactive::before {
+  content: '';
+  position: absolute;
+  inset: 4px 1px 2px;
+  border-radius: 7px;
+  pointer-events: none;
+  transition: background-color 120ms ease-out;
 }
 
-/* 纯图标按钮同样不画默认框线，只在 hover 时浮出。 */
-.topbar-editorial .topbar-tab-inactive:where(.topbar-tab-scratch) {
-  border-color: transparent;
+.topbar-editorial .topbar-tab-inactive:hover::before {
+  background-color: hsl(var(--foreground) / 0.065);
 }
 
-/* hover 是“预备选中”的中间层：只抬半浮起表面，不加描边。 */
-.topbar-editorial .topbar-tab-inactive:hover {
-  border-color: transparent;
-  background-color: hsl(var(--tab-active-surface) / 0.55);
-  box-shadow: none;
+.topbar-editorial .topbar-tab-action {
+  color: hsl(var(--foreground) / 0.58);
+  transition: opacity 120ms ease-out, color 100ms, background-color 100ms;
 }
 
-/* 运行是环境信息：未选中标签仅在 hover / 键盘聚焦时浮出微型呼吸点。
- * 保留占位，避免移入时标题与关闭按钮位移。blocked / completed 提醒不随之隐藏。 */
-.topbar-editorial .topbar-tab-running-dot {
-  opacity: 0;
-  animation: none;
-  transition: opacity 120ms ease;
+.topbar-editorial .topbar-tab-action:hover {
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--foreground) / 0.12);
 }
 
-.topbar-editorial :is(.topbar-tab-active, .topbar-tab-inactive):is(:hover, :focus-within) .topbar-tab-running-dot {
-  opacity: 1;
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+.topbar-editorial :is([data-tab-id], .topbar-tab-slot) {
+  position: relative;
+  height: 100%;
+  scroll-margin-inline: 8px;
 }
 
-/* 会话状态：blocked / completed 保留完整圆角状态环（需要打断或结果提醒）；
- * running 在非激活标签上交给 TabBarItem 的呼吸点（环境感知），不再整圈描边，
- * 只有当前激活标签保留细环，避免“正在运行”在顶栏里变成一排高饱和边框。 */
-.topbar-editorial .topbar-tab-status-blocked,
-.topbar-editorial .topbar-tab-status-completed {
-  border-width: 2px;
+/* 边框在按钮外绘制：保留标题裁剪、原有点击区和拖动时的位移。 */
+.topbar-editorial :is([data-tab-id], .topbar-tab-slot):has(> .topbar-tab-active) {
+  z-index: 1;
 }
 
-.topbar-editorial .topbar-tab-active.topbar-tab-status-running {
-  border-width: 2px;
-  border-color: hsl(217 91% 60%); /* blue-500：左侧栏 running */
-  animation: topbar-tab-status-pulse 1.8s ease-in-out infinite;
+.topbar-editorial :is([data-tab-id], .topbar-tab-slot):has(> .topbar-tab-active)::before {
+  content: '';
+  position: absolute;
+  inset: 4px 0 8px;
+  background: var(--page-fill);
+  border: 1px solid var(--page-edge);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  pointer-events: none;
 }
 
-.topbar-editorial .topbar-tab-status-blocked {
-  border-color: hsl(25 95% 53%); /* orange-500：左侧栏 blocked */
+/* 底部两侧各 9px：8px 反向圆角加 1px 描边，中心始终铺满正文底色。 */
+.topbar-editorial :is([data-tab-id], .topbar-tab-slot):has(> .topbar-tab-active)::after {
+  content: '';
+  position: absolute;
+  inset: auto -8px 0;
+  height: 8px;
+  --curve: transparent 7.5px, var(--page-edge) 8px 8.6px, var(--page-fill) 9px;
+  background:
+    radial-gradient(circle at left top, var(--curve)) left / 9px 100% no-repeat,
+    radial-gradient(circle at right top, var(--curve)) right / 9px 100% no-repeat,
+    linear-gradient(var(--page-fill) 0 0) center / calc(100% - 18px) 100% no-repeat;
+  pointer-events: none;
 }
 
-.topbar-editorial .topbar-tab-status-completed {
-  border-color: hsl(142 71% 45%); /* green-500：左侧会话列表 completed */
+.topbar-editorial .topbar-tab-active {
+  z-index: 1;
+  color: hsl(var(--foreground));
+  -webkit-text-stroke: 0.15px;
 }
 
-/* active 已由白色浮起表面表达，不再额外画 primary 环；键盘焦点走 focus-visible。 */
-.topbar-editorial .topbar-tab-focused {
-  border-color: transparent;
+/* 右栏按钮本身承担 scrollIntoView，滚到边缘时仍需露出反向圆角。 */
+.topbar-editorial [data-right-tab-id] {
+  scroll-margin-inline: 8px;
 }
 
-/* 深色主题的 inactive 规则选择器更具体；只保留 blocked / completed 的状态色。 */
-.dark .topbar-editorial .topbar-tab-inactive.topbar-tab-status-blocked {
-  border-color: hsl(25 95% 53%);
+.topbar-tabs-scroll [data-tab-status] {
+  box-shadow: 0 0 0 1px hsl(var(--tabbar-surface));
 }
 
-.dark .topbar-editorial .topbar-tab-inactive.topbar-tab-status-completed {
-  border-color: hsl(142 71% 45%);
+.topbar-tabs-scroll .topbar-tab-active [data-tab-status] {
+  box-shadow: 0 0 0 1px var(--page-fill);
 }
 
-@keyframes topbar-tab-status-pulse {
-  0%,
-  100% {
-    border-color: hsl(217 91% 60% / 0.72);
-  }
-  50% {
-    border-color: hsl(217 91% 60%);
-  }
+.topbar-tabs-scroll .workspace-badge {
+  color: hsl(var(--foreground) / var(--tab-label-muted, 0.57));
+  -webkit-text-stroke: 0;
+}
+
+/* 仅分隔相邻的非选中页；悬停两侧不再多画一条线。 */
+.topbar-editorial :is([data-tab-id], .topbar-tab-slot):not(:hover):has(> .topbar-tab-inactive)
+  + :is([data-tab-id], .topbar-tab-slot):not(:hover):has(> .topbar-tab-inactive)::before {
+  content: '';
+  position: absolute;
+  left: -2px;
+  top: 14px;
+  width: 1px;
+  height: 13px;
+  background: hsl(var(--foreground) / 0.13);
+  pointer-events: none;
 }
 
 /* 高对比度下选中 Tab 仍须可辨。
@@ -1347,13 +1390,8 @@ button[data-right-tab-id][data-tab-dragging='true'] {
     border-color: ButtonBorder;
   }
 
-  /* 会话状态环保留可见的 2px 描边；具体状态不再用颜色区分（颜色单通道表达
-     在无色彩环境下不可用），仅确保环本身可见。 */
-  .topbar-editorial .topbar-tab-status-running,
-  .topbar-editorial .topbar-tab-status-blocked,
-  .topbar-editorial .topbar-tab-status-completed,
-  .topbar-editorial .topbar-tab-focused {
-    border-color: ButtonText;
+  .topbar-editorial [data-tab-status] {
+    outline: 1px solid currentColor;
   }
 }
 
@@ -1370,13 +1408,13 @@ button[data-right-tab-id][data-tab-dragging='true'] {
  * 那些盒子带 no-drag 就会盖到左侧栏顶部、把侧栏的 drag 区从窗口命中区里减掉；Chromium
  * 合成拖拽区时不套 overflow 裁剪、也不看 z-index，只能靠几何不越界来保证。
  * 变量缺席（例如无标签的空顶栏）时宽度回落到 auto，仍由 left/right 撑满。 */
-.topbar-editorial .topbar-drag-surface {
+.topbar-editorial .topbar-drag-surface,
+.topbar-editorial .topbar-tabs-viewport {
   right: calc(var(--topbar-actions-width, 0px) + 12px);
-  width: var(--topbar-drag-tail, auto);
 }
 
-.topbar-editorial .topbar-tabs-scroll {
-  padding-right: calc(var(--topbar-actions-width, 0px) + 12px);
+.topbar-editorial .topbar-drag-surface {
+  width: var(--topbar-drag-tail, auto);
 }
 
 /* 右侧操作区是浮在顶栏里的次级控件簇，不是与标签同高的主控件：
@@ -1391,10 +1429,9 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   isolation: isolate;
   min-width: max-content;
   padding: 2px 4px;
-  border: 1px solid hsl(var(--surface-border) / 0.55);
+  border: 1px solid hsl(var(--surface-border) / 0.4);
   border-radius: 999px;
-  background: hsl(var(--control-surface) / 0.88);
-  box-shadow: 0 1px 2px hsl(var(--overlay) / 0.05);
+  background: hsl(var(--control-surface) / 0.72);
   overflow: visible;
 }
 
@@ -1459,14 +1496,8 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   outline-offset: -2px;
 }
 
-/* 空间导航的通用焦点环会给按钮叠一层 4px 外扩 box-shadow；
- * 顶栏标签已经有自己的浮起阴影，必须在这里覆盖掉，否则会出现“外层浅环 + 内层白框”的双层框。 */
-.topbar-editorial .topbar-tab-active:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: -2px;
-  box-shadow: var(--shadow-tab);
-}
-
+/* 顶栏键盘焦点只画内环，不在页签外叠加阴影。 */
+.topbar-editorial .topbar-tab-active:focus-visible,
 .topbar-editorial .topbar-tab-inactive:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: -2px;
@@ -1476,18 +1507,9 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 @media (prefers-reduced-motion: reduce) {
   .topbar-editorial .topbar-tab-active,
   .topbar-editorial .topbar-tab-inactive,
+  .topbar-editorial .topbar-tab-inactive::before,
+  .topbar-editorial .topbar-tab-action,
   .topbar-editorial .topbar-tool-button {
-    transition: none;
-  }
-
-  /* 会话状态环的无限脉冲属于自动播放动画，必须跟随系统的「减少动态效果」。 */
-  .topbar-editorial .topbar-tab-status-running {
-    animation: none;
-  }
-
-  .topbar-editorial .topbar-tab-running-dot,
-  .topbar-editorial :is(.topbar-tab-active, .topbar-tab-inactive):is(:hover, :focus-within) .topbar-tab-running-dot {
-    animation: none;
     transition: none;
   }
 }
@@ -1517,6 +1539,15 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 /* 输入模式容器可先挂载资料引用、附件等辅助区；不能再以 first-child 推断输入框。 */
 .agent-input-surface {
   background-color: hsl(var(--input-surface)) !important;
+}
+
+/* 普通输入卡片只在外沿反馈焦点，计划模式和拖放沿用各自的提示线。 */
+.agent-input-surface:where(:not(.plan-mode-border, .border-dashed)) {
+  box-shadow: var(--shadow-xs);
+}
+
+.agent-input-surface:where(:not(.plan-mode-border, .border-dashed)):focus-within {
+  box-shadow: 0 0 0 2px hsl(var(--focus-ring) / 0.16), var(--shadow-xs);
 }
 
 /* 雾纸暖灰：经典界面默认以 background 覆盖输入表面，这里恢复专用输入 token。 */
@@ -1568,21 +1599,7 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow: inset 0 -1px 0 0 hsl(var(--border) / 0.6);
 }
 
-/* 顶栏状态环：running 只作用于激活标签；blocked / completed 对所有标签生效。 */
-.topbar-editorial button.topbar-tab-active.topbar-tab-status-running {
-  border: 2px solid hsl(217 91% 60%) !important;
-  animation: topbar-tab-status-pulse 1.8s ease-in-out infinite;
-}
-
-.topbar-editorial button.topbar-tab-status-blocked {
-  border: 2px solid hsl(25 95% 53%) !important;
-}
-
-.topbar-editorial button.topbar-tab-status-completed {
-  border: 2px solid hsl(142 71% 45%) !important;
-}
-
-/* 浏览器工作区里的托管标签与顶栏共用同一套浮起策略，避免两处 active 视觉分叉。 */
+/* 浏览器工作区里的托管标签保留独立的浮起表面。 */
 .managed-browser-tab-active {
   background-color: hsl(var(--tab-active-surface));
   color: hsl(var(--foreground));
@@ -1604,8 +1621,24 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   outline-offset: -2px;
 }
 
-.ui-classic .agent-input-surface {
+/* 经典深色和自定义皮肤保留原有叠色；默认浅色使用不透明的输入表面。 */
+.ui-classic:where(.dark, [class*="skin-"], [class*="theme-"]) .agent-input-surface {
   background-color: hsl(var(--background) / 0.7) !important;
+}
+
+:root:not(.dark, [class*="skin-"], [class*="theme-"]) .agent-input-surface {
+  &:not(.plan-mode-border, .border-dashed) {
+    border-color: hsl(var(--surface-border));
+    box-shadow: var(--composer-elevation);
+  }
+  &:not(.plan-mode-border, .border-dashed):focus-within {
+    border-color: hsl(var(--focus-ring) / 0.58);
+    box-shadow: 0 0 0 2px hsl(var(--focus-ring) / 0.09), var(--composer-elevation);
+  }
+  & .ProseMirror p.is-editor-empty:first-child::before {
+    color: hsl(var(--muted-foreground));
+    opacity: 1;
+  }
 }
 
 /* 云朵舞者：经典界面下输入框改用更浅的专用输入表面，避免暖灰叠色后发粉。 */
