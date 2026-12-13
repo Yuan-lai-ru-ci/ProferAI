@@ -86,7 +86,7 @@ import { createCoreChatTools } from './chat-tools'
 import { createCoreChatPayloadHost, CHAT_PAYLOAD_WRITER_ID } from './chat-payload-host'
 import { loadCoreMcpServers } from './mcp-resources'
 import { buildPiMcpTools, discoverExternalMcpTools, PiMcpClientManager, type PiMcpServers } from '@profer/agent-provider-pi/pi/mcp-tools'
-import { withLoadedMcpServerNames } from '@profer/shared'
+import { applyTurnResourcePolicy, projectWorkPolicy, withLoadedMcpServerNames, type WorkPolicySummary } from '@profer/shared'
 import { prepareCoreWorkspaceSkills } from './skill-resources'
 import { resolveCorePreset } from './preset-resources'
 import { assertSafeSkillSegment } from '@profer/agent-provider-pi/skills/skill-path-security'
@@ -131,6 +131,7 @@ export interface CoreEvent {
 }
 
 export interface CoreAgentRuntime {
+  getWorkPolicy(session: AgentSessionMeta): WorkPolicySummary | null
   payloads: ReturnType<typeof createCorePayloadReader>
   domainOperation: ReturnType<typeof createCoreDomainOperations>
   /** 用户档案访问密码（owner 可设置；配对连接的档案域操作必须校验）。 */
@@ -1100,7 +1101,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         // Pi 的工具包装已执行同一个 prepared.canUseTool；写入前仍校验 plan，避免双重审批。
         const planningOperations = createPlanningOperations(undefined, true)
         const planningTools = await loadPiPlanningToolDefinitions({ sessionId: session.id, workspaceId: session.workspaceId }, planningOperations)
-        const automationTools = await loadPiAutomationToolDefinitions(automationContext, automationOperations)
+        const automationTools = resources.policy.skipAutomationOnce ? [] : await loadPiAutomationToolDefinitions(automationContext, automationOperations)
         const collaborationTools = await loadPiCollaborationTools(delegationContext, delegations, disabledTools)
         const hostTools = hostConnectionId ? await loadCorePiHostTools(hostToolsFor(session), hostContext) : []
         const computerTools = hostConnectionId
@@ -1193,7 +1194,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           return handler(args, context)
         }, extra),
       }
-      await injectAutomationMcpServer(automationSdk, mcpServers, automationContext, disabledTools, automationOperations)
+      if (!resources.policy.skipAutomationOnce) await injectAutomationMcpServer(automationSdk, mcpServers, automationContext, disabledTools, automationOperations)
       const collaborationSdk: Pick<typeof sdk, 'tool' | 'createSdkMcpServer'> = {
         createSdkMcpServer: inventorySdk.createSdkMcpServer,
         tool: (name, description, schema, handler, extra) => sdk.tool(name, description, schema, async (args, context) => {
@@ -1268,12 +1269,15 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         effort: effort ?? 'high',
         sdkPermissionMode: effectiveMode(input.sessionId), allowDangerouslySkipPermissions: true,
         systemPrompt: typeof prepared.systemPrompt === 'string' ? prepared.systemPrompt : corePrompt,
-        settings: { sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: projectContext.additionalDirectories, denyRead: [] } }, persistSession: true },
+        settings: {
+          ...((resources.policy.skipMemoryReadOnce || resources.policy.disabledToolGroups.includes('memory')) && { autoMemoryEnabled: false }),
+          sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: projectContext.additionalDirectories, denyRead: [] } }, persistSession: true,
+        },
         skills: [], plugins: [],
         mcpServers,
         // 写工具不得通过 allowedTools 绕过 auto 的 canUseTool 审批。
         allowedTools: ['Read', 'Glob', 'Grep'],
-        disallowedTools: [...disabledTools, 'WebFetch', 'WebSearch'],
+        disallowedTools: [...disabledTools, 'WebFetch', 'WebSearch', ...(resources.policy.skipDelegationOnce ? ['Agent', 'Task'] : [])],
       }
     },
   }
@@ -1682,6 +1686,14 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   }
   const profileAccess = createCoreProfileAccess(config.configDir)
   const runtime: CoreAgentRuntime = {
+    getWorkPolicy(session) {
+      const run = presetRuns.get(session.id)
+      if (run) return projectWorkPolicy(run.resources.policy, 'running', modeForResources(session, run.resources))
+      if (coordinator.ownership.getOwner(session.id)) return null
+      const workspace = workspaces.list().find(item => item.id === session.workspaceId)
+      const resources = resolveResources(session, workspace)
+      return projectWorkPolicy(resources.policy, 'preview', modeForResources(session, resources))
+    },
     payloads,
     profileAccess,
     domainOperation: createCoreDomainOperations({ context: { config, workspaces }, payloads, listSessions: () => sessions.list(),
@@ -1948,7 +1960,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         assertAcceptingRuns()
         const current = sessions.getMeta(session.id)!
         const workspace = workspaces.list().find(workspace => workspace.id === current.workspaceId)
-        const resources = resolveResources(current, workspace)
+        const resolved = resolveResources(current, workspace)
+        const resources = { ...resolved, policy: applyTurnResourcePolicy(resolved.policy, query.initiator === 'user' ? options : undefined) }
         const release = mcpManager.beginRun(`${config.configDir}:${current.workspaceId ?? 'none'}`)
         mcpRuns.set(query.runId, { servers: {}, release })
         const servers = loadCoreMcpServers(resources.configDir, workspace?.storageMode === 'project', resources.policy, { configDir: config.configDir, workspaceId: current.workspaceId })

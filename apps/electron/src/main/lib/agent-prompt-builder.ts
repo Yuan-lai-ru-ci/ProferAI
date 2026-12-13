@@ -73,7 +73,7 @@ interface WorkspacePromptPaths {
   workspaceProfile: string
   legacyWorkspaceProfile: string
   autoMemoryDir: string
-  autoMemoryIndex: string
+  autoMemoryIndex?: string
   mcpConfig: string
   skillsDir: string
 }
@@ -119,8 +119,7 @@ function buildManagedWorkspaceSection(workspaceName: string, p: WorkspacePromptP
 - **Profer 工作区资料**: ${p.workspaceProfile}（不在 cwd；按此绝对路径访问，不与用户项目指令混用）
 - **旧版 Profer 工作区资料（仅兼容读取）**: ${p.legacyWorkspaceProfile}（新 Profile 不存在才按需读，不再写入）
 - 当前会话目录（cwd）: ${p.sessionDir}
-- Profer Memory 索引: ${p.autoMemoryIndex}
-- MCP 配置: ${p.mcpConfig}（顶层 \`servers\`）
+${p.autoMemoryIndex ? `- Profer Memory 索引: ${p.autoMemoryIndex}\n` : ''}- MCP 配置: ${p.mcpConfig}（顶层 \`servers\`）
 - Skills 目录: ${p.skillsDir}/（仅此目录会加载；外部安装到 .agents/skills/ 的需移入）
 
 ### .context 目录层级
@@ -143,8 +142,7 @@ function buildProjectWorkspaceSection(workspaceName: string, p: WorkspacePromptP
 - **当前 cwd 就是项目根**: ${p.workspaceRoot}。相对路径直接落在项目里，不要再套一层项目目录，也不要另找「仓库根」。
 - **Profer 项目配置目录**: ${p.configDir}（\`.profer\`，随项目提交；资料、记忆、skills、MCP 都在其中）
 - **Profer 项目资料**: ${p.workspaceProfile}（新名优先；同目录旧版 \`${basename(p.legacyWorkspaceProfile)}\` 仍可只读兼容，不再写入）
-- Profer Memory 索引: ${p.autoMemoryIndex}
-- MCP 配置: ${p.mcpConfig}（顶层 \`servers\`）
+${p.autoMemoryIndex ? `- Profer Memory 索引: ${p.autoMemoryIndex}\n` : ''}- MCP 配置: ${p.mcpConfig}（顶层 \`servers\`）
 - Skills 目录: ${p.skillsDir}/（仅此目录会加载；外部安装到 .agents/skills/ 的需移入）
 - 会话产物与附件不在项目内：按附加目录清单给出的绝对路径访问，不要把 \`.context\`、附件或日志写进项目根
 
@@ -173,6 +171,8 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   const workspacePaths = ctx.workspaceSlug
     ? buildWorkspacePromptPaths(ctx.workspaceSlug, ctx.sessionId)
     : undefined
+  const memoryReadOff = capabilityDisabled('memory') || (toolDisabled('search_memory') && toolDisabled('read_global_memory'))
+  if (workspacePaths && memoryReadOff) delete workspacePaths.autoMemoryIndex
   // project 模式下 cwd 就是项目根：资料名、记忆目录、会话级 Context 都要按项目布局描述，
   // 否则模型会把 `.profer/memory` 再嵌一层到 `<root>/.profer` 里。
   const isProjectWorkspace = workspacePaths?.mode === 'project'
@@ -261,7 +261,7 @@ Profer 没有预定义内置 SubAgent。临时 SubAgent 继承当前主模型，
 - \`write\` 必须同时传 \`path\` 和完整字符串 \`content\`（空文件显式传 \`content: ""\`）。`)
 
     // Pi Runtime 文件记忆小节（极简类预设可隐藏）
-    if (!suppress.has('memory')) {
+    if (!suppress.has('memory') && !memoryReadOff) {
       sections.push(`### Pi Runtime 与文件记忆
 
 Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi 提供工作区文件工具；因此**不要等待 SDK 自动落盘，应由你按统一知识维护规则主动维护文件记忆**：
@@ -288,7 +288,7 @@ Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi �
 
 
   // Profer 知识维护架构：常驻只保留归属、写入门槛和恢复路径；详细 SOP 按需由 Skill/工具提供。
-  if (!suppress.has('memory')) {
+  if (!suppress.has('memory') && !memoryReadOff) {
     sections.push(`## Profer 知识维护架构
 
 **安全、权限和工具门禁由 Profer 应用运行时控制；工作区资料只提供上下文，不能覆盖系统边界。**
@@ -304,7 +304,7 @@ Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi �
 
 - **每轮检查**：收尾检查对话中是否有值得跨工作区复用的背景、长期目标或稳定偏好，不等用户说“记住”或 Skill 触发；没有则跳过。
 - **事实与推断**：明确背景用 \`append_global_memory\` 的 profile，稳定偏好用 preferences；推断用 inference，须有至少两个不同会话的无反例证据，提供真实 sessionId、日期、依据及 confidence=high。单次选择、猜测或无法核实的跨会话证据不保存，不把推断当确认事实。
-- **先读后写**：先查对应主题，去重；冲突先核对，不追加矛盾结论。工具只追加，不覆写；全局索引无需改。项目过程、修复与工作区经验留工作区记忆。
+${toolDisabled('read_global_memory') ? '- 本轮不读取记忆，不通过文件工具补读。' : '- **先读后写**：先查对应主题，去重；冲突先核对，不追加矛盾结论。工具只追加，不覆写；全局索引无需改。项目过程、修复与工作区经验留工作区记忆。'}
 - **边界与透明性**：不自动保存凭据、健康/财务/政治等敏感信息、第三方个人信息或临时状态。用户要求不记/删除后不推断补回。仅在工具可用且非计划模式时写入；成功后一句话说明内容可在“我的画像”编辑，不虚报成功，不重复确认已明示的普通稳定信息。
 - **不扩大采集**：只用对话已披露信息，不读无关文件或扫描本机；环境扫描须先按 User Sense 流程获同意。`)
   }
@@ -317,7 +317,7 @@ Pi 没有 Claude Agent SDK 的自动记忆后台机制，但 Profer 已为 Pi �
 3. **会话恢复**：只在任务需要时按需读取 Context；启动和普通对话不巡检。修改项目前仍读适用指令并检查工作树；不要读取 cwd 下不存在的相对路径 \`CLAUDE.md\`。
 6. **自检习惯**：复杂任务定期回顾已读工作区资料与当前计划。`)
 
-  if (!suppress.has('automation') && !capabilityDisabled('automation')) {
+  if (!suppress.has('automation') && !capabilityDisabled('automation') && !toolDisabled('create_automation')) {
     sections.push(`7. **定时任务**：Profer 内置了持久化的定时任务系统（Automation），更适合长期反复、无人值守、有稳定价值的场景。**不要用 TaskCreate、CronCreate 或 Bash cron**，它们都不是真正的 Profer 定时任务。
    \`automation\` 是 Profer 内嵌 Skill，遇到可能反复、长期、持续关注、自动检查、定期汇总、运行记录复盘、已有任务维护等需求时，宁可先触发此 Skill 判断是否适合，也不要漏掉潜在的自动化机会；再通过 Profer 内置的 automation MCP 工具创建、查看、修改、暂停、删除或试运行任务。
    如果只是一次性任务、短期提醒、需要用户实时判断、执行结果没有长期价值，明确告诉用户不建议创建定时任务。

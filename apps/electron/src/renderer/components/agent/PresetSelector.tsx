@@ -10,7 +10,9 @@
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { BriefcaseBusiness, Loader2, Settings2 } from 'lucide-react'
+import { BriefcaseBusiness, Loader2, Settings2, ListChecks } from 'lucide-react'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
+import { WorkPolicyPanel, type TurnResourceControls } from './WorkPolicyPanel'
 import { AgentComposerToolMenuItem, AgentComposerToolPopover, AgentComposerToolTrigger } from '@/components/ai-elements/composer/ComposerTool'
 import { Switch } from '@profer/ui/primitives/switch'
 import { coreScopedPresetCacheKey, agentPresetsLoadedAtom, workspacePresetsAtom } from '@/atoms/agent-preset-atoms'
@@ -44,7 +46,7 @@ function persistCompactMode(on: boolean): void {
   } catch { /* localStorage 不可用时静默降级为不持久化 */ }
 }
 
-interface PresetSelectorProps {
+interface PresetSelectorProps extends TurnResourceControls {
   sessionId: string
   /** 会话 meta 上持久化的预设 ID（旧数据兼容）。 */
   persistedPresetId?: string
@@ -61,7 +63,7 @@ interface PresetSelectorProps {
   onManagePresets?: () => void
 }
 
-export function PresetSelector({ sessionId, persistedPresetId, persistedPresetReference, persistedRevision, workspaceSlug, open, onOpenChange, onManagePresets }: PresetSelectorProps): React.ReactElement {
+export function PresetSelector({ sessionId, persistedPresetId, persistedPresetReference, persistedRevision, workspaceSlug, open, onOpenChange, onManagePresets, turnResources, onTurnResourcesChange }: PresetSelectorProps): React.ReactElement {
   const [presets, setPresets] = useAtom(workspacePresetsAtom(workspaceSlug))
   const loadedPresetCaches = useAtomValue(agentPresetsLoadedAtom)
   const coreTarget = useAtomValue(coreTargetsAtom)
@@ -70,6 +72,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   const [internalOpen, setInternalOpen] = React.useState(false)
   const [switchingReference, setSwitchingReference] = React.useState<PresetReference | null>(null)
   const isOpen = open ?? internalOpen
+  const [policyOpen, setPolicyOpen] = React.useState(false)
   const { mutate } = useSessionSettingMutation()
   // 记住上次选择的「极简」紧凑显示偏好（localStorage 惰性初始化）
   const [compactMode, setCompactMode] = React.useState<boolean>(readStoredCompactMode)
@@ -157,7 +160,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
   React.useEffect(() => { setSwitchingReference(null) }, [context])
   const statusLabel = loadError ? '加载失败' : !presetsLoaded ? '加载中' : current?.name ?? '未知'
 
-  return (
+  return <>
     <AgentComposerToolPopover
       open={isOpen}
       onOpenChange={(nextOpen: boolean) => {
@@ -168,7 +171,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
       }}
       tooltip={`预设 · ${statusLabel}`}
       align="start"
-      className="w-72"
+      className="w-72 max-w-[calc(100vw-1rem)]"
       trigger={
           <AgentComposerToolTrigger
             label={`预设：${statusLabel}`}
@@ -178,7 +181,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
           </AgentComposerToolTrigger>
         }
       >
-        <div className="flex flex-col gap-0.5">
+        <div className="flex max-h-[min(80vh,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-0.5 whitespace-nowrap">
             <div className="flex items-center justify-between px-2 py-1">
               <span className="text-xs font-medium text-foreground/60">Agent 预设（岗位）</span>
               <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-foreground/55 select-none">
@@ -191,31 +194,37 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
             {!loadError && presetsLoaded && availablePresets.length === 0 && (
               <div className="px-2 py-3 text-center text-xs text-foreground/55">当前工作区暂无可用预设</div>
             )}
-            {availablePresets.map((preset) => (
-              <AgentComposerToolMenuItem
-                key={selectablePresetKey(preset, workspaceSlug)}
-                onClick={() => void selectPreset(preset)}
-                disabled={!presetsLoaded || loadError || switchingReference !== null}
-                selected={preset === current}
-                className="flex-col items-start gap-0.5 px-2 py-1.5"
-              >
-                <span className="flex items-center gap-1.5 text-xs font-medium">
-                  <span className={cn('flex w-4 justify-center text-center', preset === current ? 'text-primary' : 'text-transparent')}>
-                    {switchingReference && selectablePresetMatchesReference(preset, switchingReference, workspaceSlug)
-                      ? <Loader2 className="size-3 animate-spin text-primary" aria-hidden="true" />
-                      : '✓'}
+            <ScrollRegion className="min-h-0 max-h-[min(24rem,50vh)] space-y-0.5 overflow-y-auto whitespace-normal">
+              {availablePresets.map((preset) => (
+                <AgentComposerToolMenuItem
+                  key={selectablePresetKey(preset, workspaceSlug)}
+                  onClick={() => void selectPreset(preset)}
+                  disabled={!presetsLoaded || loadError || switchingReference !== null}
+                  selected={preset === current}
+                  className="flex-col items-start gap-0.5 px-2 py-1.5"
+                >
+                  <span className="flex w-full min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium">
+                    <span className={cn('flex w-4 shrink-0 justify-center text-center', preset === current ? 'text-primary' : 'text-transparent')}>
+                      {switchingReference && selectablePresetMatchesReference(preset, switchingReference, workspaceSlug)
+                        ? <Loader2 className="size-3 animate-spin text-primary" aria-hidden="true" />
+                        : '✓'}
+                    </span>
+                    <span className="truncate" title={preset.name}>{preset.name}</span>
+                    {preset.isBuiltin && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">内置</span>}
+                    {preset.effort && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">强度·{EFFORT_LABEL[preset.effort] ?? preset.effort}</span>}
+                    {preset.permissionMode && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">权限·{PERMISSION_LABEL[preset.permissionMode] ?? preset.permissionMode}</span>}
                   </span>
-                  {preset.name}
-                  {preset.isBuiltin && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">内置</span>}
-                  {preset.effort && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">强度·{EFFORT_LABEL[preset.effort] ?? preset.effort}</span>}
-                  {preset.permissionMode && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">权限·{PERMISSION_LABEL[preset.permissionMode] ?? preset.permissionMode}</span>}
-                </span>
-                {!compactMode && (
-                  <span className="pl-5.5 text-[11px] leading-4 text-foreground/55">{preset.description}</span>
-                )}
-              </AgentComposerToolMenuItem>
-            ))}
+                  {!compactMode && (
+                    <span className="w-full truncate pl-5.5 text-[11px] leading-4 text-foreground/55" title={preset.description}>{preset.description}</span>
+                  )}
+                </AgentComposerToolMenuItem>
+              ))}
+            </ScrollRegion>
             <div className="my-1 border-t border-border/60" />
+            <AgentComposerToolMenuItem onClick={() => { closeMenu(); setPolicyOpen(true) }} disabled={switchingReference !== null}>
+              <ListChecks className="size-3.5" />
+              查看工作策略
+            </AgentComposerToolMenuItem>
             <AgentComposerToolMenuItem
               onClick={() => { onManagePresets?.(); setInternalOpen(false); onOpenChange?.(false) }}
               className="text-foreground/70"
@@ -225,5 +234,13 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
             </AgentComposerToolMenuItem>
         </div>
     </AgentComposerToolPopover>
-  )
+    {policyOpen && <WorkPolicyPanel
+      key={JSON.stringify([sessionId, coreTarget.currentId, coreTarget.generation, persistedRevision, capabilitiesVersion])}
+      sessionId={sessionId}
+      onClose={() => setPolicyOpen(false)}
+      onManage={onManagePresets}
+      turnResources={turnResources}
+      onTurnResourcesChange={onTurnResourcesChange}
+    />}
+  </>
 }

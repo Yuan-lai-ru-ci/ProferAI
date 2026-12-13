@@ -36,6 +36,7 @@ export interface ComposerPreloadApi {
     updateOpenAIThinkingLevel: (sessionId: string, level: AgentThinkingLevel | null) => Promise<AgentSessionMeta>
     updateEffort: (sessionId: string, effort: AgentEffort | null) => Promise<AgentSessionMeta>
     updateRuntime: (sessionId: string, runtime: AgentRuntime) => Promise<AgentSessionMeta>
+    getWorkPolicy: (sessionId: string) => Promise<import('@profer/shared').WorkPolicySummary | null>
     listPresets: (workspaceSlug?: string, includeInactiveGlobal?: boolean) => Promise<AgentPreset[]>
     rebindPreset: (sessionId: string, reference: PresetReference, expectedRevision?: number) => Promise<AgentSessionMeta>
     openFileDialog: () => Promise<FileDialogResult>
@@ -70,6 +71,7 @@ export function createComposerApi(ipcRenderer: Pick<IpcRenderer, 'invoke'>, invo
       updateOpenAIThinkingLevel: (sessionId, level) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_OPENAI_THINKING, sessionId, level),
       updateEffort: (sessionId, effort) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_AGENT_EFFORT, sessionId, effort),
       updateRuntime: (sessionId, runtime) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_SESSION_AGENT_RUNTIME, sessionId, runtime),
+      getWorkPolicy: sessionId => ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_WORK_POLICY, sessionId),
       listPresets: (workspaceSlug, includeInactiveGlobal) => invokeResource(AGENT_PRESET_IPC_CHANNELS.LIST_PRESETS, workspaceSlug, includeInactiveGlobal),
       rebindPreset: (sessionId, reference, expectedRevision) => ipcRenderer.invoke(AGENT_PRESET_IPC_CHANNELS.REBIND_SESSION_REFERENCE, sessionId, reference, expectedRevision),
       openFileDialog: () => invokeResource(CHAT_IPC_CHANNELS.OPEN_FILE_DIALOG),

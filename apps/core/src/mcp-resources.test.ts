@@ -9,6 +9,7 @@ import { loadCoreMcpServers } from './mcp-resources'
 import { PiMcpClientManager, discoverExternalMcpTools } from '@profer/agent-provider-pi/pi/mcp-tools'
 import { ModelRuntime, createScriptedTransport } from '../../../packages/agent-provider-pi/test/pi-scripted-transport'
 import { createCoreAgentRuntime } from './runtime'
+import { parseCoreMessageOptions } from './message-input'
 
 const policy = (names?: string[]) => createEffectiveAgentPresetPolicy({ id: 'fixture', name: 'fixture', description: '', isBuiltin: false, createdAt: 0, updatedAt: 0, ...(names ? { mcpServerNames: names } : {}) }, { presetId: 'fixture', presetScope: 'builtin-meta' })
 
@@ -30,6 +31,13 @@ test('Core MCP白名单、项目覆盖与控制服务器保留边界', async () 
     await writeFile(join(root, 'mcp.json'), JSON.stringify({ servers: { goal: { type: 'http', url: 'http://127.0.0.1:1' } } }))
     expect(() => loadCoreMcpServers(root, false, policy())).toThrow('不能覆盖')
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('单轮资源限制拒绝错误值和非手动消息', () => {
+  expect(() => parseCoreMessageOptions({ skipUserMcpOnce: 'true' }, true)).toThrow('invalid')
+  expect(() => parseCoreMessageOptions({ skipUserMcpOnce: true }, true)).toThrow('user')
+  const trigger = { schemaVersion: 1, id: 'job', createdAt: 1, kind: 'automation', actor: { type: 'automation' } }
+  expect(() => parseCoreMessageOptions({ skipUserMcpOnce: true, context: { trigger } }, true)).toThrow('user')
 })
 
 test('MCP严格连接失败不跳过、不启动provider；禁用项不建立连接', async () => {
@@ -55,9 +63,18 @@ test('MCP严格连接失败不跳过、不启动provider；禁用项不建立连
     expect(manager.snapshots()).toEqual([])
     await writeFile(join(configDir, 'mcp.json'), JSON.stringify({ servers: { fixture: { ...endpoint, enabled: true } } }))
     const session = runtime.sessions.create({ title: 'failed MCP fixture', runtime: 'pi', workspaceId: workspace.id, channelId: 'offline', modelId: 'claude-sonnet-4-5' })
+    const before = requests
+    const trigger = { schemaVersion: 1 as const, id: 'fixture-user-message', createdAt: Date.now(), kind: 'user_message' as const, actor: { type: 'user' as const } }
+    const options = parseCoreMessageOptions({ skipUserMcpOnce: true, context: { trigger } }, true)
+    const skipped = runtime.coordinator.run(runtime.createQuery(session, 'skip external services', options))
+    expect(await skipped.promise).toEqual({ status: 'completed' })
+    expect(requests).toBe(before)
+    expect(transport.calls).toHaveLength(1)
+    expect(runtime.getWorkPolicy(session)?.mcpServers).toBeNull()
     const outcome = await runtime.coordinator.run(runtime.createQuery(session, 'do not run if MCP cannot load')).promise
     expect(outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('连接或列出工具失败') })
-    expect(transport.calls).toHaveLength(0)
+    expect(requests).toBeGreaterThan(before)
+    expect(transport.calls).toHaveLength(1)
     await expect(discoverExternalMcpTools({ fixture: { type: 'unknown' } }, { manager, strict: true })).rejects.toThrow('transport类型')
   } finally {
     await manager.dispose(); await runtime.shutdown()

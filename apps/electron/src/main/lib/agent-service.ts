@@ -37,7 +37,7 @@ import type {
   AgentRuntimeRestoreSnapshot,
   AgentStreamCompletePayload,
 } from '@profer/shared'
-import { normalizeAgentRuntime } from '@profer/shared'
+import { createEffectiveAgentPresetPolicy, normalizeAgentRuntime, projectWorkPolicy, type WorkPolicySummary } from '@profer/shared'
 import type { AgentRuntime, AgentRuntimeCallbacks, AgentRuntimeQuery, AgentRunOutcome, AgentRuntimePreparedContext } from '@profer/agent-runtime'
 import { AgentRuntimeCoordinator, createAgentRunOwnershipRegistry, createAgentRunRejectionError, createAgentRuntimeProviderAdapter, peekAgentRunClaimFailure } from '@profer/agent-runtime'
 import { fileWriteChips } from './agent-file-write-chips'
@@ -95,7 +95,7 @@ import { startCoreSessionMirror } from './core-session-mirror'
 import { captureCoreNativeRoute } from './core-native-routing'
 import { getChannelById } from './channel-manager'
 import { runDesktopRuntimeAgent } from './agent-runtime-desktop-entry'
-import type { AgentRuntimePolicyResolutionInput } from './agent-runtime-policy-snapshot'
+import { agentRuntimePolicyRuns, type AgentRuntimePolicyResolutionInput } from './agent-runtime-policy-snapshot'
 import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPresetReference } from './agent-preset-manager'
 import { DEFAULT_MODEL_ID, DEFAULT_SESSION_TITLE } from './agent-prompt-utils'
 import { evaluatePptCapability } from './ppt-capability-gate'
@@ -835,7 +835,8 @@ async function runAgentThroughLocalCore(input: AgentSendInput, webContents?: Web
 
   // 用户发起的 Core 轮次沿用桌面镜像：先建群/开卡，后续事件才能完整落到卡片。
   // 镜像关闭或 Bot 未连接时桥内部直接返回，不改变发送行为。
-  if ((input.initiator ?? 'user') === 'user') {
+  const beforeSend = async () => {
+    if ((input.initiator ?? 'user') !== 'user') return
     const mirrorSession = getAgentSessionMeta(input.sessionId) ?? {
       id: input.sessionId, title: '', channelId: input.channelId, modelId: input.modelId, workspaceId: input.workspaceId,
       agentRuntime: input.agentRuntime, createdAt: Date.now(), updatedAt: Date.now(),
@@ -850,8 +851,8 @@ async function runAgentThroughLocalCore(input: AgentSendInput, webContents?: Web
     })
     expectedTriggerId = options.context?.trigger.id
     const prompt = input.internalPrompt ?? input.userMessage
-    if (route) await route.client.sendMessage(route.sessionId, prompt, options, route.assertCurrent)
-    else await sendLocalCoreMessage(input.sessionId, prompt, options)
+    if (route) await route.client.sendMessage(route.sessionId, prompt, options, route.assertCurrent, beforeSend)
+    else await sendLocalCoreMessage(input.sessionId, prompt, options, beforeSend)
     await terminal
   } catch (error) {
     release?.()
@@ -1515,6 +1516,23 @@ export function stopAgent(sessionId: string): void {
     return
   }
   stopAgentOwner(sessionId, 'user')
+}
+
+/** 不创建运行、不装载资源；运行中的策略只来自对应快照。 */
+export function getAgentWorkPolicy(sessionId: string): WorkPolicySummary | null {
+  const session = getAgentSessionMeta(sessionId)
+  if (!session) throw new Error('会话不存在')
+  const active = agentRuntimePolicyRuns.getForRun(sessionId)?.policy ?? orchestrator.getRunningPresetPolicy(sessionId)
+  if (active) return projectWorkPolicy(active, 'running', getAgentRuntimePlanMode(sessionId)?.getMode())
+  if (isAgentSessionActive(sessionId)) return null
+  const slug = requireAgentRunWorkspace({ sessionId, sessionWorkspaceId: session.workspaceId })?.slug
+  const reference = resolveSessionPresetReference(session, slug)
+  if (!reference) throw new Error('当前工作区没有可用预设')
+  const policy = createEffectiveAgentPresetPolicy(getAgentPresetByReference(reference, slug), reference, {
+    ...resolveSessionPermissionOptions(session),
+    runtimeSupportsSubagents: getAgentRuntimeCapabilities(normalizeAgentRuntime(session.agentRuntime)).runtimeSupportsSubagents,
+  })
+  return projectWorkPolicy(policy, 'preview')
 }
 
 export function getAgentRuntimeCapabilities(runtime: import('@profer/shared').AgentRuntime): import('@profer/shared').AgentRuntimeCapabilities {

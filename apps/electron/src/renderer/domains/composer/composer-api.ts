@@ -53,6 +53,10 @@ export function updateComposerRuntime(sessionId: string, runtime: AgentRuntime):
   return host().agent.updateRuntime(sessionId, runtime)
 }
 
+export function getComposerWorkPolicy(sessionId: string): ReturnType<ComposerHostApi['agent']['getWorkPolicy']> {
+  return host().agent.getWorkPolicy(sessionId)
+}
+
 export function listComposerPresets(workspaceSlug?: string, includeInactiveGlobal?: boolean): Promise<AgentPreset[]> {
   return host().agent.listPresets(workspaceSlug, includeInactiveGlobal)
 }

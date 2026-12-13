@@ -60,6 +60,7 @@ import {
   inferAgentSdkContextWindow,
   strip1MContextSuffix,
   AGENT_PRESET_CAPABILITY_GROUPS,
+  applyTurnResourcePolicy,
   createEffectiveAgentPresetPolicy,
   resolveEffectivePermissionMode,
   withLoadedMcpServerNames,
@@ -1227,8 +1228,6 @@ export class AgentOrchestrator {
       automationContext,
     } = input
     const goalIsolated = input.isolatedRuntimeSession === true
-    // Goal 提议回调只在入口有效：内部轮次（Goal 自己、自动化、委派）不得再提议。
-    const goalProposal = input.triggeredBy === undefined || input.triggeredBy === 'user' ? input.goalProposal : undefined
     const runtimeUserMessage = input.internalPrompt ?? userMessage
     let { channelId, modelId } = input
     // Pi/Claude 的错误结构和可恢复语义不同；Router 必须按本次请求 runtime 提供 helper。
@@ -1783,6 +1782,7 @@ export class AgentOrchestrator {
         }
       }
       const presetOperationSource = resolveAgentInputOperationSource(input)
+      const manualTurn = presetOperationSource === 'user'
       const pendingPresetChange = getPendingPresetChange(sessionId)
       const userConfirmedPresetChange = presetOperationSource === 'user'
         && pendingPresetChange !== undefined
@@ -1797,7 +1797,7 @@ export class AgentOrchestrator {
           ]
         : []
       const currentPresetReference = effectivePresetReference
-      const presetPolicy = createEffectiveAgentPresetPolicy(
+      const presetPolicy = applyTurnResourcePolicy(createEffectiveAgentPresetPolicy(
         sessionPreset,
         currentPresetReference,
         {
@@ -1808,7 +1808,7 @@ export class AgentOrchestrator {
             ?? this.adapter.getCapabilities?.().runtimeSupportsSubagents
             ?? false,
         },
-      )
+      ), manualTurn ? input : undefined)
       const userBrowserContext = browserController.getUserContext(sessionId)
       const promptMode = selectAgentPromptMode({
         message: runtimeUserMessage,
@@ -1826,14 +1826,19 @@ export class AgentOrchestrator {
       const skinInstallAllowed = await canInstallSkin(presetPolicy, runtimeSkills)
       const disabledToolGroups = new Set(presetPolicy.disabledToolGroups)
       const disabledTools = presetPolicy.disabledTools ? [...presetPolicy.disabledTools] : undefined
+      const goalProposal = manualTurn && !disabledTools?.includes('propose_goal') ? input.goalProposal : undefined
+      if (presetPolicy.skipMemoryReadOnce || disabledToolGroups.has('memory')) {
+        claudeInlineSdkSettings = { ...claudeInlineSdkSettings, autoMemoryEnabled: false }
+      }
       // Claude 原生工具不经过 in-process MCP，必须通过 SDK disallowedTools 同步硬禁用。
-      const disabledClaudeTools = [
+      const disabledClaudeTools: string[] = [
         ...AGENT_PRESET_CAPABILITY_GROUPS
           .filter((group) => presetPolicy.disabledToolGroups.includes(group.id))
           .flatMap((group) => group.toolNames),
         ...(disabledTools ?? []),
       ].filter((name) => name === 'WebSearch' || name === 'WebFetch')
         .filter((name, index, names) => names.indexOf(name) === index)
+      if (presetPolicy.skipDelegationOnce) disabledClaudeTools.push('Agent', 'Task')
       const mcpServers = promptMode === 'light' ? {} : this.buildMcpServers(sessionId, workspaceSlug, presetPolicy.allowedMcpServerNames ? [...presetPolicy.allowedMcpServerNames] : undefined)
       // 先建立运行策略快照，再执行异步 MCP 注入，避免初始化期间的队列消息失去预设过滤。
       this.activePresetPolicies.set(sessionId, withLoadedMcpServerNames(presetPolicy, Object.keys(mcpServers)))
@@ -4204,6 +4209,12 @@ export class AgentOrchestrator {
   async stopGoalRunAndWait(sessionId: string, runId: string, timeoutMs = 15_000): Promise<void> {
     if (!this.isGoalRunActive(sessionId, runId)) return
     await this.stopAndWait(sessionId, timeoutMs)
+  }
+
+  getRunningPresetPolicy(sessionId: string): EffectiveAgentPresetPolicy | undefined {
+    const policy = this.activePresetPolicies.get(sessionId)
+    const permissionMode = this.sessionPermissionModes.get(sessionId)
+    return policy && permissionMode ? { ...policy, permissionMode } : policy
   }
 
   /** 检查指定会话是否正在处理或停止中。 */

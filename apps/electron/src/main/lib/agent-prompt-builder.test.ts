@@ -42,6 +42,17 @@ const { assembleAgentSystemPrompt, appendAgentTaskPrompt } = await import('./age
 const { getConfigDir, getConfigDirName } = await import('./config-paths')
 
 describe('模块化提示词装配', () => {
+  test.each([true, false])('本轮不读记忆、不开定时任务时仍可追加，Pi=%s', isPiRuntime => {
+    const ctx = { workspaceName: 'Demo', workspaceSlug: 'demo', sessionId: 'source', permissionMode: 'auto' as const, isPiRuntime }
+    const prompt = buildSystemPrompt({ ...ctx, disabledTools: ['read_global_memory', 'search_global_memory', 'search_memory', 'create_automation'] })
+    expect(prompt).not.toContain('MEMORY.md')
+    expect(prompt).not.toContain('先读后写')
+    expect(prompt).not.toContain('7. **定时任务**')
+    expect(prompt).toContain('append_global_memory')
+    const writeOff = buildSystemPrompt({ ...ctx, disabledTools: ['append_global_memory'] })
+    expect(writeOff).toContain('MEMORY.md')
+    expect(writeOff).not.toContain('append_global_memory')
+  })
   test('Pi 任务指导只描述实际注册的派工入口', () => {
     const input = {
       mode: 'standard' as const, runtime: 'pi' as const, policy: { useClaudeCodePreset: true },

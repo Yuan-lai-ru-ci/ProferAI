@@ -90,9 +90,15 @@ test('Core拥有显示状态：鉴权命令、原子toggle、revision冲突、�
     const detail = await fetch(`http://127.0.0.1:${port}/sessions/${session.id}/detail`, { headers: { authorization: 'Bearer fixture-only' } })
     expect(await detail.json()).toMatchObject({ session: { id: session.id, title: 'fixture' }, active: false })
     expect((await fetch(`http://127.0.0.1:${port}/sessions/${session.id}/detail`)).status).toBe(401)
+    const readPolicy = async () => (await fetch(`http://127.0.0.1:${port}/sessions/${session.id}/work-policy`, {
+      headers: { authorization: 'Bearer fixture-only' },
+    })).json()
+    expect(await readPolicy()).toMatchObject({ phase: 'preview', source: 'builtin' })
     const owner = runtime.coordinator.ownership.claim({ sessionId: session.id, runtime: 'pi' })
     if (!owner.ok) throw new Error('fixture claim failed')
     try {
+      // 已占用但未装配快照时，不回退展示空闲会话策略。
+      expect(await readPolicy()).toBeNull()
       expect(await (await fetch(`http://127.0.0.1:${port}/sessions/${session.id}/detail`, { headers: { authorization: 'Bearer fixture-only' } })).json()).toMatchObject({ active: true })
     } finally { runtime.coordinator.ownership.release(session.id, owner.owner.token) }
     const idle = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'idle stop fixture', runtime: 'pi' })
@@ -167,6 +173,7 @@ test('Core运行开始/结束维护草稿和未读，不依赖桌面连接', asy
       const payload = event.payload as { type?: string; kind?: string; session?: { completedButUnconfirmed?: boolean; draft?: boolean } }
       if (payload.type === 'runtime_started') {
         expect(runtime.sessions.getMeta(session.id)).toMatchObject({ draft: false, completedButUnconfirmed: false })
+        expect(runtime.getWorkPolicy(session)?.phase).toBe('running')
         events.push('started')
       }
       if (payload.type === 'runtime_finished') {
@@ -178,5 +185,6 @@ test('Core运行开始/结束维护草稿和未读，不依赖桌面连接', asy
     const handle = runtime.coordinator.run({ ...query, initiator: 'user' }, { onEvent() {}, onComplete() {}, onError() {} })
     expect((await handle.promise).status).toBe('completed')
     expect(events).toEqual(['started', 'finished'])
+    expect(runtime.getWorkPolicy(session)?.phase).toBe('preview')
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
 }, 15000)

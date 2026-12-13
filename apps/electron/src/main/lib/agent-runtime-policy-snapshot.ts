@@ -16,6 +16,8 @@
  */
 
 import {
+  applyTurnResourcePolicy,
+  type TurnResourcePolicy,
   createEffectiveAgentPresetPolicy,
   getEffectiveDisabledToolNames,
   isEffectiveAgentPresetMcpServerAllowed,
@@ -48,7 +50,7 @@ export interface AgentRuntimePolicySnapshot {
 }
 
 /** 解析快照所需的最小输入；权限模式等判定全部委托给共享实现。 */
-export interface AgentRuntimePolicyResolutionInput {
+export interface AgentRuntimePolicyResolutionInput extends TurnResourcePolicy {
   preset: AgentPreset
   presetReference: PresetReference
   /** 调用方请求的权限模式；共享实现只会保持或收紧预设上限。 */
@@ -107,7 +109,7 @@ export function resolveAgentRuntimePolicySnapshot(
     ...(input.loadedMcpServerNames !== undefined ? { loadedMcpServerNames: input.loadedMcpServerNames } : {}),
     ...(input.runtimeSupportsSubagents !== undefined ? { runtimeSupportsSubagents: input.runtimeSupportsSubagents } : {}),
   })
-  return freezeSnapshot(policy, input.presetReference, input.preset.name, input.now?.() ?? Date.now())
+  return freezeSnapshot(applyTurnResourcePolicy(policy, input), input.presetReference, input.preset.name, input.now?.() ?? Date.now())
 }
 
 /** MCP 注入完成后刷新快照里的「已加载 MCP 名称」，其余字段保持同一份冻结策略。 */

@@ -247,7 +247,7 @@ import { listAgentPresets, listGlobalAgentPresets, getDefaultPresetId, setDefaul
 import { getAgentSessionNavigationIndex } from './lib/agent-navigation-index'
 import type { SessionIndexRepairInput, SessionIndexStatus } from './lib/agent-session-index'
 import { createHandoffSession } from './lib/session-handoff-service'
-import { getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
+import { getAgentWorkPolicy, getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
 import { registerTurnSuggestionService, getPersistedTurnSuggestion, clearPersistedTurnSuggestion } from './lib/turn-suggestion-service'
 import { publishAgentSessionProjection, setAgentSessionUnread, updateAgentSessionUiMeta } from './lib/agent-session-ui-projection-publisher'
 import { requestSessionDeletion, requestSessionDeletions, resumePendingSessionDeletions, waitForSessionDeletions } from './lib/agent-session-deletion-service'
@@ -261,7 +261,7 @@ import { normalizeUserSendInput } from './lib/agent-input-origin'
 import { coordinateAgentSend } from './lib/agent-send-coordinator'
 import { GoalSessionService } from './lib/goal-session-service'
 import { loadGoalStates, saveGoalStates, archiveGoalState, loadGoalHistory, loadGoalOverview } from './lib/goal-store'
-import { resolveEffectivePermissionMode } from '@profer/shared'
+import { resolveEffectivePermissionMode, turnResourceOptions } from '@profer/shared'
 import type { AgentGoalContract, AgentGoalLimitsPatch, AgentGoalOverview, AgentGoalOverviewEntry, AgentGoalState, McpConnectionSnapshot, McpProbeFailureReason, McpServerRestartResult, McpToolSummary } from '@profer/shared'
 import { getAgentPresetByReference, presetReferenceForId, resolveSessionPresetReference } from './lib/agent-preset-manager'
 import { permissionService } from './lib/agent-permission-service'
@@ -2576,6 +2576,14 @@ export function registerIpcHandlers(): void {
     return reading
   })
 
+  ipcMain.handle(AGENT_IPC_CHANNELS.GET_WORK_POLICY, async (_, id: string) => {
+    const route = captureCoreNativeRoute(id)
+    if (!route) return getAgentWorkPolicy(id)
+    const policy = await route.client.getWorkPolicy(route.sessionId, route.assertCurrent)
+    route.assertCurrent()
+    return policy
+  })
+
   // 获取会话「消息导航」全量轮次索引（只读）
   // 渲染层只加载尾部一页消息；导航总数必须来自全会话，否则会话越长总数越小。
   ipcMain.handle(
@@ -3701,6 +3709,12 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.SEND_MESSAGE,
     async (event, input: AgentSendInput): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
+      // 两条发送路径都会规范化用户身份，必须在此之前检查单轮限制的来源。
+      const restrictions = turnResourceOptions(input)
+      if (Object.keys(restrictions).length && [input.initiator, input.triggeredBy, input.taskOrigin?.actor.type, input.messageAuthor?.type]
+        .some(source => source !== undefined && source !== 'user')) {
+        throw new Error('单轮限制仅支持手动发送')
+      }
       // 首字延迟排查：从 IPC 收到发送到 run 启动、首 token 的分段计时写入 lifecycle 日志。
       logLifecycle('agent.send.ipc', { sessionId: input.sessionId, at: Date.now(), runtime: input.agentRuntime })
       if (getCurrentCoreTargetId() !== 'local') {
@@ -3717,13 +3731,16 @@ export function registerIpcHandlers(): void {
         assertCurrent()
         if (!currentSession) throw new Error('远程 Agent 会话不存在')
         if (currentSession.agentRuntime !== 'pi' && currentSession.agentRuntime !== 'claude') throw new Error('远程Core不支持此Agent runtime')
-        registerWebContents(input.sessionId, event.sender)
-        // 用户发起的远程 Core 轮次沿用桌面镜像：先建群/开卡再发送，事件才能完整落卡。
-        if ((input.initiator ?? 'user') === 'user') await startCoreSessionMirror({ ...currentSession, id: input.sessionId } as AgentSessionMeta)
+        // 单轮能力检查通过后再启动镜像，避免不兼容的 Core 留下空卡片。
+        const beforeSend = async () => {
+          registerWebContents(input.sessionId, event.sender)
+          if ((input.initiator ?? 'user') === 'user') await startCoreSessionMirror({ ...currentSession, id: input.sessionId } as AgentSessionMeta)
+        }
         // Each window already receives Core projections. Do not install a second terminal relay tied to the original sender.
         const messageUuid = input.uuid ?? randomUUID()
         const context = createAgentRunContext({ sessionId: remoteSessionId.sessionId, uuid: messageUuid, initiator: 'user', triggeredBy: 'user' }, randomUUID)
-        await client.sendMessage(remoteSessionId.sessionId, input.userMessage, { channelId: input.channelId, modelId: input.modelId, uuid: messageUuid, rawUserMessage: input.rawUserMessage, startedAt: input.startedAt, ...(currentSession.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}), context }, assertCurrent)
+        await client.sendMessage(remoteSessionId.sessionId, input.userMessage, { channelId: input.channelId, modelId: input.modelId, uuid: messageUuid, rawUserMessage: input.rawUserMessage, startedAt: input.startedAt,
+          ...restrictions, ...(currentSession.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}), context }, assertCurrent, beforeSend)
         return
       }
       input = normalizeUserSendInput(input)

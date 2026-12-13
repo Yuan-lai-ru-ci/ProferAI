@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { AGENT_IPC_CHANNELS } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, turnResourceOptions } from '@profer/shared'
 
 const source = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
 
@@ -31,7 +31,7 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
     }
     let invoke: ((event: object, input: object) => Promise<void>) | undefined
     const dependencies = {
-      AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
+      AGENT_IPC_CHANNELS, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
       getActiveCoreClient: () => client, getCoreTargetGeneration: () => generation, currentCoreId: () => 'linux',
       parseCoreSessionId: () => ({ coreId: 'linux', sessionId: 'session' }),
       registerWebContents() {}, randomUUID: () => 'fixture-uuid',
@@ -42,11 +42,15 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
     }
     new Function(...Object.keys(dependencies), js)(...Object.values(dependencies))
     if (!invoke) throw new Error('未注册发送handler')
-    const promise = invoke({ sender: {} }, { sessionId: 'core:linux:session', channelId: 'chosen-channel', modelId: 'chosen-model', userMessage: 'fixture', rawUserMessage: 'raw', startedAt: 123 })
+    for (const origin of [{ initiator: 'automation' }, { triggeredBy: 'goal' }, { taskOrigin: { actor: { type: 'agent' } } }, { messageAuthor: { type: 'system' } }]) {
+      await expect(invoke({ sender: {} }, { ...origin, sessionId: 'core:linux:session', userMessage: 'fixture', skipGoalOnce: true })).rejects.toThrow('手动发送')
+    }
+    expect(sent).toEqual([])
+    const promise = invoke({ sender: {} }, { sessionId: 'core:linux:session', channelId: 'chosen-channel', modelId: 'chosen-model', userMessage: 'fixture', rawUserMessage: 'raw', startedAt: 123, skipUserMcpOnce: true })
     if (stale) { await expect(promise).rejects.toThrow('Core'); expect(sent).toEqual([]) }
     else {
       await promise
-      expect(sent).toEqual([['session', 'fixture', { channelId: 'chosen-channel', modelId: 'chosen-model', uuid: 'fixture-uuid', rawUserMessage: 'raw', startedAt: 123, context: { traceId: 'fixture' } }]])
+      expect(sent).toEqual([['session', 'fixture', { channelId: 'chosen-channel', modelId: 'chosen-model', uuid: 'fixture-uuid', rawUserMessage: 'raw', startedAt: 123, skipUserMcpOnce: true, context: { traceId: 'fixture' } }]])
     }
   }
 })
@@ -60,7 +64,7 @@ test('本机直跑发送保留本机会话 ID，走桌面协调链而非 Core', 
   let invoke: ((event: object, input: object) => Promise<void>) | undefined
   let coordinated: object | undefined
   const deps = {
-    AGENT_IPC_CHANNELS, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
+    AGENT_IPC_CHANNELS, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
     normalizeUserSendInput: (value: object) => value,
     isLocalCoreEnabled: () => false, getLocalCoreClient: () => null,
     goalProposalInputFor: () => undefined,

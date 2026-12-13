@@ -18,6 +18,12 @@ describe('composer preload adapter', () => {
     expect(calls).toEqual([['agent:update-session-agent-runtime', 'session', 'pi']])
   })
 
+  test('查看工作策略只发送会话标识', async () => {
+    const { calls, api } = fixture()
+    await api.agent.getWorkPolicy('session-1')
+    expect(calls).toEqual([['agent:get-work-policy', 'session-1']])
+  })
+
   test('maps chat actions to existing IPC channels without changing argument order', async () => {
     const { calls, api } = fixture()
     await api.chat.updateModel('conversation-1', 'model-1', 'channel-1')

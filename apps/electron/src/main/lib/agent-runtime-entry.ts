@@ -39,7 +39,7 @@ import type {
   AgentRunOutcome,
   SessionPort,
 } from '@profer/agent-runtime'
-import { normalizeAgentRuntime } from '@profer/shared'
+import { normalizeAgentRuntime, turnResourceOptions } from '@profer/shared'
 import { createAgentRunRejectionError, resolveAgentInputOperationSource } from '@profer/agent-runtime'
 import { createElectronAgentRuntimeQuery, clearAgentRuntimeRunFacts, resolveRuntimeSessionWriteLayout, setAgentRuntimeRunFacts } from './agent-runtime-host'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
@@ -182,14 +182,15 @@ export function createRuntimeEntryQuery(
   input: AgentSendInput,
   options: RuntimeEntryQueryOptions,
 ): RuntimeEntryQueryResult {
+  const source = resolveAgentInputOperationSource(input)
   const snapshot = options.policy
-    ? agentRuntimePolicyRuns.resolveForRun(input.sessionId, options.policy)
+    ? agentRuntimePolicyRuns.resolveForRun(input.sessionId, { ...options.policy, ...(source === 'user' && turnResourceOptions(input)) })
     : undefined
 
   // 内置 MCP 注入所需的运行事实（GAP-4）：与策略快照同一生命周期（入口写 / `resources.load` 读 /
   // run 结束清理）。不把这些字段加进 `ResourceRequest` / `AgentRuntimeQuery`，避免改 runtime 契约。
   setAgentRuntimeRunFacts(input.sessionId, {
-    triggeredBy: resolveAgentInputOperationSource(input),
+    triggeredBy: source,
     userMessage: input.userMessage,
     // 写入本轮**收敛后**的权限模式（预设上限 + 显式覆盖），与 provider 拿到的是同一个值：
     // 权限端口按这份事实判定是否短路，写入原始 override 会在「会话预设是 plan、

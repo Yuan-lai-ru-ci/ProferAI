@@ -9,7 +9,7 @@ import { validateAgentSendBinding } from './agent-send-binding'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
 import type { CoreAgentEvent, CoreMessageOptions } from './core-client'
 import { CoreClient } from './core-client'
-import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, turnResourceOptions } from '@profer/shared'
 import { invalidatesAgentActivity, isAgentCatalogPayload } from './agent-window-delivery'
 import { projectRemoteRunEvent } from './core-run-projection'
 import { invalidateWorkspaceLocation } from './workspace-locator'
@@ -162,6 +162,7 @@ export async function prepareLocalCoreMessage(input: AgentSendInput, deps: {
     modelId: input.modelId,
     uuid,
     rawUserMessage: input.rawUserMessage ?? input.userMessage,
+    ...turnResourceOptions(input),
     ...((input.agentRuntime ?? session?.agentRuntime) === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
     ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
     context: createAgentRunContext({ ...input, uuid }, randomUUID),
@@ -180,14 +181,15 @@ export async function prepareIndependentCoreMessage(input: AgentSendInput, core:
   if (!binding.ok) throw new Error(`${binding.code}: ${binding.message}`)
   const uuid = input.uuid ?? randomUUID()
   return { channelId: input.channelId, modelId: input.modelId, uuid, rawUserMessage: input.rawUserMessage ?? input.userMessage,
+    ...turnResourceOptions(input),
     ...(session.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
     startedAt: input.startedAt, context: createAgentRunContext({ ...input, uuid }, randomUUID) }
 }
 
-export async function sendLocalCoreMessage(sessionId: string, prompt: string, options?: CoreMessageOptions): Promise<void> {
+export async function sendLocalCoreMessage(sessionId: string, prompt: string, options?: CoreMessageOptions, beforeSend?: () => Promise<void>): Promise<void> {
   if (!client) throw new Error('本地 Core 尚未启动')
   try {
-    await client.sendMessage(sessionId, prompt, options)
+    await client.sendMessage(sessionId, prompt, options, undefined, beforeSend)
   } catch (error) {
     activeSessions.delete(sessionId)
     throw error

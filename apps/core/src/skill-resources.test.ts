@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEffectiveAgentPresetPolicy } from '@profer/shared'
 import { prepareCoreWorkspaceSkills } from './skill-resources'
+import { parseCoreMessageOptions } from './message-input'
 import { createCoreAgentRuntime } from './runtime'
 import { createClaudeSdkDouble } from '../../../packages/agent-provider-claude/test-hosts/claude-sdk-double'
 import { ModelRuntime, createScriptedTransport } from '../../../packages/agent-provider-pi/test/pi-scripted-transport'
@@ -53,7 +54,7 @@ test('同一会话跨Run的Skill投影与system prompt完全稳定，不破坏pr
   } finally { await rm(f.root, { recursive: true, force: true }) }
 })
 
-test('Claude Core同一共享Skill路由进入实际adapter的SDK查询', async () => {
+test.each([false, true])('Claude Core 显式 Skill 引用进入 SDK 查询，单轮跳过=%s', async skip => {
   const f = await fixture()
   const sdk = createClaudeSdkDouble()
   const { promise: queryStarted, resolve: markQueryStarted } = Promise.withResolvers<void>()
@@ -65,13 +66,26 @@ test('Claude Core同一共享Skill路由进入实际adapter的SDK查询', async 
     await writeFile(join(project, '.profer', 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Harmless Core Claude resource fixture\n---\n\nCORE_CLAUDE_SKILL_BODY_SENTINEL\n')
     const workspace = runtime.workspaces.bindProject({ rootPath: project }).workspace
     const session = runtime.sessions.create({ title: 'Claude skills', runtime: 'claude', workspaceId: workspace.id, channelId: 'offline', permissionMode: 'auto' })
-    const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill inspect fixture'))
+    const trigger = { schemaVersion: 1 as const, id: 'fixture-user-message', createdAt: Date.now(), kind: 'user_message' as const, actor: { type: 'user' as const } }
+    const options = parseCoreMessageOptions(skip ? { skipSkillsOnce: true, context: { trigger } } : { context: { trigger } }, true)
+    const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill inspect fixture', {
+      ...options,
+      ...(skip && { skipMemoryReadOnce: true, skipAutomationOnce: true, skipDelegationOnce: true }),
+    }))
     await Promise.race([queryStarted, handle.promise.then(result => { throw new Error(`Claude query ended before SDK entry: ${result.status}`) })])
-    expect(sdk.state.options?.systemPrompt).toContain('<skill_catalog>')
+    expect(String(sdk.state.options?.systemPrompt).includes('<skill_catalog>')).toBe(!skip)
+    expect(runtime.getWorkPolicy(session)?.skipSkillsOnce).toBe(skip ? true : undefined)
+    if (skip) {
+      expect(sdk.state.options?.settings).toMatchObject({ autoMemoryEnabled: false })
+      expect(sdk.state.options?.disallowedTools).toEqual(expect.arrayContaining(['read_global_memory', 'create_automation', 'delegate_agent', 'Agent', 'Task']))
+      expect(sdk.state.options?.disallowedTools).not.toContain('append_global_memory')
+      expect(sdk.state.options?.disallowedTools).not.toContain('Read')
+      expect(sdk.state.options?.mcpServers).not.toHaveProperty('automation')
+    }
     expect(sdk.state.options?.skills).toEqual([])
     expect(sdk.state.options?.plugins).toEqual([])
     const prompt = await sdk.nextPromptInput()
-    expect(JSON.stringify(prompt)).toContain('CORE_CLAUDE_SKILL_BODY_SENTINEL')
+    expect(JSON.stringify(prompt).includes('CORE_CLAUDE_SKILL_BODY_SENTINEL')).toBe(!skip)
     sdk.push({ type: 'result', subtype: 'success', session_id: 'fixture-sdk', terminal_reason: 'completed' })
     expect(await handle.promise).toEqual({ status: 'completed' })
   } finally {
@@ -83,7 +97,7 @@ test('Core Skill真实Pi请求中含摘要与显式正文，不需要模型联�
   const f = await fixture()
   const prototype = ModelRuntime.prototype as unknown as Record<string, unknown>
   const original = { stream: prototype.stream, streamSimple: prototype.streamSimple }
-  const transport = createScriptedTransport([{ textChunks: ['fixture done'] }, { textChunks: ['fixture done two'] }])
+  const transport = createScriptedTransport([{ textChunks: ['skip'] }, { textChunks: ['fixture done'] }, { textChunks: ['fixture done two'] }])
   prototype.stream = transport.streamSimple; prototype.streamSimple = transport.streamSimple
   const runtime = createCoreAgentRuntime({ ...f.config, channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com' }] })
   try {
@@ -93,19 +107,36 @@ test('Core Skill真实Pi请求中含摘要与显式正文，不需要模型联�
     await writeFile(join(project, '.profer', 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Harmless fixture for Core skill injection\n---\n\nCORE_PI_SKILL_BODY_SENTINEL\n')
     const workspace = runtime.workspaces.bindProject({ rootPath: project }).workspace
     const session = runtime.sessions.create({ title: 'skills fixture', runtime: 'pi', workspaceId: workspace.id, channelId: 'offline', modelId: 'claude-sonnet-4-5' })
-    const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill read the fixture only'))
+    const options = parseCoreMessageOptions({
+      context: { trigger: { schemaVersion: 1, id: 'pi-user', createdAt: 1, kind: 'user_message', actor: { type: 'user' } } },
+      skipSkillsOnce: true, skipMemoryReadOnce: true, skipAutomationOnce: true, skipDelegationOnce: true,
+    }, true)
+    const skipped = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill skip', options))
+    expect(await skipped.promise).toEqual({ status: 'completed' })
+    expect(transport.calls[0]?.systemPrompt).not.toContain('<skill_catalog>')
+    expect(transport.calls[0]?.userTexts.join('\n')).not.toContain('CORE_PI_SKILL_BODY_SENTINEL')
+    expect(runtime.getWorkPolicy(session)?.skills).toBeNull()
+    expect(runtime.sessions.getMeta(session.id)).not.toHaveProperty('skipSkillsOnce')
+    // 默认外部来源不能消费手动任务的限制。
+    const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill read the fixture only', { skipSkillsOnce: true }))
     expect(await handle.promise).toEqual({ status: 'completed' })
-    expect(transport.calls[0]?.systemPrompt).toContain('<skill_catalog>')
-    expect(transport.calls[0]?.systemPrompt).toContain('fixture-skill')
-    expect(transport.calls[0]?.userTexts.join('\n')).toContain('CORE_PI_SKILL_BODY_SENTINEL')
-    expect(transport.calls[0]?.userTexts.join('\n')).toContain('/skill:fixture-skill read the fixture only')
+    const inventories = transport.calls.map(call => call.toolNames.map(name => name.split('__').at(-1)))
+    expect(inventories[0]).toContain('append_global_memory')
+    for (const tool of ['read_global_memory', 'create_automation', 'delegate_agent']) {
+      expect(inventories[0]).not.toContain(tool)
+      expect(inventories[1]).toContain(tool)
+    }
+    expect(transport.calls[1]?.systemPrompt).toContain('<skill_catalog>')
+    expect(transport.calls[1]?.systemPrompt).toContain('fixture-skill')
+    expect(transport.calls[1]?.userTexts.join('\n')).toContain('CORE_PI_SKILL_BODY_SENTINEL')
+    expect(transport.calls[1]?.userTexts.join('\n')).toContain('/skill:fixture-skill read the fixture only')
     // 同一会话的下一轮必须复用同一份 system prompt（skill_root 固定），否则每轮 prompt 缓存全量失效。
-    const firstSystemPrompt = transport.calls[0]!.systemPrompt
+    const firstSystemPrompt = transport.calls[1]!.systemPrompt
     const resumed = runtime.sessions.getMeta(session.id) ?? session
     const secondHandle = runtime.coordinator.run(runtime.createQuery(resumed, '/skill:fixture-skill second turn'))
     expect(await secondHandle.promise).toEqual({ status: 'completed' })
-    expect(transport.calls).toHaveLength(2)
-    expect(transport.calls[1]?.systemPrompt).toBe(firstSystemPrompt)
+    expect(transport.calls).toHaveLength(3)
+    expect(transport.calls[2]?.systemPrompt).toBe(firstSystemPrompt)
   } finally {
     await runtime.shutdown(); prototype.stream = original.stream; prototype.streamSimple = original.streamSimple; transport.releasePending()
     await rm(f.root, { recursive: true, force: true })

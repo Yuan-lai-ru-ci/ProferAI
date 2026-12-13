@@ -1,11 +1,12 @@
 import WebSocket from 'ws'
 import { createPinnedCoreTransport } from './core-pinned-transport'
+import { hasWorkContract, WORK_CONTRACT_KEYS } from '@profer/shared'
 import { buildAgentSessionUiProjection, CHAT_IPC_CHANNELS, CORE_CHAT_REQUEST_OPERATIONS } from '@profer/shared'
-import type { AgentWorkspace, ProjectWorkspaceOpenResult } from '@profer/shared'
+import type { AgentWorkspace, ProjectWorkspaceOpenResult, TurnResourcePolicy } from '@profer/shared'
 import type { AgentRuntimeQuery, RuntimeCredential } from '@profer/agent-runtime'
 
 /** 本轮宿主快照只经已鉴权请求传送，不写入持久化配置或事件。 */
-export interface CoreMessageOptions {
+export interface CoreMessageOptions extends TurnResourcePolicy {
   channelId?: string
   modelId?: string
   uuid?: string
@@ -677,6 +678,10 @@ export class CoreClient {
     return await this.sendCommand({ type: 'session_ui_action', sessionId, action, expectedRevision }) as CoreSession
   }
 
+  async getWorkPolicy(sessionId: string, assertCurrent: () => void): Promise<import('@profer/shared').WorkPolicySummary | null> {
+    return await this.request(`/sessions/${encodeURIComponent(sessionId)}/work-policy`, { assertCurrent }) as import('@profer/shared').WorkPolicySummary | null
+  }
+
   async getSessionDetail(sessionId: string): Promise<{ session: CoreSession; active: boolean }> {
     return await this.request(`/sessions/${encodeURIComponent(sessionId)}/detail`) as { session: CoreSession; active: boolean }
   }
@@ -723,8 +728,27 @@ export class CoreClient {
     return body.messages ?? []
   }
 
-  async sendMessage(sessionId: string, prompt: string, options: CoreMessageOptions = {}, assertCurrent: () => void = () => {}): Promise<{ accepted: boolean; sessionId: string }> {
+  async sendMessage(sessionId: string, prompt: string, options: CoreMessageOptions = {}, assertCurrent: () => void = () => {},
+    beforeSend?: () => Promise<void>): Promise<{ accepted: boolean; sessionId: string }> {
     assertCurrent()
+    const contract = hasWorkContract(options)
+    for (const key of ['skipSkillsOnce', 'skipUserMcpOnce', ...WORK_CONTRACT_KEYS] as const) {
+      if (options[key] !== undefined && options[key] !== true) throw new Error(`invalid turn policy: ${key}`)
+    }
+    if (options.skipSkillsOnce || options.skipUserMcpOnce || contract) {
+      const trigger = options.context?.trigger
+      if (trigger?.kind !== 'user_message' || trigger.actor.type !== 'user'
+        || (options.context?.messageAuthor && options.context.messageAuthor.type !== 'user')) throw new Error('单轮限制仅支持手动发送')
+      const { capabilities } = await this.identity()
+      assertCurrent()
+      if (contract && !capabilities.includes('agent.work-contract.v1')) throw new Error('当前 Core 不支持单轮工作约束，请更新 Core 后重试')
+      if (options.skipSkillsOnce && !capabilities.includes('agent.turn-skills.v1')) throw new Error('当前 Core 不支持单轮关闭 Skill，请更新 Core 后重试')
+      if (options.skipUserMcpOnce && !capabilities.includes('agent.turn-user-mcp.v1')) throw new Error('当前 Core 不支持单轮跳过用户 MCP，请更新 Core 后重试')
+    }
+    if (beforeSend) {
+      await beforeSend()
+      assertCurrent()
+    }
     if (this.hostRequestHandler) {
       this.hostSessionIds.add(sessionId)
       await this.connect()

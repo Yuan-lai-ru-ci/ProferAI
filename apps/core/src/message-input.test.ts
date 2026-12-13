@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { WORK_CONTRACT_KEYS } from '@profer/shared'
 import { parseCoreMessageOptions } from './message-input'
 import { createRuntimeQuery } from './runtime'
 
@@ -30,3 +31,12 @@ describe('Core 单轮请求白名单', () => {
     expect(query.context?.trigger.id).toBe('message:s:message-1')
   })
 })
+const userContext = { trigger: { schemaVersion: 1 as const, id: 'fixture-trigger', kind: 'user_message' as const, actor: { type: 'user' as const }, createdAt: 1 } }
+  test('七项策略严格校验，限制只接受人工用户来源', () => {
+    for (const key of ['skipSkillsOnce', 'skipUserMcpOnce', ...WORK_CONTRACT_KEYS]) {
+      expect(parseCoreMessageOptions({ [key]: true, context: userContext }, true)).toHaveProperty(key, true)
+      expect(() => parseCoreMessageOptions({ [key]: false, context: userContext }, true)).toThrow('invalid turn policy')
+      expect(() => parseCoreMessageOptions({ [key]: true }, true)).toThrow('turn policy requires user message')
+      expect(() => parseCoreMessageOptions({ [key]: true, context: { ...userContext, trigger: { ...userContext.trigger, kind: 'automation' } } }, true)).toThrow('turn policy requires user message')
+    }
+  })
