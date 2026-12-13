@@ -100,7 +100,7 @@ function resolveRegistry(): HighlightRegistryLike | null {
  * 把当前草稿里的引用在来源消息上高亮。
  *
  * @param sessionId 会话 id，用于把查找范围限制在本会话的消息容器内
- * @param version   任意会在引用变化时改变的值（这里用输入框 HTML），用于触发重算
+ * @param version   引用来源、文本、编号的签名，不包含普通草稿文字
  * @param getQuotes 读取当前引用（含 messageId 的才能高亮）
  */
 export function useQuoteSourceHighlight(
@@ -114,7 +114,7 @@ export function useQuoteSourceHighlight(
   React.useEffect(() => {
     const registry = resolveRegistry()
     const HighlightCtor = (window as unknown as HighlightCapableWindow).Highlight
-    if (!registry || !HighlightCtor) return
+    if (!registry || !HighlightCtor || getQuotesRef.current().length === 0) return
 
     let cancelled = false
 

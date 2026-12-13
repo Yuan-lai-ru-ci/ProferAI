@@ -14,7 +14,6 @@ import {
   currentAgentSessionIdAtom,
   agentSessionPathMapAtom,
   agentDiffPanelTabAtom,
-  agentSidePanelOpenAtom,
   agentAttachedDirectoriesMapAtom,
   agentSessionsAtom,
   agentWorkspacesAtom,
@@ -27,23 +26,14 @@ import { SidePanel } from '@/components/agent/SidePanel'
 import { TabContent } from '@/components/tabs/TabContent'
 import { FileViewTabs } from '@/components/diff/FileViewTabs'
 import { RightWorkTabs } from '@/components/app-shell/RightWorkTabs'
-import { FolderPlus, Globe2, Paperclip, PanelRightClose, Plus, SquareTerminal } from 'lucide-react'
-import { Button } from '@profer/ui/primitives/button'
+import { TOPBAR_CONTENT_HEIGHT, TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
-import { createBrowserPage } from '@/lib/browser-tab'
-import { openTerminalTab } from '@/lib/terminal-tab'
 import { changeWorkSurface, reorderRightWorkspaceTab, rightWorkspaceFocusAtom, rightWorkspaceSelectionAtom, rightWorkspaceTabsAtom, rightWorkspaceVisibleAtom, selectRightWorkspace } from '@/lib/right-workspace'
 import { resolveSidePanelTab } from '@/lib/side-panel-tab'
 import { useCloseTab } from '@/hooks/useCloseTab'
 import { toast } from 'sonner'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@profer/ui/primitives/dropdown-menu'
 
 /**
  * 右侧文件面板。
@@ -68,7 +58,6 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
   const sessionPathMap = useAtomValue(agentSessionPathMapAtom)
   const diffPanelTabMap = useAtomValue(agentDiffPanelTabAtom)
   const setDiffPanelTabMap = useSetAtom(agentDiffPanelTabAtom)
-  const setOpen = useSetAtom(agentSidePanelOpenAtom)
   const workspaces = useAtomValue(agentWorkspacesAtom)
   const currentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
   const agentSessions = useAtomValue(agentSessionsAtom)
@@ -112,17 +101,17 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
     if (changeWorkSurface(store, tabId, 'main')) store.set(activeTabIdAtom, tabId)
     else toast.info('请先结束编辑，再移动预览')
   }
-  const reorderWorkTab = React.useCallback((tabId: string, index: number): void => {
+  const reorderWorkTab = (tabId: string, index: number): void => {
     reorderRightWorkspaceTab(store, tabId, index)
-  }, [store])
+  }
   // 切到文件视图 = 退回右栏的无内容态；已打开的工作 Tab 保留在内容标签里。
   const changeView = (view: AgentSidePanelTab): void => {
     setActiveTab(view)
     selectRightWorkspace(store, null)
     store.set(rightWorkspaceFocusAtom, null)
   }
-  // 「+」菜单：把文件放进会话文件夹，或附加一个外部文件夹供 Agent 读取。
-  const addFilesToSession = React.useCallback(async (): Promise<void> => {
+  // 把文件导入会话目录，或把外部文件夹附加给 Agent。
+  const addFilesToSession = async (): Promise<void> => {
     // 以会话自己的 workspaceId 为准：全局选择可能与会话归属不一致。
     const sessionWorkspaceId = agentSessions.find(item => item.id === currentSessionId)?.workspaceId ?? currentWorkspaceId
     const workspaceSlug = workspaces.find(item => item.id === sessionWorkspaceId)?.slug
@@ -153,8 +142,8 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
       setAutoReveal({ sessionId: currentSessionId, path: saved[0]!.targetPath, ts: Date.now() })
     }
     toast.success(`已添加 ${saved.length} 个文件到会话文件夹`)
-  }, [agentSessions, currentSessionId, currentWorkspaceId, isRemoteCore, setActiveTab, setAutoReveal, setFilesVersion, store, workspaces])
-  const attachFolder = React.useCallback(async (): Promise<void> => {
+  }
+  const attachFolder = async (): Promise<void> => {
     const folder = await window.electronAPI.openFolderDialog()
     if (!folder) return
     const updated = await window.electronAPI.attachDirectory({ sessionId: currentSessionId, directoryPath: folder.path })
@@ -164,15 +153,11 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
       return map
     })
     toast.success(`已附加文件夹：${folder.name}`)
-  }, [currentSessionId, setAttachedDirsMap])
+  }
 
-  // 与主界面顶栏同高（40px 外框 / 37px 内容行）、同底色 token，让两条带在视觉上连成一条。
-  // 顶栏本身是窗口拖拽区：FileViewTabs、右栏标签按钮和右侧操作组各自声明 no-drag，
-  // 其余空白（含标签尾部）直接拖动窗口。
   const header = (
-    <div className="topbar-editorial tabbar-bg relative flex h-10 shrink-0 items-center" data-tab-drop-target="right">
-      <div className="pointer-events-none absolute inset-0 titlebar-drag-region" aria-hidden="true" />
-      <div className="relative flex h-[37px] min-w-0 flex-1 items-center gap-1 px-2">
+    <div className="relative" style={{ height: TOPBAR_HEIGHT }} data-tab-drop-target="right">
+      <div className="absolute inset-x-0 flex min-w-0 items-center gap-1 px-2" style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}>
         <div className="titlebar-no-drag flex shrink-0 items-center">
           <FileViewTabs
             activeView={selected ? null : visibleTab}
@@ -180,6 +165,16 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
             onChangeView={changeView}
             hideChanges={isRemoteCore}
             showSystemFiles={isRemoteCore}
+            onAddFiles={() => {
+              void addFilesToSession().catch((error: unknown) => {
+                toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })
+              })
+            }}
+            onAttachFolder={() => {
+              void attachFolder().catch((error: unknown) => {
+                toast.error('附加文件夹失败', { description: error instanceof Error ? error.message : String(error) })
+              })
+            }}
           />
         </div>
         <span className="mx-0.5 h-4 w-px shrink-0 bg-foreground/10" aria-hidden="true" />
@@ -198,51 +193,6 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
           onMoveToMain={moveToMain}
           onReorder={reorderWorkTab}
         />
-        <div className="flex shrink-0 items-center gap-0.5 titlebar-no-drag">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="icon" variant="ghost" className="size-7 shrink-0" title="新建…" aria-label="新建">
-                <Plus className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="z-[9999] min-w-[9.5rem]">
-              <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
-                void createBrowserPage(store, currentSessionId).catch((error: unknown) => {
-                  toast.error('无法新建浏览器页', { description: error instanceof Error ? error.message : String(error) })
-                })
-              }}>
-                <Globe2 />
-                新建浏览器页
-              </DropdownMenuItem>
-              {/* 终端跑在 Electron 本机 PTY 上：远端 Core 会话的目录不在本机，不提供入口。 */}
-              {!isRemoteCore && (
-                <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => openTerminalTab(store, currentSessionId)}>
-                  <SquareTerminal />
-                  新建终端
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
-                void addFilesToSession().catch((error: unknown) => {
-                  toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })
-                })
-              }}>
-                <Paperclip />
-                添加文件
-              </DropdownMenuItem>
-              <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={() => {
-                void attachFolder().catch((error: unknown) => {
-                  toast.error('附加文件夹失败', { description: error instanceof Error ? error.message : String(error) })
-                })
-              }}>
-                <FolderPlus />
-                附加文件夹
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" title="收起文件面板" aria-label="收起文件面板" onClick={() => setOpen(false)}>
-            <PanelRightClose className="size-3.5" />
-          </Button>
-        </div>
       </div>
     </div>
   )

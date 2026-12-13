@@ -164,7 +164,7 @@ import { markUserMessageEntering } from '@/lib/user-message-pop-in'
 import { clearSessionReferenceDragState, getSessionReferenceDragData, canReferenceDraggedSession } from '@/lib/session-reference-drag'
 import { getFileReferenceDragData, isFileReferenceDrag, toFileReferenceMentions } from '@/lib/file-reference-drag'
 import { isSupportedInputDrop } from '@/lib/input-drop-payload'
-import { buildQuotedSelectionBlock, buildQuotedSelectionsPrefix, collectQuotedSelectionsFromTexts, parseQuotedSelectionRefs, quotedSelectionFromParsedRef, stripQuoteMarkers } from '@/lib/quoted-selection'
+import { buildQuotedSelectionBlock, buildQuotedSelectionsPrefix, collectQuotedSelectionsFromTexts, getQuoteSourceSignature, parseQuotedSelectionRefs, quotedSelectionFromParsedRef, stripQuoteMarkers } from '@/lib/quoted-selection'
 import {
   createAgentQueuedMessage,
   moveQueuedMessage,
@@ -212,6 +212,8 @@ const REWRITE_SUBMIT_BLOCK_MESSAGES: Record<RewriteSubmitBlock, { title: string;
 
 /** 稳定的空 SDKMessage 数组引用，避免 ?? [] 每次创建新引用 */
 const EMPTY_SDK_MESSAGES: SDKMessage[] = []
+/** 缺少附加路径时复用引用，避免草稿更新击穿历史消息的 memo。 */
+const EMPTY_ATTACHED_PATHS: string[] = []
 const LONG_TEXT_ATTACHMENT_THRESHOLD = 2000
 
 /** 构造乐观用户 SDKMessage（用于运行中追加消息立即上屏） */
@@ -756,15 +758,15 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const openSession = useOpenSession()
   const setAttachedDirsMap = useSetAtom(agentAttachedDirectoriesMapAtom)
   const attachedDirsMap = useAtomValue(agentAttachedDirectoriesMapAtom)
-  const attachedDirs = isRemoteCore ? [] : (attachedDirsMap.get(sessionId) ?? [])
+  const attachedDirs = isRemoteCore ? EMPTY_ATTACHED_PATHS : (attachedDirsMap.get(sessionId) ?? EMPTY_ATTACHED_PATHS)
   const setAttachedFilesMap = useSetAtom(agentAttachedFilesMapAtom)
   const attachedFilesMap = useAtomValue(agentAttachedFilesMapAtom)
-  const attachedFiles = isRemoteCore ? [] : (attachedFilesMap.get(sessionId) ?? [])
+  const attachedFiles = isRemoteCore ? EMPTY_ATTACHED_PATHS : (attachedFilesMap.get(sessionId) ?? EMPTY_ATTACHED_PATHS)
   const wsAttachedDirsMap = useAtomValue(workspaceAttachedDirectoriesMapAtom)
-  const wsAttachedDirs = isRemoteCore || !currentWorkspaceId ? [] : (wsAttachedDirsMap.get(currentWorkspaceId) ?? [])
+  const wsAttachedDirs = isRemoteCore || !currentWorkspaceId ? EMPTY_ATTACHED_PATHS : (wsAttachedDirsMap.get(currentWorkspaceId) ?? EMPTY_ATTACHED_PATHS)
   const setWsAttachedFilesMap = useSetAtom(workspaceAttachedFilesMapAtom)
   const wsAttachedFilesMap = useAtomValue(workspaceAttachedFilesMapAtom)
-  const wsAttachedFiles = isRemoteCore || !currentWorkspaceId ? [] : (wsAttachedFilesMap.get(currentWorkspaceId) ?? [])
+  const wsAttachedFiles = isRemoteCore || !currentWorkspaceId ? EMPTY_ATTACHED_PATHS : (wsAttachedFilesMap.get(currentWorkspaceId) ?? EMPTY_ATTACHED_PATHS)
 
   // 草稿正文延迟同步到全局 Map；输入区只保留一个空/非空标记供按钮即时响应。
   const inputContent = useAtomValue(agentSessionDraftAtomFamily(sessionId))
@@ -800,7 +802,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     const draftKeys = new Set(draft.map(keyOf))
     return [...draft, ...persistedQuoteSelections.filter((quote) => !draftKeys.has(keyOf(quote)))]
   }, [persistedQuoteSelections])
-  const quoteMarkerVersion = `${inputHtmlContent.length}:${persistedQuoteSelections.length}`
+  // 读取最新引用，但只用引用内容/来源/编号驱动标记；普通草稿长度变化不触碰历史 DOM。
+  const quoteMarkerVersion = getQuoteSourceSignature(getVisibleQuoteSelections())
   useQuoteSourceHighlight(sessionId, quoteMarkerVersion, getVisibleQuoteSelections)
   // 原文批注栏（竖条 + 编号）由该组件自己管理 DOM，避免滚动时走 React 重渲染
   const setDraftHtmlMap = useSetAtom(agentSessionDraftHtmlAtom)

@@ -32,7 +32,7 @@ const DEDUPE_SEPARATOR = '\u0000'
 
 export interface QuoteSourceMarkersProps {
   sessionId: string
-  /** 任意在引用变化时改变的值（输入框 HTML），用于触发重算 */
+  /** 引用来源、文本或编号变化时改变；普通输入文字不改变。 */
   version: string
   getQuotes: () => QuotedSelection[]
 }
@@ -42,6 +42,8 @@ export function QuoteSourceMarkers({ sessionId, version, getQuotes }: QuoteSourc
   getQuotesRef.current = getQuotes
 
   React.useEffect(() => {
+    // 没有引用时不创建标记层，也不读取样式/几何，避免普通输入强制整页布局。
+    if (getQuotesRef.current().length === 0) return
     const sessionScope: Element =
       document.querySelector(`[data-agent-session-id="${CSS.escape(sessionId)}"]`) ?? document.body
     const scrollHost = sessionScope.querySelector<HTMLElement>('.profer-scroll-region')
@@ -135,7 +137,7 @@ export function QuoteSourceMarkers({ sessionId, version, getQuotes }: QuoteSourc
     const rebuild = (): void => {
       const groups = collectGroups()
       const alive = new Set<string>()
-      const hostRect = relativeToContent ? host.getBoundingClientRect() : null
+      const hostRect = relativeToContent && groups.size > 0 ? host.getBoundingClientRect() : null
 
       for (const [key, group] of groups) {
         alive.add(key)

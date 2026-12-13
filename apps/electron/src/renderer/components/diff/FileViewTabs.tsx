@@ -8,12 +8,13 @@
 
 import * as React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
-import { Check, ChevronDown, FileDiff, FolderOpen, FolderTree, HardDrive } from 'lucide-react'
+import { Check, ChevronDown, FileDiff, FolderOpen, FolderPlus, FolderTree, HardDrive, Paperclip } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@profer/ui/primitives/dropdown-menu'
 import {
@@ -39,6 +40,8 @@ interface FileViewTabsProps {
   hideChanges?: boolean
   /** 非本机内核：文件作用域包含「系统文件」。 */
   showSystemFiles?: boolean
+  onAddFiles: () => void
+  onAttachFolder: () => void
 }
 
 const VIEW_META: Record<'session' | 'workspace' | 'system' | 'changes', { label: string; icon: React.ReactNode }> = {
@@ -54,6 +57,8 @@ export function FileViewTabs({
   onChangeView,
   hideChanges = false,
   showSystemFiles = false,
+  onAddFiles,
+  onAttachFolder,
 }: FileViewTabsProps): React.ReactElement {
   const unseenMap = useAtomValue(agentDiffUnseenChangesAtom)
   const setUnseenMap = useSetAtom(agentDiffUnseenChangesAtom)
@@ -137,6 +142,15 @@ export function FileViewTabs({
             {currentView === view && <Check className="ml-auto size-3.5" />}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={onAddFiles}>
+          <Paperclip />
+          添加文件
+        </DropdownMenuItem>
+        <DropdownMenuItem className="text-xs [&>svg]:size-3.5" onSelect={onAttachFolder}>
+          <FolderPlus />
+          附加文件夹
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

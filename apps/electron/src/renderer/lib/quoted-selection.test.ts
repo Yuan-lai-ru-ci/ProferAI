@@ -6,10 +6,33 @@ import {
   describeQuoteChipDetail,
   describeQuoteChipLabel,
   getQuotedSelectionKey,
+  getQuoteSourceSignature,
   parseQuotedSelectionRefs,
   truncateMiddle,
 } from './quoted-selection'
 import type { QuotedSelection } from '@/atoms/preview-atoms'
+
+describe('引用标记更新签名', () => {
+  const quote: QuotedSelection = { text: '历史原文', filePath: '历史', sourceType: 'agent-history', messageId: 'm1', ref: 1, capturedAt: 1 }
+
+  test('空引用返回空签名；普通文字草稿不进入签名', () => {
+    expect(getQuoteSourceSignature([])).toBe('')
+    expect(getQuoteSourceSignature([{ ...quote, capturedAt: 2 }])).toBe(getQuoteSourceSignature([quote]))
+  })
+
+  test('同数量、同长度的引用替换也更新，删除、来源与编号变化都更新', () => {
+    const baseline = getQuoteSourceSignature([quote])
+    for (const changed of [
+      [],
+      [{ ...quote, text: '替换原文' }],
+      [{ ...quote, messageId: 'm2' }],
+      [{ ...quote, ref: 2 }],
+      [quote, { ...quote, ref: 2 }],
+    ]) expect(getQuoteSourceSignature(changed)).not.toBe(baseline)
+    expect(getQuoteSourceSignature([quote, { ...quote, ref: 2 }]))
+      .not.toBe(getQuoteSourceSignature([{ ...quote, ref: 2 }, quote]))
+  })
+})
 
 describe('quoted selection XML', () => {
   test('Given 文件引用 When 构建并解析引用块 Then 保留文件名并移除隐藏 XML', () => {

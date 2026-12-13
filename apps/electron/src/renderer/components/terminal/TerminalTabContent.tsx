@@ -17,8 +17,9 @@ import { useAtomValue } from 'jotai'
 import { AlertCircle, RotateCw } from 'lucide-react'
 import type { TerminalExitEvent, TerminalOutputEvent, TerminalSnapshot } from '@profer/shared'
 import { agentSessionPathMapAtom } from '@/atoms/agent-atoms'
-import { resolvedThemeAtom } from '@/atoms/theme'
+import { activeSkinIdAtom, resolvedThemeAtom, skinCssAppliedRevisionAtom, whenSkinCssApplied } from '@/atoms/theme'
 import { cn } from '@/lib/utils'
+import { resolveLightTerminalTheme } from './terminal-theme'
 
 export interface TerminalTabContentProps {
   terminalId: string
@@ -61,6 +62,8 @@ const LIGHT_THEME = {
   selectionBackground: '#d4d4d8',
 }
 
+const DEFAULT_LIGHT_COMMAND_COLOR = '#854d0e'
+
 type TerminalStatus = 'connecting' | 'running' | 'exited' | 'error'
 
 export function TerminalTabContent({ terminalId, sessionId }: TerminalTabContentProps): React.ReactElement {
@@ -73,6 +76,8 @@ export function TerminalTabContent({ terminalId, sessionId }: TerminalTabContent
   const generationRef = React.useRef(0)
 
   const theme = useAtomValue(resolvedThemeAtom)
+  const skinId = useAtomValue(activeSkinIdAtom)
+  const skinCssRevision = useAtomValue(skinCssAppliedRevisionAtom)
   const sessionPath = useAtomValue(agentSessionPathMapAtom).get(sessionId) ?? undefined
   const [status, setStatus] = React.useState<TerminalStatus>('connecting')
   const [exitCode, setExitCode] = React.useState<number | null>(null)
@@ -82,12 +87,27 @@ export function TerminalTabContent({ terminalId, sessionId }: TerminalTabContent
   const themeRef = React.useRef(theme)
   React.useEffect(() => { themeRef.current = theme }, [theme])
 
-  // 主题切换只影响配色，不重建终端实例。
+  // 主题切换只影响配色，不重建终端实例；皮肤 CSS 落定后重读语义色。
   React.useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal) return
-    terminal.options.theme = theme === 'dark' ? DARK_THEME : LIGHT_THEME
-  }, [theme])
+    let cancelled = false
+    void (async () => {
+      await whenSkinCssApplied(skinId)
+      if (cancelled) return
+      const terminal = terminalRef.current
+      if (!terminal) return
+      if (theme === 'dark') {
+        terminal.options.theme = DARK_THEME
+        return
+      }
+      const warningForeground = getComputedStyle(document.documentElement)
+        .getPropertyValue('--warning-foreground')
+      terminal.options.theme = {
+        ...LIGHT_THEME,
+        ...resolveLightTerminalTheme(warningForeground, DEFAULT_LIGHT_COMMAND_COLOR),
+      }
+    })()
+    return () => { cancelled = true }
+  }, [theme, skinId, skinCssRevision])
 
   React.useEffect(() => {
     const host = hostRef.current
@@ -112,7 +132,15 @@ export function TerminalTabContent({ terminalId, sessionId }: TerminalTabContent
       fontSize: 13,
       lineHeight: 1.25,
       scrollback: 5_000,
-      theme: themeRef.current === 'dark' ? DARK_THEME : LIGHT_THEME,
+      theme: themeRef.current === 'dark'
+        ? DARK_THEME
+        : {
+            ...LIGHT_THEME,
+            ...resolveLightTerminalTheme(
+              getComputedStyle(document.documentElement).getPropertyValue('--warning-foreground'),
+              DEFAULT_LIGHT_COMMAND_COLOR,
+            ),
+          },
     })
     const fitAddon = new FitAddon()
     terminal.loadAddon(fitAddon)

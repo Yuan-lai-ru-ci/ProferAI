@@ -67,9 +67,9 @@ export function CoreTargetSegments({ targets, current, busy, restoring, onSelect
               onFocus={() => { setHovered(undefined); setFocused(item.id) }}
               onBlur={() => setFocused(undefined)}
               onClick={() => { if (available) { if (target) onSelect(target); else onManage?.() } }}
-              className={cn('relative flex h-5 shrink-0 items-center justify-center rounded-full transition-[width,background-color,color] duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', expanded ? 'w-32 bg-primary text-primary-foreground' : 'w-4 text-muted-foreground')}
+              className={cn('relative flex h-5 shrink-0 items-center justify-center rounded-full transition-[width,background-color,color] duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', expanded ? 'w-24 bg-primary text-primary-foreground' : 'w-10 text-muted-foreground')}
             >
-              <span aria-hidden="true" className={cn('absolute w-1 rounded-full transition-[height,opacity,background-color] duration-200 motion-reduce:transition-none', expanded ? 'h-4 opacity-0' : selected ? 'h-3.5 bg-primary' : distance === 1 ? 'h-3.5 bg-primary/60' : distance === 2 ? 'h-3 bg-primary/40' : 'h-2.5 bg-primary/25')} />
+              <span aria-hidden="true" className={cn('absolute rounded-full transition-[width,height,opacity,background-color] duration-200 motion-reduce:transition-none', expanded ? 'w-1 h-4 opacity-0' : selected ? 'w-8 h-3.5 bg-primary' : distance === 1 ? 'w-8 h-3.5 bg-primary/60' : distance === 2 ? 'w-6 h-3 bg-primary/40' : 'w-4 h-2.5 bg-primary/25')} />
               <span aria-hidden="true" className={cn('truncate px-2 text-xs font-medium transition-[opacity,filter] duration-200 motion-reduce:transition-none', expanded ? 'opacity-100 blur-none' : 'opacity-0 blur-sm')}>{item.name}</span>
             </button>
           )

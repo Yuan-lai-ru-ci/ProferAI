@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 import pkg from './package.json' with { type: 'json' }
 import { resolveDevVitePort } from './src/main/lib/dev-instance'
+import { emitCenterTabGroupPauseNotice } from './vite-paused-features'
 
 /**
  * 发行版：renderer 也必须在构建期就知道自己做的是哪一版。
@@ -15,7 +16,15 @@ const buildTarget = (mode: string): 'oss' | 'commercial' =>
   mode === 'commercial' ? 'commercial' : 'oss'
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'profer-paused-feature-notice',
+      configResolved(config) {
+        emitCenterTabGroupPauseNotice(config.command, console)
+      },
+    },
+  ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
     // 源码里直接用 `if (__PROFER_BUILD_TARGET__ === 'commercial')`，

@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolveWindowControlsRightInset } from '@/lib/window-controls-layout'
 import {
   TOPBAR_ACTIONS_EDGE_GAP,
   TOPBAR_CONTENT_HEIGHT,
@@ -83,4 +85,36 @@ test('拖拽层右边界紧贴操作胶囊左缘，不与其重叠', () => {
 test('顶栏常量关系保持稳定', () => {
   expect(TOPBAR_HEIGHT).toBeGreaterThan(TOPBAR_CONTENT_HEIGHT)
   expect(TOPBAR_ACTIONS_EDGE_GAP).toBeGreaterThan(0)
+})
+
+test('右栏窗口按钮复用主栏胶囊与同一条内容线', () => {
+  const main = readFileSync(new URL('./TabBar.tsx', import.meta.url), 'utf8')
+  const panel = readFileSync(new URL('../agent/SidePanel.tsx', import.meta.url), 'utf8')
+  const capsule = 'topbar-actions-slot'
+  const row = 'top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT'
+
+  expect(main).toContain(`className="${capsule} `)
+  expect(main).toContain(row)
+  expect(panel).toContain(row)
+  expect(panel).toMatch(/<div className=\{cn\('topbar-actions-slot[^']*', isOpen \? 'flex' : 'hidden'\)\}>\s*<WindowControlsHost id="right-side-panel" active=\{isOpen\} priority=\{30\}/)
+})
+
+test('Windows 右栏标签轨道铺满按钮下方，顶栏底色连续且内容从顶栏下方开始', () => {
+  const panel = readFileSync(new URL('../agent/SidePanel.tsx', import.meta.url), 'utf8')
+  const tabs = readFileSync(new URL('../app-shell/RightSidePanel.tsx', import.meta.url), 'utf8')
+  expect(panel).toContain('resolveWindowControlsRightInset(isWindows)')
+  expect(panel).toContain('className="topbar-editorial tabbar-bg h-full"')
+  expect(panel).not.toContain('paddingRight: windowControlsInset + headerDragWidth')
+  expect(panel).toContain('right: windowControlsInset, width: headerDragWidth')
+  expect(panel).toContain('style={{ top: TOPBAR_HEIGHT }}')
+  expect(panel).not.toContain('{isWindows && workspaceTabs}')
+  expect(tabs).toContain('top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT')
+
+  const { tabsViewportWidth, contentOffset } = resolveTopBarGeometry({
+    availableWidth: 300,
+    brandWidth: 0,
+    actionWidth: 0,
+  })
+  expect(tabsViewportWidth).toBe(300)
+  expect(contentOffset).toBe(TOPBAR_CONTENT_OFFSET)
 })

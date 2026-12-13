@@ -15,8 +15,7 @@ function renderSwitcher(targets: CoreTargetSummary[], currentId = local.id): str
   return renderToStaticMarkup(<Provider store={store}><CoreTargetSwitcher /></Provider>)
 }
 
-function renderPanel(current: CoreTargetSummary, busy = false, restoring = false): string {
-  const targets = current.kind === 'remote' ? [local, current] : [current, remote]
+function renderPanel(current: CoreTargetSummary, busy = false, restoring = false, targets = current.kind === 'remote' ? [local, current] : [current, remote]): string {
   return renderToStaticMarkup(
     <TooltipProvider>
       <CoreTargetPanel targets={targets} current={current} busy={busy} restoring={restoring} onSelect={() => {}} />
@@ -62,15 +61,22 @@ describe('Rail Core 切换器', () => {
     expect(dot(restoring, '重试连接 远程开发机')).toContain('aria-disabled="true"')
   })
 
-  test('分段轨道替代圆点，当前设备高亮，摘要不重复', () => {
-    const markup = renderPanel({ ...remote, status: 'connected' })
+  test('分段轨道替代圆点，其他内核入口可见加宽，当前设备高亮', () => {
+    const before: CoreTargetSummary = { id: 'before', kind: 'remote', name: '另一台内核', coreId: 'core-2', status: 'disconnected' }
+    const after: CoreTargetSummary = { id: 'after', kind: 'remote', name: '更多内核', coreId: 'core-3', status: 'disconnected' }
+    const far: CoreTargetSummary = { id: 'far', kind: 'remote', name: '远端内核', coreId: 'core-4', status: 'disconnected' }
+    const markup = renderPanel({ ...remote, status: 'connected' }, false, false, [before, local, remote, after, far])
     expect(markup).toContain('aria-label="切换 Core"')
     expect(markup).toContain('rounded-full bg-primary/5 px-1 py-0.5')
-    expect(markup).toContain('w-1 rounded-full')
-    expect(dot(markup, '本机内核')).toContain('w-4')
+    expect(markup).toContain('absolute rounded-full transition-[width,height,opacity,background-color]')
+    expect(markup).toContain('w-8 h-3.5 bg-primary/60')
+    expect(markup).toContain('w-6 h-3 bg-primary/40')
+    expect(markup).toContain('w-4 h-2.5 bg-primary/25')
+    expect(dot(markup, '本机内核')).toContain('w-10 text-muted-foreground')
     expect(dot(markup, '本机内核')).toContain('motion-reduce:transition-none')
-    expect(dot(markup, '远程开发机')).toContain('data-expanded="true"')
-    expect(dot(markup, '远程开发机')).toContain('bg-primary text-primary-foreground')
+    expect(markup).toContain('data-expanded="true"')
+    expect(markup).toContain('w-24 bg-primary text-primary-foreground')
+    expect(markup).toContain('opacity-0 blur-sm')
     expect(markup).not.toContain('bg-foreground')
     expect(markup).not.toContain('border-t')
     expect(markup).not.toContain('h-44')

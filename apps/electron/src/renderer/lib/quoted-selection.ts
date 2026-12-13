@@ -259,6 +259,12 @@ export function quotedSelectionFromParsedRef(ref: ParsedQuotedSelectionRef, capt
   }
 }
 
+/** 只对影响原文标记的内容取签名；普通输入文字与 capturedAt 变化不重建历史 DOM。 */
+export function getQuoteSourceSignature(quotes: readonly QuotedSelection[]): string {
+  if (quotes.length === 0) return ''
+  return JSON.stringify(quotes.map((quote) => [quote.messageId ?? '', quote.text, quote.ref ?? null]))
+}
+
 /**
  * 从历史消息正文里反解出引用（发送时引用块就落在用户消息文本里）。
  *

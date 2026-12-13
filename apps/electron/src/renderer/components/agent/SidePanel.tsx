@@ -22,6 +22,8 @@ import {
   AlertDialogTitle,
 } from '@profer/ui/primitives/alert-dialog'
 import { WindowControlsHost } from '@/components/WindowControlsTemplate'
+import { TOPBAR_CONTENT_HEIGHT, TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
+import { resolveWindowControlsRightInset } from '@/lib/window-controls-layout'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -198,6 +200,8 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
     if (isOpen) setEverOpened(true)
   }, [isOpen])
   const isWindows = React.useMemo(() => detectIsWindows(), [])
+  const windowControlsInset = resolveWindowControlsRightInset(isWindows)
+  const headerDragWidth = isWindows ? 16 : 0
 
   // 收起右侧边栏时，若焦点仍停留在面板内的控件上，把焦点移出回输入框，
   // 避免焦点悬空在 `opacity-0/pointer-events-none` 的隐藏面板里，导致后续方向导航/确认落空。
@@ -674,44 +678,61 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
       data-profer-navigation-region="right-panel"
       className={cn(
         // 与主区共用同一张工作台卡片：自身不再上背景/圆角/阴影，只留一条左边线作分隔。
-        'relative z-0 h-full flex-shrink-0 overflow-hidden titlebar-drag-region',
+        'relative z-0 h-full flex-shrink-0 overflow-hidden',
+        !isWindows && 'titlebar-drag-region',
         isOpen && 'border-l border-[hsl(var(--surface-border))]',
         shouldAnimate && 'transition-[width] duration-300 sidebar-collapse-ease',
         isOpen ? '' : '!w-0',
       )}
       style={isOpen ? { width } : undefined}
     >
-      {/* 侧栏顶部是独立的可拖标题带。它必须是实际承载的布局节点（而非盖在
-          no-drag 内容上的空 overlay），否则 Electron 在 Windows 的命中区计算会丢弃它。 */}
-      {isOpen && isWindows && <div className="absolute z-20 top-0 left-0 right-[126px] h-[40px] select-none titlebar-drag-region" />}
-      <WindowControlsHost id="right-side-panel" active={isOpen} priority={30} className="absolute right-2 top-1 z-30" />
-      {/* 面板内容：everOpened 懒挂载，首次展开才渲染（FileBrowser/文件树等重型 DOM 不会随启动加载）；收起后保留在 DOM（保活，不丢滚动/展开状态） */}
-      {everOpened && !isWindows && (
-        // macOS/Linux：顶栏必须作为实际布局节点留在 no-drag 内容之外，
-        // 否则盖在 no-drag 上的 drag overlay 会被 Electron 命中区计算丢弃，顶栏拖不动窗口。
+      {/* 与主栏操作区共用胶囊样式和内容行基线。 */}
+      {isWindows && (
+        <div
+          className="topbar-editorial pointer-events-none absolute inset-x-0 z-30"
+          style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}
+        >
+          <div className={cn('topbar-actions-slot pointer-events-auto items-center titlebar-no-drag', isOpen ? 'flex' : 'hidden')}>
+            <WindowControlsHost id="right-side-panel" active={isOpen} priority={30} />
+          </div>
+        </div>
+      )}
+      {/* 标签和内容使用相邻的布局区域，保证标题带与内容区的 Electron 命中区域不重叠。 */}
+      {everOpened && (
         <div
           className={cn(
             'absolute inset-x-0 top-0 z-20',
             isOpen ? 'visible' : 'pointer-events-none invisible',
           )}
+          style={{ height: TOPBAR_HEIGHT }}
           ref={element => { if (element) element.inert = !isOpen }}
         >
-          {workspaceTabs}
+          {/* 底色与标签轨道铺满顶栏；窗口按钮以更高层级覆盖轨道尾部。 */}
+          <div className="topbar-editorial tabbar-bg h-full">
+            {workspaceTabs}
+          </div>
+          {isWindows && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-y-0 titlebar-drag-region"
+              style={{ right: windowControlsInset, width: headerDragWidth }}
+            />
+          )}
         </div>
       )}
       {everOpened && (
       <div
         className={cn(
           // no-drag 内容从标题带下方开始布局；padding 盒会覆盖顶部，不能用 pt-[40px]。
-          'absolute inset-x-0 bottom-0 top-[40px]',
+          'absolute inset-x-0 bottom-0',
           'flex flex-col titlebar-no-drag',
           // visibility 走 transition 离散语义：淡出结束后才 hidden（Tab 不再聚焦），展开时立即 visible
           shouldAnimate && 'transition-[opacity,visibility] duration-300 sidebar-collapse-ease',
           isOpen ? 'opacity-100 visible' : 'opacity-0 pointer-events-none invisible',
         )}
+        style={{ top: TOPBAR_HEIGHT }}
         ref={element => { if (element) element.inert = !isOpen }}
         >
-          {isWindows && workspaceTabs}
           {workspacePage}
           <div hidden={!!workspacePage} className={cn('min-h-0 flex-1 flex-col', !workspacePage && 'flex')}>
           {visibleTab === 'changes' ? (

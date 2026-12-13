@@ -14,9 +14,11 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { PluginTopBarEntries } from '@/components/plugins/PluginEntries'
 import { resolvePluginPageSurfaceVisibility } from '@profer/plugin-api'
 import { installedPluginsAtom } from '@/atoms/plugin-system'
-import { Globe2, PanelRight, Ungroup, Volume2 } from "lucide-react";
+import { Globe2, PanelRight, PanelRightClose, SquareTerminal, Ungroup, Volume2 } from "lucide-react";
 import { toast } from "sonner";
-import { captureBrowserOpenIntent, openBrowserTabManually } from "@/lib/browser-tab";
+import { captureBrowserOpenIntent, createBrowserPage, openBrowserTabManually } from "@/lib/browser-tab";
+import { openTerminalTab } from "@/lib/terminal-tab";
+import { coreTargetsAtom } from "@/atoms/core-target-atoms";
 import {
   tabsAtom,
   activeTabIdAtom,
@@ -83,6 +85,7 @@ import {
   TooltipTrigger,
 } from "@profer/ui/primitives/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@profer/ui/primitives/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@profer/ui/primitives/context-menu";
 import { WindowControlsHost } from "@/components/WindowControlsTemplate";
 import { TabBarItem } from "./TabBarItem";
 import { TabGroupItem } from "./TabGroupItem";
@@ -712,9 +715,8 @@ function TabBarInner({
   const fadeTimerRef = React.useRef<ReturnType<typeof setTimeout>>();
   const isWindows = React.useMemo(() => detectIsWindows(), []);
 
-  // 文件面板切换（全局共享）：活动 Tab 是 Agent 且面板关闭时，在 TabBar 右上角展示"打开"按钮。
-  // 操作区使用顶栏自身的真实布局列，不依赖右侧面板内部按钮的 margin 或定位。
   const [isPanelOpen, setSidePanelOpen] = useAtom(agentSidePanelOpenAtom);
+  const isLocalCore = useAtomValue(coreTargetsAtom).currentId === 'local';
   const filesVersion = useAtomValue(workspaceFilesVersionAtom);
   const seenFilesVersion = useAtomValue(seenFilesVersionAtom);
   const hasFileChanges = filesVersion > seenFilesVersion;
@@ -751,8 +753,7 @@ function TabBarInner({
   // 文件栏开关跨会话保留；草稿沿用来源模式，Chat 等非 Agent 上下文不会实际渲染右侧栏。
   // 不能因此让 TabBar 隐藏窗口控制按钮或预留不存在的侧栏空间。
   const rightSidePanelIsVisible = useAtomValue(layoutScopeActiveAtom) && filePanelVisible && !!activeAgentSessionId;
-  // 受管浏览器页面：右栏「+」新建一页，已打开页的切换放在右栏内容标签里；
-  // 顶栏入口在浏览器页未展示时用于打开或聚焦。
+  // 顶栏入口打开或聚焦页面，右键可新建一页。
   // 每页一个浏览器 Tab 后「浏览器 Tab」是一组页：首个页 Tab 用于入口聚焦，
   // 「正在展示」指激活的本来就是该会话的浏览器页 Tab。右栏工作页不进顶栏上下文，按全量查找。
   const activeBrowserTab = activeAgentSessionId
@@ -873,11 +874,22 @@ function TabBarInner({
     for (const tabId of groupTabIds(group)) onClose(tabId);
   }, [onClose, setTabGroups]);
 
+  const filePanelActionLabel = rightSidePanelIsVisible ? '收起文件面板' : isPanelOpen ? '取消展开文件面板' : '打开文件面板';
   const topBarTools: TopBarTool[] = [
     {
       id: "background-audio",
       visible: audioSources.length > 0,
       element: <BackgroundAudioButton sources={audioSources} onActivate={onActivate} />,
+    },
+    {
+      id: "new-terminal",
+      visible: activeAgentSessionId !== null && isLocalCore,
+      label: "新建终端",
+      tooltip: "新建终端",
+      icon: <SquareTerminal className="size-3.5" />,
+      onClick: () => {
+        if (activeAgentSessionId) openTerminalTab(store, activeAgentSessionId);
+      },
     },
     {
       id: "managed-browser",
@@ -887,18 +899,26 @@ function TabBarInner({
       tooltip: "打开受管浏览器",
       icon: <Globe2 className="size-3.5" />,
       onClick: toggleBrowser,
+      contextAction: {
+        label: "新建浏览器页",
+        onSelect: () => {
+          if (!activeAgentSessionId) return;
+          void createBrowserPage(store, activeAgentSessionId).catch((error: unknown) => {
+            toast.error('无法新建浏览器页', { description: error instanceof Error ? error.message : String(error) });
+          });
+        },
+      },
       // 浏览器 Tab 存在但未激活：高亮提示浏览器还在后台
       highlighted: browserBackgroundActive,
     },
     {
       id: "file-panel",
-      // 面板可见时不占位：展开/收起入口和新建浏览器页都在右栏自己的标签带右端。
-      visible: activeAgentSessionId !== null && !filePanelVisible,
-      label: "打开文件面板",
-      tooltip: `打开文件面板 (${navigator.platform.includes("Mac") ? "⌘⇧B" : "Ctrl+Shift+B"})`,
-      icon: <PanelRight className="size-3.5" />,
+      visible: activeAgentSessionId !== null,
+      label: filePanelActionLabel,
+      tooltip: `${filePanelActionLabel} (${navigator.platform.includes("Mac") ? "⌘⇧B" : "Ctrl+Shift+B"})`,
+      icon: rightSidePanelIsVisible ? <PanelRightClose className="size-3.5" /> : <PanelRight className="size-3.5" />,
       onClick: togglePanel,
-      badge: hasFileChanges ? (
+      badge: !rightSidePanelIsVisible && hasFileChanges ? (
         <span className="absolute right-1 top-1 size-[6px] rounded-full bg-primary ring-2 ring-[hsl(var(--control-surface))]" />
       ) : undefined,
     },
@@ -1117,11 +1137,11 @@ function TabBarInner({
    * 合并永远触发不了（表现为"只有顶栏按钮生效"）。
    */
   const handleGroupTabDrag = React.useCallback(
-    (tabId: string, e: React.PointerEvent): void => {
+    (tabId: string, e: React.PointerEvent, allowGroupDrop: boolean): void => {
       if (e.button !== 0) return;
       const startX = e.clientX;
       const startY = e.clientY;
-      let mode: "pending" | "group" | "sorting" = "pending";
+      let mode: "pending" | "group" | "sorting" | "disabled" = "pending";
       let hoveredSide: TabGroupSide | null = null;
       let committable = false;
 
@@ -1137,8 +1157,12 @@ function TabBarInner({
 
         if (mode === "pending") {
           if (Math.abs(dx) <= 5 && Math.abs(dy) <= 5) return;
-          // 轴向判定：纵向起步 → 合并手势；横向 → 交回排序。
+          // 轴向判定：纵向起步进入组合手势（仅已有活动组合开放）；横向交回排序。
           if (Math.abs(dy) > Math.abs(dx) && dy > 0) {
+            if (!allowGroupDrop) {
+              mode = "disabled";
+              return;
+            }
             mode = "group";
             // 复用高亮反馈：让用户知道这个标签已被"拿起来"
             setTearingOff(tabId);
@@ -1148,6 +1172,8 @@ function TabBarInner({
             return;
           }
         }
+
+        if (mode === "disabled") return;
 
         const barRect = barRef.current?.getBoundingClientRect();
         if (!barRect) return;
@@ -1167,7 +1193,7 @@ function TabBarInner({
         // 已经进入排序后仍允许"改主意"：指针落到标签栏下方主区 → 取消排序，改为合并手势。
         // 否则横向一动就会被排序占住，再也下拉不到投放区。
         if (mode === "sorting") {
-          if (!insideRegion) return;
+          if (!allowGroupDrop || !insideRegion) return;
           mode = "group";
           onCancelSort();
           setTearingOff(tabId);
@@ -1208,7 +1234,13 @@ function TabBarInner({
         // 落定规则集中在 planGroupDrop（纯函数，已单测），此处只负责写状态。
         const groups = store.get(tabGroupsAtom);
         const currentActiveTabId = store.get(activeTabIdAtom);
-        const currentGroup = findTabGroup(groups, currentActiveTabId);
+        const activeTab = store.get(tabsAtom).find((tab) => tab.id === currentActiveTabId);
+        const currentGroup = activeTab && isGroupEligibleTab(activeTab)
+          ? findTabGroup(groups, currentActiveTabId)
+          : null;
+        // 【临时停用中栏独有分栏】保留原拖拽、预览和落点实现；新的组合不落盘。
+        // 恢复时移除此门禁。已有活动组合的换边、替换和补空栏继续走下方原逻辑。
+        if (!currentGroup) return;
         const plan = planGroupDrop({
           group: currentGroup,
           activeTabId: currentActiveTabId,
@@ -1254,12 +1286,18 @@ function TabBarInner({
         attachTearOffMonitor(tabId, e);
       }
       if (isGroupEligibleTab(tab)) {
-        handleGroupTabDrag(tabId, e);
+        /*
+         * 【临时停用】无活动组合时禁用向下投放创建中栏组合。
+         * 原实现保留在 handleGroupTabDrag / planGroupDrop 中，恢复时将 allowGroupDrop 设回 true。
+         * 横向排序与 tear-off 仍由同一个手势处理；已有活动组合继续使用旧落点行为。
+         * renderer dev/build 的 Vite 命令会各提示一次停用状态。
+         */
+        handleGroupTabDrag(tabId, e, !!activeGroup);
         return;
       }
       onDragStart(tabId, e);
     },
-    [tabs, tabGroups, onDragStart, handleGroupTabDrag, attachTearOffMonitor],
+    [tabs, tabGroups, activeGroup, onDragStart, handleGroupTabDrag, attachTearOffMonitor],
   );
 
   // 滚轮 / 触控板横向滚动：按主轴方向分流。
@@ -1693,6 +1731,7 @@ type TopBarTool = { id: string; visible: boolean; element: React.ReactElement } 
   icon: React.ReactNode;
   onClick: () => void;
   badge?: React.ReactNode;
+  contextAction?: { label: string; onSelect: () => void };
   /** 被迫收起（有展开意图但窗口不足）：图标显示为 hover 态高亮，提示存在展开意图 */
   highlighted?: boolean;
 }
@@ -1730,32 +1769,43 @@ function TopBarActions({
           role="toolbar"
           aria-label="顶栏工具"
         >
-          {visibleTools.map((tool) => "element" in tool
-            ? <React.Fragment key={tool.id}>{tool.element}</React.Fragment>
-            : (
+          {visibleTools.map((tool) => {
+            if ("element" in tool) return <React.Fragment key={tool.id}>{tool.element}</React.Fragment>;
+            const button = (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={cn(
+                  "topbar-tool-button relative z-20 h-7 w-7",
+                  tool.highlighted && "topbar-tool-button-highlighted text-accent-foreground",
+                )}
+                aria-label={tool.label}
+                onClick={tool.onClick}
+              >
+                {tool.icon}
+                {tool.badge}
+              </Button>
+            );
+            const action = tool.contextAction;
+            return (
               <Tooltip key={tool.id}>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      "topbar-tool-button relative z-20 h-7 w-7",
-                      tool.highlighted &&
-                        "topbar-tool-button-highlighted text-accent-foreground",
-                    )}
-                    aria-label={tool.label}
-                    onClick={tool.onClick}
-                  >
-                    {tool.icon}
-                    {tool.badge}
-                  </Button>
-                </TooltipTrigger>
+                {action ? (
+                  <ContextMenu>
+                    <TooltipTrigger asChild>
+                      <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
+                    </TooltipTrigger>
+                    <ContextMenuContent className="z-[9999]">
+                      <ContextMenuItem onSelect={action.onSelect}>{action.label}</ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
+                ) : <TooltipTrigger asChild>{button}</TooltipTrigger>}
                 <TooltipContent side="bottom">
                   <p>{tool.tooltip}</p>
                 </TooltipContent>
               </Tooltip>
-            ))}
+            );
+          })}
         </div>
       )}
       {showWindowControls && children}
