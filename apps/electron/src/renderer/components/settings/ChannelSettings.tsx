@@ -18,7 +18,7 @@ import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { getChannelLogo } from '@/lib/model-logo'
 import { resolvePiCoreState } from '@/lib/channel-model-groups'
 import { agentChannelIdAtom, agentModelIdAtom, agentChannelIdsAtom, agentRuntimeAtom } from '@/atoms/agent-atoms'
-import { channelsAtom, selectedModelAtom } from '@/atoms/chat-atoms'
+import { channelsAtom, channelsLoadErrorAtom, selectedModelAtom } from '@/atoms/chat-atoms'
 import { coreTargetsAtom, coreChannelsAtom } from '@/atoms/core-target-atoms'
 import { resolveAgentModelSelection } from '@/lib/agent-channel-selection'
 import { authStatusAtom } from '@/atoms/identity-atoms'
@@ -48,6 +48,7 @@ export function ChannelSettings(): React.ReactElement {
   const remoteChannels = useAtomValue(coreChannelsAtom)
   const channels = remoteCore ? remoteChannels : localChannels
   const setCoreChannels = useSetAtom(coreChannelsAtom)
+  const setChannelsLoadError = useSetAtom(channelsLoadErrorAtom)
   const activeCoreTarget = coreTargets.targets.find(target => target.id === coreTargets.currentId)
   const remoteStatus = remoteCore ? activeCoreTarget?.status : undefined
   const [officialHealth, setOfficialHealth] = React.useState<OfficialChannelHealth[]>([])
@@ -110,6 +111,8 @@ export function ChannelSettings(): React.ReactElement {
         setCoreChannels(visible)
       } else {
         setChannels(visible)
+        // 设置页手动重试成功后，清掉输入区残留的加载失败提示。
+        setChannelsLoadError(null)
       }
       return visible
     } catch (error) {
@@ -119,7 +122,7 @@ export function ChannelSettings(): React.ReactElement {
     } finally {
       if (version === requestVersion.current && account === currentAccount.current) setLoading(false)
     }
-  }, [authStatus, remoteCore, coreTargets.currentId, coreTargets.generation, setChannels, setCoreChannels])
+  }, [authStatus, remoteCore, coreTargets.currentId, coreTargets.generation, setChannels, setCoreChannels, setChannelsLoadError])
 
   React.useEffect(() => {
     let active = true

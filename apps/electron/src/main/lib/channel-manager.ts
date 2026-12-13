@@ -8,7 +8,7 @@
 
 import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { writeJsonFileAtomic } from './safe-file'
+import { readJsonFileSafe, writeJsonFileAtomic } from './safe-file'
 import { getChannelsPath } from './config-paths'
 import { encryptToken, decryptToken } from './token-crypto'
 import type {
@@ -223,65 +223,99 @@ function assertChannelsConfig(value: unknown): asserts value is ChannelsConfig {
 function readConfig(): ChannelsConfig {
   const configPath = getChannelsPath()
 
-  let raw: string
+  let raw: string | null = null
   try {
     raw = readFileSync(configPath, 'utf-8')
   } catch (error) {
-    if (isRecord(error) && error.code === 'ENOENT') return { version: CONFIG_VERSION, channels: [] }
-    throw new Error('读取渠道配置失败，已中止操作以保留原文件')
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    assertChannelsConfig(parsed)
-    // 另一个发行版下发的渠道在本发行版里不可见，必须**原样保留**：
-    // 一旦让归一化或预设迁移碰到它们，切回另一个发行版时拿到的就不是原始数据了。
-    // 实测过的真实损害：空 baseUrl 的代管渠道被补成厂商默认地址（https://api.deepseek.com）。
-    const isVisible = editionProviders.channels.isChannelVisible
-    const hiddenByIndex = new Map<number, Channel>()
-    const visibleChannels: Channel[] = []
-    parsed.channels.forEach((channel, index) => {
-      if (isVisible && !isVisible(channel)) hiddenByIndex.set(index, channel)
-      else visibleChannels.push(channel)
-    })
-
-    const normalized = normalizeConfigForCurrentSchema({ ...parsed, channels: visibleChannels })
-    const channelsWithCredentialModes = normalized.config.channels.map((channel) => {
-      if (channel.provider !== 'xai' || channel.credentialMode) return channel
-      try {
-        return { ...channel, credentialMode: resolveXaiCredentialMode(undefined, decryptKey(channel.apiKey)) }
-      } catch {
-        return channel
-      }
-    })
-    const credentialModeChanged = channelsWithCredentialModes.some((channel, index) => channel !== normalized.config.channels[index])
-    const presetUpdated = applyPresetModelCandidateUpdates({ ...normalized.config, channels: channelsWithCredentialModes })
-
-    // 按原顺序把未可见渠道拼回去（它们的字段一个都不改）。
-    let cursor = 0
-    const mergedChannels = parsed.channels.map((_, index) => {
-      const hidden = hiddenByIndex.get(index)
-      if (hidden) return hidden
-      // 可见渠道数量与归一化后一致，越界只可能是上游 bug，交给后续断言暴露。
-      const migrated = presetUpdated.config.channels[cursor]!
-      cursor += 1
-      return migrated
-    })
-    const mergedConfig: ChannelsConfig = { ...presetUpdated.config, channels: mergedChannels }
-
-    if (normalized.changed || credentialModeChanged || presetUpdated.changed) {
-      try {
-        writeConfig(mergedConfig)
-        console.log('[渠道管理] 已应用渠道配置迁移或预设模型更新')
-      } catch (error) {
-        console.warn('[渠道管理] 写入迁移后的渠道配置失败，将继续使用内存中的迁移结果:', error)
-      }
+    if (!(isRecord(error) && error.code === 'ENOENT')) {
+      throw new Error('读取渠道配置失败，已中止操作以保留原文件')
     }
-    return mergedConfig
-  } catch {
-    console.error('[渠道管理] 读取配置文件失败：内容损坏或格式不受支持')
-    throw new Error('渠道配置损坏或格式不受支持，已中止操作以保留原文件')
   }
+
+  // 主文件可解析且结构合法时直接使用，不触碰 .tmp / .bak。
+  if (raw !== null && raw.trim()) {
+    try {
+      return parseConfig(JSON.parse(raw))
+    } catch {
+      // 主文件可能是断电后的零填充/截断文件，继续走恢复链。
+    }
+  }
+
+  // 复用 safe-file 的 .tmp → .bak 回退；用渠道结构校验，避免把结构无效的
+  // 备份提升为主文件后再失败。
+  const recovered = readJsonFileSafe<unknown>(configPath, false, (value) => {
+    try {
+      assertChannelsConfig(value)
+      return true
+    } catch {
+      return false
+    }
+  })
+  if (recovered !== null) {
+    try {
+      return parseConfig(recovered)
+    } catch {
+      // 回退到的文件结构仍不可用，落到统一错误。
+    }
+  }
+
+  // 文件从未存在过（全新安装）才视为空配置；存在但内容不可用时必须报错，
+  // 不能静默返回空列表，否则会把「配置损坏」伪装成「用户没配渠道」。
+  if (raw === null && !existsSync(configPath) && !existsSync(`${configPath}.tmp`) && !existsSync(`${configPath}.bak`)) {
+    return { version: CONFIG_VERSION, channels: [] }
+  }
+
+  console.error('[渠道管理] 读取配置文件失败：内容损坏或格式不受支持')
+  throw new Error('渠道配置损坏或格式不受支持，已中止操作以保留原文件')
+}
+
+/** 校验并迁移一份已解析的渠道配置；迁移写盘失败只影响持久化，不影响本次读取。 */
+function parseConfig(parsed: unknown): ChannelsConfig {
+  assertChannelsConfig(parsed)
+  // 另一个发行版下发的渠道在本发行版里不可见，必须**原样保留**：
+  // 一旦让归一化或预设迁移碰到它们，切回另一个发行版时拿到的就不是原始数据了。
+  // 实测过的真实损害：空 baseUrl 的代管渠道被补成厂商默认地址（https://api.deepseek.com）。
+  const isVisible = editionProviders.channels.isChannelVisible
+  const hiddenByIndex = new Map<number, Channel>()
+  const visibleChannels: Channel[] = []
+  parsed.channels.forEach((channel, index) => {
+    if (isVisible && !isVisible(channel)) hiddenByIndex.set(index, channel)
+    else visibleChannels.push(channel)
+  })
+
+  const normalized = normalizeConfigForCurrentSchema({ ...parsed, channels: visibleChannels })
+  const channelsWithCredentialModes = normalized.config.channels.map((channel) => {
+    if (channel.provider !== 'xai' || channel.credentialMode) return channel
+    try {
+      return { ...channel, credentialMode: resolveXaiCredentialMode(undefined, decryptKey(channel.apiKey)) }
+    } catch {
+      return channel
+    }
+  })
+  const credentialModeChanged = channelsWithCredentialModes.some((channel, index) => channel !== normalized.config.channels[index])
+  const presetUpdated = applyPresetModelCandidateUpdates({ ...normalized.config, channels: channelsWithCredentialModes })
+
+  // 按原顺序把未可见渠道拼回去（它们的字段一个都不改）。
+  let cursor = 0
+  const mergedChannels = parsed.channels.map((_, index) => {
+    const hidden = hiddenByIndex.get(index)
+    if (hidden) return hidden
+    // 可见渠道数量与归一化后一致，越界只可能是上游 bug，交给后续断言暴露。
+    const migrated = presetUpdated.config.channels[cursor]!
+    cursor += 1
+    return migrated
+  })
+  const mergedConfig: ChannelsConfig = { ...presetUpdated.config, channels: mergedChannels }
+
+  if (normalized.changed || credentialModeChanged || presetUpdated.changed) {
+    try {
+      writeConfig(mergedConfig)
+      console.log('[渠道管理] 已应用渠道配置迁移或预设模型更新')
+    } catch (error) {
+      console.warn('[渠道管理] 写入迁移后的渠道配置失败，将继续使用内存中的迁移结果:', error)
+    }
+  }
+  return mergedConfig
 }
 
 /**
@@ -292,7 +326,7 @@ function writeConfig(config: ChannelsConfig): void {
 
   try {
     assertChannelsConfig(config)
-    writeJsonFileAtomic(configPath, config)
+    writeJsonFileAtomic(configPath, config, false, { durable: true })
   } catch (error) {
     console.error('[渠道管理] 写入配置文件失败:', error)
     throw new Error('写入渠道配置失败')

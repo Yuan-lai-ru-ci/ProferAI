@@ -138,7 +138,7 @@ import { settingsOpenAtom } from '@/atoms/settings-tab'
 import { activeViewAtom } from '@/atoms/active-view'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { openExplorationBranchTab } from '@/lib/exploration-tab'
-import { channelsAtom, channelsLoadedAtom, requestModelSelectorOpen, thinkingExpandedAtom } from '@/atoms/chat-atoms'
+import { channelsAtom, channelsLoadedAtom, channelsLoadErrorAtom, requestModelSelectorOpen, thinkingExpandedAtom } from '@/atoms/chat-atoms'
 import { draftSessionIdsAtom } from '@/atoms/draft-session-atoms'
 import { useOpenSession } from '@/hooks/useOpenSession'
 import { AgentSessionProvider } from '@/contexts/session-context'
@@ -518,6 +518,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     [usesCoreCatalog, globalChannels, agentChannelIds],
   )
   const localChannelsLoaded = useAtomValue(channelsLoadedAtom)
+  const channelsLoadError = useAtomValue(channelsLoadErrorAtom)
   const remoteChannelsLoaded = useAtomValue(coreChannelsLoadedAtom)
   const setRemoteChannelsLoaded = useSetAtom(coreChannelsLoadedAtom)
   const channelsLoaded = usesCoreCatalog
@@ -3400,13 +3401,15 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                         ? sendWithCmdEnter
                           ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
                           : '输入消息... (Enter 发送，Shift+Enter 换行，@ 引用文件，/ 调用 Skill，# 调用 MCP，& 引用会话)'
-                        : bindingState === null
-                          ? '正在加载渠道...'
-                          : bindingState === 'unbound'
-                            ? '请先在设置中选择 Agent 供应商'
-                            : bindingState === 'channel_missing' || bindingState === 'channel_disabled'
-                              ? '该会话绑定的渠道已失效，请重新选择模型'
-                              : '该会话绑定的模型不可用，请重新选择模型'
+                        : !usesCoreCatalog && channelsLoadError
+                          ? '渠道配置加载失败，请在设置 → 模型配置中重试'
+                          : bindingState === null
+                            ? '正在加载渠道...'
+                            : bindingState === 'unbound'
+                              ? '请先在设置中选择 Agent 供应商'
+                              : bindingState === 'channel_missing' || bindingState === 'channel_disabled'
+                                ? '该会话绑定的渠道已失效，请重新选择模型'
+                                : '该会话绑定的模型不可用，请重新选择模型'
                 )
               }
               suggestionActive={!!activeTurnSuggestion}

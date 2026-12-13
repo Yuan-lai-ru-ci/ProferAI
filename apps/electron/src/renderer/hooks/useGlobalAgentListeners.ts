@@ -12,7 +12,7 @@ import { decidePersistenceAck, decideStreamFinalize } from '@/lib/agent-persiste
  */
 
 import { useEffect } from 'react'
-import { channelsAtom, channelsLoadedAtom, selectedModelAtom, channelCatalogRefreshAtom } from '@/atoms/chat-atoms'
+import { channelsAtom, channelsLoadedAtom, channelsLoadErrorAtom, selectedModelAtom, channelCatalogRefreshAtom } from '@/atoms/chat-atoms'
 import { isChannelEnabledForChat, normalizeGoalReason } from '@profer/shared'
 import { authStatusAtom } from '@/atoms/identity-atoms'
 import { subscribeChannelCatalog } from '@/lib/channel-catalog-listener'
@@ -421,17 +421,25 @@ export function useGlobalAgentListeners(options?: GlobalAgentListenerOptions): v
     onAccountChange: () => {
       // 账号切换期间旧目录不再作为可发送绑定，也不继续显示为有效。
       store.set(channelsLoadedAtom, false)
+      store.set(channelsLoadErrorAtom, null)
       store.set(channelsAtom, [])
     },
     apply: (channels) => {
       store.set(channelsAtom, channels)
       store.set(channelsLoadedAtom, true)
+      store.set(channelsLoadErrorAtom, null)
       const selected = store.get(selectedModelAtom)
       if (selected && !channels.some((channel) => channel.id === selected.channelId
         && isChannelEnabledForChat(channel)
         && channel.models.some((model) => model.id === selected.modelId && model.enabled))) store.set(selectedModelAtom, null)
     },
-    onFailure: (error) => console.error('[渠道目录] 本地目录刷新失败，保留当前列表:', error),
+    onFailure: (error) => {
+      console.error('[渠道目录] 本地目录刷新失败，保留当前列表:', error)
+      // 首次加载失败时也必须结束 loading，否则输入区会永久停在“正在加载渠道...”。
+      // 具体错误在设置 → 模型配置里展示并提供重试；这里保留旧目录，不清空已可用绑定。
+      store.set(channelsLoadErrorAtom, '渠道配置加载失败，请在设置 → 模型配置中重试')
+      store.set(channelsLoadedAtom, true)
+    },
     initialRefresh: true,
   }), [store])
   useEffect(() => installGlobalAgentListeners(store, { standaloneSessionId }), [store, standaloneSessionId])

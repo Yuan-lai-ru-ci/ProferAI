@@ -20,6 +20,9 @@ export const channelsAtom = atom<Channel[]>([])
 /** 渠道列表是否已完成首次加载 */
 export const channelsLoadedAtom = atom(false)
 
+/** 渠道目录加载失败信息；用于输入区在首次加载失败时结束“正在加载渠道...” */
+export const channelsLoadErrorAtom = atom<string | null>(null)
+
 /** 显式刷新请求由全局目录监听统一消费，仅重新读取本地目录。 */
 export const channelCatalogRefreshAtom = atom(0)
 

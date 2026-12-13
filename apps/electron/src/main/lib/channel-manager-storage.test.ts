@@ -135,6 +135,43 @@ describe('渠道存储 fail-closed 与原子写', () => {
     }
   })
 
+  test('Given 主文件被零填充 When .bak 完整 Then 从 .bak 恢复并正常列出', () => {
+    const channel = fixtureChannel()
+    writeConfig([channel])
+    const valid = readFileSync(channelsPath, 'utf8')
+    writeFileSync(channelsPath + '.bak', valid)
+    writeFileSync(channelsPath, Buffer.alloc(valid.length, 0))
+
+    expect(listChannels().map((item) => item.id)).toEqual([channel.id])
+    // 恢复后的主文件必须重新可解析，且 .bak 仍是上一份完整配置。
+    expect(JSON.parse(readFileSync(channelsPath, 'utf8')).channels[0].id).toBe(channel.id)
+    expect(readFileSync(channelsPath + '.bak', 'utf8')).toBe(valid)
+    expect(existsSync(channelsPath + '.tmp')).toBe(false)
+  })
+
+  test('Given 主文件与 .bak 都是零填充 When 读取 Then 抛错且不改写零填充备份', () => {
+    writeConfig([fixtureChannel()])
+    const size = readFileSync(channelsPath).length
+    writeFileSync(channelsPath, Buffer.alloc(size, 0))
+    writeFileSync(channelsPath + '.bak', Buffer.alloc(size, 0))
+    const before = readFileSync(channelsPath + '.bak')
+
+    expect(() => listChannels()).toThrow('渠道配置损坏')
+    expect(readFileSync(channelsPath + '.bak').equals(before)).toBe(true)
+  })
+
+  test('Given 主文件已零填充 When 写入新配置 Then 不用损坏内容覆盖上一份好备份', () => {
+    const { writeJsonFileAtomic } = require('./safe-file') as typeof import('./safe-file')
+    writeConfig([fixtureChannel({ id: 'old-good' })])
+    const goodBackup = readFileSync(channelsPath, 'utf8')
+    writeFileSync(channelsPath + '.bak', goodBackup)
+    writeFileSync(channelsPath, Buffer.alloc(goodBackup.length, 0))
+
+    writeJsonFileAtomic(channelsPath, { version: 1, channels: [], appliedPresetModelUpdates: [] })
+    expect(readFileSync(channelsPath + '.bak', 'utf8')).toBe(goodBackup)
+    expect(JSON.parse(readFileSync(channelsPath, 'utf8')).channels).toEqual([])
+  })
+
   test('Given 配置路径不可读取 When 创建 Then 不当作不存在文件覆盖', () => {
     mkdirSync(channelsPath)
     expect(() => listChannels()).toThrow('读取渠道配置失败')
