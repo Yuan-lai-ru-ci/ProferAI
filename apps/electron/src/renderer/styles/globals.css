@@ -1193,7 +1193,7 @@ body.profer-js-window-drag .titlebar-drag-region {
   --page-edge: color-mix(in srgb, hsl(var(--foreground)) 13%, var(--page-fill));
 }
 
-.topbar-editorial.tabbar-bg:not([data-tab-drop-active="true"])::after {
+.topbar-editorial.tabbar-bg::after {
   background: var(--page-edge);
 }
 
@@ -1236,21 +1236,16 @@ body.profer-js-window-drag .titlebar-drag-region {
   & .message-time { color: hsl(var(--muted-foreground)); }
 }
 
-/* 跨栏拖动落点：主顶栏与右栏顶栏/标签带共用 `data-tab-surface` 协议。
- * 只画柔和描边与淡底，不改标签本身的浮起表面；指针事件一律穿透。 */
-[data-tab-surface][data-tab-drop-active='true'],
-[data-tab-drop-target][data-tab-drop-active='true'] {
-  background-color: hsl(var(--primary) / 0.05);
-}
-
-[data-tab-surface][data-tab-drop-active='true']::after,
-[data-tab-drop-target][data-tab-drop-active='true']::after {
+/* 跨栏提示独立于 ::after 的 1px 页签底线，覆盖完整目标且不占用布局。 */
+[data-tab-surface][data-tab-drop-active='true']::before,
+[data-tab-drop-target][data-tab-drop-active='true']::before {
   content: '';
   position: absolute;
-  inset: 2px;
+  inset: 3px 6px;
   z-index: 30;
-  border: 1px dashed hsl(var(--primary) / 0.5);
-  border-radius: 8px;
+  border: 1px solid hsl(var(--primary) / 0.55);
+  border-radius: 10px;
+  background: hsl(var(--primary) / 0.08);
   pointer-events: none;
 }
 
@@ -1433,6 +1428,58 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   border-radius: 999px;
   background: hsl(var(--control-surface) / 0.72);
   overflow: visible;
+}
+
+/* 右栏胶囊直接参与 flex 排版；Windows 窗口按钮按实际宽度占位。 */
+.topbar-editorial .topbar-actions-slot.right-panel-actions {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  height: 34px;
+}
+
+/* 右栏较窄时，先收起文件入口文字，保留图标和切换菜单。 */
+[data-tab-drop-target="right"] {
+  container-type: inline-size;
+}
+
+@container (max-width: 400px) {
+  .file-view-label {
+    display: none;
+  }
+}
+
+/* 新开最后一页时，尽量把紧跟其后的「＋」一起滚入视口。 */
+.topbar-editorial .topbar-tab-slot:has(+ [data-right-new-tab]) [data-right-tab-id] {
+  scroll-margin-inline-end: 40px;
+}
+
+/* 按工作页的剩余宽度收紧，极窄时图标和关闭键仍各有独立点击区。 */
+[data-tab-surface="right"] {
+  container-type: inline-size;
+}
+
+@container (max-width: 130px) {
+  [data-right-tab-id] {
+    max-width: calc(100cqw - 16px);
+    padding-inline: 4px;
+  }
+}
+
+@container (max-width: 90px) {
+  [data-tab-surface="right"] > .profer-scroll-region {
+    padding-inline: 2px;
+  }
+
+  [data-right-tab-id] {
+    max-width: none;
+    padding-inline: 2px;
+    gap: 2px;
+  }
+
+  [data-right-tab-id] > :not(:first-child, [data-right-tab-close]) {
+    display: none;
+  }
 }
 
 /* 只剩一个控件时退化成裸图标：没有容器才不会有「空盒子」感。
@@ -1788,35 +1835,6 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   border-color: hsl(var(--surface-border) / 0.65);
 }
 
-/* 隐藏滚动条但保留滚动功能 */
-.scrollbar-none,
-.scrollbar-none > * {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-.scrollbar-none::-webkit-scrollbar,
-.scrollbar-none > *::-webkit-scrollbar {
-  display: none;
-}
-
-/* ===== 全局 Profer 滚动条（分平台） =====
- * 一套自绘滚动条，按平台分叉两套参数：尺寸、命中区、是否常驻可见。
- * 尺寸/颜色只由下面的 token 决定，具体容器不要再写死像素值。
- *
- * 为什么不用 scrollbar-width: thin：
- * Chromium 一旦同时看到标准属性 thin 和 ::-webkit-scrollbar 伪元素，会优先走原生
- * Fluent overlay（Windows 11）——不占布局、宽度无视伪元素、JS 也改不了显隐。
- * 所以这里统一 `scrollbar-width/color: auto`，把滚动条完全交给伪元素自绘。
- * 同理，::-webkit-scrollbar-thumb 上不要写 opacity/transition：那组伪元素只认颜色、
- * 圆角、border 等绘制属性，opacity 会被直接忽略（旧规则就是这么失效的）。
- *
- * darwin：6px、满圆角、轨道透明，常态 0.3 淡显，悬停 thumb 加深（macOS overlay 习惯）。
- * win32：12px 命中区（Windows 11 建议的可点面积），视觉只占 4px
- *        （3px 透明 border + content-box 裁切），悬停展开到 8px；
- *        常态可见——Windows 用户靠常驻滚动条判断“还能滚多少”，纯按需显隐会被当成没有内容。
- *
- * 显式隐藏仍用 .scrollbar-none；.scrollbar-thin 类名保留作语义兼容，样式由本段接管。
- */
 /* ===== 消息导航轨道（ScrollMinimap）=====
  *
  * 轨道是 Framer 组件「Segmented Navigation」旋转 90° 的形态，颜色全部走 token：
@@ -1851,162 +1869,93 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   --minimap-bar-active: hsl(var(--foreground) / 0.3);
 }
 
+/* ===== 全局 Profer 滚动条 =====
+ * Windows / Linux 常驻，未知平台也保留可拖动的竖条。只有 macOS 按需显隐。
+ * 透明边框收窄绘制，不改变命中宽度；旧皮肤的三态颜色也从这里进入。 */
 :root {
-  --scrollbar-size: 6px;
-  --scrollbar-size-compact: 6px;
-  --scrollbar-thumb-idle: hsl(var(--muted-foreground) / 0.3);
-  --scrollbar-thumb-hover: hsl(var(--muted-foreground) / 0.5);
-  --scrollbar-thumb-active: hsl(var(--muted-foreground) / 0.62);
-  --scrollbar-inset: 0px;
-  --scrollbar-radius: 999px;
-}
-
-:root[data-platform='win32'] {
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 10px;
-  --scrollbar-thumb-idle: hsl(var(--muted-foreground) / 0.42);
-  --scrollbar-thumb-hover: hsl(var(--muted-foreground) / 0.62);
-  --scrollbar-thumb-active: hsl(var(--muted-foreground) / 0.72);
   --scrollbar-inset: 3px;
+  --scrollbar-inset-hover: 2px;
+  --scrollbar-radius: 999px;
+  --scrollbar-thumb-idle: var(--scroll-thumb-bg, hsl(var(--muted-foreground) / 0.42));
+  --scrollbar-thumb-hover: var(--scroll-thumb-hover, hsl(var(--foreground) / 0.56));
+  --scrollbar-thumb-active: var(--scroll-thumb-active, hsl(var(--foreground) / 0.72));
+}
+:root[data-platform='darwin'] {
+  --scrollbar-size: 6px;
+  --scrollbar-size-compact: 6px;
+  --scrollbar-inset: 0px;
+  --scrollbar-inset-hover: 0px;
+  --scrollbar-thumb-idle: var(--scroll-thumb-bg, hsl(var(--muted-foreground) / 0.3));
 }
 
+/* thin 会让 Chromium 走系统 overlay，覆盖伪元素。横条高度归零，保留横滚。 */
 * {
   scrollbar-width: auto;
   scrollbar-color: auto;
 }
 *::-webkit-scrollbar {
   width: var(--scrollbar-size);
-  height: var(--scrollbar-size);
+  height: 0;
 }
-*::-webkit-scrollbar-track {
+*::-webkit-scrollbar:horizontal {
+  height: 0 !important;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb-idle);
-  /* 透明 border + content-box：在固定命中区里做出更细的视觉条。 */
   border: var(--scrollbar-inset) solid transparent;
   background-clip: content-box;
   border-radius: var(--scrollbar-radius);
 }
+/* 降低隐藏规则优先级，滑块悬停或按住时不受空闲计时器影响。 */
+:where(:root[data-platform='darwin'] .profer-scroll-region:not([data-scrolling]):not([data-scrollbar-hover]))::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
 *::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
+  border-width: var(--scrollbar-inset-hover);
 }
 *::-webkit-scrollbar-thumb:active {
   background-color: var(--scrollbar-thumb-active);
-}
-*::-webkit-scrollbar-corner {
-  background: transparent;
+  border-width: var(--scrollbar-inset-hover);
 }
 
-/* ===== 硬规则：界面里永远不绘制横向滚动条（但不禁止横向滚动） =====
- * 触控板横滑、Shift+滚轮、拖拽内容、程序性 scrollLeft 都照常工作：这里只把条的高度压成 0，
- * 滚动能力一点不少。内容该横着看的（代码块、宽表格、日历）继续横着滚。
- * 理由：横向条在 Profer 的窄栏、消息气泡、多栏布局里几乎总是布局溢出的副产品，
- * 而不是用户想用的交互入口；一旦出现就是“内容被撑破”的视觉噪音。
- * 不要为了“看不到横条”去加 `overflow-x: hidden` 裁掉内容、禁用横向滚动，
- * 也不要用强制换行把代码/表格折得没法读——隐藏的是条，不是能力。
- *
- * :horizontal 伪类的优先级高于 `*::-webkit-scrollbar`，所以必须逐个覆盖带类的容器规则，
- * 否则 .profer-scroll-region 等容器上的 `height` 会把条又画回来。 */
-*::-webkit-scrollbar:horizontal,
-.profer-scroll-region::-webkit-scrollbar:horizontal,
-.sidebar-session-scroll::-webkit-scrollbar:horizontal {
-  height: 0;
-}
-
-/* Windows：悬停滚动条本体时展开（Fluent 行为），命中区不变、视觉变宽。 */
-:root[data-platform='win32'] *::-webkit-scrollbar-thumb:hover {
-  border-width: 2px;
-}
-
-/* ===== 对话区滚动条：mac 滚动或悬停时出现 / win 常驻可见 =====
- * macOS 习惯：不滚动、不悬停时透明；滚动露出来，鼠标移到右侧滚动条热区（到右边缘 12px）时
- * 也显示，而不是“鼠标在对话区任意位置就常驻”——那样条子等于一直开着。
- * 移出热区且超过 1.25s 没新滚动后消失。
- * JS 侧见 components/ai-elements/scrollbar-reveal.ts：只给滚动容器打 data-scrolling，
- * 程序性滚动（流式跟随、内容变高）不触发。
- *
- * 容器级再声明一次 scrollbar-width/color: auto：全局已是 auto，但这里必须抵抗
- * 将来任何回退到 thin 的改动——一旦变 thin，Chromium 会改走系统 overlay 滚动条，
- * 伪元素失效，data-scrolling 就控不动显隐了。
- */
-.profer-scroll-region {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-.profer-scroll-region::-webkit-scrollbar {
-  width: var(--scrollbar-size);
-  height: var(--scrollbar-size);
-}
-.profer-scroll-region::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* macOS：按需显隐，透明度用 background-color 实现（伪元素不支持 opacity）。 */
-:root[data-platform='darwin'] .profer-scroll-region::-webkit-scrollbar-thumb,
-:root[data-platform='darwin'] .profer-scroll-region::-webkit-scrollbar-thumb:hover {
-  background-color: transparent;
-}
-/* 显隐只由 scrollbar-reveal.ts 的 data-* 控制；颜色只由 --scrollbar-thumb-* 决定，
- * 与侧栏列表、对话区进度条共用同一组 token，避免同屏出现两套灰。 */
-:root[data-platform='darwin'] .profer-scroll-region[data-scrollbar-hover='true']::-webkit-scrollbar-thumb,
-:root[data-platform='darwin'] .profer-scroll-region[data-scrolling='true']::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb-idle);
-}
-:root[data-platform='darwin'] .profer-scroll-region[data-scrollbar-hover='true']::-webkit-scrollbar-thumb:hover,
-:root[data-platform='darwin'] .profer-scroll-region[data-scrolling='true']::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
-}
-
-/* Windows：常驻可见（Fluent），滚动中加深；悬停展开仍由全局规则负责。 */
-:root[data-platform='win32'] .profer-scroll-region::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb-idle);
-}
-:root[data-platform='win32'] .profer-scroll-region[data-scrolling='true']::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb-hover);
-}
-
-/* 有右侧进度条的对话区：隐藏原生滚动条，避免两条叠在一起。
- * 进度条本身就承担位置指示 + 拖拽，滚动时出现；没有进度条的对话视图
- * （未达 minimap 阈值、并行视图等）仍按上面的规则使用原生滚动条。 */
-[role='log']:has(.scroll-progress-track) .profer-scroll-region {
+/* 显式隐藏只作用于自身，不吞掉内层列表的竖条。 */
+.scrollbar-none {
   scrollbar-width: none;
 }
-[role='log']:has(.scroll-progress-track) .profer-scroll-region::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
-/* 左侧会话/项目列表：显隐与对话区共用同一套 reveal 逻辑（见 components/ai-elements/scroll-region.tsx）。
- *
- * 这里只管槽位与留白，不再写颜色，也不再靠 :hover 露出——CSS :hover 的语义是
- * “鼠标在列表里”，结果条子会一直亮着；reveal 的语义是“刚滚动过或贴着右边缘”，
- * 停手 1.25s 自动淡出，和对话区一致。颜色统一由 .profer-scroll-region 决定。
- *
- * 必须把 scrollbar-width/color 交回 auto（同对话区）：一旦设成 thin，Chromium
- * 走 Fluent overlay 滚动条——不占布局空间、直接画在会话行右侧，且 ::-webkit-scrollbar
- * 的宽度被忽略。
- *
- * 占位槽位不能留在列表内边缘，否则条宽会从内容里扣、行右边缘整体左移。
- * 用 margin-right 把容器伸进侧栏自身 px-2.5（10px）的右侧留白，padding-right 只留 2px 作
- * 行与滚动条的间隔：
- * - mac：6px 条，margin -8px，条落在 [2, 8]，距侧栏边缘 2px；
- * - win：10px 紧凑条（不用主内容区的 12px，否则挤出留白），margin 仍是 -8px，条落在 [2, 10]。
- * scrollbar-gutter: stable 让槽位常驻，列表从「不满」变「可滚」时内容不左右跳。
- * 改留白 / 条宽时这几个数字要一起调。 */
+.conversation-viewport {
+  scrollbar-gutter: stable;
+}
+:root[data-platform='darwin'] .conversation-viewport {
+  scrollbar-gutter: stable both-edges;
+}
+/* 仅替换同级会话视口的原生条，按原槽宽补回留白，进度条挂载不改变正文宽度。 */
+.conversation-viewport:has(~ .conversation-progress) {
+  scrollbar-width: none;
+  padding-right: var(--scrollbar-size);
+}
+:root[data-platform='darwin'] .conversation-viewport:has(~ .conversation-progress) {
+  padding-left: var(--scrollbar-size);
+}
+
+/* 侧栏槽位伸进外侧 10px 留白，短列表变长时保持行宽。 */
 .sidebar-session-scroll {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
   scrollbar-gutter: stable;
   margin-right: -8px;
   padding-right: 2px;
 }
-.sidebar-session-scroll::-webkit-scrollbar {
+:is(.sidebar-session-scroll, .code-block-wrapper pre.shiki, .mermaid-block-scroll, .diff-scroll, .ProseMirror, .composer-scroll)::-webkit-scrollbar {
   width: var(--scrollbar-size-compact);
-  height: var(--scrollbar-size-compact);
-}
-.sidebar-session-scroll::-webkit-scrollbar-track {
-  background: transparent;
 }
 
 /* ===== 面板分隔拖动条 =====
@@ -2127,39 +2076,6 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   color: inherit;
 }
 
-.code-block-wrapper pre.shiki,
-.mermaid-block-scroll {
-  /* 不能用 thin：会改走 Fluent overlay，宽度无视伪元素（同全局段注释）。 */
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-
-:is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar {
-  width: var(--scrollbar-size-compact);
-  height: var(--scrollbar-size-compact);
-}
-
-:is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* 代码块背景恒为深色，不跟 --scrollbar-thumb-idle 的分平台透明度：
- * 深底上 0.3 太淡，统一提到 0.42。 */
-:is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar-thumb {
-  background-color: hsl(var(--muted-foreground) / 0.42);
-  border-radius: 999px;
-}
-
-:is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar-thumb:hover,
-:root[data-platform='win32'] :is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar-thumb:hover {
-  background-color: hsl(var(--muted-foreground) / 0.6);
-  border-radius: 999px;
-}
-
-:is(.code-block-wrapper pre.shiki, .mermaid-block-scroll)::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 .code-block-wrapper pre.shiki code {
   display: block;
   font-family: inherit;
@@ -2249,183 +2165,54 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow: 0 0 3px hsl(var(--primary) / 0.5), 0 0 6px hsl(var(--primary) / 0.2);
 }
 
-/* ===== 滚动进度条 — 适配所有主题（无轨道背景，仅滑块） ===== */
-
-/* 按需显隐：不滚动、不悬停时隐藏；滚动时露出，鼠标停在右侧滚动条热区时也显示。
- * 标记由 components/ai-elements/scrollbar-reveal.ts 打在轨道元素上；
- * 用 opacity 而不是背景色，避免和皮肤/主题的 --scroll-thumb-bg 配色打架。 */
+/* 进度条与原生条共用视口的滚动状态。拖动覆盖整条热区，内层只负责绘制。 */
 .scroll-progress-track {
-  width: 7px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease;
-}
-.scroll-progress-track[data-scrolling='true'],
-.scroll-progress-track[data-dragging='true'] {
-  opacity: 1;
+  width: var(--scrollbar-size);
   pointer-events: auto;
+  --progress-inset: var(--scrollbar-inset);
 }
-
-/* macOS：视觉 7px 的条放进 15px 热区（含到右边缘的 4px 留白）——
- * 鼠标只要到最右侧就能唤出来，不用瞄中线；也能直接拖。
- * pointer-events 常开：透明时也必须能被指针命中，否则鼠标移上去唤不出来。
- * 注意不能用 [role='log']:hover——那等于“鼠标在对话区就常驻”，不是这里要的。 */
-:root[data-platform='darwin'] .scroll-progress-track {
-  right: 0;
-  width: 15px;
-  pointer-events: auto;
+.scroll-progress-handle:is(:hover, :active),
+.scroll-progress-track[data-dragging] {
+  --progress-inset: var(--scrollbar-inset-hover);
 }
-:root[data-platform='darwin'] .scroll-progress-thumb {
-  left: 4px;
-  right: 4px;
-}
-:root[data-platform='darwin'] .scroll-progress-track:hover {
-  opacity: 1;
-}
-
-/* Windows：这条自绘滚动条是对话区唯一的位置指示（有它时原生滚动条被隐藏，
- * 见上方 `[role='log']:has(.scroll-progress-track)`），所以必须常驻可见，
- * 不能走 mac 的“滚动时才浮出”——否则 Windows 用户看不到“还能滚多少”。
- * 12px 命中区，滑块两侧各留 3px，视觉仍是 6px 细条。 */
-:root[data-platform='win32'] .scroll-progress-track {
-  width: 12px;
-  opacity: 1;
-  pointer-events: auto;
-}
-:root[data-platform='win32'] .scroll-progress-thumb {
-  left: 3px;
-  right: 3px;
-}
-
-/* 默认亮色主题：与原生滚动条同一组 token，全应用只一套滚动指示色 */
 .scroll-progress-thumb {
+  margin-inline: var(--progress-inset);
   background-color: var(--scrollbar-thumb-idle);
 }
-.scroll-progress-thumb:hover {
+.scroll-progress-handle:hover .scroll-progress-thumb {
   background-color: var(--scrollbar-thumb-hover);
 }
-.scroll-progress-thumb-active {
-  background-color: var(--scrollbar-thumb-active) !important;
+.scroll-progress-track[data-dragging] .scroll-progress-thumb {
+  background-color: var(--scrollbar-thumb-active);
 }
 
-/* 默认深色主题：颜色已由 --scrollbar-thumb-* token 按主题解析，无需单独覆写 */
-
-/* 晴空碧海 ocean-light */
-.theme-ocean-light .scroll-progress-thumb {
-  background-color: hsl(205 50% 50% / 0.18);
+:root[data-platform='darwin'] .scroll-progress-track {
+  width: 15px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
 }
-.theme-ocean-light .scroll-progress-thumb:hover {
-  background-color: hsl(205 50% 50% / 0.30);
+:root[data-platform='darwin'] .scroll-progress-thumb {
+  margin-inline: 4px;
 }
-.theme-ocean-light .scroll-progress-thumb-active {
-  background-color: hsl(205 50% 50% / 0.40) !important;
+:root[data-platform='darwin'] .scroll-progress-track:is(:hover, [data-dragging]),
+:root[data-platform='darwin'] .conversation-viewport[data-scrolling] ~ .conversation-progress .scroll-progress-track {
+  opacity: 1;
 }
-
-/* 远山暮霭 ocean-dark */
-.theme-ocean-dark .scroll-progress-thumb {
-  background-color: hsl(210 30% 50% / 0.20);
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform='darwin'] .scroll-progress-track {
+    transition: none;
+  }
 }
-.theme-ocean-dark .scroll-progress-thumb:hover {
-  background-color: hsl(210 30% 50% / 0.32);
-}
-.theme-ocean-dark .scroll-progress-thumb-active {
-  background-color: hsl(210 30% 50% / 0.42) !important;
-}
-
-/* 森息晨光 forest-light */
-.theme-forest-light .scroll-progress-thumb {
-  background-color: hsl(150 35% 38% / 0.18);
-}
-.theme-forest-light .scroll-progress-thumb:hover {
-  background-color: hsl(150 35% 38% / 0.30);
-}
-.theme-forest-light .scroll-progress-thumb-active {
-  background-color: hsl(150 35% 38% / 0.40) !important;
-}
-
-/* 森息夜语 forest-dark */
-.theme-forest-dark .scroll-progress-thumb {
-  background-color: hsl(145 25% 45% / 0.20);
-}
-.theme-forest-dark .scroll-progress-thumb:hover {
-  background-color: hsl(145 25% 45% / 0.32);
-}
-.theme-forest-dark .scroll-progress-thumb-active {
-  background-color: hsl(145 25% 45% / 0.42) !important;
-}
-
-/* 云朵舞者 slate-light */
-.theme-slate-light .scroll-progress-thumb {
-  background-color: hsl(18 20% 67% / 0.22);
-}
-.theme-slate-light .scroll-progress-thumb:hover {
-  background-color: hsl(18 20% 67% / 0.35);
-}
-.theme-slate-light .scroll-progress-thumb-active {
-  background-color: hsl(18 20% 67% / 0.45) !important;
-}
-
-/* 莫兰迪夜 slate-dark */
-.theme-slate-dark .scroll-progress-thumb {
-  background-color: hsl(15 25% 68% / 0.18);
-}
-.theme-slate-dark .scroll-progress-thumb:hover {
-  background-color: hsl(15 25% 68% / 0.30);
-}
-.theme-slate-dark .scroll-progress-thumb-active {
-  background-color: hsl(15 25% 68% / 0.40) !important;
-}
-
-/* ===== CRT 终端：机械风滚动条 ===== */
-
-/* 轨道 — 透明无背景，仅滑块可见 */
-.theme-terminal-dark .scroll-progress-track {
-  background: transparent !important;
-  border-left: none;
-}
-
-/* 滑块 — 分段金属块 + 铆钉刻线 */
-.theme-terminal-dark .scroll-progress-thumb {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--primary) / 0.25),
-    hsl(var(--primary) / 0.45),
-    hsl(var(--primary) / 0.25)
-  ) !important;
-  border: 1px solid hsl(var(--primary) / 0.35) !important;
-  box-shadow:
-    inset 0 3px 0 hsl(var(--primary) / 0.12),
-    inset 0 -3px 0 hsl(var(--primary) / 0.12),
-    inset 0 6px 0 hsl(var(--primary) / 0.06),
-    inset 0 -6px 0 hsl(var(--primary) / 0.06) !important;
-  border-radius: 0 !important;
-}
-
-.theme-terminal-dark .scroll-progress-thumb:hover {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--primary) / 0.35),
-    hsl(var(--primary) / 0.55),
-    hsl(var(--primary) / 0.35)
-  ) !important;
-  border-color: hsl(var(--primary) / 0.50) !important;
-}
-
-/* 拖拽中 — 加亮 + 外发光 */
-.theme-terminal-dark .scroll-progress-thumb-active {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--primary) / 0.45),
-    hsl(var(--primary) / 0.65),
-    hsl(var(--primary) / 0.45)
-  ) !important;
-  border-color: hsl(var(--primary) / 0.60) !important;
-  box-shadow:
-    inset 0 3px 0 hsl(var(--primary) / 0.20),
-    inset 0 -3px 0 hsl(var(--primary) / 0.20),
-    inset 0 6px 0 hsl(var(--primary) / 0.10),
-    inset 0 -6px 0 hsl(var(--primary) / 0.10),
-    0 0 8px hsl(var(--primary) / 0.25) !important;
+@media (forced-colors: active) {
+  :root[data-platform] {
+    --scrollbar-thumb-idle: CanvasText;
+    --scrollbar-thumb-hover: Highlight;
+    --scrollbar-thumb-active: Highlight;
+  }
+  *::-webkit-scrollbar-thumb,
+  .scroll-progress-thumb {
+    forced-color-adjust: none;
+  }
 }
 
 /* ===== 计划模式：输入框定位上下文 ===== */

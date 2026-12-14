@@ -13,7 +13,9 @@
  */
 
 import * as React from 'react'
-import { useAtomValue, useSetAtom } from 'jotai'
+import { atom, useAtomValue, useSetAtom, useStore } from 'jotai'
+import { pendingSideQuotesAtom } from '@/lib/side-chat'
+import { buildQuotedSelectionsPrefix } from '@/lib/quoted-selection'
 import { CornerDownLeft, Square, Brain, Paperclip } from 'lucide-react'
 import { openComposerFileDialog } from '@/domains/composer/composer-api'
 import { createChatComposerToolbarItems } from './chat-composer-toolbar-config'
@@ -42,7 +44,10 @@ import { sendWithCmdEnterAtom } from '@/atoms/shortcut-atoms'
 import { toast } from 'sonner'
 import { dedupPendingAgainst, formatDuplicateSummary } from './dedup-helpers'
 
+const sideHtmlDraftsAtom = atom(new Map<string, string>())
+
 interface ChatInputProps {
+  sideChat?: boolean
   /** 当前对话 ID */
   conversationId: string
   /** 是否正在流式生成 */
@@ -63,7 +68,35 @@ interface ChatInputProps {
   flush?: boolean
 }
 
-export function ChatInput({ conversationId, streaming, pendingAttachments, onSetPendingAttachments, onSend, onStop, onClearContext, placeholder, flush = false }: ChatInputProps): React.ReactElement {
+export function ChatInput({ conversationId, streaming, pendingAttachments, onSetPendingAttachments, onSend, onStop, onClearContext, placeholder, flush = false, sideChat = false }: ChatInputProps): React.ReactElement {
+  const richTextInputRef = React.useRef<RichTextInputHandle | null>(null)
+  const store = useStore()
+  const [editorReady, setEditorReady] = React.useState(false)
+  const pending = useAtomValue(pendingSideQuotesAtom).get(conversationId)
+  const htmlDraft = useAtomValue(sideHtmlDraftsAtom).get(conversationId)
+  const saveHtml = React.useCallback((html: string) => {
+    store.set(sideHtmlDraftsAtom, previous => {
+      const next = new Map(previous)
+      if (html) next.set(conversationId, html)
+      else next.delete(conversationId)
+      return next
+    })
+  }, [store, conversationId])
+
+  React.useEffect(() => {
+    const editor = richTextInputRef.current
+    if (!sideChat || !editorReady || !editor || !pending?.length) return
+    // 严格模式可能重放 effect；以实时队列为准，失败项留待编辑器恢复。
+    const queue = store.get(pendingSideQuotesAtom)
+    if (queue.get(conversationId) !== pending) return
+    const remaining = pending.filter(quote => !editor.insertQuoteReference(quote))
+    if (remaining.length === pending.length) return
+    const next = new Map(queue)
+    if (remaining.length) next.set(conversationId, remaining)
+    else next.delete(conversationId)
+    store.set(pendingSideQuotesAtom, next)
+  }, [sideChat, editorReady, pending, store, conversationId])
+
   const sendWithCmdEnter = useAtomValue(sendWithCmdEnterAtom)
   // 从 Map atom 读写草稿
   const draftsMap = useAtomValue(conversationDraftsAtom)
@@ -264,12 +297,14 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   }, [setPendingAttachments])
 
   /** 发送消息 */
-  const handleSend = React.useCallback((): void => {
-    if (!canSend) return
-    onSend(content.trim())
-    setContent('')
-    // 附件清理由 ChatView 的 handleSend 负责
-  }, [canSend, content, onSend])
+  const handleSend = React.useCallback((markdown?: string): void => {
+    const editor = richTextInputRef.current
+    const text = (markdown ?? editor?.getMarkdown() ?? content).trim()
+    const quotes = sideChat ? editor?.getQuoteSelections() ?? [] : []
+    if (!selectedModel || streaming || (!text && !quotes.length && !pendingAttachments.length)) return
+    onSend(buildQuotedSelectionsPrefix(quotes) + text)
+    editor?.clear()
+  }, [content, sideChat, selectedModel, streaming, pendingAttachments.length, onSend])
 
   /** 粘贴文件回调 */
   const handlePasteFiles = React.useCallback((files: File[]): void => {
@@ -283,7 +318,6 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
    * 抬手空闲后调系统 OCR 识别成文字插到光标处；认不出来只提示，不塞图片附件。
    */
   const composerCardRef = React.useRef<HTMLDivElement | null>(null)
-  const richTextInputRef = React.useRef<RichTextInputHandle | null>(null)
 
   const handleInkText = React.useCallback((text: string): void => {
     if (richTextInputRef.current?.insertText(text)) return
@@ -318,15 +352,17 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
 
   // 监听快捷键系统分发的 clear-context 事件（Cmd+K）
   React.useEffect(() => {
+    if (sideChat) return
     const handler = (): void => {
       onClearContext?.()
     }
     window.addEventListener('profer:clear-context', handler)
     return () => window.removeEventListener('profer:clear-context', handler)
-  }, [onClearContext])
+  }, [onClearContext, sideChat])
 
   // 监听快捷键系统分发的 focus-input 事件（Cmd+L）
   React.useEffect(() => {
+    if (sideChat) return
     const handler = (): void => {
       // 聚焦 TipTap 编辑器：查找 Chat 输入框内的 ProseMirror 元素
       const proseMirror = document.querySelector('[data-input-mode="chat"] .ProseMirror') as HTMLElement | null
@@ -334,19 +370,20 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
     }
     window.addEventListener('profer:focus-input', handler)
     return () => window.removeEventListener('profer:focus-input', handler)
-  }, [])
+  }, [sideChat])
 
   const voiceDictationEnabled = useAtomValue(voiceDictationEnabledAtom)
   const composerToolbarPreferences = useAtomValue(composerToolbarPreferencesAtom)
   useLoadVoiceDictationSettings()
   const toolbarItems = React.useMemo(() => createChatComposerToolbarItems({
     thinkingEnabled,
+    sideChat,
     voiceDictationEnabled,
     onToggleThinking: () => setThinkingEnabled(!thinkingEnabled),
     onOpenFileDialog: handleOpenFileDialog,
     onClearContext,
     toolbarPreferences: composerToolbarPreferences,
-  }), [composerToolbarPreferences, handleOpenFileDialog, onClearContext, setThinkingEnabled, thinkingEnabled, voiceDictationEnabled])
+  }), [composerToolbarPreferences, handleOpenFileDialog, onClearContext, setThinkingEnabled, thinkingEnabled, voiceDictationEnabled, sideChat])
 
 
   const trailingNode = streaming ? (
@@ -363,7 +400,7 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
       label="发送消息"
       tooltip="发送消息"
       state={canSend ? 'active' : 'muted'}
-      onClick={handleSend}
+      onClick={() => handleSend()}
       disabled={!canSend}
     >
       <CornerDownLeft className="size-[22px]" />
@@ -371,7 +408,7 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   )
 
   return (
-    <div className={cn(flush ? 'w-full' : 'px-2.5 pt-2 pb-2.5 md:px-[18px] md:pt-3 md:pb-[18px]')} data-input-mode="chat">
+    <div className={cn(sideChat ? 'px-2 pt-2 pb-[18px]' : flush ? 'w-full' : 'px-2.5 pt-2 pb-2.5 md:px-[18px] md:pt-3 md:pb-[18px]')} data-input-mode="chat">
         {/* 卡片式输入容器 — 大尺寸输入泡取 24px 圆角，外壳保持更硬的 14px，形成内外层级 */}
         <div
           ref={composerCardRef}
@@ -412,6 +449,9 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
             ref={richTextInputRef}
             value={content}
             onChange={setContent}
+            onEditorReady={sideChat ? setEditorReady : undefined}
+            htmlValue={sideChat ? htmlDraft : undefined}
+            onHtmlChange={sideChat ? saveHtml : undefined}
             onSubmit={handleSend}
             onPasteFiles={handlePasteFiles}
             placeholder={placeholder ?? (sendWithCmdEnter ? '输入消息... (⌘/Ctrl+Enter 发送，Enter 换行)' : '输入消息... (Enter 发送，Shift+Enter 换行)')}

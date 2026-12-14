@@ -255,10 +255,13 @@ Profer 没有预定义内置 SubAgent。临时 SubAgent 继承当前主模型，
 
   // Pi Runtime 信息（仅 Pi 会话注入）
   if (ctx.isPiRuntime) {
+    const backgroundCommandGuidance = toolDisabled('Bash')
+      ? ''
+      : `\n- **后台命令**：耗时构建/测试设 bash \`run_in_background=true\`：立即返回 taskId，可继续其他工作或结束本轮；**结束后 Profer 会自动回注退出码与输出并唤醒你**，无需轮询或等待。启动回执不是结果。`
     sections.push(`## Pi Agent Runtime
 
 当前会话由 Profer Pi adapter 桥接；使用实际暴露的工具，不假设 Claude CLI 配置。附加目录可按授权绝对路径直接访问。
-- \`write\` 必须同时传 \`path\` 和完整字符串 \`content\`（空文件显式传 \`content: ""\`）。`)
+- \`write\` 必须同时传 \`path\` 和完整字符串 \`content\`（空文件显式传 \`content: ""\`）。${backgroundCommandGuidance}`)
 
     // Pi Runtime 文件记忆小节（极简类预设可隐藏）
     if (!suppress.has('memory') && !memoryReadOff) {

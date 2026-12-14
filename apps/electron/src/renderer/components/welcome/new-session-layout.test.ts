@@ -20,7 +20,7 @@ describe('新会话欢迎区位置', () => {
   })
 
   test('Chat 的位置调整只应用于空会话分支', () => {
-    expect(chatSource).toContain('{isEmptyConversation ? (')
+    expect(chatSource).toContain('{isEmptyConversation && !sideChat ? (')
     expect(chatSource).toContain(') : (\n            <div className="relative mx-auto w-full shrink-0"')
   })
 })

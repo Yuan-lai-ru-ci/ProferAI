@@ -135,6 +135,35 @@ async function run(): Promise<void> {
     writeFileSync(join(root,'bing-t4.json'), JSON.stringify(samples,null,2)); console.log('[public-bench]', root, JSON.stringify(samples))
     check('live-bing-completed', samples.every(x=>x.ok)); finish(); return
   }
+  if (process.env.PROFER_OVERLAY_SMOKE_ONLY === '1') {
+    const work = await controller.createNewTab('s1', `${base}/agent`)
+    await js(`dispatchEvent(new CustomEvent('smoke-pages',{detail:${JSON.stringify([display.activeTabId, work.tabId])}}))`)
+    const guests = `Array.from(document.querySelectorAll('webview'))`
+    const visible = `${guests}.filter(g => getComputedStyle(g).opacity === '1').length === 2`
+    const interactive = `${guests}.every(g => !g.inert && getComputedStyle(g).pointerEvents === 'auto')`
+    owner.showInactive()
+    await wait(`${visible} && ${interactive}`)
+    // 复用夹具中覆盖左页一角的浮层，等待 MutationObserver 和 guest 布局完成再看两页。
+    const overlay = async (attributes: Record<string, string>): Promise<void> => {
+      await js(`(() => { const el = document.getElementById('overlay');
+        for (const key of ['role','data-state','data-browser-blocking','aria-modal']) el.removeAttribute(key);
+        for (const [key, value] of Object.entries(${JSON.stringify(attributes)})) el.setAttribute(key, value);
+        return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))) })()`)
+    }
+    await overlay({ role: 'dialog', 'data-state': 'open' })
+    check('popover-keeps-both-webpages', await js(`${visible} && ${interactive} && document.elementFromPoint(150,140).id === 'overlay'`))
+    writeFileSync(join(artifacts, 'popover.png'), (await owner.webContents.capturePage()).toPNG())
+    await overlay({ role: 'alert', 'data-state': 'open', 'data-browser-blocking': '' })
+    check('pane-error-is-not-a-global-modal', await js(`${visible} && ${interactive}`))
+    await overlay({ role: 'dialog', 'data-state': 'open', 'data-browser-blocking': '' })
+    check('modal-blocks-input-without-blanking', await js(`${visible} && ${guests}.every(g => g.inert && getComputedStyle(g).pointerEvents === 'none')`))
+    writeFileSync(join(artifacts, 'modal.png'), (await owner.webContents.capturePage()).toPNG())
+    await overlay({ role: 'dialog', 'aria-modal': 'true' })
+    check('aria-modal-blocks-input', await js(`${visible} && ${guests}.every(g => g.inert)`))
+    await overlay({ role: 'dialog', 'data-state': 'closed', 'data-browser-blocking': '' })
+    check('closing-modal-restores-input', await js(`${visible} && ${interactive}`))
+    finish(); return
+  }
   if (process.env.PROFER_MANUAL_CONTROL_SMOKE_ONLY === '1') {
     const work = await controller.createNewTab('s1', `${base}/agent`)
     // 用两个真实网页和产品面板验证按钮 -> preload -> main -> 状态回推，不连接真实 Agent。

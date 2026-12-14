@@ -13,7 +13,7 @@ import { resetRightWorkspace } from './right-workspace'
 import { appModeAtom } from '../atoms/app-mode'
 import { activeViewAtom } from '../atoms/active-view'
 import { windowBootstrapAtom } from '../atoms/app-windows'
-import { getVisibleAgentWorkspaces } from './product-feature-flags'
+import { getVisibleAgentWorkspaces, MAIN_SPLIT_VIEW_ENABLED } from './product-feature-flags'
 import { coreTargetReady } from './core-readiness'
 
 interface NavigationDeps {
@@ -82,6 +82,8 @@ function validate(state: CoreTabSettings | undefined, sessions: AgentSessionMeta
   const active = tabs.find(tab => tab.id === activeTabId)
   const workspaceId = active?.type === 'agent' ? sessions.find(session => session.id === active.sessionId)?.workspaceId ?? null
     : state?.workspaceId && visible.has(state.workspaceId) ? state.workspaceId : null
+  // 组合只是标签之上的布局；停用时两代历史格式都只恢复原标签和焦点。
+  if (!MAIN_SPLIT_VIEW_ENABLED) return { tabs, activeTabId, workspaceId }
   const groups = state?.groups?.length ? fromPersistedTabGroups(state.groups) : [fromPersistedTabGroup(state?.group)].filter(group => group !== null)
   return { tabs, activeTabId, workspaceId, groups: toPersistedTabGroups(reconcileTabGroups(groups, ids), ids) }
 }

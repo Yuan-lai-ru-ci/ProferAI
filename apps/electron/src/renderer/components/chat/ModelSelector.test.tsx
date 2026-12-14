@@ -147,6 +147,15 @@ describe('ModelSelector 真实交互（fixture IPC）', () => {
     expect(store.get(channelCatalogRefreshAtom)).toBe(previous + 1)
     expect(scope.lists()).toBe(0)
   })
+  test('侧聊切换模型只更新自身绑定，不改全局默认模型', async () => {
+    const scope = mount([fixture, { ...fixture, id: 'second' }], { ...meta, channelId: 'second' }, { updateDefaultModel: false })
+    const select = scope.option().props.onClick as () => void
+    select()
+    scope.requests[0]!.resolve(meta)
+    await scope.flush()
+    expect(store.get(selectedModelAtom)?.channelId).toBe('second')
+    expect(store.get(conversationModelAtomFamily(meta.id))?.channelId).toBe('fixture')
+  })
   test('连续选择只保存一次，失败保留原会话与默认值并可重试', async () => {
     const scope = mount([fixture, { ...fixture, id: 'second' }], { ...meta, channelId: 'second' })
     const select = scope.option().props.onClick as () => void

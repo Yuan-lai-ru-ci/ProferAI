@@ -41,6 +41,7 @@ function mount(overrides: Partial<RightWorkTabsProps> = {}) {
   const tree = RightWorkTabs({
     tabs: [browserTab('a', '网页 A'), browserTab('b', '网页 B')],
     selectedId: 'a',
+    newTabButton: <button aria-label="新建标签页" />,
     pageOf: () => undefined,
     onSelect: (tab) => selected.push(tab.id),
     onClose: (tabId) => closed.push(tabId),
@@ -66,7 +67,7 @@ function mount(overrides: Partial<RightWorkTabsProps> = {}) {
       stopPropagation() {},
     })
   }
-  return { closed, selected, mouseDown, click }
+  return { tree, closed, selected, mouseDown, click }
 }
 
 describe('右栏内容标签的中键关闭', () => {
@@ -90,4 +91,16 @@ describe('右栏内容标签的中键关闭', () => {
     view.click('网页 B')
     expect(view.selected).toEqual(['b'])
   })
+})
+
+test('新建入口在滚动带末尾，零个或多个工作页都只出现一次', () => {
+  for (const tabs of [[], [browserTab('a', '网页 A'), browserTab('b', '网页 B')]]) {
+    const { tree } = mount({ tabs })
+    const rail = collect(tree).find(node => node.props['aria-label'] === '右侧工作区')
+    const order = collect(rail).flatMap(({ props }) => {
+      if (props['data-right-tab-id']) return [props['data-right-tab-id']]
+      return props['aria-label'] === '新建标签页' ? ['+'] : []
+    })
+    expect(order).toEqual([...tabs.map(tab => tab.id), '+'])
+  }
 })

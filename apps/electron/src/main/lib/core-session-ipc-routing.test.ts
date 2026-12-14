@@ -48,6 +48,53 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
 const session = { id: 'core-session', title: 'Core', agentRuntime: 'claude', createdAt: 1, updatedAt: 1 }
 const noDesktop = () => { throw new Error('不应访问桌面存储') }
 
+describe('桌面 Pi 后台命令 IPC', () => {
+  test.skipIf(process.platform === 'win32')('IPC 查询和停止指向同一真实进程，另一项继续运行', async () => {
+    const { PiAgentAdapter } = await import('@profer/agent-provider-pi')
+    const { createExecutionService } = await import('./execution-service')
+    const { PiBackgroundTaskManager } = await import('./pi-background-task-manager')
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const adapter = new PiAgentAdapter({ backgroundTasks: manager })
+    const deps = {
+      resolveSessionCoreRoute: () => null,
+      piBackgroundTaskManager: manager,
+      getAgentTaskOutput: adapter.getTaskOutput.bind(adapter),
+      stopAgentTask: adapter.stopTask.bind(adapter),
+    }
+    const list = handler('LIST_BACKGROUND_COMMANDS', deps)
+    const read = handler('GET_TASK_OUTPUT', deps)
+    const stop = handler('STOP_TASK', deps)
+    const input = { sessionId: 'local', command: 'printf ready && exec sleep 15', shell: '/bin/bash', cwd: process.cwd() }
+    try {
+      const first = await manager.startCommand({ ...input, toolUseId: 'a' })
+      const second = await manager.startCommand({ ...input, toolUseId: 'b' })
+      const target = { sessionId: 'local', taskId: first.taskId, type: 'shell' }
+      expect(await read({ ...target, block: true, timeoutMs: 200 })).toMatchObject({ output: 'ready', status: 'running' })
+      await expect(stop({ ...target, sessionId: 'other' })).rejects.toThrow('不属于')
+      await stop(target)
+      expect(await read(target)).toMatchObject({ isComplete: true, status: 'stopped' })
+      expect(await list('local')).toContainEqual(second)
+    } finally {
+      await manager.disposeCommands()
+      adapter.dispose()
+    }
+  })
+
+  test('仅授权窗口能读本地会话，Core 会话不回落本地', async () => {
+    const snapshot = [{ taskId: 'bg_local', status: 'running' }]
+    const list = handler('LIST_BACKGROUND_COMMANDS', {
+      resolveSessionCoreRoute: (id: string) => id === 'remote' ? {} : null,
+      piBackgroundTaskManager: { listCommands: (id: string) => id === 'local' ? snapshot : noDesktop() },
+    })
+    expect(await list('local')).toEqual(snapshot)
+    expect(await list('remote')).toEqual([])
+    await expect(list(' ')).rejects.toThrow('会话标识')
+    await expect(handler('LIST_BACKGROUND_COMMANDS', {
+      assertSensitiveAgentIpcSender: () => { throw new Error('拒绝来源') },
+    })('local')).rejects.toThrow('拒绝来源')
+  })
+})
+
 describe('本机 Core 会话 IPC 归属', () => {
   test('首次 Core 启动由 Core 创建默认工作区，IPC 不再写 legacy 索引', () => {
     const start = source.indexOf('  // Core 模式由持锁的 Core 初始化默认工作区')

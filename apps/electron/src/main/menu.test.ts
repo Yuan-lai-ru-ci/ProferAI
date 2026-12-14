@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createTextContextMenuTemplate, QUOTE_SELECTION_MENU_ID, type TextContextMenuParams } from './menu'
+import { createTextContextMenuTemplate, QUOTE_SELECTION_MENU_ID, SIDE_CHAT_SELECTION_MENU_ID, type TextContextMenuParams } from './menu'
 
 function makeParams(overrides: Partial<TextContextMenuParams> = {}): TextContextMenuParams {
   return {
@@ -81,8 +81,9 @@ describe('右键菜单：引用到输入框', () => {
     )
 
     expect(template[0]).toMatchObject({ id: QUOTE_SELECTION_MENU_ID, label: '引用到输入框', enabled: true })
-    expect(template[1]).toMatchObject({ type: 'separator' })
-    expect(template[2]).toMatchObject({ role: 'copy', label: '复制' })
+    expect(template[1]).toMatchObject({ id: SIDE_CHAT_SELECTION_MENU_ID, label: '引用到侧边聊天', enabled: true })
+    expect(template[2]).toMatchObject({ type: 'separator' })
+    expect(template[3]).toMatchObject({ role: 'copy', label: '复制' })
   })
 
   test('Given 不可引用区域 When 右键 Then 不出现引用项', () => {
@@ -91,7 +92,7 @@ describe('右键菜单：引用到输入框', () => {
       'win32',
       { quoteSelectionEnabled: false },
     )
-    expect(template.some((item) => item.id === QUOTE_SELECTION_MENU_ID)).toBe(false)
+    expect(template.some((item) => item.id === QUOTE_SELECTION_MENU_ID || item.id === SIDE_CHAT_SELECTION_MENU_ID)).toBe(false)
   })
 
   test('Given 可引用标记但当前没有选区 When 右键 Then 不创建菜单', () => {
@@ -104,6 +105,6 @@ describe('右键菜单：引用到输入框', () => {
       'win32',
       { quoteSelectionEnabled: true },
     )
-    expect(template.some((item) => item.id === QUOTE_SELECTION_MENU_ID)).toBe(false)
+    expect(template.some((item) => item.id === QUOTE_SELECTION_MENU_ID || item.id === SIDE_CHAT_SELECTION_MENU_ID)).toBe(false)
   })
 })

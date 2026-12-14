@@ -135,10 +135,11 @@ export function resolveComposerMaxHeight(input: {
 export function resolveComposerMinHeight(input: {
   compact: boolean
   compactMinHeight: number
+  maxHeight?: number
 }): number {
-  if (!input.compact) return COMPOSER_EDITOR_MIN_HEIGHT
-  return Math.min(
-    COMPOSER_EDITOR_MIN_HEIGHT,
-    normalizeCompactMinHeight(input.compactMinHeight)
-  )
+  const minHeight = input.compact
+    ? normalizeCompactMinHeight(input.compactMinHeight)
+    : COMPOSER_EDITOR_MIN_HEIGHT
+  // 两项设置独立保存，81px 的空编辑器不能溢出 80px 的紧凑视口。
+  return Math.min(minHeight, input.maxHeight ?? COMPOSER_EDITOR_MIN_HEIGHT)
 }

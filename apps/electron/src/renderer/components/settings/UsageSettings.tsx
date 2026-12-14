@@ -114,6 +114,7 @@ import { detectIsWindows } from '@profer/ui'
 import { agentProcessGroupsKeepExpandedAtom } from '@/atoms/agent-atoms'
 import { autoPreviewEnabledAtom } from '@/atoms/preview-atoms'
 import { manualReadConfirmEnabledAtom, updateManualReadConfirmEnabled } from '@/atoms/agent-unread-settings'
+import { MAIN_SPLIT_VIEW_ENABLED } from '@/lib/product-feature-flags'
 import { applyUnreadModeTransition } from '@/lib/agent-unread-transition'
 import type { AgentUnreadMode } from '@/lib/agent-unread-gate'
 import { VoiceInputSettings } from './VoiceInputSettings'
@@ -592,14 +593,16 @@ export function UsageSettings({ section = 'all', revealAdvanced = false }: { sec
             checked={autoPreviewEnabled}
             onCheckedChange={setAutoPreviewEnabled}
           />
-          <SettingsSegmentedControl
-            label="预览打开方式"
-            description="默认在右侧工作区打开，窄窗回退到主区；「与对话分屏」在主区并排显示。仅影响主动打开的普通预览。"
-            value={previewOpenMode}
-            onValueChange={handlePreviewOpenModeChange}
-            options={[{ value: 'tab', label: '右侧工作区' }, { value: 'split', label: '与对话分屏' }]}
-            disabled={settingsLoading || Boolean(settingsError)}
-          />
+          {MAIN_SPLIT_VIEW_ENABLED && (
+            <SettingsSegmentedControl
+              label="预览打开方式"
+              description="默认在右侧工作区打开，窄窗回退到主区；「与对话分屏」在主区并排显示。仅影响主动打开的普通预览。"
+              value={previewOpenMode}
+              onValueChange={handlePreviewOpenModeChange}
+              options={[{ value: 'tab', label: '右侧工作区' }, { value: 'split', label: '与对话分屏' }]}
+              disabled={settingsLoading || Boolean(settingsError)}
+            />
+          )}
           <SettingsToggle
             label="输出完保持展开"
             description="Agent 完成输出后保留过程组展开，方便回看执行细节"

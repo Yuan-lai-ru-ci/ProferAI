@@ -40,8 +40,8 @@ export const rightWorkspaceSelectionAtom = atom(get => {
   return null
 })
 
-// Radix 对话框开启时不能把在 DOM 合成层的 guest 留在遮罩之上。
-export const browserModalSelector = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-state="closed"])'
+// Radix Popover 也有 role="dialog"；只有显式标记的对话框才阻塞全局，单页加载失败的 role="alert" 不算。
+export const browserModalSelector = '[role="dialog"][data-browser-blocking][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-state="closed"])'
 
 export const workSurfacesUncoveredAtom = atom(get => get(appModeAtom) === 'agent'
   && get(activeViewAtom) === 'conversations' && !get(automationFormAtom).open && !get(settingsOpenAtom) && !get(searchDialogOpenAtom))
@@ -53,6 +53,15 @@ export const focusedRightWorkTabAtom = atom(get => {
   const selection = get(rightWorkspaceSelectionAtom)
   return get(rightWorkspaceVisibleAtom) && selection?.id === get(rightWorkspaceFocusAtom) ? selection : null
 })
+
+export function recentRightSideChat(store: WorkspaceStore): TabItem | undefined {
+  const tabs = store.get(rightWorkspaceTabsAtom)
+  for (const id of store.get(rightWorkspaceRecentsAtom).get(workspaceScope(store)) ?? []) {
+    const tab = tabs.find(item => item.id === id && item.type === 'side-chat')
+    if (tab) return tab
+  }
+  return undefined
+}
 
 export function selectRightWorkspace(store: WorkspaceStore, tabId: string | null): void {
   if (tabId && !store.get(rightWorkspaceTabsAtom).some(tab => tab.id === tabId)) return

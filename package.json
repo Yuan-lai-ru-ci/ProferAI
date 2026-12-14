@@ -17,6 +17,7 @@
     "electron:start": "bun run --filter='@profer/electron' start",
     "core:start": "bun run --filter='@profer/core-daemon' start",
     "core:dev": "bun run --filter='@profer/core-daemon' dev",
+    "dist:desktop": "node scripts/package-desktop.cjs",
     "release:mac": "node scripts/push-mac-release.cjs",
     "release:releases-json": "node scripts/build-releases-json.cjs --upload",
     "build": "bun run --filter='*' build",

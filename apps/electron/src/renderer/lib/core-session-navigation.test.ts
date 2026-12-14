@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { createStore } from 'jotai/vanilla'
 import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 import type { AppSettings, CoreTargetsSnapshot, CoreTabSettings } from '../../types/settings'
+import { tabGroupsAtom } from '../atoms/tab-group-atoms'
 import { activeTabIdAtom, ensureScratchPadTab, tabsAtom } from '../atoms/tab-atoms'
 import { agentSessionsAtom, currentAgentSessionIdAtom, currentAgentWorkspaceIdAtom } from '../atoms/agent-atoms'
 import { conversationsAtom, currentConversationIdAtom } from '../atoms/chat-atoms'
@@ -24,7 +25,7 @@ const state = (item:AgentSessionMeta): CoreTabSettings => ({tabs:[{id:item.id,se
 const cleanups:(()=>void)[]=[]
 afterEach(()=>cleanups.splice(0).forEach(f=>f()))
 const settle=async()=>{for(let i=0;i<20;i++)await Promise.resolve()}
-function setup(saved:Partial<AppSettings>={}, options:{deferRemote?:boolean;failRemote?:boolean;failLocal?:boolean;isolated?:boolean}={}) {
+function setup(saved:Partial<AppSettings>={}, options:{deferRemote?:boolean;failRemote?:boolean;failLocal?:boolean;isolated?:boolean;extraLocalSession?:AgentSessionMeta}={}) {
  const store=createStore()
  store.set(coreTargetsAtom,snapshot('local',0))
  let resolveRemote!:(items:AgentSessionMeta[])=>void
@@ -39,7 +40,7 @@ function setup(saved:Partial<AppSettings>={}, options:{deferRemote?:boolean;fail
   listAgentSessions:async()=>{
    if(store.get(coreTargetsAtom).currentId==='local') {
     if(failLocal)throw new Error('local catalog unavailable')
-    return [localSession]
+    return options.extraLocalSession ? [localSession, options.extraLocalSession] : [localSession]
    }
    if(options.failRemote)throw new Error('remote catalog unavailable')
    return options.deferRemote?remotePromise:[remoteSession]
@@ -51,6 +52,19 @@ function setup(saved:Partial<AppSettings>={}, options:{deferRemote?:boolean;fail
  cleanups.push(navigation.dispose)
  return {store,navigation,writes,failures,resolveRemote,setFailLocal:(value:boolean)=>{failLocal=value}}
 }
+for (const format of ['group', 'groups'] as const) test(`旧 ${format} 恢复为独立标签，顺序和活动会话不变`, async () => {
+  const second = session('second', 'local-ws')
+  const group = { leftTabId: localSession.id, rightTabId: second.id, focusedTabId: second.id }
+  const tabs = [...state(localSession).tabs, ...state(second).tabs]
+  const local = { tabs, activeTabId: second.id, ...(format === 'group' ? { group } : { groups: [group] }) }
+  const x = setup({ coreTabStates: { local } }, { extraLocalSession: second })
+  await x.navigation.ready
+  expect(x.store.get(tabGroupsAtom)).toEqual([])
+  expect(x.store.get(tabsAtom).filter(tab => tab.type === 'agent')).toEqual(tabs)
+  expect(x.store.get(activeTabIdAtom)).toBe(second.id)
+  await x.navigation.flush()
+  expect(x.writes.at(-1)?.coreTabStates?.local?.tabs).toEqual(tabs)
+})
 test('Given 两个Core各有历史 When 往返切换 Then 同步卸载来源Tab并恢复目标会话/工作区',async()=>{
  const x=setup({coreTabStates:{local:state(localSession),'core:linux':state(remoteSession)}})
  await x.navigation.ready

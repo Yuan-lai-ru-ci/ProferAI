@@ -13,7 +13,7 @@ import { useAtomValue } from 'jotai'
 import { MultiFileDiff } from '@pierre/diffs/react'
 import type { FileContents } from '@pierre/diffs'
 import { resolvedThemeAtom } from '@/atoms/theme'
-import './diff-scroll.css'
+import { PIERRE_SCROLLBAR_CSS } from '@/components/agent/tool-result-renderers/pierre-styles'
 
 /** 单侧超过此行数的文件不计算 diff，避免 Myers O(N*D) + shiki 阻塞主线程 */
 const MAX_DIFF_LINES = 5_000
@@ -69,32 +69,8 @@ export const DiffView = React.memo(function DiffView({ oldContent, newContent, f
         --diffs-deletion-bg: hsl(var(--diff-deletion-bg));
         --diffs-separator-bg: hsl(var(--raised-surface));
         --diffs-gap-style: 3px solid hsl(var(--surface-border));
-        --diffs-scrollbar-thumb: var(--scrollbar-thumb-idle);
-        --diffs-scrollbar-thumb-hover: var(--scrollbar-thumb-hover);
       }
-      [data-code]::-webkit-scrollbar {
-        width: var(--scrollbar-size-compact, 6px);
-        height: var(--scrollbar-size-compact, 6px);
-      }
-      [data-code]::-webkit-scrollbar:horizontal {
-        height: 0;
-      }
-      [data-code]::-webkit-scrollbar-track {
-        background: transparent;
-      }
-      [data-code]::-webkit-scrollbar-thumb {
-        background: var(--diffs-scrollbar-thumb);
-        border-radius: 3px;
-      }
-      [data-code]::-webkit-scrollbar-thumb:hover {
-        background: var(--diffs-scrollbar-thumb-hover);
-      }
-      [data-code]::-webkit-scrollbar-thumb:active {
-        background: var(--scrollbar-thumb-active);
-      }
-      [data-code]::-webkit-scrollbar-corner {
-        background: transparent;
-      }
+      ${PIERRE_SCROLLBAR_CSS}
       [data-separator=line-info],
       [data-separator=line-info] [data-separator-wrapper],
       [data-separator=line-info] [data-separator-content],

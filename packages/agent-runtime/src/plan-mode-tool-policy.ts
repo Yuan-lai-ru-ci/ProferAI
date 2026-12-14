@@ -14,7 +14,7 @@ import {
 /**
  * Plan 模式下允许的只读工具（不含 Write/Edit/Bash 等写操作）。
  *
- * 逐条对齐旧 `agent-orchestrator.ts` 的同名集合，顺序与内容均不得改动。
+ * 允许读取已启动任务的状态与输出。
  */
 export const PLAN_MODE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'Read',
@@ -26,6 +26,7 @@ export const PLAN_MODE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'TodoRead',
   'TodoWrite',
   'TaskOutput',
+  'ListBackgroundTasks',
   'TaskCreate',
   'TaskUpdate',
   'TaskList',
@@ -171,6 +172,7 @@ export function createPlanModeToolPolicy(agentCwd: string | undefined, planDir?:
 
     // 5. Bash：只读命令放行，写操作拒绝。
     if (toolName === 'Bash') {
+      if (toolInput.run_in_background === true) return { behavior: 'deny', message: PLAN_MODE_DENY_MESSAGES.deferred }
       const command = typeof toolInput.command === 'string' ? toolInput.command : ''
       if (isBashCommandReadOnly(command)) return { behavior: 'allow' }
       return { behavior: 'deny', message: PLAN_MODE_DENY_MESSAGES.bash }

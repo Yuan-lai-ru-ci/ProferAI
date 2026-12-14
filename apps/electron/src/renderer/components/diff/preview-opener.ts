@@ -16,6 +16,7 @@ import { getDefaultStore, useStore } from 'jotai'
 import { toast } from 'sonner'
 import { previewFileMapAtom, previewFilesByTabAtom, type PreviewFile } from '@/atoms/preview-atoms'
 import { agentSessionPathMapAtom } from '@/atoms/agent-atoms'
+import { MAIN_SPLIT_VIEW_ENABLED } from '@/lib/product-feature-flags'
 import { previewOpenModeAtom } from '@/atoms/ui-preferences'
 import { isAbsoluteFilePath, normalizeFilePathSegments } from '@/lib/file-utils'
 import {
@@ -72,7 +73,7 @@ function normalizePreviewFile(store: JotaiStore, sessionId: string, file: Previe
  * - 归一化路径，更新会话「最近文件」指针（高亮/聚焦刷新/PPTX 回执使用）；
  * - 写入该 Tab 的完整 PreviewFile 元数据（PreviewTabContent 按 tabId 读取）；
  * - 每文件一个 Tab，重复打开同一文件 = 聚焦既有 Tab（元数据仍会刷新）；
- * - 用户主动打开且设置为「与对话分屏」时，额外把该预览与所属会话摆成左右并排。
+ * - 主区分屏启用后，用户主动打开且设置为「与对话分屏」时，额外把该预览与所属会话摆成左右并排。
  *
  * activate 默认 true；普通后台推送传 false，只登记工作页。
  */
@@ -99,7 +100,7 @@ export function openFilePreviewTab(
   if (formal && store.get(tabsAtom).some(tab => tab.id === tabId && tab.workSurface === 'right')
     && !changeWorkSurface(store, tabId, 'main')) throw new Error('文件仍在编辑，暂不能打开正式预览')
   const userInitiated = options.activate !== false
-  const split = userInitiated && store.get(previewOpenModeAtom) === 'split'
+  const split = MAIN_SPLIT_VIEW_ENABLED && userInitiated && store.get(previewOpenModeAtom) === 'split'
   store.set(previewFilesByTabAtom, previous => {
     // 普通写文件进度不能覆盖同一文件正在使用的正式 viewer/回执元数据。
     if (!formal && previous.get(tabId)?.previewRequestId) return previous

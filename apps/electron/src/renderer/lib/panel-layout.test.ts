@@ -10,6 +10,7 @@ import {
   equalSplitRightPanelWidth,
   layoutNeed,
   mainAreaNeed,
+  initialRightPanelWidth,
   rightPanelWidthBudget,
   type PanelLayoutState,
   type PanelVisibility,
@@ -181,4 +182,12 @@ describe('computeVisibility 滞后带（防抖动）', () => {
   test('given hysteresis constant then is 50', () => {
     expect(HYSTERESIS).toBe(50)
   })
+})
+
+
+test('旧版默认宽度和自动写回的最小宽度升级为 520，保留其它自定义宽度', () => {
+  expect(initialRightPanelWidth(280)).toBe(520)
+  expect(initialRightPanelWidth(300)).toBe(520)
+  expect(initialRightPanelWidth(380)).toBe(380)
+  expect(initialRightPanelWidth(720)).toBe(720)
 })

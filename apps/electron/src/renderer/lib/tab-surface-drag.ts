@@ -90,7 +90,8 @@ export function showTabDropIndicator(
     : metric
       ? metric.left + metric.width - originRect.left + 1
       : 6
-  indicator.style.left = `${Math.round(left)}px`
+  // 横向滚出视口的标签仍有完整矩形；插入线不能跟着越过滚动区盖到工具按钮上。
+  indicator.style.left = `${Math.max(1, Math.min(originRect.width - 1, Math.round(left)))}px`
   indicator.style.display = 'block'
 }
 

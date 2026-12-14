@@ -103,6 +103,16 @@ export function createToolFact(context: {
   if (name === 'bash' || name === 'powershell') {
     const command = typeof input.input.command === 'string' ? input.input.command : ''
     const execution = input.executionResult
+    // 启动回执可能包含命令原文，既不能解析其中的退出码，也不能把启动成功当作验证通过。
+    if (input.input.run_in_background === true && !execution) {
+      const outcome = isError ? 'failure' : 'unknown'
+      return {
+        ...base, kind: 'command', outcome,
+        subject: { commandHash: digest(command), category: commandCategory(command) },
+        summary: isError ? '后台命令启动失败' : '后台命令尚无退出结果',
+        fingerprint: input.toolUseId ?? digest(`${input.toolName}|${command}|${resultText}`),
+      }
+    }
     // Legacy tool results and non-Profer runtimes may still expose only human-readable
     // text. New execution paths must provide executionResult, which takes precedence.
     const exitCode = execution ? execution.exitCode : legacyExitCodeFromResult(resultText)

@@ -56,6 +56,15 @@ describe('计划模式 Bash 只读判定', () => {
     }
   })
 
+  test('计划模式可列举和查看任务，禁止后台启动与停止', () => {
+    const policy = createPlanModeToolPolicy('/tmp/session')
+    expect(policy({ toolName: 'Bash', toolInput: { command: 'git status', run_in_background: true } })?.behavior).toBe('deny')
+    expect(policy({ toolName: 'TaskStop', toolInput: {} })?.behavior).toBe('deny')
+    for (const toolName of ['ListBackgroundTasks', 'TaskOutput']) {
+      expect(policy({ toolName, toolInput: {} })?.behavior).toBe('allow')
+    }
+  })
+
   test('Given 计划模式工具策略 When Bash 带 --output Then 拒绝', () => {
     const policy = createPlanModeToolPolicy('/tmp/session')
     expect(policy({ toolName: 'Bash', toolInput: { command: 'git diff --output=/tmp/x' } }))

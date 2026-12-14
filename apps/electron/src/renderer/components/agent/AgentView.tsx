@@ -37,7 +37,7 @@ import { supportsChannelPlanQuota } from '@/lib/channel-plan-quota'
 import { isAgentModelSelectionValid, nextAgentChannelIdsAfterModelSelect, resolveAgentBindingState, resolveAgentModelSelection, resolveAgentRuntimeSelection, type AgentBindingState } from '@/lib/agent-channel-selection'
 import { dropRewoundSessionFileChanges } from '@/lib/session-file-changes'
 import { PermissionBanner } from './PermissionBanner'
-import { RuntimeProcessPanel } from './RuntimeProcessPanel'
+import { TaskHistoryButton } from './RuntimeProcessPanel'
 import { BackgroundTaskControls } from './BackgroundTaskControls'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { applyAuthoritativeSessionPermission, resolveSessionPermissionMode } from '@/lib/agent-session-permission'
@@ -106,6 +106,7 @@ import {
   agentMessageRefreshAtom,
   agentDiffRefreshVersionAtom,
   agentNonGitFileChangesAtom,
+  agentSessionTaskPanelModeAtomFamily,
   agentSessionsAtom,
   agentAttachedDirectoriesMapAtom,
   agentAttachedFilesMapAtom,
@@ -3263,8 +3264,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // 输入卡片：底部贴边布局与居中欢迎布局共用同一份结构
   const composerStack = (
     <div className="composer-stack">
-            <BackgroundTaskControls sessionId={sessionId} />
-            <RuntimeProcessPanel sessionId={sessionId} />
+            <BackgroundTaskControls sessionId={sessionId} remote={isRemoteCore} />
             <div
               ref={composerCardRef}
               className={cn(
@@ -3432,7 +3432,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             />
 
             {/* Footer 工具栏 — 容器变窄时尾部按钮自动折叠进「更多」Popover */}
-              <ComposerToolbar items={inputToolbarItems} trailing={inputTrailingNode} />
+              <ComposerToolbar items={inputToolbarItems} trailing={<><TaskHistoryButton sessionId={sessionId} />{inputTrailingNode}</>} />
             </div>
 
     </div>

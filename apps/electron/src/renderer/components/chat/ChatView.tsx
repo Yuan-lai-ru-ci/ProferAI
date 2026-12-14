@@ -18,7 +18,7 @@ import { describeChatRequestStatus } from '@/lib/chat-request-delivery-copy'
 import * as React from 'react'
 import { useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { AlertCircle, X, Wallet } from 'lucide-react'
+import { AlertCircle, MessageCircle, X, Wallet } from 'lucide-react'
 import { ChatHeader } from './ChatHeader'
 import { ChatMessages } from './ChatMessages'
 import { ChatInput } from './ChatInput'
@@ -73,15 +73,16 @@ interface ChatViewProps {
   conversationId: string
   /** 独立会话窗口：不渲染跨模式迁移等依赖主窗口 Tab 的入口 */
   standalone?: boolean
+  sideChat?: boolean
 }
 
 /** 稳定空数组引用，避免每次渲染生成新数组触发 effect 重跑 */
 const EMPTY_CHAT_MESSAGES: ChatMessage[] = []
 
-export function ChatView({ conversationId, standalone = false }: ChatViewProps): React.ReactElement {
+export function ChatView({ conversationId, ...options }: ChatViewProps): React.ReactElement {
   return (
     <ConversationProvider conversationId={conversationId}>
-      <ChatViewInner conversationId={conversationId} standalone={standalone} />
+      <ChatViewInner conversationId={conversationId} {...options} />
     </ConversationProvider>
   )
 }
@@ -95,7 +96,7 @@ function coreTargetsForChat(store: ReturnType<typeof useStore>, conversationId: 
   return { targetId, generation, owner, status: target?.status }
 }
 
-function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): React.ReactElement {
+function ChatViewInner({ conversationId, standalone = false, sideChat = false }: ChatViewProps): React.ReactElement {
   const minimapHostRef = React.useRef<HTMLDivElement>(null)
   // ===== 本地状态（每个实例独立） =====
   const [messages, setMessages] = React.useState<ChatMessage[]>([])
@@ -230,7 +231,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
   // ===== 对话切换时重置状态 =====
   React.useEffect(() => {
     setInlineEditingMessageId(null)
-    setPendingRecommendation(null)
+    if (!sideChat) setPendingRecommendation(null)
 
     // 清空附件列表和缓存
     setPendingAttachments((prev) => {
@@ -247,7 +248,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
     if (window.__pendingAttachmentData) {
       window.__pendingAttachmentData.clear()
     }
-  }, [conversationId, setPendingRecommendation])
+  }, [conversationId, setPendingRecommendation, sideChat])
 
   // ===== 加载消息 + 上下文分隔线 =====
   React.useEffect(() => {
@@ -674,12 +675,13 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
 
   // 监听快捷键系统分发的 stop-generation 事件
   React.useEffect(() => {
+    if (sideChat) return
     const handler = (): void => {
       if (isStreaming) handleStop()
     }
     window.addEventListener('profer:stop-generation', handler)
     return () => window.removeEventListener('profer:stop-generation', handler)
-  }, [isStreaming, handleStop])
+  }, [isStreaming, handleStop, sideChat])
 
   /** 重新拉取分支树（给 BranchTreeView 用） */
   const reloadBranchTree = React.useCallback(async (): Promise<void> => {
@@ -881,7 +883,8 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             onSend={handleSend}
             onStop={handleStop}
             onClearContext={handleClearContext}
-      flush={isEmptyConversation}
+      sideChat={sideChat}
+      flush={isEmptyConversation && !sideChat}
     />
   )
 
@@ -899,7 +902,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
         style={RAIL_INSET_STYLE}
       >
         {/* 主窗口动作进入顶栏，独立窗口保留自己的标题与操作。 */}
-        <ChatHeader conversation={conversation} standalone={standalone} onOpenHistory={() => setHistoryDrawerOpen(true)} />
+        {!sideChat && <ChatHeader conversation={conversation} standalone={standalone} onOpenHistory={() => setHistoryDrawerOpen(true)} />}
         {/* 消息滚动区占满主区，滚动条贴页面边缘；内层内容按列宽居中——
             输入框、消息和代码块共用同一条栅格。列宽由输入框两侧的
             ComposerWidthGrip 拖动调整（存 settings.json）；并排模式是两列对话，
@@ -929,6 +932,19 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             onOpenHistory={() => setHistoryDrawerOpen(true)}
             hidden={isEmptyConversation}
           />
+          {sideChat && isEmptyConversation && (
+            <div className="flex min-h-0 flex-1 items-center justify-center px-6 pb-8">
+              <div className="flex max-w-[18rem] flex-col items-center text-center">
+                <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted/55 text-muted-foreground">
+                  <MessageCircle className="size-[18px]" strokeWidth={1.7} />
+                </div>
+                <p className="text-[13px] font-medium text-foreground/85">开始侧边聊天</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  直接提问，或从主会话划选一段内容后带入这里讨论。
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* 错误提示 */}
           {delivery && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{delivery.label}</div>}
@@ -967,14 +983,14 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
           )}
 
           {/* Agent 模式推荐横幅：独立会话窗口不接管跨模式迁移 */}
-          {!standalone && (
+          {!standalone && !sideChat && (
             <div className="mx-auto w-full" style={parallelMode ? undefined : contentWidthStyle}>
               <AgentRecommendBanner />
             </div>
           )}
 
           {/* 底部：新会话时欢迎语与输入框整体略低于中线；矮窗口自动收回顶部留白 */}
-          {isEmptyConversation ? (
+          {isEmptyConversation && !sideChat ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-[clamp(0px,calc(30vh-242px),8rem)]">
               <WelcomeEmptyState variant="inline">
                 <div className="relative mx-auto w-full" style={contentWidthStyle}>
@@ -990,7 +1006,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
             </div>
           ) : (
             <div className="relative mx-auto w-full shrink-0" style={parallelMode ? { maxWidth: 'min(72rem, 100%)' } : contentWidthStyle}>
-              {!parallelMode && (
+              {!sideChat && !parallelMode && (
                 <>
                   <ComposerWidthGrip side="left" />
                   <ComposerWidthGrip side="right" />
@@ -1013,7 +1029,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
       />
 
       {/* 提示词编辑侧栏：折叠时不占布局宽度，否则聊天区（含输入框）会被挤偏、左右不对称 */}
-      <div className={cn(
+      {!sideChat && <div className={cn(
         'chat-prompt-sidebar relative flex-shrink-0 transition-[width] duration-300 ease-in-out overflow-hidden titlebar-drag-region',
         promptSidebarOpen ? 'w-[300px] border-l' : 'w-0'
       )}>
@@ -1023,7 +1039,7 @@ function ChatViewInner({ conversationId, standalone = false }: ChatViewProps): R
         )}>
           <PromptEditorSidebar />
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

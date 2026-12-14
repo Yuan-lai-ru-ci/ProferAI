@@ -39,7 +39,7 @@ const COMPACT_DESCRIPTIONS: Record<string, string> = {
 const PRESERVED_PARAMETER_DESCRIPTIONS: Record<string, Record<string, string>> = {
   read: { path: 'Path to the file to read (relative or absolute)' },
   write: { path: 'Path to the file to write (relative or absolute)', content: 'Content to write to the file' },
-  bash: { command: 'Shell command to execute' },
+  bash: { command: 'Shell command to execute', run_in_background: '后台运行：立即返回 taskId；结束后自动唤醒本会话并回注退出码与输出' },
   BrowserNavigate: { url: 'A complete public HTTP/HTTPS URL.' },
   BrowserPreviewOpen: { path: 'Absolute or current-workspace-relative path to an HTML file or directory with index.html.' },
   BrowserExecuteJavaScript: { script: 'JavaScript expression or async expression to run in the current page.' },
@@ -185,7 +185,9 @@ function compactParameters(value: unknown, toolName: string, path: string[] = []
 
 export function compactPiToolDefinition<T extends ToolDefinition>(tool: T, options: CompactPiToolOptions = {}): T {
   if (!isKnownProferTool(tool.name, options)) return tool
-  const description = COMPACT_DESCRIPTIONS[tool.name]
+  const description = tool.name === 'bash' && (tool.parameters as { properties?: Record<string, unknown> }).properties?.run_in_background
+    ? `${COMPACT_DESCRIPTIONS.bash} 耗时构建、测试可设 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动把真实退出码与输出送回本会话并唤醒你继续，无需轮询或等待（不要用 sleep / TaskOutput 阻塞盯守）。启动回执不是结果，拿到终态前不要宣称通过。`
+    : COMPACT_DESCRIPTIONS[tool.name]
     ?? COMPACT_BROWSER_DESCRIPTIONS[tool.name]
     ?? compactMcpDescription(tool.name)
     ?? tool.description

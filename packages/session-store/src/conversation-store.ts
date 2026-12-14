@@ -215,10 +215,11 @@ export function createConversationStore(ports: ConversationStorePorts) {
    *
    * @param includeArchived 是否包含已归档对话；默认 false（高频侧边栏刷新只拉活跃）
    */
-  function listConversations(includeArchived = false): ConversationMeta[] {
+  function listConversations(includeArchived = false, sideChatSessionId?: string): ConversationMeta[] {
     const index = readIndex()
     return index.conversations
-      .filter((c) => !ports.isConversationDeleted?.(c.id) && (includeArchived || !c.archived))
+      .filter((c) => !ports.isConversationDeleted?.(c.id) && (includeArchived || !c.archived)
+        && (sideChatSessionId === undefined ? c.sideChatSessionId === undefined : c.sideChatSessionId === sideChatSessionId))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
@@ -247,8 +248,10 @@ export function createConversationStore(ports: ConversationStorePorts) {
     modelId?: string,
     channelId?: string,
     workspaceId?: string,
+    sideChatSessionId?: string,
   ): ConversationMeta {
     if (workspaceId !== undefined && !validWorkspaceId(workspaceId)) throw new Error('INVALID_DOMAIN_REQUEST')
+    if (sideChatSessionId !== undefined && (typeof sideChatSessionId !== 'string' || !sideChatSessionId.trim() || sideChatSessionId.length > 200)) throw new Error('INVALID_SIDE_CHAT_SESSION')
     ports.assertWritable?.()
     const index = readIndex()
     const now = Date.now()
@@ -259,6 +262,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       modelId,
       channelId,
       ...(workspaceId ? { workspaceId } : {}),
+      ...(sideChatSessionId ? { sideChatSessionId } : {}),
       createdAt: now,
       updatedAt: now,
     }

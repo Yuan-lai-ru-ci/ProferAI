@@ -173,13 +173,8 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
     (width: number) => Math.max(rightPanelMinimumWidth, Math.min(maxRightPanelWidth, width)),
     [rightPanelMinimumWidth, maxRightPanelWidth],
   )
+  // 缩窗和分屏只约束当前显示宽度，不把临时预算写回用户的拖拽偏好。
   const clampedRightPanelWidth = clampCurrentRightPanelWidth(rightPanelWidth)
-
-  React.useEffect(() => {
-    if (clampedRightPanelWidth !== rightPanelWidth) {
-      setRightPanelWidth(clampedRightPanelWidth)
-    }
-  }, [clampedRightPanelWidth, rightPanelWidth, setRightPanelWidth])
 
   const [resizingRightPanel, setResizingRightPanel] = React.useState(false)
   const handleMouseDown = React.useCallback((e: React.MouseEvent) => {

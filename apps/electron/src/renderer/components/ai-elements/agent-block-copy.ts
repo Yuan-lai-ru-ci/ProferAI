@@ -142,6 +142,7 @@ export const AGENT_BLOCK_SELECTION_EVENT = 'profer:agent-block-selection'
 export const AGENT_SELECTION_QUOTE_EVENT = 'profer:quote-current-selection'
 
 /** 工具栏「探索分支」按钮触发：由 Agent 历史选区层接手当前划词并创建分支。 */
+export const AGENT_SELECTION_SIDE_CHAT_EVENT = 'profer:side-chat-current-selection'
 export const AGENT_SELECTION_EXPLORE_EVENT = 'profer:explore-current-selection'
 
 /** 块元素的 DOM 属性名，用于从文本选区回溯到所属 Markdown 块。 */

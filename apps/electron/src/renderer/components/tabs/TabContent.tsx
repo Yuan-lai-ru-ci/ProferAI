@@ -29,6 +29,9 @@ const PreviewTabContent = React.lazy(() =>
 const BrowserTabContent = React.lazy(() =>
   import('@/components/browser/BrowserTabContent').then((module) => ({ default: module.BrowserTabContent })),
 )
+const SideChatView = React.lazy(() =>
+  import('@/components/chat/SideChatView').then((module) => ({ default: module.SideChatView })),
+)
 const TerminalTabContent = React.lazy(() =>
   import('@/components/terminal/TerminalTabContent').then((module) => ({ default: module.TerminalTabContent })),
 )
@@ -96,6 +99,17 @@ function TabContentView({ tabId, surface = 'main' }: TabContentProps): React.Rea
   // 一旦拿到会话 Tab 就会再挂一份 ChatView，与主区叠加出两套 composer 和两套顶栏动作。
   // 会话视图只归它被声明的那个 surface。
   if ((tab.workSurface ?? 'main') !== surface) return LAZY_TAB_FALLBACK
+
+  if (tab.type === 'side-chat') {
+    if (!tab.conversationId || surface !== 'right') return LAZY_TAB_FALLBACK
+    return (
+      <TabErrorBoundary key={tab.id} sessionId={tab.conversationId}>
+        <React.Suspense fallback={LAZY_TAB_FALLBACK}>
+          <SideChatView conversationId={tab.conversationId} />
+        </React.Suspense>
+      </TabErrorBoundary>
+    )
+  }
 
   if (tab.type === 'chat') {
     return (

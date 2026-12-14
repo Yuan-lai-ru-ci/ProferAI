@@ -1,12 +1,5 @@
-/**
- * TaskBadge — 单个后台任务徽章
- *
- * 显示任务类型、ID、耗时和 Spinner。
- * 点击后滚动到对应的实时工具调用。
- */
-
 import * as React from 'react'
-import { Loader2, Terminal, GitBranch, Square, FileOutput } from 'lucide-react'
+import { Terminal, GitBranch, Square, FileOutput } from 'lucide-react'
 import type { BackgroundTask } from '@/atoms/agent-atoms'
 
 export interface TaskBadgeProps {
@@ -24,11 +17,11 @@ export interface TaskBadgeProps {
  * formatElapsed(90) → "1m 30s"
  * formatElapsed(3660) → "1h 1m"
  */
-function formatElapsed(seconds: number): string {
+export function formatElapsed(seconds: number): string {
   if (seconds < 60) return `${seconds.toFixed(1)}s`
 
   const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = Math.round(seconds % 60)
+  const remainingSeconds = Math.floor(seconds % 60)
 
   if (minutes < 60) {
     return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`
@@ -46,7 +39,7 @@ function formatElapsed(seconds: number): string {
  * shortenId("abc123def456") → "abc123de..."
  * shortenId("short") → "short"
  */
-function shortenId(id: string): string {
+export function shortenId(id: string): string {
   return id.length > 8 ? `${id.slice(0, 8)}...` : id
 }
 
@@ -75,40 +68,39 @@ export function TaskBadge({ task, onClick, onStop, onOutput }: TaskBadgeProps): 
   const displayElapsed = task.type === 'shell' ? localElapsed : task.elapsedSeconds
   const Icon = task.type === 'shell' ? Terminal : GitBranch
 
+  const label = task.intent || (task.type === 'shell' ? '后台命令' : '子 Agent')
   return (
-    <div className="inline-flex h-[30px] items-center gap-2 rounded-[8px] border-[0.5px] border-border bg-background/70 px-2.5 text-xs font-medium backdrop-blur-sm">
+    <div className="flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-0.5 text-xs hover:bg-muted/50">
       <button
         type="button"
-        onClick={onClick}
-        className="inline-flex min-w-0 items-center gap-2 hover:text-foreground"
-        title={task.intent || `${task.type} 任务`}
+        onClick={task.type === 'shell' && onOutput ? onOutput : onClick}
+        className="inline-flex min-w-0 flex-1 min-h-7 items-center gap-2 hover:text-foreground"
+        title={label}
       >
-        <Loader2 className="size-3 shrink-0 animate-spin text-primary" />
-        <Icon className="size-3 shrink-0 text-muted-foreground" />
-        <span className="text-muted-foreground">{task.type === 'shell' ? 'Shell' : 'Task'}</span>
-        <span className="font-mono opacity-80">{shortenId(task.id)}</span>
-        <span className="tabular-nums text-muted-foreground">{formatElapsed(displayElapsed)}</span>
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate text-left font-mono">{label}</span>
+        <span className="mr-1 shrink-0 tabular-nums text-muted-foreground">{formatElapsed(displayElapsed)}</span>
       </button>
       {onOutput && (
         <button
           type="button"
           title="查看任务输出"
-          aria-label={`查看任务 ${shortenId(task.id)} 的输出`}
+          aria-label={`查看任务 ${task.id} 的输出`}
           onClick={onOutput}
-          className="text-muted-foreground hover:text-foreground"
+          className="grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
         >
-          <FileOutput className="size-3" />
+          <FileOutput className="size-3.5" />
         </button>
       )}
       {onStop && (
         <button
           type="button"
           title="停止任务"
-          aria-label={`停止任务 ${shortenId(task.id)}`}
+          aria-label={`停止任务 ${task.id}`}
           onClick={onStop}
-          className="text-destructive/80 hover:text-destructive"
+          className="grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         >
-          <Square className="size-3" />
+          <Square className="size-3.5" />
         </button>
       )}
     </div>

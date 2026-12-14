@@ -49,6 +49,7 @@ export const SAFE_TOOLS: readonly string[] = [
   'TodoRead',        // Todo 列表读取
   'TodoWrite',       // Todo 列表写入（无安全风险）
   'TaskOutput',      // 后台任务输出
+  'ListBackgroundTasks', // 当前会话的后台命令快照
   // 注意：AskUserQuestion 不在此列表 — 由 canUseTool 拦截并展示交互式 UI
 ]
 

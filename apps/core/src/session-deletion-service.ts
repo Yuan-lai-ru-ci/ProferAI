@@ -272,6 +272,7 @@ export class CoreSessionDeletionService {
               refreshed = true
             }
             const plan = plans[record.sessions.findIndex(meta => meta.id === id)]!
+            await runtime.chat.deleteSideChatsForSession(id)
             // 未装配严格全图guard不能按会话目录猜共享内容归属。逻辑删除照常，字节延后回收。
             let deferred = false
             for (const path of plan) {

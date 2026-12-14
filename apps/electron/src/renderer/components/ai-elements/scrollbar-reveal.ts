@@ -2,9 +2,8 @@
  * 滚动条的按需显隐（对话区原生滚动条、右侧滚动进度条共用）。
  *
  * macOS 习惯：滚动条只在用户主动滚动时出现，停手后淡出。
- * 这里只负责给目标元素打 `data-scrolling` 标记，具体样式见 globals.css：
- * - 原生滚动条：`.profer-scroll-region[data-scrolling='true']`
- * - 进度条：`.scroll-progress-track[data-scrolling='true']`
+ * 只在滚动容器上打 `data-scrolling`，原生条和同级进度条共用这份状态。
+ * Windows / Linux 常驻，不需要热区监听或空闲计时器。
  *
  * 注意：程序性滚动（流式输出自动跟随、内容变高）不算用户滚动，
  * 只有 wheel / 触摸滑动 / 键盘翻页 / 直接操作滚动条才会露出滚动条。
@@ -37,9 +36,7 @@ interface ScrollbarRevealOptions {
   /**
    * 在这个元素上监听用户滚动交互。
    *
-   * 普通容器传自身，直接复用用户滚动事件监听；对话区自己处理交互事件时不传。
-   * 进度条在滚动容器外面（Conversation 的兄弟节点），传其实际滚动容器。
-   * watchElement 与标记目标是同一元素时，也保留右边缘热区检测。
+   * 普通容器传自身，对话区自己处理交互事件时不传。
    */
   watchElement?: HTMLElement | null
 }
@@ -90,23 +87,12 @@ function bindUserScroll(el: HTMLElement, reveal: () => void): () => void {
 function isPointerOnScrollbarArea(el: HTMLElement, event: PointerEvent): boolean {
   const rect = el.getBoundingClientRect()
   if (event.clientY < rect.top || event.clientY > rect.bottom) return false
-  let size = 6
-  try {
-    const parsed = Number.parseFloat(getComputedStyle(el).getPropertyValue('--scrollbar-size'))
-    if (parsed > 0) size = parsed
-  } catch {
-    /* 非浏览器环境（单测 mock）取不到 token，回退到 6px */
-  }
-  return event.clientX >= rect.right - Math.max(size, SCROLLBAR_HOVER_MIN_PX)
+  return event.clientX >= rect.right - SCROLLBAR_HOVER_MIN_PX && event.clientX <= rect.right
 }
 
 /** 鼠标进入/离开右侧滚动条热区时给容器打 data-scrollbar-hover（纯 CSS 控不到的 overlay 滚动条需要）。
  * 滚动条本身是伪元素，`:hover` 只会在滑块上触发、盖不到整条轨道，所以用指针坐标自己判。 */
 function bindScrollbarHover(el: HTMLElement): () => void {
-  /* Windows 的条常驻可见，不需要指针追踪；省掉每帧 getBoundingClientRect。 */
-  if (typeof document !== 'undefined' && document.documentElement?.getAttribute('data-platform') === 'win32') {
-    return () => {}
-  }
   const onPointerMove = (event: PointerEvent): void => {
     const onBar = isPointerOnScrollbarArea(el, event)
     if (onBar) {
@@ -131,6 +117,9 @@ export function attachScrollbarReveal(
   el: HTMLElement,
   options: ScrollbarRevealOptions = {}
 ): ScrollbarReveal {
+  if (el.ownerDocument?.documentElement.dataset.platform !== 'darwin') {
+    return { reveal: () => {}, isVisible: () => false, dispose: () => {} }
+  }
   const idleMs = options.idleMs ?? SCROLLBAR_REVEAL_IDLE_MS
   const schedule = options.schedule ?? ((callback, ms) => setTimeout(callback, ms) as unknown as number)
   const cancel = options.cancel ?? ((id) => clearTimeout(id))
@@ -151,8 +140,6 @@ export function attachScrollbarReveal(
   }
 
   const detach = options.watchElement ? bindUserScroll(options.watchElement, reveal) : null
-  /* 自己就是滚动容器（对话区原生滚动条）时，补一条右边缘悬停检测；
-   * 进度条场景（传了 watchElement）不需要——它自己就是 11px 的 DOM 元素，CSS :hover 足够。 */
   const detachHover = !options.watchElement || options.watchElement === el ? bindScrollbarHover(el) : null
 
   return {

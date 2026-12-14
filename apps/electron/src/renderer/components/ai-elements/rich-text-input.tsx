@@ -24,6 +24,7 @@ import Link from '@tiptap/extension-link'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import Mention from '@tiptap/extension-mention'
 import { QuoteRef, QUOTE_REF_NODE_NAME, createQuoteRefInsertTransaction, type QuoteRefPayload } from './quote-ref-node'
+import { ScrollRegion } from './scroll-region'
 import type { QuotedSelection } from '@/atoms/preview-atoms'
 import { renderSessionMention, handleSessionMentionMouseDown, handleSessionMentionClick, handleSessionMentionKeyDown } from './session-mention'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
@@ -795,6 +796,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         if (nextExpanded !== isExpandedRef.current) {
           isExpandedRef.current = nextExpanded
           setIsExpanded(nextExpanded)
+          if (!nextExpanded) setIsManuallyCollapsed(false)
         }
       })
     },
@@ -880,6 +882,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         draftPresenceRef.current = false
         syncEditorEmpty(true)
         onDraftPresenceChangeRef.current?.(false)
+        isExpandedRef.current = false
         setIsExpanded(false)
         setIsManuallyCollapsed(false)
       } else if (htmlValue && !isRichTextModeChanged) {
@@ -972,6 +975,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
   const composerMinHeight = resolveComposerMinHeight({
     compact: isCompactViewport,
     compactMinHeight: composerCompactMode.minHeight,
+    maxHeight: composerMaxHeight,
   })
 
   useImperativeHandle(ref, () => ({
@@ -1050,7 +1054,8 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
     <div
       className={cn(
         // 保留 class 供 CSS 选择器（.rich-text-input .tiptap）和调用方 className 覆盖尺寸
-        'rich-text-input relative w-full overflow-y-auto scrollbar-thin',
+        'rich-text-input relative w-full',
+        showCollapseToggle && 'has-collapse-toggle',
         suggestion && !disabled && editorEmpty && 'has-suggestion',
         disabled && 'opacity-50 cursor-not-allowed',
         className
@@ -1059,16 +1064,17 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
       // 不给 max-height 加过渡：档位切换发生在窗口 resize 收敛点，叠加动画会把一次离散
       // 重排拉长成连续 reflow，反过来推动滚动容器的 ResizeObserver。
       style={{
-        maxHeight: `${composerMaxHeight}px`,
         // 供 <style> 里的 .rich-text-input .ProseMirror 规则读取（每个实例各自生效）
         '--composer-editor-min-height': `${composerMinHeight}px`,
       } as React.CSSProperties}
     >
-      <EditorContent editor={editor} className="w-full" />
+      <ScrollRegion className="composer-scroll overflow-y-auto" style={{ maxHeight: composerMaxHeight }}>
+        <EditorContent editor={editor} className="w-full" />
+      </ScrollRegion>
       {/* 回合结束建议：自己画幽灵文本，不依赖 Placeholder 的动态更新（TipTap 不会随选项变更重算装饰）。 */}
       {suggestion && !disabled && editorEmpty && (
         <>
-          <div className="pointer-events-none absolute left-[15px] right-24 top-[9px] z-[1] truncate text-[15px] leading-[1.6] text-muted-foreground/55">
+          <div className="pointer-events-none absolute left-[15px] right-24 top-[var(--composer-padding-top)] z-[1] truncate text-[15px] leading-[1.6] text-muted-foreground/55">
             {suggestion}
           </div>
           <div className="pointer-events-none absolute right-3 top-2 z-10 flex items-center gap-1.5">
@@ -1089,13 +1095,15 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
           </div>
         </>
       )}
-      {/* 折叠/展开切换按钮 — sticky 悬浮在滚动区域内 */}
+      {/* 按钮不参与正文高度计算，右侧留出滚动条热区。 */}
       {showCollapseToggle && (
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               type="button"
-              className="sticky bottom-1 float-right mr-2 z-10 p-0.5 rounded hover:bg-muted/80 text-muted-foreground/50 hover:text-muted-foreground transition-colors"
+              aria-label={isManuallyCollapsed ? '展开输入框' : '折叠输入框'}
+              aria-expanded={!isManuallyCollapsed}
+              className="absolute bottom-1 right-3 z-10 grid size-6 place-items-center rounded hover:bg-muted/80 text-muted-foreground/50 hover:text-muted-foreground transition-colors"
               onClick={() => setIsManuallyCollapsed((prev) => !prev)}
             >
               {isManuallyCollapsed ? (
@@ -1111,13 +1119,20 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         </Tooltip>
       )}
       <style>{`
+        /* 最矮的 80px 上限刚好容纳 3 行 24px 正文和 8px 顶部留白。 */
+        .rich-text-input {
+          --composer-padding-top: 8px;
+        }
         /* 编辑器最小高度由 CSS 变量驱动：紧凑档下矮窗口把输入框压矮（默认 81 → 60）。 */
         .rich-text-input .ProseMirror {
           min-height: var(--composer-editor-min-height, 81px);
         }
+        .rich-text-input.has-collapse-toggle .ProseMirror {
+          padding-right: 40px;
+        }
         .ProseMirror {
           outline: none;
-          padding: 9px 15px 0px;
+          padding: var(--composer-padding-top, 9px) 15px 0;
           font-style: normal;
         }
         .ProseMirror p {
@@ -1132,21 +1147,24 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         .ProseMirror li {
           margin: 0;
         }
-        .ProseMirror p.is-editor-empty:first-child::before {
+        /* 占位提示只显示空态能容纳的完整行，不参与正文滚动高度。 */
+        .rich-text-input .ProseMirror p.is-editor-empty:first-child::before {
           content: attr(data-placeholder);
-          float: left;
+          position: absolute;
+          inset-inline: 15px;
+          top: var(--composer-padding-top);
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: max(1, round(down, (var(--composer-editor-min-height) - var(--composer-padding-top)) / 1lh, 1));
+          overflow: clip;
           color: hsl(var(--muted-foreground));
           pointer-events: none;
-          height: 0;
           opacity: 0.5;
           font-style: ${suggestionActive ? 'italic' : 'normal'};
         }
         /* 有回合建议时由自定义幽灵层接管文本，隐藏 TipTap 的普通 placeholder。 */
         .rich-text-input.has-suggestion .ProseMirror p.is-editor-empty:first-child::before {
           content: none;
-        }
-        .ProseMirror::-webkit-scrollbar {
-          width: 3px;
         }
         .quote-ref-chip {
           position: relative;

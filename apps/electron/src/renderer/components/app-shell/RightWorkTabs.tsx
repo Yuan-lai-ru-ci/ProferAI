@@ -11,7 +11,7 @@
  */
 
 import * as React from 'react'
-import { ArrowLeftToLine, FileText, Globe2, SquareTerminal, Volume2, X } from 'lucide-react'
+import { ArrowLeftToLine, FileText, Globe2, MessageSquare, SquareTerminal, Volume2, X } from 'lucide-react'
 import { TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
@@ -41,6 +41,7 @@ export interface RightWorkPageState {
 
 export interface RightWorkTabsProps {
   tabs: readonly TabItem[]
+  newTabButton: React.ReactNode
   /** 当前选中的工作页；null 表示停在文件视图。 */
   selectedId: string | null
   /** 标签对应的浏览器页状态；预览页返回 undefined。 */
@@ -159,7 +160,7 @@ function beginDrag(
     }
     moveEvent.preventDefault()
 
-    const main = findTabSurface('main')
+    const main = tabs.some(tab => tab.id === tabId && tab.type === 'side-chat') ? null : findTabSurface('main')
     if (main && isPointInsideTabSurface(main, moveEvent.clientX, moveEvent.clientY, 4)) {
       if (session.target !== 'main') {
         clearTabDropHighlights()
@@ -205,6 +206,7 @@ function beginDrag(
 export function RightWorkTabs({
   tabs,
   selectedId,
+  newTabButton,
   pageOf,
   selectedTabRef,
   onSelect,
@@ -229,6 +231,7 @@ export function RightWorkTabs({
             <button
               type="button"
               title={tab.title}
+              aria-label={tab.title}
               data-right-tab-id={tab.id}
               ref={isSelected ? selectedTabRef : undefined}
               aria-pressed={isSelected}
@@ -260,6 +263,7 @@ export function RightWorkTabs({
                 if (tab.browserTabId) void window.electronAPI.selectAgentBrowserTab({ sessionId: tab.sessionId, tabId: tab.browserTabId }).catch(() => undefined)
               }}
             >
+              {tab.type === 'side-chat' && <MessageSquare className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />}
               {tab.type === 'preview'
                 ? <FileText className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
                 : tab.type === 'browser'
@@ -293,10 +297,12 @@ export function RightWorkTabs({
                 <div className="topbar-tab-slot flex min-w-0 shrink-0 items-start">{tabButton}</div>
               </ContextMenuTrigger>
               <ContextMenuContent className="z-[9999] w-40 min-w-0 p-0.5">
-                <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => onMoveToMain(tab.id)}>
-                  <ArrowLeftToLine size={14} />
-                  移到主区
-                </ContextMenuItem>
+                {tab.type !== 'side-chat' && (
+                  <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => onMoveToMain(tab.id)}>
+                    <ArrowLeftToLine size={14} />
+                    移到主区
+                  </ContextMenuItem>
+                )}
                 <ContextMenuItem className="text-xs py-1 [&>svg]:size-3.5" onSelect={() => onClose(tab.id)}>
                   <X size={14} />
                   关闭
@@ -305,6 +311,7 @@ export function RightWorkTabs({
             </ContextMenu>
           )
         })}
+        {newTabButton}
       </ScrollRegion>
       <span
         data-right-tab-drop-indicator=""

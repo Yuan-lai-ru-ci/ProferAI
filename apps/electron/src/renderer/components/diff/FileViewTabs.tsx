@@ -107,6 +107,7 @@ export function FileViewTabs({
             type="button"
             role="tab"
             aria-selected={active}
+            aria-label={current.label}
             title={current.label}
             onClick={() => onChangeView(currentView)}
             className="relative flex h-full items-center gap-1.5 pl-2.5 text-xs cursor-pointer"
@@ -117,7 +118,7 @@ export function FileViewTabs({
                 <span className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary ring-1 ring-tabbar" role="img" aria-label="有未读文件改动" />
               )}
             </span>
-            {current.label}
+            <span className="file-view-label">{current.label}</span>
           </button>
           <DropdownMenuTrigger asChild>
             <button

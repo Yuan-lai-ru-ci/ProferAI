@@ -1193,6 +1193,7 @@ export interface ElectronAgentHost {
 }
 
 export function createElectronAgentHost(options: ElectronAgentHostOptions = {}): ElectronAgentHost {
+  if (options.execution && !options.backgroundTasks) piBackgroundTaskManager.setExecution(options.execution)
   const sessions = createElectronSessionPort()
   const sessionStore = createElectronSessionStore()
 

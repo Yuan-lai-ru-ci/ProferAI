@@ -8,7 +8,8 @@ import type { AgentPersistenceState } from '../lib/agent-persistence'
  */
 
 import { atom } from 'jotai'
-import { atomFamily, atomWithStorage } from 'jotai/utils'
+import { atomFamily, atomWithStorage, createJSONStorage } from 'jotai/utils'
+import { initialRightPanelWidth, RIGHT_PANEL_DEFAULT_WIDTH } from '@/lib/panel-layout'
 import type { AgentSessionMeta, AgentEvent, AgentWorkspace, AgentPendingFile, RetryAttempt, ProferPermissionMode, PermissionRequest, AskUserRequest, ExitPlanModeRequest, ThinkingConfig, AgentEffort, SDKMessage, SDKBackgroundTaskSummary, UnstagedChangesResult, AgentImageGenerationCard } from '@profer/shared'
 import { PROFER_DEFAULT_PERMISSION_MODE } from '@profer/shared'
 import { manualReadConfirmEnabledAtom } from './agent-unread-settings'
@@ -405,8 +406,25 @@ export const seenFilesVersionAtom = atom(0)
 /** 侧面板是否打开（全局共享，所有会话共用一个状态）；默认关闭，避免启动时渲染右侧面板，用户展开后持久化 */
 export const agentSidePanelOpenAtom = atomWithStorage<boolean>('profer-agent-sidepanel-open', false)
 
-/** 侧面板宽度（全局共享，用户拖拽后持久化） */
-export const agentSidePanelWidthAtom = atomWithStorage<number>('profer-agent-sidepanel-width', 280)
+/** 旧全局宽度仅作初值，拖拽和浏览器自动展开都只更新当前会话。 */
+const panelWidthStorage = createJSONStorage<number>()
+const defaultPanelWidth = panelWidthStorage.getItem(
+  'profer-agent-sidepanel-width-v2',
+  initialRightPanelWidth(panelWidthStorage.getItem('profer-agent-sidepanel-width', RIGHT_PANEL_DEFAULT_WIDTH)),
+)
+const sessionPanelWidthAtom = atomFamily((sessionId: string) =>
+  atomWithStorage(`profer-agent-sidepanel-width-session:${sessionId}`, defaultPanelWidth, panelWidthStorage, { getOnInit: true }),
+)
+export const agentSidePanelWidthAtom = atom(
+  (get) => {
+    const id = get(currentAgentSessionIdAtom)
+    return id ? get(sessionPanelWidthAtom(id)) : defaultPanelWidth
+  },
+  (get, set, width: number) => {
+    const id = get(currentAgentSessionIdAtom)
+    if (id) set(sessionPanelWidthAtom(id), width)
+  },
+)
 
 /** @deprecated 保留以兼容旧代码，但实际所有 session 都读全局 atom */
 export const agentSidePanelOpenMapAtom = atom<Map<string, boolean>>(new Map())
@@ -1281,6 +1299,10 @@ export const currentAgentTurnSuggestionAtom = atom<string | null>((get) => {
 })
 
 // ===== 后台任务管理 =====
+
+export type AgentSessionTaskPanelMode = 'closed' | 'open' | 'history'
+export const agentSessionTaskPanelModeAtomFamily = atomFamily((_sessionId: string) => atom<AgentSessionTaskPanelMode>('closed'))
+export const reviewedBackgroundTaskFailuresAtomFamily = atomFamily((_sessionId: string) => atom<string[]>([]))
 
 /**
  * 后台任务数据结构

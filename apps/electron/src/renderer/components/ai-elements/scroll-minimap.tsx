@@ -13,7 +13,7 @@ import { useAtomValue } from 'jotai'
 import { MarkdownPreview, MARKDOWN_PREVIEW_LIGHT_COMPONENTS } from '@profer/ui'
 import { AlertTriangle, Search } from 'lucide-react'
 import { useConversationScroll } from './conversation-scroll'
-import { attachScrollbarReveal } from './scrollbar-reveal'
+import { ScrollRegion } from './scroll-region'
 import { Input } from '@profer/ui/primitives/input'
 import { UserAvatar } from '@/components/chat/UserAvatar'
 import { getModelLogo, resolveModelProvider } from '@/lib/model-logo'
@@ -292,6 +292,7 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
   const [canScroll, setCanScroll] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
   const [isDragging, setIsDragging] = React.useState(false)
+  const dragRef = React.useRef<{ pointerId: number; startY: number; top: number; scale: number } | null>(null)
   const [scrollMetrics, setScrollMetrics] = React.useState({ scrollTop: 0, scrollHeight: 1, clientHeight: 1 })
   const panelRef = React.useRef<HTMLDivElement>(null)
   /** 轨道本体：右键入口与「点外面关闭」的边界都挂在它上面 */
@@ -334,15 +335,6 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
     }
   }, [canScroll, railHostRef, scrollRef, chatContentWidth])
 
-  /** 滚动进度条按需显隐：只有用户滚动时才露出，停手约 1.25s 后隐藏。 */
-  React.useEffect(() => {
-    if (!canScroll) return
-    const track = trackRef.current
-    if (!track) return
-    const reveal = attachScrollbarReveal(track, { watchElement: scrollRef.current })
-    return () => reveal.dispose()
-  }, [scrollRef, canScroll])
-
   /**
    * 一轮 = 一条用户消息 + 它的回复（见 lib/navigation-turns）。
    *
@@ -350,8 +342,12 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
    * 所以刻度、预览、面板列表全部以轮为单位。
    */
   const turns = React.useMemo(() => groupNavigationTurns(items), [items])
-
-
+  const showProgress = turns.length >= MIN_ITEMS && canScroll
+  React.useLayoutEffect(() => {
+    if (showProgress) return
+    dragRef.current = null
+    setIsDragging(false)
+  }, [showProgress])
 
   // ── 可见消息 + 滚动指标追踪 ──
 
@@ -626,50 +622,38 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
 
   // ── 滚动条滑块拖拽 ──
 
-  const handleThumbMouseDown = React.useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-
+  // 捕获指针后即使移出热区也能继续拖，不改全局光标或文本选择状态。
+  const handleThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     const el = scrollRef.current
     const track = trackRef.current
-    if (!el || !track) return
-
+    if (e.button !== 0 || !e.isPrimary || !el || !track) return
+    e.preventDefault()
+    e.stopPropagation()
+    const travel = track.clientHeight - e.currentTarget.getBoundingClientRect().height
+    if (travel <= 0) return
     pause()
-
+    e.currentTarget.setPointerCapture(e.pointerId)
+    dragRef.current = {
+      pointerId: e.pointerId, startY: e.clientY, top: el.scrollTop,
+      scale: (el.scrollHeight - el.clientHeight) / travel,
+    }
     setIsDragging(true)
-    const startY = e.clientY
-    const startScrollTop = el.scrollTop
-    const trackHeight = track.clientHeight
-    const { scrollHeight, clientHeight } = el
-    const scrollRange = scrollHeight - clientHeight
-    const thumbHeight = Math.max(trackHeight * 0.1, (clientHeight / scrollHeight) * trackHeight)
-    const scrollableTrack = trackHeight - thumbHeight
+  }
 
-    const onMouseMove = (ev: MouseEvent): void => {
-      ev.preventDefault()
-      const delta = ev.clientY - startY
-      const scrollDelta = scrollableTrack > 0 ? (delta / scrollableTrack) * scrollRange : 0
-      navigate(Math.max(0, Math.min(scrollRange, startScrollTop + scrollDelta)), false)
-    }
+  const handleThumbPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    navigate(drag.top + (e.clientY - drag.startY) * drag.scale, false)
+  }
 
-    const onMouseUp = (): void => {
-      setIsDragging(false)
-      document.removeEventListener('mousemove', onMouseMove)
-      document.removeEventListener('mouseup', onMouseUp)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-    }
-
-    document.body.style.userSelect = 'none'
-    document.body.style.cursor = 'grabbing'
-    document.addEventListener('mousemove', onMouseMove)
-    document.addEventListener('mouseup', onMouseUp)
-  }, [scrollRef, pause, navigate])
+  const endDrag = (): void => {
+    dragRef.current = null
+    setIsDragging(false)
+  }
 
   // ── 轨道点击跳转 ──
-  const handleTrackMouseDown = React.useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    // 只响应直接点击轨道背景，忽略点击滑块
-    if (e.target !== e.currentTarget) return
+  const handleTrackPointerDown = React.useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !e.isPrimary || e.target !== e.currentTarget) return
 
     const track = trackRef.current
     const el = scrollRef.current
@@ -682,7 +666,7 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
     navigate(Math.max(0, targetTop))
   }, [scrollRef, navigate])
 
-  if (turns.length < MIN_ITEMS || !canScroll) return null
+  if (!showProgress) return null
 
   // ── 迷你地图条纹 ──
 
@@ -888,7 +872,7 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
             </div>
 
             {/* 对话列表（一轮一行） */}
-            <div ref={listRef} className="overflow-y-auto flex-1 p-1.5 space-y-0.5 scrollbar-thin">
+            <ScrollRegion ref={listRef} className="overflow-y-auto flex-1 p-1.5 space-y-0.5">
               {filteredTurns.length === 0 ? (
                 <div className="py-6 text-center text-xs text-muted-foreground">
                   未找到匹配对话
@@ -906,7 +890,7 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
                   />
                 ))
               )}
-            </div>
+            </ScrollRegion>
           </div>
         )}
       </div>
@@ -916,24 +900,22 @@ export function ScrollMinimap({ items, onRequestEarlier, railHostRef }: ScrollMi
     <>
       {railHost ? createPortal(rail, railHost) : !railHostRef ? rail : null}
 
-      {/* ── 滚动进度条（仍在右边缘，和轨道分工：左边读位置，右边拖滚动） ── */}
-      <div className="absolute right-1 top-0 bottom-0 z-30 py-4 pointer-events-none">
+      <div className="conversation-progress absolute right-0 top-0 bottom-0 z-30 py-4 pointer-events-none">
         <div
           ref={trackRef}
           data-dragging={isDragging || undefined}
-          className="scroll-progress-track relative h-full rounded-full cursor-pointer"
-          onMouseDown={handleTrackMouseDown}
+          className="scroll-progress-track relative h-full cursor-pointer"
+          onPointerDown={handleTrackPointerDown}
         >
           <div
-            className={cn(
-              'absolute left-0 right-0 rounded-full transition-colors duration-100 scroll-progress-thumb',
-              isDragging
-                ? 'scroll-progress-thumb-active cursor-grabbing'
-                : 'cursor-grab'
-            )}
+            className={cn('scroll-progress-handle absolute inset-x-0 touch-none select-none', isDragging ? 'cursor-grabbing' : 'cursor-grab')}
             style={{ height: `${thumbHeightPct}%`, top: `${thumbTopPct}%` }}
-            onMouseDown={handleThumbMouseDown}
-          />
+            onPointerDown={handleThumbPointerDown}
+            onPointerMove={handleThumbPointerMove}
+            onLostPointerCapture={endDrag}
+          >
+            <div className={cn('scroll-progress-thumb h-full rounded-full', isDragging && 'scroll-progress-thumb-active')} />
+          </div>
         </div>
       </div>
     </>

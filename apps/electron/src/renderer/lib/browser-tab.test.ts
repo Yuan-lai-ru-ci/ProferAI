@@ -196,6 +196,20 @@ test('Given Agent 首次推送 When 用户未打开浏览器 Then 右栏打开�
   }
 })
 
+test('右栏拖宽只影响当前会话，切回后恢复各自宽度', () => {
+  const store = createStore()
+  store.set(currentAgentSessionIdAtom, 'width-a')
+  const initial = store.get(agentSidePanelWidthAtom)
+  store.set(agentSidePanelWidthAtom, 820)
+  store.set(currentAgentSessionIdAtom, 'width-b')
+  expect(store.get(agentSidePanelWidthAtom)).toBe(initial)
+  store.set(agentSidePanelWidthAtom, 460)
+  store.set(currentAgentSessionIdAtom, 'width-a')
+  expect(store.get(agentSidePanelWidthAtom)).toBe(820)
+  store.set(currentAgentSessionIdAtom, 'width-b')
+  expect(store.get(agentSidePanelWidthAtom)).toBe(460)
+})
+
 test('Given 用户已把右栏拖得更宽 When Agent 自动展示网页 Then 不缩回等宽', () => {
   const store = createStore()
   store.set(appModeAtom, 'agent')

@@ -158,12 +158,13 @@ export function createCoreChat(options: CoreChatOptions) {
     if (!Array.isArray(args) || args.length > 5) throw new Error('Chat参数无效')
     assertIndexVersion()
     // JSON数组中的undefined会编码为null；只还原契约声明的可选位置。
-    const optionalSlots: Record<string, number[]> = { [C.CREATE_CONVERSATION]: [0, 1, 2], [C.LIST_CONVERSATIONS]: [0], [C.UPDATE_MODEL]: [1, 2], [C.REGENERATE_TITLE]: [1, 2], [C.TRUNCATE_MESSAGES_FROM]: [2] }
+    const optionalSlots: Record<string, number[]> = { [C.CREATE_CONVERSATION]: [0, 1, 2], [C.CREATE_SIDE_CHAT]: [1, 2], [C.LIST_CONVERSATIONS]: [0], [C.UPDATE_MODEL]: [1, 2], [C.REGENERATE_TITLE]: [1, 2], [C.TRUNCATE_MESSAGES_FROM]: [2] }
     const normalized = args.map((value, index) => value === null && optionalSlots[operation]?.includes(index) ? undefined : value)
     const [a, b, c] = normalized
     switch (operation) {
-      case C.LIST_CONVERSATIONS: if (a !== undefined && typeof a !== 'boolean') throw new Error('Chat归档参数无效'); return store.listConversations(a ?? false)
+      case C.LIST_CONVERSATIONS: if (a !== undefined && typeof a !== 'boolean') throw new Error('Chat归档参数无效'); if (b !== undefined && (typeof b !== 'string' || !b.trim() || b.length > 200)) throw new Error('侧聊会话参数无效'); return store.listConversations(a ?? false, b as string | undefined)
       case C.CREATE_CONVERSATION: if (b !== undefined || c !== undefined) model(c ?? defaults().channelId, b ?? defaults().modelId); return store.createConversation(a === undefined ? undefined : text(a), b as string | undefined ?? defaults().modelId, c as string | undefined ?? defaults().channelId)
+      case C.CREATE_SIDE_CHAT: if (typeof a !== 'string' || !a.trim() || a.length > 200) throw new Error('侧聊会话参数无效'); if (b !== undefined || c !== undefined) model(c ?? defaults().channelId, b ?? defaults().modelId); return store.createConversation(undefined, b as string | undefined ?? defaults().modelId, c as string | undefined ?? defaults().channelId, undefined, a)
       case C.GET_MESSAGES: return store.getConversationMessagesFull(id(a))
       case C.GET_RECENT_MESSAGES: if (!Number.isInteger(b) || Number(b) < 1 || Number(b) > 10000) throw new Error('Chat分页参数无效'); return store.getRecentMessagesFull(id(a), Number(b))
       case C.GET_BRANCH: return store.getConversationBranch(id(a))
@@ -308,6 +309,11 @@ export function createCoreChat(options: CoreChatOptions) {
     retireRequestAdmission: (id: string, runId: string) => options.payloadHost
       ? options.payloadHost.retireAdmission(id, runId, context => requests.records.retireAdmission(id, runId, context))
       : options.withRequestWrite ? options.withRequestWrite(id, context => requests.records.retireAdmission(id, runId, context)) : requests.records.retireAdmission(id, runId),
-    snapshot: () => { assertIndexVersion(); return ({ conversations: store.listConversations(true), activeRuns: [...active].map(([conversationId, run]) => ({ conversationId, runId: run.runId })) }) }, shutdown: async () => { closed = true; for (const run of active.values()) run.controller.abort(); engine.stopAllGenerations(); await Promise.all([...active.values()].map(run => run.promise)) } }
+    snapshot: () => { assertIndexVersion(); return ({ conversations: store.listConversations(true), activeRuns: [...active].map(([conversationId, run]) => ({ conversationId, runId: run.runId })) }) },
+    shutdown: async () => { closed = true; for (const run of active.values()) run.controller.abort(); engine.stopAllGenerations(); await Promise.all([...active.values()].map(run => run.promise)) },
+    deleteSideChatsForSession: async (sessionId: string) => {
+      assertChatId(sessionId)
+      for (const conversation of store.listConversations(true, sessionId)) await operation(C.DELETE_CONVERSATION, [conversation.id])
+    } }
 }
 export type CoreChat = ReturnType<typeof createCoreChat>

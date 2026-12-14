@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Provider, createStore } from 'jotai'
 import type { AppWindowSession, MainWindowTabPayload, WindowMoveResult } from '@profer/shared'
 import { appWindowsAtom, windowBootstrapAtom, windowSessionKeysAtom } from '../atoms/app-windows'
+import { tabGroupsAtom } from '../atoms/tab-group-atoms'
 import { activeTabIdAtom, tabsAtom } from '../atoms/tab-atoms'
 import { coreSessionNavigationPhaseAtom, coreTargetsAtom } from '../atoms/core-target-atoms'
 import { agentSessionDraftsAtom, agentSessionDraftHtmlAtom, agentWorkspacesAtom } from '../atoms/agent-atoms'
@@ -55,9 +56,11 @@ for (const isPrimary of [true, false]) test(`真实导航：${isPrimary ? '主' 
   expect(store.get(activeViewAtom)).toBe('planning')
   setApi({ focusSessionWindow: async (session: AppWindowSession, intentId: string) =>
     handleWindowSessionNavigation(store, {action:'open-local', handoffId:'h', intentId, session, core}, sync) ? 'local' : 'blocked' })
-  openExplorationBranchTab(store, 'p', child)
+  openExplorationBranchTab(store, 'p', child, { autoGroup: true })
   await Promise.resolve(); await Promise.resolve()
   expect(store.get(tabsAtom).find(item => item.id === 'c')?.parentSessionId).toBe('p')
+  expect(store.get(activeTabIdAtom)).toBe('c')
+  expect(store.get(tabGroupsAtom)).toEqual([])
 })
 
 test('真实移入请求：单移子项保留父、血缘和两种草稿；目标确认前源仍在，重复提交不删重开的标签', async () => {

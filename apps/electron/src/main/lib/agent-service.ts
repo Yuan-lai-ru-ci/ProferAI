@@ -36,6 +36,7 @@ import type {
   AgentExternalRunSource,
   AgentRuntimeRestoreSnapshot,
   AgentStreamCompletePayload,
+  BackgroundCommandSnapshot,
 } from '@profer/shared'
 import { createEffectiveAgentPresetPolicy, normalizeAgentRuntime, projectWorkPolicy, type WorkPolicySummary } from '@profer/shared'
 import type { AgentRuntime, AgentRuntimeCallbacks, AgentRuntimeQuery, AgentRunOutcome, AgentRuntimePreparedContext } from '@profer/agent-runtime'
@@ -50,6 +51,8 @@ import { appendAgentBehaviorUserSteer, resolveAgentBehaviorRole } from './agent-
 import type { AgentRunClaimFailure } from '@profer/agent-runtime'
 import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
 import { PiAgentAdapter } from './adapters/pi-agent-adapter'
+import { buildBackgroundCommandResultPrompt } from './adapters/pi-agent-adapter'
+import { piBackgroundTaskManager } from './pi-background-task-manager'
 import { RuntimeRoutingAgentAdapter } from './adapters/runtime-routing-agent-adapter'
 import { AgentEventBus } from './agent-event-bus'
 import { fanoutSessionEvent } from './agent-event-fanout'
@@ -1825,3 +1828,66 @@ export function saveFilesToWorkspaceFiles(input: AgentSaveWorkspaceFilesInput): 
 }
 
 setLocalHandoffRestore((sender, sessionId) => { registerWebContents(sessionId, sender); restoreActiveAgentStreams(sender, [sessionId]) })
+
+// ===== 后台命令兜底续跑 =====
+//
+// 主路径：本轮仍在运行时，Pi provider 用 keep-open + 结果回注自动续轮，结果与上下文都在同一会话内。
+// 本段只兜底「运行已经结束、命令才结束」的情况（上一轮提前收束、命令跨轮等）。
+// 用户主动停止的会话、已删除会话、正在运行的会话都不自动续跑，避免与主路径重复开跑。
+
+const MAX_BACKGROUND_WAKE_PER_SESSION = 8
+const backgroundWakeSessions = new Set<string>()
+const backgroundWakeCounts = new Map<string, number>()
+let backgroundWakeRegistered = false
+
+/** 注册一次即可；重复调用幂等。 */
+export function registerBackgroundCommandWake(): void {
+  if (backgroundWakeRegistered) return
+  backgroundWakeRegistered = true
+  piBackgroundTaskManager.onCommandCompleted((sessionId, task, output) => {
+    void wakeAgentAfterBackgroundCommand(sessionId, task, output)
+  })
+}
+
+async function wakeAgentAfterBackgroundCommand(
+  sessionId: string,
+  task: BackgroundCommandSnapshot,
+  output: string,
+): Promise<void> {
+  if (backgroundWakeSessions.has(sessionId)) return
+  const meta = getAgentSessionMeta(sessionId)
+  if (!meta?.channelId || meta.stoppedByUser) return
+  if (normalizeAgentRuntime(meta.agentRuntime) !== 'pi') return
+  // 运行仍活着：由 provider 的轮内续跑交付结果，这里再开一轮会双跑。
+  if (isAgentSessionActive(sessionId)) return
+  const rounds = backgroundWakeCounts.get(sessionId) ?? 0
+  if (rounds >= MAX_BACKGROUND_WAKE_PER_SESSION) {
+    console.warn(`[Agent 服务] 后台命令兜底续跑已达上限，停止自动续跑: ${sessionId}`)
+    return
+  }
+  backgroundWakeSessions.add(sessionId)
+  backgroundWakeCounts.set(sessionId, rounds + 1)
+  try {
+    await runAgentHeadless({
+      sessionId,
+      userMessage: buildBackgroundCommandResultPrompt([{ ...task, output }]),
+      rawUserMessage: `后台命令已结束：${task.command}`,
+      channelId: meta.channelId,
+      ...(meta.modelId ? { modelId: meta.modelId } : {}),
+      ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+      agentRuntime: 'pi',
+      initiator: 'external',
+    }, {
+      onError: error => console.warn(`[Agent 服务] 后台命令兜底续跑失败 (${sessionId}):`, error),
+      onComplete: () => {},
+      onTitleUpdated: () => {},
+    })
+  } catch (error) {
+    // 并发拒绝、会话已删除、运行限制都是正常竞态，不打扰用户。
+    console.warn(`[Agent 服务] 后台命令兜底续跑未执行 (${sessionId}):`, error)
+  } finally {
+    backgroundWakeSessions.delete(sessionId)
+  }
+}
+
+registerBackgroundCommandWake()

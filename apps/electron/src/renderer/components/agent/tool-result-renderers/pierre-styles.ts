@@ -5,6 +5,35 @@
  * 供 edit-result / write-result / read-result 等工具渲染器复用。
  */
 
+/** Shadow DOM 不继承全局伪元素规则，文件、工具结果和独立 Diff 统一在这里注入。 */
+export const PIERRE_SCROLLBAR_CSS = `
+  [data-code]::-webkit-scrollbar {
+    width: var(--scrollbar-size-compact);
+    height: 0;
+  }
+  [data-code]::-webkit-scrollbar:horizontal {
+    height: 0;
+  }
+  [data-code]::-webkit-scrollbar-track,
+  [data-code]::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  [data-code]::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb-idle);
+    border: var(--scrollbar-inset) solid transparent;
+    background-clip: content-box;
+    border-radius: var(--scrollbar-radius);
+  }
+  [data-code]::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+    border-width: var(--scrollbar-inset-hover);
+  }
+  [data-code]::-webkit-scrollbar-thumb:active {
+    background-color: var(--scrollbar-thumb-active);
+    border-width: var(--scrollbar-inset-hover);
+  }
+`
+
 /** Pierre diffs 主题颜色 CSS — 注入到 unsafeCSS */
 export const PIERRE_DIFF_CSS = `
   :root, :host {
@@ -15,26 +44,8 @@ export const PIERRE_DIFF_CSS = `
     --diffs-deletion-bg: light-dark(rgb(248,231,230), rgb(39,22,20));
     --diffs-separator-bg: hsl(var(--background));
     --diffs-gap-style: 3px solid hsl(var(--content-area));
-    --diffs-scrollbar-thumb: light-dark(hsl(var(--muted-foreground) / 0.6), hsl(var(--muted-foreground) / 0.2));
-    --diffs-scrollbar-thumb-hover: light-dark(hsl(var(--muted-foreground) / 0.8), hsl(var(--muted-foreground) / 0.35));
   }
-  [data-code]::-webkit-scrollbar {
-    width: var(--scrollbar-size-compact, 6px);
-    height: var(--scrollbar-size-compact, 6px);
-  }
-  [data-code]::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  [data-code]::-webkit-scrollbar-thumb {
-    background: var(--diffs-scrollbar-thumb);
-    border-radius: 3px;
-  }
-  [data-code]::-webkit-scrollbar-thumb:hover {
-    background: var(--diffs-scrollbar-thumb-hover);
-  }
-  [data-code]::-webkit-scrollbar-corner {
-    background: transparent;
-  }
+  ${PIERRE_SCROLLBAR_CSS}
   [data-separator=line-info],
   [data-separator=line-info] [data-separator-wrapper],
   [data-separator=line-info] [data-separator-content],
@@ -72,26 +83,8 @@ export const PIERRE_DIFF_CSS = `
 export const PIERRE_FILE_CSS = `
   :root, :host {
     --diffs-bg: transparent;
-    --diffs-scrollbar-thumb: light-dark(hsl(var(--muted-foreground) / 0.6), hsl(var(--muted-foreground) / 0.2));
-    --diffs-scrollbar-thumb-hover: light-dark(hsl(var(--muted-foreground) / 0.8), hsl(var(--muted-foreground) / 0.35));
   }
-  [data-code]::-webkit-scrollbar {
-    width: var(--scrollbar-size-compact, 6px);
-    height: var(--scrollbar-size-compact, 6px);
-  }
-  [data-code]::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  [data-code]::-webkit-scrollbar-thumb {
-    background: var(--diffs-scrollbar-thumb);
-    border-radius: 3px;
-  }
-  [data-code]::-webkit-scrollbar-thumb:hover {
-    background: var(--diffs-scrollbar-thumb-hover);
-  }
-  [data-code]::-webkit-scrollbar-corner {
-    background: transparent;
-  }
+  ${PIERRE_SCROLLBAR_CSS}
   [data-column-number],
   [data-gutter] {
     background-color: hsl(var(--content-area)) !important;

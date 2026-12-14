@@ -15,6 +15,7 @@ function mount(forwardedRef: React.ForwardedRef<HTMLDivElement>) {
   }
   const listeners = new Map<string, (event: unknown) => void>()
   const element = {
+    ownerDocument: { documentElement: { dataset: { platform: 'darwin' } } },
     dataset: {} as DOMStringMap,
     addEventListener(name: string, callback: (event: unknown) => void) { listeners.set(name, callback) },
     removeEventListener(name: string) { listeners.delete(name) },

@@ -65,6 +65,16 @@ describe('紧凑档最小高度（空内容时的可见高度）', () => {
     expect(normalizeCompactMinHeight(999)).toBe(COMPOSER_EDITOR_MIN_HEIGHT)
   })
 
+  test('紧凑档最小高度为 81、上限为 80 时，空内容不溢出，展开后仍按原设置', () => {
+    const settings = { compact: true, compactMinHeight: 81, compactMaxHeight: 80, manuallyCollapsed: false }
+    const maxHeight = resolveComposerMaxHeight({ ...settings, expanded: false })
+    expect(maxHeight).toBe(80)
+    expect(resolveComposerMinHeight({ ...settings, maxHeight })).toBe(80)
+    const expanded = resolveComposerMaxHeight({ ...settings, expanded: true })
+    expect(resolveComposerMinHeight({ ...settings, maxHeight: expanded })).toBe(81)
+    expect(resolveComposerMinHeight({ ...settings, compactMinHeight: 40, maxHeight })).toBe(40)
+  })
+
   test('常规档 81px；紧凑档降到配置值（默认 60px → 变矮约 21px）', () => {
     expect(resolveComposerMinHeight({ compact: false, compactMinHeight: 60 })).toBe(COMPOSER_EDITOR_MIN_HEIGHT)
     expect(resolveComposerMinHeight({ compact: true, compactMinHeight: 60 })).toBe(60)

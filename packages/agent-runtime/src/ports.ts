@@ -344,6 +344,14 @@ export interface CommandExecutionPort {
 }
 
 export interface BackgroundTaskPort {
+  /** 仅提供独立任务生命周期的宿主实现；启动回执不是命令退出结果。 */
+  startCommand?(request: CommandExecutionRequest & {
+    toolUseId: string
+    onResult?: (result: CommandExecutionResult) => void
+    onBackgroundCommandStarted?: (taskId: string) => void
+  }): Promise<import('@profer/shared').BackgroundCommandSnapshot>
+  listCommands?(sessionId: string): import('@profer/shared').BackgroundCommandSnapshot[]
+  waitForCommand?(sessionId: string, taskId: string, signal?: AbortSignal): Promise<{ snapshot: import('@profer/shared').BackgroundCommandSnapshot; output: string }>
   begin(sessionId: string, taskId: string, command: string): void
   append(sessionId: string, taskId: string, chunk: Buffer | string): void
   attachProcess(sessionId: string, taskId: string, pid: number, startTime?: number): void

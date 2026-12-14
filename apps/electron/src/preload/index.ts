@@ -517,8 +517,11 @@ export interface ElectronAPI {
 
   // ===== 对话管理相关 =====
 
-  /** 获取对话列表（includeArchived=true 时包含已归档对话） */
-  listConversations: (includeArchived?: boolean) => Promise<ConversationMeta[]>
+  /** 获取对话列表；传 sessionId 时仅返回该 Agent 的侧聊 */
+  listConversations: (includeArchived?: boolean, sideChatSessionId?: string) => Promise<ConversationMeta[]>
+
+  /** 创建独立侧聊 */
+  createSideChat: (sessionId: string) => Promise<ConversationMeta>
 
   /** 创建对话 */
   createConversation: (title?: string, modelId?: string, channelId?: string) => Promise<ConversationMeta>
@@ -919,6 +922,8 @@ export interface ElectronAPI {
 
   /** 上报当前选区是否位于可引用区域（决定右键菜单是否出现「引用到输入框」） */
   setQuoteableSelection: (enabled: boolean) => Promise<void>
+  /** 用户从右键菜单点了「侧聊当前选区」 */
+  onAgentSideChatSelection: (callback: () => void) => () => void
   /** 用户从右键菜单点了「引用到输入框」 */
   onAgentQuoteSelection: (callback: () => void) => () => void
 
@@ -1095,6 +1100,8 @@ export interface ElectronAPI {
 
   // ===== Agent 后台任务管理 =====
 
+  listBackgroundCommands: (sessionId: string) => Promise<import('@profer/shared').BackgroundCommandSnapshot[]>
+  onBackgroundCommandsChanged: (callback: (sessionId: string) => void) => () => void
   /** 获取任务输出 */
   getTaskOutput: (input: GetTaskOutputInput) => Promise<GetTaskOutputResult>
   /** 获取 Claude/Pi runtime 能力快照 */
@@ -2317,14 +2324,16 @@ const electronAPI: ElectronAPI = {
   listCodexModels: () => ipcRenderer.invoke(CHANNEL_IPC_CHANNELS.CODEX_MODELS),
 
   // 对话管理
-  listConversations: (includeArchived?: boolean) => {
-    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.LIST_CONVERSATIONS, includeArchived)
+  listConversations: (includeArchived?: boolean, sideChatSessionId?: string) => {
+    return invokeScopedCoreResource(CHAT_IPC_CHANNELS.LIST_CONVERSATIONS, includeArchived, sideChatSessionId)
   },
 
   /** 轻量归档计数（对话 + Agent 会话） */
   getArchivedCounts: () => {
     return invokeScopedCoreResource(AGENT_IPC_CHANNELS.GET_ARCHIVED_COUNTS)
   },
+
+  createSideChat: (sessionId: string) => invokeScopedCoreResource(CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, sessionId),
 
   createConversation: (title?: string, modelId?: string, channelId?: string) => {
     return invokeScopedCoreResource(CHAT_IPC_CHANNELS.CREATE_CONVERSATION, title, modelId, channelId)
@@ -2841,6 +2850,11 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.SET_QUOTEABLE_SELECTION, enabled)
   },
 
+  onAgentSideChatSelection: (callback: () => void) => {
+    const listener = (): void => callback()
+    ipcRenderer.on(AGENT_IPC_CHANNELS.SIDE_CHAT_SELECTION_REQUEST, listener)
+    return () => ipcRenderer.removeListener(AGENT_IPC_CHANNELS.SIDE_CHAT_SELECTION_REQUEST, listener)
+  },
   onAgentQuoteSelection: (callback: () => void) => {
     const listener = (): void => callback()
     ipcRenderer.on(AGENT_IPC_CHANNELS.QUOTE_SELECTION_REQUEST, listener)
@@ -3073,6 +3087,13 @@ const electronAPI: ElectronAPI = {
   },
 
   // Agent 后台任务管理
+  listBackgroundCommands: (sessionId) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_BACKGROUND_COMMANDS, sessionId),
+  onBackgroundCommandsChanged: (callback) => {
+    const listener = (_: unknown, sessionId: string): void => callback(sessionId)
+    ipcRenderer.on(AGENT_IPC_CHANNELS.BACKGROUND_COMMANDS_CHANGED, listener)
+    return () => { ipcRenderer.removeListener(AGENT_IPC_CHANNELS.BACKGROUND_COMMANDS_CHANGED, listener) }
+  },
+
   getTaskOutput: (input: GetTaskOutputInput) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_TASK_OUTPUT, input)
   },

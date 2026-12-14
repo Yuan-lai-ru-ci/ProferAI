@@ -7,7 +7,7 @@ import type { ChatSendInput, CoreChatAdmissionV1, CoreChatRequestStatusInput, Co
 import { CoreClientError } from './core-client'
 import { localCoreOwnsBusinessData } from './core-business-ownership'
 import { getLocalCoreClient } from './core-local-bridge'
-import { getActiveCoreClient, listCoreTargets } from './core-target-service'
+import { getActiveCoreClient, listCoreTargets, namespaceCoreSessionId, parseCoreSessionId } from './core-target-service'
 
 interface ChatClient {
   chatOperation<T>(operation: string, args: unknown[], assertCurrent?: () => void): Promise<T>
@@ -39,7 +39,7 @@ const ID_FIRST = new Set<string>([
 ])
 const OBJECT_FIRST = new Set<string>([CHAT_IPC_CHANNELS.SEND_MESSAGE, CHAT_IPC_CHANNELS.SUBMIT_REQUEST, CHAT_IPC_CHANNELS.AUTO_TITLE, CHAT_IPC_CHANNELS.SAVE_ATTACHMENT])
 const FILE_FIRST = new Set<string>([CHAT_IPC_CHANNELS.READ_ATTACHMENT, CHAT_IPC_CHANNELS.DELETE_ATTACHMENT, CHAT_IPC_CHANNELS.EXTRACT_ATTACHMENT_TEXT, CHAT_IPC_CHANNELS.COPY_IMAGE, CHAT_IPC_CHANNELS.SAVE_IMAGE_AS])
-const META_RESULT = new Set<string>([CHAT_IPC_CHANNELS.CREATE_CONVERSATION, CHAT_IPC_CHANNELS.UPDATE_TITLE, CHAT_IPC_CHANNELS.UPDATE_MODEL,
+const META_RESULT = new Set<string>([CHAT_IPC_CHANNELS.CREATE_CONVERSATION, CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, CHAT_IPC_CHANNELS.UPDATE_TITLE, CHAT_IPC_CHANNELS.UPDATE_MODEL,
   CHAT_IPC_CHANNELS.TOGGLE_PIN, CHAT_IPC_CHANNELS.TOGGLE_ARCHIVE, CHAT_IPC_CHANNELS.UPDATE_CONTEXT_DIVIDERS,
   CHAT_IPC_CHANNELS.AUTO_TITLE, CHAT_IPC_CHANNELS.REGENERATE_TITLE, CHAT_IPC_CHANNELS.CREATE_WELCOME_CONVERSATION])
 const HOST_ONLY = new Set<string>([CHAT_IPC_CHANNELS.GET_TUTORIAL_CONTENT, CHAT_IPC_CHANNELS.GET_FRP_GUIDE_CONTENT,
@@ -68,10 +68,23 @@ function rawId(value: unknown, coreId: string): string {
   return parsed.conversationId
 }
 
-function mapResult(channel: string, value: unknown, coreId: string): unknown {
+function rawSessionId(value: unknown, coreId: string, remote: boolean): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new Error('侧聊会话参数无效')
+  const parsed = parseCoreSessionId(value)
+  if (!parsed) {
+    if (value.startsWith('core:') || remote) throw new Error('侧聊会话所属Core无效')
+    return value
+  }
+  if (!remote || parsed.coreId !== coreId) throw new Error('侧聊会话所属Core与当前目标不一致')
+  return parsed.sessionId
+}
+
+function mapResult(channel: string, value: unknown, coreId: string, remote: boolean): unknown {
   const withAttachments = mapAttachments(value, coreId, false)
   const meta = (item: unknown) => item && typeof item === 'object' && 'id' in item && typeof item.id === 'string'
-    ? { ...item, id: namespaceCoreChatId(item.id, coreId) } : item
+    ? { ...item, id: namespaceCoreChatId(item.id, coreId),
+      ...('sideChatSessionId' in item && typeof item.sideChatSessionId === 'string' && remote
+        ? { sideChatSessionId: namespaceCoreSessionId(item.sideChatSessionId, coreId) } : {}) } : item
   if (channel === CHAT_IPC_CHANNELS.LIST_CONVERSATIONS && Array.isArray(withAttachments)) return withAttachments.map(meta)
   if (META_RESULT.has(channel)) return meta(withAttachments)
   if (channel === CHAT_IPC_CHANNELS.SEARCH_MESSAGES && Array.isArray(withAttachments)) return withAttachments.map(item =>
@@ -143,6 +156,12 @@ export async function routeCoreChat(channel: string, input: unknown[], readSnaps
   if (channel === CHAT_IPC_CHANNELS.STOP_GENERATION && (!current.capabilities.includes('chat.stop.run.v1') || typeof args[1] !== 'string' || !args[1])) {
     throw new Error('当前 Core 或运行未提供安全的按轮停止能力，请更新 Core 或等待运行同步')
   }
+  if (channel === CHAT_IPC_CHANNELS.LIST_CONVERSATIONS && args.length > 1 && args[1] !== undefined) {
+    args[1] = rawSessionId(args[1], coreId, current.targetId !== 'local')
+  }
+  if (channel === CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT) {
+    args[0] = rawSessionId(args[0], coreId, current.targetId !== 'local')
+  }
   if (ID_FIRST.has(channel)) args[0] = rawId(args[0], coreId)
   if (OBJECT_FIRST.has(channel)) {
     const object = args[0]
@@ -157,7 +176,7 @@ export async function routeCoreChat(channel: string, input: unknown[], readSnaps
   const converted = mapAttachments(args, coreId, true) as unknown[]
   const response = await current.client.chatOperation<unknown>(imageExport ? CHAT_IPC_CHANNELS.READ_ATTACHMENT : channel, imageExport ? converted.slice(0, 1) : converted, assertCurrent)
   assertCurrent()
-  return { result: mapResult(channel, response, coreId) }
+  return { result: mapResult(channel, response, coreId, current.targetId !== 'local') }
 }
 
 export function registerCoreChatHandler(channel: string, fallback: (event: IpcMainInvokeEvent, ...args: never[]) => unknown): void {

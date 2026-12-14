@@ -4,12 +4,13 @@
  * 探索分支（Pi /tree fork）从「右侧文件面板内嵌的第二个 AgentView」迁为
  * 父会话上下文内的会话 Tab（type:'agent' + parentSessionId 血缘）：
  * - 创建/重开 = 建 Tab 并激活（用户显式动作，应当看到分支）；
- * - 父会话 Tab 存在且双方都未入组时，自动组合并排（父左、分支右，焦点在分支），
+ * - 启用主区分屏且父会话 Tab 存在、双方都未入组时，自动组合并排（父左、分支右，焦点在分支），
  *   复刻旧「主线在左、分支在右」的并排体验；
  * - 关闭 Tab 只关展示：branch artifact 是普通 Agent session，持久化在主进程 meta。
  */
 
 import { useStore } from 'jotai'
+import { MAIN_SPLIT_VIEW_ENABLED } from './product-feature-flags'
 import { navigateWindowSession } from './app-windows'
 import { activeTabIdAtom, openTab, tabsAtom } from '@/atoms/tab-atoms'
 import { createGroup, findTabGroup, replaceTabGroup, tabGroupsAtom } from '@/atoms/tab-group-atoms'
@@ -40,7 +41,7 @@ export function openExplorationBranchTab(
     store.set(tabsAtom, result.tabs)
     store.set(activeTabIdAtom, result.activeTabId)
 
-    if (options.autoGroup === true) {
+    if (MAIN_SPLIT_VIEW_ENABLED && options.autoGroup === true) {
       const groups = store.get(tabGroupsAtom)
       const parentTabExists = result.tabs.some((tab) => tab.id === parentSessionId)
       if (

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { CHAT_IPC_CHANNELS } from '@profer/shared'
 import { routeCoreChat, namespaceCoreChatId, parseCoreChatId, type ChatRoutingSnapshot } from './core-chat-routing'
+import { namespaceCoreSessionId } from './core-target-service'
 
 const scope = { __proferCoreResourceScope: { targetId: 'linux', generation: 4 } }
 function state(overrides: Partial<ChatRoutingSnapshot> = {}): ChatRoutingSnapshot {
@@ -14,9 +15,28 @@ describe('Core Chat 调用归属', () => {
     expect(parseCoreChatId('core:linux:same-id')).toBeNull()
     expect(parseCoreChatId('core-chat:%E0%A4%:same-id')).toBeNull()
   })
-  test('Given 远端列表 When 请求 Then 调用当前Core且命名空间只映射对话ID', async () => {
-    const current = state({ client: { chatOperation: async <T>() => [{ id: 'raw', title: 'linux', activePath: ['message'] }] as T } })
-    await expect(routeCoreChat(CHAT_IPC_CHANNELS.LIST_CONVERSATIONS, [true, scope], () => current)).resolves.toEqual({ result: [{ id: 'core-chat:linux-core:raw', title: 'linux', activePath: ['message'] }] })
+  test('远端侧聊创建与列表请求使用原始 Agent 会话 ID，返回值恢复桌面命名空间', async () => {
+    const calls: unknown[] = []
+    const current = state({ client: { chatOperation: async <T>(operation: string, args: unknown[]) => {
+      calls.push(operation, args)
+      if (operation === CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT) return { id: 'side-raw', sideChatSessionId: 'agent-raw', channelId: 'channel', modelId: 'model' } as T
+      return [{ id: 'side-raw', sideChatSessionId: 'agent-raw' }] as T
+    } } })
+    const sessionId = 'core:linux-core:agent-raw'
+    await expect(routeCoreChat(CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, [sessionId, scope], () => current))
+      .resolves.toEqual({ result: { id: namespaceCoreChatId('side-raw', 'linux-core'), sideChatSessionId: namespaceCoreSessionId('agent-raw', 'linux-core'), channelId: 'channel', modelId: 'model' } })
+    await expect(routeCoreChat(CHAT_IPC_CHANNELS.LIST_CONVERSATIONS, [true, sessionId, scope], () => current))
+      .resolves.toEqual({ result: [{ id: namespaceCoreChatId('side-raw', 'linux-core'), sideChatSessionId: namespaceCoreSessionId('agent-raw', 'linux-core') }] })
+    expect(calls).toEqual([
+      CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, ['agent-raw'],
+      CHAT_IPC_CHANNELS.LIST_CONVERSATIONS, [true, 'agent-raw'],
+    ])
+  })
+  test('本机侧聊原始会话 ID 保持不变，拒绝属于其他 Core 的远程 ID', async () => {
+    const localScope = { __proferCoreResourceScope: { targetId: 'local', generation: 4 } }
+    const current = state({ targetId: 'local', coreId: 'local-core', client: { chatOperation: async <T>(_operation: string, args: unknown[]) => args as T } })
+    await expect(routeCoreChat(CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, ['agent-raw', localScope], () => current)).resolves.toEqual({ result: ['agent-raw'] })
+    await expect(routeCoreChat(CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT, ['core:other:agent-raw', localScope], () => current)).rejects.toThrow('所属Core')
   })
   test('Given 远端发送 When 同scope Then 转rawId并在connect后继续保护', async () => {
     let calls: unknown[] = []

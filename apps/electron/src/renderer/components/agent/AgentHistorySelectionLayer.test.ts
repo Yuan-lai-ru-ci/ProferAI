@@ -34,11 +34,16 @@ describe('pickSelectionAnchor', () => {
 })
 
 describe('划词操作已移入消息块工具栏', () => {
-  test('不再渲染划词浮层，引用与探索都由工具栏事件驱动', async () => {
+  test('不再渲染划词浮层，引用、侧边聊天与探索都由工具栏事件驱动', async () => {
     const source = await Bun.file(`${import.meta.dir}/AgentHistorySelectionLayer.tsx`).text()
     expect(source).not.toContain('SelectionActionPopover')
     expect(source).toContain('AGENT_BLOCK_SELECTION_EVENT')
     expect(source).toContain('AGENT_SELECTION_QUOTE_EVENT')
     expect(source).toContain('AGENT_SELECTION_EXPLORE_EVENT')
+    const toolbar = await Bun.file(`${import.meta.dir}/../ai-elements/message.tsx`).text()
+    expect(toolbar).toContain('new CustomEvent(AGENT_SELECTION_SIDE_CHAT_EVENT)')
+    expect(source).toContain('addEventListener(AGENT_SELECTION_SIDE_CHAT_EVENT, onSideChat)')
+    expect(source).toContain('onAgentSideChatSelection?.(onSideChat)')
+    expect(source).toContain('openSideChat(store, sessionId, historyQuote(selection))')
   })
 })

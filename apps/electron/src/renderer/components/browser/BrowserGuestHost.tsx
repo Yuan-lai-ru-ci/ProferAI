@@ -77,12 +77,14 @@ function Guest({ request, bridge }: { request: BrowserGuestRequest; bridge: Brow
           clipPath: `inset(${Math.max(0, top - rect.top) / scaleY}px ${Math.max(0, rect.right - right) / scaleX}px ${Math.max(0, rect.bottom - bottom) / scaleY}px ${Math.max(0, left - rect.left) / scaleX}px round ${getComputedStyle(slot).borderRadius})`,
         })
       }
-      const guestShown = shown && slot?.dataset.browserGuestBlocked !== 'true' && !document.querySelector(browserModalSelector)
-      const interactive = guestShown && document.body.dataset.browserGuestDrag !== 'true'
+      // 全局模态层在 guest 上方，只隔离输入；页内脚本对话框仍需让出本页的绘制区域。
+      const guestShown = shown && slot?.dataset.browserGuestBlocked !== 'true'
+      const modal = guestShown && !!document.querySelector(browserModalSelector)
+      const interactive = guestShown && !modal && document.body.dataset.browserGuestDrag !== 'true'
       guest.style.opacity = guestShown ? '1' : '0'
       guest.style.pointerEvents = interactive ? 'auto' : 'none'
       guest.toggleAttribute('inert', !interactive)
-      guest.setAttribute('aria-hidden', String(!guestShown))
+      guest.setAttribute('aria-hidden', String(!guestShown || modal))
       if (visible !== shown) {
         visible = shown
         bridge.setBrowserGuestVisibility([{ sessionId: request.sessionId, tabId: request.tabId, ticket: request.ticket, visible: shown }])

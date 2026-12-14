@@ -21,9 +21,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@profer/ui/primitives/alert-dialog'
-import { WindowControlsHost } from '@/components/WindowControlsTemplate'
-import { TOPBAR_CONTENT_HEIGHT, TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
-import { resolveWindowControlsRightInset } from '@/lib/window-controls-layout'
+import { RightPanelHeader } from '@/components/app-shell/RightPanelHeader'
+import { TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
+import { RIGHT_PANEL_DEFAULT_WIDTH } from '@/lib/panel-layout'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -114,7 +114,7 @@ export function SidePanel(props: SidePanelProps): React.ReactElement {
   return <CoreSidePanel key={`${target.currentId}:${target.generation}:${props.sessionId}`} {...props} />
 }
 
-function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width = 280, workspaceTabs, workspacePage }: SidePanelProps): React.ReactElement {
+function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width = RIGHT_PANEL_DEFAULT_WIDTH, workspaceTabs, workspacePage }: SidePanelProps): React.ReactElement {
   const interfaceVariant = useAtomValue(interfaceVariantAtom)
   const sessions = useAtomValue(agentSessionsAtom)
   const target = useAtomValue(coreTargetsAtom)
@@ -200,8 +200,6 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
     if (isOpen) setEverOpened(true)
   }, [isOpen])
   const isWindows = React.useMemo(() => detectIsWindows(), [])
-  const windowControlsInset = resolveWindowControlsRightInset(isWindows)
-  const headerDragWidth = isWindows ? 16 : 0
 
   // 收起右侧边栏时，若焦点仍停留在面板内的控件上，把焦点移出回输入框，
   // 避免焦点悬空在 `opacity-0/pointer-events-none` 的隐藏面板里，导致后续方向导航/确认落空。
@@ -686,17 +684,6 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
       )}
       style={isOpen ? { width } : undefined}
     >
-      {/* 与主栏操作区共用胶囊样式和内容行基线。 */}
-      {isWindows && (
-        <div
-          className="topbar-editorial pointer-events-none absolute inset-x-0 z-30"
-          style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}
-        >
-          <div className={cn('topbar-actions-slot pointer-events-auto items-center titlebar-no-drag', isOpen ? 'flex' : 'hidden')}>
-            <WindowControlsHost id="right-side-panel" active={isOpen} priority={30} />
-          </div>
-        </div>
-      )}
       {/* 标签和内容使用相邻的布局区域，保证标题带与内容区的 Electron 命中区域不重叠。 */}
       {everOpened && (
         <div
@@ -707,17 +694,9 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
           style={{ height: TOPBAR_HEIGHT }}
           ref={element => { if (element) element.inert = !isOpen }}
         >
-          {/* 底色与标签轨道铺满顶栏；窗口按钮以更高层级覆盖轨道尾部。 */}
-          <div className="topbar-editorial tabbar-bg h-full">
+          <RightPanelHeader isOpen={isOpen}>
             {workspaceTabs}
-          </div>
-          {isWindows && (
-            <div
-              aria-hidden="true"
-              className="absolute inset-y-0 titlebar-drag-region"
-              style={{ right: windowControlsInset, width: headerDragWidth }}
-            />
-          )}
+          </RightPanelHeader>
         </div>
       )}
       {everOpened && (

@@ -2072,6 +2072,18 @@ export interface SessionHealth {
 
 // ===== 后台任务管理 =====
 
+/** 桌面 Pi 显式后台命令，按会话查询；日志仅在打开输出时读取。 */
+export interface BackgroundCommandSnapshot {
+  taskId: string
+  toolUseId: string
+  command: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  startedAt: number
+  endedAt?: number
+  exitCode?: number | null
+  summary?: string
+}
+
 /**
  * 获取任务输出请求
  */
@@ -2622,6 +2634,8 @@ export const AGENT_IPC_CHANNELS = {
   CLEAR_TURN_SUGGESTION: 'agent:clear-turn-suggestion',
   /** 渲染进程上报「当前选区是否位于可引用区域」，用于决定右键菜单是否出现「引用到输入框」 */
   SET_QUOTEABLE_SELECTION: 'agent:set-quoteable-selection',
+  /** 主进程 → 渲染进程：将当前历史选区引用到侧边聊天 */
+  SIDE_CHAT_SELECTION_REQUEST: 'agent:side-chat-selection-request',
   /** 主进程 → 渲染进程：用户在右键菜单里点了「引用到输入框」 */
   QUOTE_SELECTION_REQUEST: 'agent:quote-selection-request',
   /** 创建会话 */
@@ -2826,6 +2840,9 @@ export const AGENT_IPC_CHANNELS = {
   CLEAR_BROWSER_HISTORY: 'agent:clear-browser-history',
 
   // 后台任务管理
+  /** 查询当前会话的桌面后台命令（不含日志） */
+  LIST_BACKGROUND_COMMANDS: 'agent:list-background-commands',
+  BACKGROUND_COMMANDS_CHANGED: 'agent:background-commands-changed',
   /** 获取任务输出 */
   GET_TASK_OUTPUT: 'agent:get-task-output',
   /** 获取 Claude/Pi runtime 能力快照 */

@@ -141,6 +141,7 @@ function groupByChannel(options: ModelOption[]): Map<string, ModelOption[]> {
 
 /** ModelSelector 可选属性 */
 interface ModelSelectorProps {
+  updateDefaultModel?: boolean
   /** 可选的远程 Core 渠道快照；传入后选择器不读写本机渠道目录。 */
   channelsOverride?: Channel[]
   /** 仅显示此渠道的模型 */
@@ -199,6 +200,7 @@ export function ModelSelector({
   preferredProtocol = 'openai',
   strictProtocolFilter = false,
   composerTool = false,
+  updateDefaultModel = true,
   runtime,
   footer,
   triggerExtra,
@@ -388,7 +390,7 @@ export function ModelSelector({
 
     const commit = (): void => {
       setConversationModel?.({ channelId: option.channelId, modelId: option.modelId })
-      setGlobalModel({ channelId: option.channelId, modelId: option.modelId })
+      if (updateDefaultModel) setGlobalModel({ channelId: option.channelId, modelId: option.modelId })
       if (!keepOpenOnSelect) handleOpenChange(false)
     }
     if (!conversationId) { commit(); return }

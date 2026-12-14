@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createExecutionService } from './execution-service'
 import { PiBackgroundTaskManager } from './pi-background-task-manager'
 import type { RuntimeProcessRecord } from './runtime-process-registry'
 
@@ -66,5 +67,128 @@ describe('PiBackgroundTaskManager', () => {
     manager.hydrate(serviceRecord({ likelyService: false, id: 'short-command' }))
 
     await expect(manager.getOutput('session-restore', 'short-command')).rejects.toThrow('不存在或不属于当前会话')
+  })
+})
+
+const request = { sessionId: 's', toolUseId: 't', shell: '/bin/bash', cwd: process.cwd() }
+
+describe.skipIf(process.platform === 'win32')('Pi 本地后台命令', () => {
+  test('同命令独立接管，停止只结束指定进程组，另一份保留非零结果', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const signal = new AbortController()
+    const events: string[] = []
+    const results: Array<number | null> = []
+    const off = manager.onCommandsChanged(id => events.push(id))
+    const input = { ...request, signal: signal.signal, command: 'sleep 1 & echo $!; wait; echo done >&2; exit 7', onResult: (r: { exitCode: number | null }) => results.push(r.exitCode) }
+    try {
+      const [a, b] = await Promise.all([manager.startCommand(input), manager.startCommand(input)])
+      signal.abort()
+      expect(a.taskId).toStartWith('bg_')
+      expect(a.taskId).not.toBe(b.taskId)
+      await expect(manager.stop('other', a.taskId)).rejects.toThrow('不属于')
+      await expect(manager.getOutput('other', a.taskId)).rejects.toThrow('不属于')
+      const { output } = await manager.getOutput('s', a.taskId, { block: true, timeoutMs: 100 })
+      expect(output.trim()).toMatch(/^\d+$/)
+      const other = await manager.getOutput('s', b.taskId, { block: true, timeoutMs: 100 })
+      expect(other.output.trim()).toMatch(/^\d+$/)
+      expect(other.output).not.toBe(output)
+      expect(events).toHaveLength(2)
+      await manager.stop('s', a.taskId)
+      await manager.stop('s', a.taskId)
+      expect((await manager.getOutput('s', a.taskId)).status).toBe('stopped')
+      expect(() => process.kill(Number(output), 0)).toThrow()
+      expect((await manager.getOutput('s', b.taskId, { block: true })).output).toContain('done')
+      expect(manager.listCommands('s').find(t => t.taskId === b.taskId)).toMatchObject({ status: 'failed', exitCode: 7 })
+      expect(events).toEqual(['s', 's', 's', 's'])
+      expect(results).toHaveLength(2)
+      expect(results).toContain(7)
+    } finally {
+      off()
+      await manager.disposeCommands()
+    }
+    expect(manager.listCommands('s')).toEqual([])
+  })
+
+  test('启动失败与提前取消不登记，超时不是手动停止', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const input = { ...request, command: 'sleep 2' }
+    await expect(manager.startCommand({ ...input, cwd: '/dev/null/missing' })).rejects.toThrow()
+    await expect(manager.startCommand({ ...input, signal: AbortSignal.abort() })).rejects.toThrow()
+    expect(manager.listCommands('s')).toEqual([])
+    const task = await manager.startCommand({ ...input, timeoutMs: 50 })
+    expect(await manager.getOutput('s', task.taskId, { block: true })).toMatchObject({ status: 'failed', summary: expect.stringContaining('超时') })
+  })
+
+  test('接管前取消、按会话清理和退出期间的迟到启动', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const input = { ...request, command: 'sleep 3' }
+    const controller = new AbortController()
+    const pending = manager.startCommand({ ...input, signal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toThrow()
+    expect(manager.listCommands('s')).toEqual([])
+    try {
+      await manager.startCommand(input)
+      const other = await manager.startCommand({ ...input, sessionId: 'other' })
+      await manager.disposeCommands('s')
+      expect(manager.listCommands('s')).toEqual([])
+      expect(manager.listCommands('other')).toEqual([other])
+      const queued = manager.startCommand(input)
+      const closing = manager.disposeCommands()
+      await expect(queued).rejects.toThrow()
+      await expect(manager.startCommand(input)).rejects.toThrow('退出')
+      await closing
+      expect(manager.listCommands('other')).toEqual([])
+      await expect(manager.startCommand(input)).rejects.toThrow('退出')
+    } finally {
+      await manager.disposeCommands()
+    }
+  })
+
+  test('快速完成保留有界尾部，分块 UTF-8 不串流', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    let completionOutput = ''
+    const off = manager.onCommandCompleted((_sessionId, _task, output) => { completionOutput = output })
+    const task = await manager.startCommand({ ...request,
+      command: `printf '%070000d' 0; printf '\\344'; sleep 0.05; printf '错误' >&2; sleep 0.05; printf '\\270\\255'`,
+    })
+    const result = await manager.getOutput('s', task.taskId, { block: true })
+    expect(result.status).toBe('completed')
+    expect(result.output).toStartWith('[前文已截断]\n')
+    expect(completionOutput).toStartWith('[前文已截断]\n')
+    off()
+    expect(result.output.length).toBeLessThan(65_560)
+    expect(result.output).toContain('错误')
+    expect(result.output).toContain('中')
+    expect(result.output).not.toContain('�')
+    expect(manager.listCommands('s')[0]?.status).toBe('completed')
+  })
+
+  test('等待终态可挂起、可立即返回、可被停止取消，且完成通知只发一次', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const completed: Array<{ taskId: string; status: string; output: string }> = []
+    const off = manager.onCommandCompleted((_sessionId, task, output) => completed.push({ taskId: task.taskId, status: task.status, output }))
+    try {
+      const running = await manager.startCommand({ ...request, command: 'printf ready; sleep 0.2; printf done >&2; exit 3' })
+      await expect(manager.waitForCommand('other', running.taskId)).rejects.toThrow('不属于')
+      const result = await manager.waitForCommand('s', running.taskId)
+      expect(result.snapshot).toMatchObject({ status: 'failed', exitCode: 3 })
+      expect(result.output).toContain('ready')
+      expect(result.output).toContain('done')
+      expect(completed).toEqual([{ taskId: running.taskId, status: 'failed', output: 'ready' + 'done' }])
+      // 已完成的任务立即返回，不重复发完成通知。
+      await expect(manager.waitForCommand('s', running.taskId)).resolves.toMatchObject({ snapshot: { status: 'failed' } })
+      expect(completed).toHaveLength(1)
+
+      const slow = await manager.startCommand({ ...request, command: 'sleep 5' })
+      const controller = new AbortController()
+      const cancelled = manager.waitForCommand('s', slow.taskId, controller.signal)
+      controller.abort()
+      await expect(cancelled).rejects.toThrow('取消')
+      await manager.stop('s', slow.taskId)
+    } finally {
+      off()
+      await manager.disposeCommands()
+    }
   })
 })

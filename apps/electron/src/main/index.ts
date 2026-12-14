@@ -181,6 +181,7 @@ import {
   SHADOW_RECONCILE_DELAY_MS,
 } from './lib/workspace-shadow-reconcile'
 import { runStartupAgentTranscriptAudit } from './lib/agent-transcript-audit'
+import { piBackgroundTaskManager } from './lib/pi-background-task-manager'
 import { disposePiMcpConnections, startMcpConnectionReaper } from './lib/adapters/pi-mcp-tools'
 import { disposeLarkCliService } from './lib/lark-cli-service'
 import { disposeLarkMcpService } from './lib/lark-mcp-service'
@@ -1404,10 +1405,11 @@ app.on('before-quit', (event) => {
     const timeoutMs = resolveQuitCleanupTimeoutMs()
     // SSH 环境的端口转发是桌面侧子进程；退出前必须显式释放（远端 Core 保持 detached 运行）。
     try { stopAllSshEnvironments() } catch (error) { console.warn('[退出] SSH 环境转发释放失败：', error) }
-    void awaitQuitCleanup(stopRemoteService(), timeoutMs).then(remote => {
+    const cleanup = Promise.all([stopRemoteService(), piBackgroundTaskManager.disposeCommands()])
+    void awaitQuitCleanup(cleanup, timeoutMs).then(remote => {
       remoteExitPending = false
       remoteExitComplete = true
-      if (remote.outcome !== 'completed') console.error('[quit] Remote service cleanup:', remote)
+      if (remote.outcome !== 'completed') console.error('[退出] 远程服务或后台命令清理未完成', remote)
       logLifecycle('quit.remote-cleanup', { ...remote, timeoutMs })
       app.quit()
     })

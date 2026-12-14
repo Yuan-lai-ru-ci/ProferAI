@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { resolveWindowControlsRightInset } from '@/lib/window-controls-layout'
 import {
   TOPBAR_ACTIONS_EDGE_GAP,
   TOPBAR_CONTENT_HEIGHT,
@@ -87,34 +86,29 @@ test('顶栏常量关系保持稳定', () => {
   expect(TOPBAR_ACTIONS_EDGE_GAP).toBeGreaterThan(0)
 })
 
-test('右栏窗口按钮复用主栏胶囊与同一条内容线', () => {
+test('面板可见时操作入口移交给右栏；窄窗暂时隐藏时主栏仍可取消展开', () => {
   const main = readFileSync(new URL('./TabBar.tsx', import.meta.url), 'utf8')
-  const panel = readFileSync(new URL('../agent/SidePanel.tsx', import.meta.url), 'utf8')
-  const capsule = 'topbar-actions-slot'
-  const row = 'top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT'
-
-  expect(main).toContain(`className="${capsule} `)
-  expect(main).toContain(row)
-  expect(panel).toContain(row)
-  expect(panel).toMatch(/<div className=\{cn\('topbar-actions-slot[^']*', isOpen \? 'flex' : 'hidden'\)\}>\s*<WindowControlsHost id="right-side-panel" active=\{isOpen\} priority=\{30\}/)
+  const panel = readFileSync(new URL('../app-shell/RightPanelHeader.tsx', import.meta.url), 'utf8')
+  expect(main).toContain('visible: activeAgentSessionId !== null && !rightSidePanelIsVisible')
+  expect(main).toContain('取消展开文件面板')
+  expect(main).not.toContain('PanelRightClose')
+  expect(panel).toContain('aria-label="新建标签页"')
+  expect(panel).toContain('aria-label="收起文件面板"')
+  expect(panel).toContain('setSidePanelOpen(false)')
 })
 
-test('Windows 右栏标签轨道铺满按钮下方，顶栏底色连续且内容从顶栏下方开始', () => {
-  const panel = readFileSync(new URL('../agent/SidePanel.tsx', import.meta.url), 'utf8')
-  const tabs = readFileSync(new URL('../app-shell/RightSidePanel.tsx', import.meta.url), 'utf8')
-  expect(panel).toContain('resolveWindowControlsRightInset(isWindows)')
-  expect(panel).toContain('className="topbar-editorial tabbar-bg h-full"')
-  expect(panel).not.toContain('paddingRight: windowControlsInset + headerDragWidth')
-  expect(panel).toContain('right: windowControlsInset, width: headerDragWidth')
-  expect(panel).toContain('style={{ top: TOPBAR_HEIGHT }}')
-  expect(panel).not.toContain('{isWindows && workspaceTabs}')
-  expect(tabs).toContain('top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT')
+test('右栏顶栏同一行按实际内容让位：可收缩标签、独立拖动区、操作胶囊和 Windows 窗口控件', () => {
+  const panel = readFileSync(new URL('../app-shell/RightPanelHeader.tsx', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../../styles/globals.css', import.meta.url), 'utf8')
+  expect(panel).toContain('top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT')
+  expect(panel).toMatch(/\{children\}[\s\S]*titlebar-drag-region[\s\S]*topbar-actions-slot[\s\S]*titlebar-no-drag[\s\S]*<WindowControlsHost id="right-side-panel" active=\{isOpen\} priority=\{30\}/)
+  expect(css).toMatch(/\.topbar-actions-slot\.right-panel-actions\s*\{[^}]*position: relative/)
+  const body = readFileSync(new URL('../agent/SidePanel.tsx', import.meta.url), 'utf8')
+  expect(body).toContain('style={{ top: TOPBAR_HEIGHT }}')
+})
 
-  const { tabsViewportWidth, contentOffset } = resolveTopBarGeometry({
-    availableWidth: 300,
-    brandWidth: 0,
-    actionWidth: 0,
-  })
-  expect(tabsViewportWidth).toBe(300)
-  expect(contentOffset).toBe(TOPBAR_CONTENT_OFFSET)
+test('跨栏提示不再复用顶栏 1px 底线的伪元素', () => {
+  const css = readFileSync(new URL('../../styles/globals.css', import.meta.url), 'utf8')
+  expect(css).toContain('.topbar-editorial.tabbar-bg::after')
+  expect(css).toMatch(/data-tab-drop-active='true'\]::before\s*\{[^}]*inset:[^}]*solid/)
 })

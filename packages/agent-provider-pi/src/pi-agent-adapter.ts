@@ -28,6 +28,7 @@ import type {
   AgentThinkingLevel,
   AgentProviderAdapter,
   AgentQueryInput,
+  BackgroundCommandSnapshot,
   GetTaskOutputResult,
   CodexOAuthCredentials,
   ErrorCode,
@@ -238,6 +239,8 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   onNativeRetryOutcome?: (outcome: import('./pi/retry-control').PiNativeRetryOutcome) => void
   /** Structured local command evidence, keyed by the exact Pi tool call id. */
   onToolExecutionResult?: (toolCallId: string, result: CommandExecutionResult) => void
+  /** 后台命令被本会话启动时触发；宿主据此在全部命令结束后唤醒当前会话。 */
+  onBackgroundCommandStarted?: (taskId: string) => void
   /**
    * 受控写入事实：工具执行期间 Profer 自己写盘的路径，按 tool call id 上报。
    * 渲染层用它替代「从命令文本猜路径」，因此这里只报确定发生过的写入。
@@ -364,11 +367,13 @@ export function applyPiPreparedQuery(input: PiAgentQueryOptions): PiAgentQueryOp
 interface ActivePiSession {
   session?: AgentSession
   resourceLoader?: ResourceLoader
-  /**
-   * 本次 query 的事件队列。abort() 需要它才能立即结束事件流：
-   * 否则只能等 prompt 链自己 settle，而链上任何一个不可中断的工具调用
-   * 都会把 generator、cleanup 和宿主的终态一起拖住。
-   */
+  /** 本轮启动的后台命令；全部回注前不能释放会话。 */
+  backgroundTaskIds: Set<string>
+  /** 已把终态回注给模型的命令，避免重复汇报。 */
+  reportedBackgroundTaskIds: Set<string>
+  /** 等待后台命令时使用；停止/中断会话立即取消等待。 */
+  backgroundAbort: AbortController
+  /** 本次 query 的事件队列；取消时必须能立即结束 generator。 */
   queue?: AsyncQueue<SDKMessage>
   ready: Promise<AgentSession>
   resolveReady: (session: AgentSession) => void
@@ -587,6 +592,9 @@ function createActivePiSession(): ActivePiSession {
     ready,
     resolveReady,
     rejectReady,
+    backgroundTaskIds: new Set(),
+    reportedBackgroundTaskIds: new Set(),
+    backgroundAbort: new AbortController(),
     abortRequested: false,
     interrupting: false,
     pendingInterruptPrompts: [],
@@ -611,6 +619,55 @@ function createAbortError(): Error {
   const error = new Error('Agent 执行已停止')
   error.name = 'AbortError'
   return error
+}
+
+/** 自动续轮上限：防止“命令启动命令”无限自唤醒。 */
+const MAX_BACKGROUND_WAKE_ROUNDS = 8
+/** 单轮最长等待：常驻服务不能永久占住会话执行权，超时后交给兜底续跑。 */
+const MAX_BACKGROUND_WAIT_MS = 30 * 60 * 1000
+const BACKGROUND_RESULT_OUTPUT_LIMIT = 12_000
+
+/** 本轮启动、尚未回注给模型的命令（含已结束但还没汇报的）。 */
+export function pendingBackgroundCommandIds(
+  port: Pick<BackgroundTaskPort, 'listCommands'> | undefined,
+  sessionId: string,
+  taskIds: ReadonlySet<string>,
+  reported: ReadonlySet<string> = new Set(),
+): string[] {
+  if (taskIds.size === 0) return []
+  const known = new Set(port?.listCommands?.(sessionId).map(task => task.taskId) ?? [])
+  return [...taskIds].filter(taskId => !reported.has(taskId) && known.has(taskId))
+}
+
+function pendingBackgroundCommands(input: PiAgentQueryOptions, active: ActivePiSession): string[] {
+  return pendingBackgroundCommandIds(input.backgroundTasks, input.sessionId, active.backgroundTaskIds, active.reportedBackgroundTaskIds)
+}
+
+/** 把命令终态写回会话：结果只作事实陈述，后续动作仍由原任务目标决定。 */
+export function buildBackgroundCommandResultPrompt(
+  results: ReadonlyArray<BackgroundCommandSnapshot & { output?: string }>,
+): string {
+  const blocks = results.map(result => {
+    const output = (result.output ?? '').slice(-BACKGROUND_RESULT_OUTPUT_LIMIT)
+    return [
+      '<background_command>',
+      `命令: ${result.command}`,
+      `状态: ${result.status}`,
+      ...(result.exitCode === undefined || result.exitCode === null ? [] : [`退出码: ${result.exitCode}`]),
+      ...(result.summary ? [`说明: ${result.summary}`] : []),
+      ...(output.trim() ? ['输出（末尾）:', output.trim()] : ['输出: （无）']),
+      '</background_command>',
+    ].join('\n')
+  })
+  return [
+    '<background_command_result>',
+    '你在后台启动的命令已结束。以下是真实终态，不是推测；启动成功不等于命令成功。',
+    '',
+    ...blocks,
+    '',
+    '请据此继续原任务：失败则定位并修复后再验证；成功则给出结论。不要重复启动已经完成的工作。',
+    '</background_command_result>',
+  ].join('\n')
 }
 
 function rejectPendingInterruptPrompts(active: ActivePiSession, error: unknown): void {
@@ -1575,8 +1632,8 @@ export function requireLocalBashShellPath(shellPath: string | undefined): string
 function reportCommandExecutionResult(
   onToolExecutionResult: PiAgentQueryOptions['onToolExecutionResult'] | undefined,
   result: CommandExecutionResult,
+  toolCallId = piToolExecutionContext.getStore()?.toolCallId,
 ): void {
-  const toolCallId = piToolExecutionContext.getStore()?.toolCallId
   if (!toolCallId) return
   try {
     onToolExecutionResult?.(toolCallId, result)
@@ -1992,6 +2049,46 @@ function wrapWriteWithReadCheck<T extends ToolDefinition>(definition: T, cwd: st
   } as T
 }
 
+const commandControls = ['ListBackgroundTasks', 'TaskOutput', 'TaskStop']
+
+function backgroundControls(port: BackgroundTaskPort, sessionId: string): ToolDefinition[] {
+  const taskId = Type.String({ minLength: 1 })
+  const list = () => port.listCommands!(sessionId)
+  const lookup = (id: string) => {
+    const task = list().find(item => item.taskId === id)
+    if (!task) throw new Error('当前会话无此后台命令')
+    return task
+  }
+  return [
+    {
+      name: 'ListBackgroundTasks', label: '后台命令', description: '列出当前会话的后台命令及退出状态。',
+      parameters: Type.Object({}),
+      async execute() { return createJsonToolResult(list()) },
+    },
+    {
+      name: 'TaskOutput', label: '后台输出', description: '查看后台命令当前输出与状态；block=true 时最多等待 30 秒。命令结束时 Profer 会自动把结果送回本会话并唤醒你，通常无需轮询或阻塞等待。',
+      parameters: Type.Object({ taskId, block: Type.Optional(Type.Boolean()), timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })) }),
+      async execute(_, { taskId, block, timeoutMs }) {
+        lookup(taskId)
+        const result = await port.getOutput(sessionId, taskId, {
+          block: block === true, timeoutMs: Math.min(30000, Math.max(1, timeoutMs ?? 30000)),
+        })
+        const { exitCode } = lookup(taskId)
+        return createJsonToolResult({ ...result, taskId, exitCode, output: result.output.slice(-16000), truncated: result.output.length > 16000 || result.output.startsWith('[前文已截断]') })
+      },
+    },
+    {
+      name: 'TaskStop', label: '停止后台命令', description: '停止指定的后台命令并返回真实状态；只影响该任务，不影响其他任务或当前对话。',
+      parameters: Type.Object({ taskId }),
+      async execute(_, { taskId }) {
+        lookup(taskId)
+        await port.stop(sessionId, taskId)
+        return createJsonToolResult(lookup(taskId))
+      },
+    },
+  ]
+}
+
 export function buildBuiltinToolDefinitions(
   sdk: PiSdk,
   sessionId: string,
@@ -2006,14 +2103,61 @@ export function buildBuiltinToolDefinitions(
   onFileMutation?: PiAgentQueryOptions['onFileMutation'],
   onFileChangeObserved?: PiAgentQueryOptions['onFileChangeObserved'],
   onShellFileVersions?: PiAgentQueryOptions['onShellFileVersions'],
+  onBackgroundCommandStarted?: (taskId: string) => void,
 ): ToolDefinition[] {
   const powerShellTool = commands
     ? createWindowsPowerShellToolDefinition(sdk, cwd, runtimeEnv, {}, sessionId, commands, backgroundTasks, processRegistration)
     : createWindowsPowerShellToolDefinition(sdk, cwd, runtimeEnv, {}, sessionId)
   const writeTool = sdk.createWriteToolDefinition(cwd, { operations: createStrictWriteOperations(onFileWrite, onFileMutation) })
+  const bash = sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved, onShellFileVersions))
+  const bashTools: ToolDefinition[] = [bash as unknown as ToolDefinition]
+  if (process.platform !== 'win32' && runtimeEnv?.shellKind === 'posix' && runtimeEnv.shellPath && backgroundTasks?.startCommand && backgroundTasks.listCommands) {
+    const start = backgroundTasks.startCommand.bind(backgroundTasks)
+    bashTools[0] = {
+      ...bashTools[0]!,
+      description: `${bash.description} 后台运行：设 run_in_background=true 会立即返回 taskId，命令在后台继续运行。命令结束（完成、失败、超时或停止）后，Profer 会自动把真实退出码与输出尾部送回本会话并唤醒你继续处理，无需轮询或等待；启动后请继续不依赖该结果的工作，或直接结束本轮。启动回执不是执行结果，拿到终态前不要宣称构建/测试通过。`,
+      promptGuidelines: [
+        ...(((bashTools[0] as { promptGuidelines?: string[] }).promptGuidelines) ?? []),
+        '耗时命令（构建、测试、全量检查、长时间安装）用 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动唤醒你并送回退出码与输出；不要用 sleep、反复 TaskOutput 或阻塞等待盯着它。',
+      ],
+      parameters: Type.Object({
+        ...bash.parameters.properties,
+        run_in_background: Type.Optional(Type.Boolean({ description: '后台运行：立即返回 taskId；结束后自动唤醒本会话并回注退出码与输出' })),
+      }),
+      async execute(id, input, signal, update, ctx) {
+        const params = input as Parameters<typeof bash.execute>[1] & { run_in_background?: boolean }
+        if (params.run_in_background !== true) return bash.execute(id, params, signal, update, ctx)
+        // 每次调用独立保留回执，沿用 SDK 的环境构造，跳过前台服务登记。
+        let receipt: Awaited<ReturnType<typeof start>> | undefined
+        const launch = sdk.createBashToolDefinition(cwd, {
+          operations: {
+            async exec(command, directory, options) {
+              ensureBashWorkingDirectory(directory)
+              // 后台任务可能跨轮且与编辑并行，不能用目录快照归属文件改动。
+              receipt = await start({
+                sessionId, toolUseId: id, runtime: 'pi', launcher: 'bash', runtimeEnv,
+                shell: requireLocalBashShellPath(runtimeEnv.shellPath), cwd: directory, command,
+                env: mergeRuntimeEnv(options.env, runtimeEnv.env), signal,
+                timeoutMs: options.timeout === undefined ? undefined : options.timeout * 1000,
+                onBackgroundCommandStarted,
+                onResult(result) {
+                  reportCommandExecutionResult(onToolExecutionResult, result, id)
+                },
+              })
+              return { exitCode: 0 }
+            },
+          },
+        })
+        await launch.execute(id, params, signal, undefined, ctx)
+        if (!receipt) throw new Error('后台命令未返回启动回执')
+        return createJsonToolResult(receipt)
+      },
+    }
+    bashTools.push(...backgroundControls(backgroundTasks, sessionId))
+  }
   const definitions = [
     sdk.createReadToolDefinition(cwd),
-    sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved, onShellFileVersions)),
+    ...bashTools,
     ...(powerShellTool ? [powerShellTool] : []),
     sdk.createEditToolDefinition(cwd, { operations: createTrackedEditOperations(onFileWrite, onFileMutation) }),
     {
@@ -2044,6 +2188,9 @@ export function finalizePiToolDefinitions(
   disallowedTools: readonly string[] = [],
 ): ToolDefinition[] {
   const denied = new Set(disallowedTools.map(canonicalAgentToolName))
+  if (denied.has(canonicalAgentToolName('bash'))) {
+    for (const name of commandControls) denied.add(canonicalAgentToolName(name))
+  }
   return tools.filter(tool => !denied.has(canonicalAgentToolName(tool.name))).map(tool => ({
     ...tool,
     async execute(...args) {
@@ -2286,6 +2433,10 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           input.onFileMutation,
           input.onFileChangeObserved,
           input.onShellFileVersions,
+          taskId => {
+            active.backgroundTaskIds.add(taskId)
+            input.onBackgroundCommandStarted?.(taskId)
+          },
         ),
         ...buildProferProductToolDefinitions(sdk, input.canUseTool, input.goalReport),
       ])
@@ -2675,6 +2826,12 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 model.id,
                 input.model ?? session.model?.id,
               )
+              // 本轮结束但仍有本轮启动的后台命令在飞：让上层保持运行通道（UI 空闲可输入），
+              // 命令终态后由下方 wake 循环注入结果并自动续轮。与 Claude 的轻量完成语义一致。
+              // 仅当宿主能等待终态时才标记 keep-open；否则会永挂不结算。
+              if (input.backgroundTasks?.waitForCommand && pendingBackgroundCommands(input, active).length > 0) {
+                ;(pendingTerminalResult as Record<string, unknown>)._keepChannelOpenForTasks = true
+              }
               break
             }
             case 'auto_retry_end': {
@@ -2841,23 +2998,24 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             })
         }
       } else {
-        const runCompactionAwareChain = async (): Promise<void> => {
+        const chainDeps = {
+          // 受管 Skill 已在 prepareInitialPrompt 处理，禁止 SDK 按文本再展开一次。
+          prompt: (prompt: string) => session.prompt(prompt, { source: 'rpc', expandPromptTemplates: false }),
+          prepareInitialPrompt: (prompt: string) => preparePromptWithProferSkills(resourceLoader, prompt, input.skillMentions),
+          shouldStopBeforeNextTurn: () => runtimeGuard.shouldStopBeforeNextTurn(),
+          rejectPendingInterruptPrompts: (error: unknown) => rejectPendingInterruptPrompts(active, error),
+          createAbortError,
+          dropTrailingAbortedAssistant: () => {
+            session.agent.state.messages = dropTrailingAbortedAssistant(session.agent.state.messages)
+          },
+        }
+        const runCompactionAwareChain = async (initialPrompt: string): Promise<void> => {
           let continuationPrompt: string | undefined
           do {
             await runPiPromptChain(
-              continuationPrompt ?? appendOutputFormatInstruction(input.prompt, input.outputFormat),
+              continuationPrompt ?? initialPrompt,
               active,
-              {
-                // 受管 Skill 已在 prepareInitialPrompt 处理，禁止 SDK 按文本再展开一次。
-                prompt: (prompt) => session.prompt(prompt, { source: 'rpc', expandPromptTemplates: false }),
-                prepareInitialPrompt: (prompt) => preparePromptWithProferSkills(resourceLoader, prompt, input.skillMentions),
-                shouldStopBeforeNextTurn: () => runtimeGuard.shouldStopBeforeNextTurn(),
-                rejectPendingInterruptPrompts: (error) => rejectPendingInterruptPrompts(active, error),
-                createAbortError,
-                dropTrailingAbortedAssistant: () => {
-                  session.agent.state.messages = dropTrailingAbortedAssistant(session.agent.state.messages)
-                },
-              },
+              chainDeps,
             )
             if (!compactContextRequested) {
               // 估算低估时 SDK 的自动压缩会迟到，这里用真实 usage 补一个触发点。
@@ -2904,7 +3062,54 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           } while (continuationPrompt !== undefined && !active.abortRequested)
         }
 
-        runCompactionAwareChain()
+        const runInitialAndBackgroundWake = async (): Promise<void> => {
+          await runCompactionAwareChain(appendOutputFormatInstruction(input.prompt, input.outputFormat))
+          const port = input.backgroundTasks
+          if (!port?.waitForCommand) return
+          for (let round = 0; round < MAX_BACKGROUND_WAKE_ROUNDS; round += 1) {
+            const pending = pendingBackgroundCommands(input, active)
+            if (pending.length === 0) break
+            if (active.abortRequested || active.disposed) break
+            // 本轮已结束但仍有待回注的命令：先把终态交给上层（带 keep-open 标记），UI 进入空闲可输入。
+            if (pendingTerminalResult) {
+              ;(pendingTerminalResult as Record<string, unknown>)._keepChannelOpenForTasks = true
+              queue.push(pendingTerminalResult)
+              pendingTerminalResult = undefined
+            }
+            flushPiSessionFile?.(true)
+            const waitSignal = AbortSignal.any([active.backgroundAbort.signal, AbortSignal.timeout(MAX_BACKGROUND_WAIT_MS)])
+            const finished = (await Promise.all(pending.map(async taskId => {
+              const known = port.listCommands?.(input.sessionId).find(task => task.taskId === taskId)
+              try {
+                // 已结束（本轮内已完成）的命令直接取尾部输出，不重复等待。
+                if (known && known.status !== 'running') {
+                  const output = port.getOutput
+                    ? await port.getOutput(input.sessionId, taskId).catch(() => undefined)
+                    : undefined
+                  return { ...known, output: output?.output ?? '' }
+                }
+                const result = await port.waitForCommand!(input.sessionId, taskId, waitSignal)
+                return { ...result.snapshot, output: result.output }
+              } catch {
+                // 会话停止 / 任务被清理：不再唤醒，终态仍由上层停止路径交付。
+                return undefined
+              }
+            }))).filter((result): result is BackgroundCommandSnapshot & { output: string } => result !== undefined)
+            for (const result of finished) active.reportedBackgroundTaskIds.add(result.taskId)
+            if (active.abortRequested || active.disposed || finished.length === 0) break
+            const prompt = appendOutputFormatInstruction(buildBackgroundCommandResultPrompt(finished), input.outputFormat)
+            // 用户此时正在对话：结果排到当前轮之后，不抢同一个 prompt owner。
+            if (session.isStreaming) {
+              await session.followUp(prompt).catch(error => {
+                console.warn('[Pi adapter] 后台命令结果排队失败:', error)
+              })
+              break
+            }
+            await runCompactionAwareChain(prompt)
+          }
+        }
+
+        runInitialAndBackgroundWake()
           .then(async () => {
             // 若 agent_end 已把终态 result 存入 pendingTerminalResult（等待 overflow 压缩），
             // 在 prompt 链最终落定后必须 flush 出来，否则上层会因本轮无 result 而误判。
@@ -2952,6 +3157,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       // 消费方提前退出（上层 result-drain 超时 / 用户停止）时也要落盘：flush 幂等。
       // 绑定上报在这里强制越过节流：这是本轮最后一次机会，进程可能随后就不在了。
       flushPiSessionFile?.(true)
+      flushPiSessionFile = undefined
       cleanupActiveSession()
     }
   }
@@ -2960,6 +3166,8 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     const active = this.activeSessions.get(sessionId)
     if (!active) return
     active.abortRequested = true
+    // 停止会话必须立即结束“等后台命令”的挂起，不能把终态拖到命令结束。
+    active.backgroundAbort.abort()
     rejectPendingInterruptPrompts(active, createAbortError())
     if (!active.session) rejectActiveReady(active, createAbortError())
     // 先结束事件流，再让 provider 去收尾。
@@ -2981,6 +3189,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     const active = this.activeSessions.get(sessionId)
     if (!active) return
     active.abortRequested = true
+    active.backgroundAbort.abort()
     rejectPendingInterruptPrompts(active, createAbortError())
     if (!active.session) rejectActiveReady(active, createAbortError())
     // Pi 的 session.abort() 内部 await waitForIdle()，遇到不响应中止的工具会一直等待。
@@ -3076,6 +3285,11 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     assertCurrent()
     if (message.priority === 'now') {
       await session.steer(queuedContent)
+    } else if (!session.isStreaming) {
+      // 等后台命令的空闲态：followUp 只入队不起轮，必须 prompt 才能响应用户。
+      // 不 await 整轮：prompt 会一直挂到本轮结束，IPC 不能因此阻塞。
+      const turn = session.prompt(queuedContent, { source: 'rpc', expandPromptTemplates: false })
+      turn.catch(error => console.warn('[Pi adapter] 空闲态用户消息启动失败:', error))
     } else {
       await session.followUp(queuedContent)
     }

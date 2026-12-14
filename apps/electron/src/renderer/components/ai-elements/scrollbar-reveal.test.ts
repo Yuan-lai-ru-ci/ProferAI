@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { attachScrollbarReveal, SCROLLBAR_REVEAL_IDLE_MS } from './scrollbar-reveal'
 
-function setup(options: { watch?: boolean } = {}) {
+function setup(options: { watch?: boolean; platform?: string } = {}) {
   const withWatch = options.watch !== false
   const elListeners = new Map<string, (event: unknown) => void>()
   const el = {
+    ownerDocument: { documentElement: { dataset: { platform: options.platform ?? 'darwin' } } },
     dataset: {} as DOMStringMap,
     addEventListener: (name: string, callback: (event: unknown) => void) => { elListeners.set(name, callback) },
     removeEventListener: (name: string) => { elListeners.delete(name) },
@@ -24,7 +25,6 @@ function setup(options: { watch?: boolean } = {}) {
       return id
     },
     cancel: (id) => { timers.delete(id) },
-    /* 传了 watchElement 的调用（进度条）不绑 hover 检测；对话区原生滚动条才绑。 */
     ...(withWatch ? { watchElement: watch } : {}),
   })
   const fire = (id: number): void => {
@@ -38,6 +38,18 @@ function setup(options: { watch?: boolean } = {}) {
 }
 
 describe('attachScrollbarReveal', () => {
+  for (const platform of ['linux', 'win32']) {
+    test(`${platform} 常驻，不安装热区和输入监听，也不创建空闲计时器`, () => {
+      const { el, timers, listeners, reveal } = setup({ platform })
+      expect(listeners.size).toBe(0)
+      expect(setup({ platform, watch: false }).elListeners.size).toBe(0)
+      reveal.reveal()
+      expect(timers.size).toBe(0)
+      expect(el.dataset.scrolling).toBeUndefined()
+      reveal.dispose()
+    })
+  }
+
   test('滚动时露出，空闲后自动隐藏', () => {
     const { el, timers, reveal, fire } = setup()
     expect(reveal.isVisible()).toBe(false)
@@ -98,6 +110,10 @@ describe('attachScrollbarReveal', () => {
     expect(el.dataset.scrollbarHover).toBe('true')
     // 仅仅是悬停，不能当成“滚动过”（否则会启动 1.25s 隐藏计时）
     expect(reveal.isVisible()).toBe(false)
+    emitEl('pointermove', { clientX: 601, clientY: 120 })
+    expect(el.dataset.scrollbarHover).toBeUndefined()
+    emitEl('pointermove', { clientX: 588, clientY: 120 })
+    expect(el.dataset.scrollbarHover).toBe('true')
 
     emitEl('pointermove', { clientX: 300, clientY: 120 })
     expect(el.dataset.scrollbarHover).toBeUndefined()

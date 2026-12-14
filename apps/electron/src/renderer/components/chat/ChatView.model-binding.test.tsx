@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import { atom, createStore } from 'jotai/vanilla'
 import type { Channel, ChatSendInput, ConversationMeta } from '@profer/shared'
+import { streamingStatesAtom } from '../../atoms/chat-atoms'
 import { channelsAtom, channelsLoadedAtom, conversationsAtom, conversationModelAtomFamily, conversationModelsAtom } from '../../atoms/chat-atoms'
 import { authStatusAtom } from '../../atoms/identity-atoms'
 
@@ -43,11 +44,16 @@ const fixture: Channel = { id: 'fixture', name: 'Fixture', provider: 'openai',
   models: [{ id: 'model', name: 'Model', enabled: true }], createdAt: 1, updatedAt: 1 }
 const meta: ConversationMeta = { id: 'conversation', title: 'Fixture', channelId: 'fixture', modelId: 'model', createdAt: 1, updatedAt: 1 }
 const mounts: (() => void)[] = []
-function mount() {
+function mount(sideChat = false) {
   errors.length = 0
   store.set(channelsAtom, [fixture]); store.set(channelsLoadedAtom, true)
   store.set(authStatusAtom, { isLoggedIn: true })
   store.set(conversationsAtom, [meta]); store.set(conversationModelsAtom, new Map())
+  store.set(streamingStatesAtom, new Map())
+  if (sideChat) {
+    store.set(conversationsAtom, [])
+    store.set(conversationModelsAtom, new Map([[meta.id, { channelId: fixture.id, modelId: 'model' }]]))
+  }
   const sends: ChatSendInput[] = []
   let forks = 0
   const api = {
@@ -92,7 +98,7 @@ function mount() {
       const previous = internals.ReactCurrentDispatcher.current
       internals.ReactCurrentDispatcher.current = dispatcher
       try {
-        const view = ChatView({ conversationId: 'conversation' })
+        const view = ChatView({ conversationId: 'conversation', sideChat })
         const inner = view.props.children as React.ReactElement<{ conversationId: string }>
         tree = (inner.type as (props: { conversationId: string }) => React.ReactElement)(inner.props)
       } finally { internals.ReactCurrentDispatcher.current = previous }
@@ -145,4 +151,15 @@ describe('ChatView真实事件：失效模型不得发送/重发（fixture IPC�
     expect(scope.sends).toHaveLength(1)
     expect(scope.sends[0]).toMatchObject({ conversationId: 'conversation', channelId: 'fixture', modelId: 'model', userMessage: 'fixture content' })
   })
+})
+
+test('侧聊不在普通列表时，使用独立绑定发送且不写入普通列表', async () => {
+  const scope = mount(true)
+  await scope.flush()
+  const send = scope.find('onSend') as (content: string) => Promise<void>
+  await send('侧聊问题')
+  expect(scope.sends).toHaveLength(1)
+  expect(scope.sends[0]).toMatchObject({ conversationId: meta.id, channelId: fixture.id,
+    modelId: 'model', userMessage: '侧聊问题', messageHistory: [] })
+  expect(store.get(conversationsAtom)).toEqual([])
 })

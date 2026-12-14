@@ -10,7 +10,6 @@
  * - ConversationScrollButton — 滚动到底部按钮
  */
 
-import { detectIsWindows } from '@profer/ui'
 import { Button } from '@profer/ui/primitives/button'
 import { cn } from '@/lib/utils'
 import { ArrowDownIcon } from 'lucide-react'
@@ -20,10 +19,6 @@ import { ConversationScrollProvider, useConversationScroll, type ConversationScr
 
 // ===== Conversation 根容器 =====
 
-/* 滚动条槽位：macOS 用 both-edges 让正文在两侧槽位间居中（滚动条出现时内容不偏移）；
- * Windows 只用单侧——both-edges 会左右各留一条，12px 时内容白缩 24px。 */
-const CONVERSATION_SCROLLBAR_GUTTER = detectIsWindows() ? 'stable' : 'stable both-edges'
-
 export interface ConversationProps extends Omit<ComponentProps<'div'>, 'children'> {
   resize?: 'instant' | 'smooth'
   children: React.ReactNode | ((context: ConversationScrollActions) => React.ReactNode)
@@ -31,7 +26,7 @@ export interface ConversationProps extends Omit<ComponentProps<'div'>, 'children
 
 export function Conversation({ className, children, resize = 'smooth', ...props }: ConversationProps): React.ReactElement {
   return (
-    <div className={cn('relative flex-1 overflow-y-hidden scrollbar-none', className)} role="log" {...props}>
+    <div className={cn('relative flex-1 overflow-y-hidden', className)} role="log" {...props}>
       <ConversationScrollProvider smoothResize={resize === 'smooth'}>{children}</ConversationScrollProvider>
     </div>
   )
@@ -44,8 +39,8 @@ export type ConversationContentProps = ComponentProps<'div'> & { scrollClassName
 export function ConversationContent({ className, scrollClassName, ...props }: ConversationContentProps): React.ReactElement {
   const { scrollRef, contentRef } = useConversationScroll()
   return (
-    <div ref={scrollRef} className={cn('profer-scroll-region overflow-y-auto', scrollClassName)}
-      style={{ height: '100%', width: '100%', scrollbarGutter: CONVERSATION_SCROLLBAR_GUTTER, overflowAnchor: 'none', scrollBehavior: 'auto' }}>
+    <div ref={scrollRef} className={cn('conversation-viewport profer-scroll-region overflow-y-auto', scrollClassName)}
+      style={{ height: '100%', width: '100%', overflowAnchor: 'none', scrollBehavior: 'auto' }}>
       <div ref={contentRef} className={cn('flex flex-col gap-1 py-4 px-8', className)} {...props} />
     </div>
   )

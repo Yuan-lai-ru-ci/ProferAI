@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { createConversationStore } from './conversation-store'
 
 const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'conversation-store-'))
   roots.push(root)
@@ -21,6 +20,15 @@ function fixture() {
   return { ports, store: createConversationStore(ports) }
 }
 describe('Chat 存储宿主隔离与数据保护', () => {
+  test('Given 一个 Agent 有普通 Chat 与侧聊 When 查询列表 Then 侧聊隔离且可单独查询删除', () => {
+    const { store } = fixture()
+    const regular = store.createConversation('普通对话')
+    const side = store.createConversation(undefined, undefined, undefined, undefined, 'agent-1')
+    expect(store.listConversations().map(item => item.id)).toEqual([regular.id])
+    expect(store.listConversations(true, 'agent-1').map(item => item.id)).toEqual([side.id])
+    store.deleteConversation(side.id)
+    expect(store.listConversations(true, 'agent-1')).toEqual([])
+  })
   test('Given 两个宿主 When 创建和追加 Then 消息缓存与索引互不串用', () => {
     const a = fixture(); const b = fixture()
     const meta = a.store.createConversation('测试')

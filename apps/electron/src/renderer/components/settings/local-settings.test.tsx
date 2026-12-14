@@ -479,15 +479,17 @@ describe('UsageSettings 低风险持久化与删除', () => {
     }
     expect(patches).toEqual([{ inputCompactViewportHeight: 0 }, { inputCompactMinHeight: 60 }, { inputCompactMaxHeight: 200 }])
   })
-  test('预览打开方式切换即时生效并落盘', async () => {
+  test('隐藏预览打开方式，不回写旧分屏偏好，保留自动预览', async () => {
     const patches: unknown[] = []
-    api({ updateSettings: async (patch: unknown) => { patches.push(patch) } })
+    api({ getSettings: async () => ({ previewModePreference: 'split' }), updateSettings: async (patch: unknown) => { patches.push(patch) } })
     const host = mount(UsageSettings); await tick(); host.render()
-    expect(host.field('预览打开方式').value).toBe('tab')
-    ;(host.field('预览打开方式').onValueChange as (value: string) => void)('split'); host.render()
     expect(store.get(previewOpenModeAtom)).toBe('split')
-    await tick()
-    expect(patches).toEqual([{ previewModePreference: 'split' }])
+    expect(host.elements().some(item => item.props.label === '预览打开方式')).toBe(false)
+    expect(patches).toEqual([])
+    const html = renderToStaticMarkup(<UsageSettings section="reading" />)
+    expect(html).not.toContain('与对话分屏')
+    expect(html).toContain('自动预览修改中文件')
+    expect(html).toContain('输出完保持展开')
   })
   test('音效删除只在确认后写入，失败可重试', async () => {
     const sound = { id: 'custom-fixture', label: 'Fixture sound', fileName: 'fixture.mp3', addedAt: 1 }

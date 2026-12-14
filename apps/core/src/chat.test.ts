@@ -18,6 +18,15 @@ async function create(chat: ReturnType<typeof createCoreChat>) { return await ch
 const input = (id: string) => ({ conversationId: id, runId: 'run-1', userMessage: 'hello', messageHistory: [], channelId: 'mock', modelId: 'test-model', thinkingEnabled: true })
 async function settled(chat: ReturnType<typeof createCoreChat>) { for (let i = 0; i < 200 && chat.snapshot().activeRuns.length; i++) await Bun.sleep(5); expect(chat.snapshot().activeRuns).toHaveLength(0) }
 describe('Core Chat真实共享引擎', () => {
+  test('Given Agent session ID When 创建侧聊 Then 标记归属并从普通列表隔离', async () => {
+    const { chat } = fixture()
+    const side = await chat.operation(C.CREATE_SIDE_CHAT, ['agent-1']) as { id: string; sideChatSessionId: string }
+    const regular = await create(chat)
+    expect(side.sideChatSessionId).toBe('agent-1')
+    expect((await chat.operation(C.LIST_CONVERSATIONS, []) as Array<{ id: string }>).map(item => item.id)).toContain(regular.id)
+    expect((await chat.operation(C.LIST_CONVERSATIONS, [true, 'agent-1']) as Array<{ id: string }>).map(item => item.id)).toEqual([side.id])
+    await chat.shutdown()
+  })
   test('Given mock SSE When 发送 Then HTTP语义准入、推理、文本、完成和JSONL恢复', async () => {
     const { chat, events, configDir } = fixture(mockFetch); const meta = await create(chat)
     expect(await chat.operation(C.SEND_MESSAGE, [input(meta.id)])).toEqual({ accepted: true, runId: 'run-1' })

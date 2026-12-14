@@ -43,42 +43,32 @@ test('独立标签页模式：不同文件各开一个预览 Tab，重复打开�
   expect(store.get(tabsAtom).filter((t) => t.type === 'preview')).toHaveLength(2)
 })
 
-test('分屏模式：主动打开预览时与所属会话左右并排，焦点给预览', () => {
+test('旧分屏偏好不再生效：连续打开文件使用右栏，不切走主区会话', () => {
   const { store, openerStore } = setup('split')
-  const tabId = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
-
-  expect(store.get(tabGroupsAtom)).toEqual([{ leftTabId: 's1', rightTabId: tabId, focusedTabId: tabId }])
-  expect(store.get(activeTabIdAtom)).toBe(tabId)
-  // 预览仍是普通标签页（每文件一个），只是被编进了组合
-  expect(store.get(tabsAtom).map((t) => t.id)).toEqual(['__scratch-pad__', 's1', tabId])
-})
-
-test('分屏模式：已有「会话 + 同会话预览」组合时，右栏换成最新文件', () => {
-  const { store, openerStore } = setup('split')
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 1600)
+  store.set(activeTabIdAtom, 's1')
   const first = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
   const second = openFilePreviewTab(openerStore, 's1', file('/w/b.ts'))
-
-  expect(second).not.toBe(first)
-  expect(store.get(tabGroupsAtom)).toEqual([{ leftTabId: 's1', rightTabId: second, focusedTabId: second }])
+  expect(store.get(tabsAtom).filter(tab => tab.workSurface === 'right').map(tab => tab.id)).toEqual([first, second])
+  expect(store.get(rightWorkspaceSelectionAtom)?.id).toBe(second)
+  expect(store.get(activeTabIdAtom)).toBe('s1')
+  expect(store.get(tabGroupsAtom)).toEqual([])
 })
 
-test('分屏模式：对侧是别的标签时不抢用户布局', () => {
+test('旧分屏偏好遇到窄窗时仅激活主区单页，保留会话标签', () => {
   const { store, openerStore } = setup('split')
-  store.set(tabsAtom, [
-    { id: '__scratch-pad__', type: 'scratch', sessionId: '__scratch-pad__', title: 'Scratch Pad' },
-    { id: 's1', type: 'agent', sessionId: 's1', title: 's1' },
-    { id: 's2', type: 'agent', sessionId: 's2', title: 's2' },
-  ])
-  store.set(tabGroupsAtom, [{ leftTabId: 's1', rightTabId: 's2', focusedTabId: 's1' }])
-
-  openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
-
-  // 用户自己摆的「会话 + 会话」组合保持原样，只把预览开成标签页并聚焦
-  expect(store.get(tabGroupsAtom)).toEqual([{ leftTabId: 's1', rightTabId: 's2', focusedTabId: 's1' }])
-  expect(store.get(activeTabIdAtom)).toBe(createPreviewTabId('s1', '/w/a.ts'))
+  store.set(appModeAtom, 'agent')
+  store.set(currentAgentSessionIdAtom, 's1')
+  store.set(windowWidthAtom, 600)
+  const tabId = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'))
+  expect(store.get(tabGroupsAtom)).toEqual([])
+  expect(store.get(activeTabIdAtom)).toBe(tabId)
+  expect(store.get(tabsAtom).map(tab => tab.id)).toEqual(['__scratch-pad__', 's1', tabId])
 })
 
-test('分屏模式：自动预览（activate:false）不抢视图，仅后台开 Tab', () => {
+test('旧分屏偏好：自动预览（activate:false）不抢视图，仅后台开 Tab', () => {
   const { store, openerStore } = setup('split')
   const tabId = openFilePreviewTab(openerStore, 's1', file('/w/a.ts'), { activate: false })
 

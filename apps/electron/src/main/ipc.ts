@@ -255,6 +255,7 @@ import { setQuoteableSelection } from './menu'
 import { buildArchiveToggleUpdates } from './lib/agent-unread-policy'
 import { getAgentUnreadPolicyMode } from './lib/agent-unread-mode'
 import { mapSdkShellTasks, isSameProcess, terminateProcessTreeGracefully, type MonitoredProcess } from './lib/process-monitor'
+import { piBackgroundTaskManager } from './lib/pi-background-task-manager'
 import { listOwnedRuntimeProcesses, markOwnedRuntimeProcessExited, onRuntimeProcessRegistryChanged } from './lib/runtime-process-registry'
 import { isProcessHandleOwnedBySession, processHandleFromRuntimeRecord } from './lib/process-handle'
 import { normalizeUserSendInput } from './lib/agent-input-origin'
@@ -1412,6 +1413,16 @@ export function registerIpcHandlers(): void {
 
   restoreGoalStatesOnce()
 
+  // 只发会话失效通知。命令与日志由所属会话按需读取。
+  piBackgroundTaskManager.onCommandsChanged((sessionId) => {
+    if (getCurrentCoreTargetId() !== 'local') return
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && isMainAppWindowSender(window.webContents)) {
+        window.webContents.send(AGENT_IPC_CHANNELS.BACKGROUND_COMMANDS_CHANGED, sessionId)
+      }
+    }
+  })
+
   onRuntimeProcessRegistryChanged((sessionId) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
@@ -1624,9 +1635,9 @@ export function registerIpcHandlers(): void {
   // ===== 对话管理相关 =====
   registerCoreChatHandler(
     CHAT_IPC_CHANNELS.LIST_CONVERSATIONS,
-    async (_, includeArchived?: boolean): Promise<ConversationMeta[]> => {
+    async (_, includeArchived?: boolean, sideChatSessionId?: string): Promise<ConversationMeta[]> => {
       if (getCurrentCoreTargetId() !== 'local') return []
-      return listConversations(includeArchived ?? false)
+      return listConversations(includeArchived ?? false, sideChatSessionId)
     }
   )
 
@@ -1636,6 +1647,15 @@ export function registerIpcHandlers(): void {
     async (_, title?: string, modelId?: string, channelId?: string): Promise<ConversationMeta> => {
       if (getCurrentCoreTargetId() !== 'local') throw new Error('当前远程内核尚不支持 Chat 对话，请切回本机内核')
       return createConversation(title, modelId, channelId)
+    }
+  )
+
+  // 创建侧聊
+  registerCoreChatHandler(
+    CHAT_IPC_CHANNELS.CREATE_SIDE_CHAT,
+    async (_, sessionId: string): Promise<ConversationMeta> => {
+      if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) throw new Error('侧聊会话参数无效')
+      return createConversation(undefined, undefined, undefined, undefined, sessionId)
     }
   )
 
@@ -2743,7 +2763,9 @@ export function registerIpcHandlers(): void {
         return { ...receipt, sessionIds: receipt.sessionIds.map(route.projectSessionId) }
       }
       assertLocalCoreTarget('Agent 会话删除')
-      requestSessionDeletion({ sessionId: id, reason: 'user' })
+      requestSessionDeletion({ sessionId: id, reason: 'user', beforeEnqueue: (sessionIds) => {
+        for (const ownerId of sessionIds) for (const sideChat of listConversations(true, ownerId)) deleteConversation(sideChat.id)
+      } })
     }
   )
 
@@ -3229,7 +3251,9 @@ export function registerIpcHandlers(): void {
           .map((automation) => automation.id)
 
         // 批量入队：一次持久化 + 一次广播，避免上百个会话各写一次队列文件。
-        requestSessionDeletions(affectedSessionIds, 'workspace')
+        requestSessionDeletions(affectedSessionIds, 'workspace', (sessionIds) => {
+          for (const ownerId of sessionIds) for (const sideChat of listConversations(true, ownerId)) deleteConversation(sideChat.id)
+        })
         for (const automationId of affectedAutomationIds) {
           deleteAutomation(automationId)
         }
@@ -4002,6 +4026,18 @@ export function registerIpcHandlers(): void {
   )
 
   // ===== Agent 后台任务管理 =====
+
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.LIST_BACKGROUND_COMMANDS,
+    async (event, sessionId: string): Promise<import('@profer/shared').BackgroundCommandSnapshot[]> => {
+      assertSensitiveAgentIpcSender(event)
+      if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) {
+        throw new Error('无效的后台任务会话标识')
+      }
+      if (resolveSessionCoreRoute(sessionId)) return []
+      return piBackgroundTaskManager.listCommands(sessionId)
+    }
+  )
 
   // 获取任务输出。任务归属和输出路径由主进程 adapter 决定，renderer 只能提供会话/任务标识。
   ipcMain.handle(

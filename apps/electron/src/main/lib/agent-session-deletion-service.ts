@@ -6,6 +6,7 @@ import {
   getAgentSessionDeletionOrder,
   getAgentSessionMeta,
 } from './agent-session-manager'
+import { piBackgroundTaskManager } from './pi-background-task-manager'
 import { beginAgentSessionDeletion, endAgentSessionDeletion, stopAgentAndWait } from './agent-service'
 import { permissionService } from './agent-permission-service'
 import { askUserService } from './agent-ask-user-service'
@@ -76,6 +77,7 @@ export interface RequestSessionDeletionInput {
   /** 已知的级联快照；缺省时按索引现算。 */
   sessionIds?: string[]
   reason?: SessionDeletionReason
+  beforeEnqueue?: (sessionIds: string[]) => void
 }
 
 /**
@@ -95,6 +97,7 @@ export function requestSessionDeletion(input: RequestSessionDeletionInput): {
     reason: input.reason ?? 'user',
   })
   const sessionIds = request?.sessionIds ?? snapshot
+  input.beforeEnqueue?.(sessionIds)
   // 入队即上删除锁：清理要排队，期间即使有残留标签页也不能再启动新的 run。
   for (const sessionId of sessionIds) beginAgentSessionDeletion(sessionId)
   // 先广播隐藏：即使磁盘清理要几秒，所有窗口的列表和标签页都立即消失。
@@ -111,6 +114,7 @@ export function requestSessionDeletion(input: RequestSessionDeletionInput): {
 export function requestSessionDeletions(
   sessionIds: string[],
   reason: SessionDeletionReason = 'user',
+  beforeEnqueue?: (sessionIds: string[]) => void,
 ): string[] {
   if (sessionIds.length === 0) return []
   const requests = enqueueSessionDeletions(sessionIds.map((sessionId) => ({
@@ -120,6 +124,7 @@ export function requestSessionDeletions(
     reason,
   })))
   const allIds = [...new Set(requests.flatMap((request) => request.sessionIds))]
+  beforeEnqueue?.(allIds)
   for (const sessionId of allIds) beginAgentSessionDeletion(sessionId)
   publishDeleted(allIds)
   void drainSessionDeletionQueue()
@@ -155,8 +160,10 @@ export function drainSessionDeletionQueue(): Promise<void> {
           getDeletionOrder: () => next.sessionIds,
           beginDeletion: beginAgentSessionDeletion,
           endDeletion: endAgentSessionDeletion,
-          // 删除只看是否等到所有权释放，不关心停止结果的分类值。
-          stopAndWait: async (id: string) => { await stopAgentAndWait(id) },
+          // 已交接的命令可超出本轮生命周期。即使当前没有活跃回答，删除会话也要一起停止。
+          stopAndWait: async (id: string) => {
+            await Promise.all([stopAgentAndWait(id), piBackgroundTaskManager.disposeCommands(id)])
+          },
           clearState: (sessionId) => {
             permissionService.clearSessionWhitelist(sessionId)
             permissionService.clearSessionPending(sessionId)

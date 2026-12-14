@@ -11,6 +11,7 @@ import { ContextSettingsPopover } from './ContextSettingsPopover'
 import { ClearContextButton } from './ClearContextButton'
 
 export interface ChatComposerToolbarConfig {
+  sideChat?: boolean
   thinkingEnabled: boolean
   voiceDictationEnabled: boolean
   onToggleThinking: () => void
@@ -23,7 +24,7 @@ export interface ChatComposerToolbarConfig {
 export function createChatComposerToolbarItems(config: ChatComposerToolbarConfig): ComposerToolbarItem[] {
   const { thinkingEnabled, voiceDictationEnabled, onToggleThinking, onOpenFileDialog, onClearContext, toolbarPreferences } = config
   return applyComposerToolbarPreferences('chat', [
-    { key: 'model', canOverflow: false, node: <ModelSelector composerTool /> },
+    { key: 'model', canOverflow: false, node: <ModelSelector composerTool updateDefaultModel={!config.sideChat} /> },
     {
       key: 'attach',
       node: (

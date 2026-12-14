@@ -27,7 +27,7 @@ export { getFileBaseName }
 // ===== 类型定义 =====
 
 /** 标签页类型（Settings 不作为 Tab，保留独立视图） */
-export type TabType = 'chat' | 'agent' | 'scratch' | 'preview' | 'browser' | 'terminal' | 'tutorial' | 'frp-guide' | 'plugin'
+export type TabType = 'chat' | 'agent' | 'scratch' | 'preview' | 'browser' | 'terminal' | 'side-chat' | 'tutorial' | 'frp-guide' | 'plugin'
 
 /** Scratch Pad 专用的固定 sessionId */
 export const SCRATCH_PAD_ID = '__scratch-pad__'
@@ -75,6 +75,7 @@ export interface TabItem {
   browserTabId?: string
   /** 终端 id，仅 type=terminal 时存在（对应主进程 PTY，由 Renderer 生成） */
   terminalId?: string
+  conversationId?: string
   /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
   workSurface?: 'main' | 'right'
   /**
@@ -282,7 +283,7 @@ export function isTerminalTab(tab: TabItem): boolean {
  * 它们属于某个 Agent 会话，跟随会话上下文展示，不参与持久化。
  */
 export function isSessionWorkTab(tab: TabItem): boolean {
-  return isPreviewTab(tab) || isBrowserTab(tab) || isTerminalTab(tab) || (isPluginTab(tab) && tab.pluginScope === 'session')
+  return tab.type === 'side-chat' || isPreviewTab(tab) || isBrowserTab(tab) || isTerminalTab(tab) || (isPluginTab(tab) && tab.pluginScope === 'session')
 }
 
 function isSessionTab(tab: TabItem): boolean {
@@ -420,6 +421,7 @@ export type OpenTabInput = {
   browserTabId?: string
   /** 仅 type=terminal 时必须提供（对应主进程 PTY） */
   terminalId?: string
+  conversationId?: string
   /** 运行时展示归属；普通 Tab 和旧数据默认归主区。 */
   workSurface?: 'main' | 'right'
   /** 子会话 Tab：传入父会话 sessionId（探索分支 / 委派子会话） */
@@ -463,8 +465,15 @@ export function openTab(
   // - preview：每文件一个实例（id 含 filePath），重复打开同一文件 = 聚焦既有 Tab；
   // - browser：每个网页一个实例；
   // - terminal：每个终端一个实例（id 含 terminalId），terminalId 由调用方生成，不复用。
-  if (item.type === 'preview' || item.type === 'browser' || item.type === 'terminal') {
-    const workTab: TabItem = item.type === 'preview'
+  if (item.type === 'preview' || item.type === 'browser' || item.type === 'terminal' || item.type === 'side-chat') {
+    if (item.type === 'side-chat' && !item.conversationId) throw new Error('侧聊缺少对话 ID')
+    const workTab: TabItem = item.type === 'side-chat'
+      ? {
+          id: `__side-chat__:${item.sessionId}:${item.conversationId}`,
+          type: 'side-chat', sessionId: item.sessionId, conversationId: item.conversationId,
+          title: item.title, workSurface: 'right',
+        }
+      : item.type === 'preview'
       ? {
         id: createPreviewTabId(item.sessionId, item.filePath ?? item.title),
         type: 'preview',

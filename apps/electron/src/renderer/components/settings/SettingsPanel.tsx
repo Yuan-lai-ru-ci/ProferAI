@@ -79,6 +79,7 @@ import { ComputerUseSettings } from "./ComputerUseSettings";
 import { SettingsNavigation, type SettingsTabItem, type SettingsTabGroup } from "./SettingsNavigation";
 import { matchesSettingsSearch } from "./settings-search";
 import { filterSettingsGroups } from "./settings-visibility";
+import { MAIN_SPLIT_VIEW_ENABLED } from "@/lib/product-feature-flags";
 import { isCommercialBuild } from "@/lib/build-target";
 
 export type { SettingsTabItem, SettingsTabGroup } from "./SettingsNavigation";
@@ -124,7 +125,7 @@ const PREFERENCE_GROUP_ITEMS: SettingsTabItem[] = [
   { id: "general", label: "通用", icon: <Settings size={16} />, searchTerms: ["开机自启动", "快速任务", "会话悬浮预览", "新标签页默认首页", "Agent Shell 环境", "语言与引导", "浏览器首页", "首次引导"], searchAnchor: "settings-general-daily" },
   { id: "notifications", label: "通知与声音", icon: <Volume2 size={16} />, searchTerms: ["通知", "声音", "音效", "桌面通知", "通知提示音", "任务完成音效", "权限审批音效", "计划审批音效"], searchAnchor: "settings-notifications" },
   { id: "sidebar", label: "侧栏", icon: <PanelLeft size={16} />, searchTerms: ["侧栏", "侧边栏", "当前会话", "积分", "显示数量", "显示当前会话", "当前会话最多显示"], searchAnchor: "settings-sidebar" },
-  { id: "reading", label: "阅读与文件", icon: <BookOpenText size={16} />, searchTerms: ["对话阅读", "平滑滚动", "触控板", "悬浮置顶条", "已读", "手动确认已读", "预览", "文件", "执行过程", "用户消息位置", "自动预览修改中文件", "预览打开方式", "输出完保持展开"], searchAnchor: "settings-reading" },
+  { id: "reading", label: "阅读与文件", icon: <BookOpenText size={16} />, searchTerms: ["对话阅读", "平滑滚动", "触控板", "悬浮置顶条", "已读", "手动确认已读", "预览", "文件", "执行过程", "用户消息位置", "自动预览修改中文件", ...(MAIN_SPLIT_VIEW_ENABLED ? ["预览打开方式"] : []), "输出完保持展开"], searchAnchor: "settings-reading" },
   { id: "input", label: "输入与语音", icon: <TextCursorInput size={16} />, searchTerms: ["输入框", "粘贴", "Markdown", "紧凑模式", "紧凑输入框", "矮窗口压缩输入框", "豆包", "语音", "热词", "输出方式"], searchAnchor: "settings-input" },
   { id: "session", label: "会话与任务", icon: <ListTodo size={16} />, searchTerms: ["归档", "自动归档", "会话整理", "每个工作区保留", "Goal", "持续任务", "空闲自检", "保留数量"], searchAnchor: "settings-session" },
   { id: "appearance", label: "外观设置", icon: <Palette size={16} />, searchTerms: ["主题模式", "界面缩放", "界面大小", "Markdown 字号", "深色", "浅色", "皮肤", "Logo", "Dock 图标"], searchAnchor: "settings-appearance-theme" },

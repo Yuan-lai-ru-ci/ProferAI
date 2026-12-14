@@ -14,7 +14,7 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { PluginTopBarEntries } from '@/components/plugins/PluginEntries'
 import { resolvePluginPageSurfaceVisibility } from '@profer/plugin-api'
 import { installedPluginsAtom } from '@/atoms/plugin-system'
-import { Globe2, PanelRight, PanelRightClose, SquareTerminal, Ungroup, Volume2 } from "lucide-react";
+import { Globe2, PanelRight, SquareTerminal, Ungroup, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { captureBrowserOpenIntent, createBrowserPage, openBrowserTabManually } from "@/lib/browser-tab";
 import { openTerminalTab } from "@/lib/terminal-tab";
@@ -874,7 +874,7 @@ function TabBarInner({
     for (const tabId of groupTabIds(group)) onClose(tabId);
   }, [onClose, setTabGroups]);
 
-  const filePanelActionLabel = rightSidePanelIsVisible ? '收起文件面板' : isPanelOpen ? '取消展开文件面板' : '打开文件面板';
+  const filePanelActionLabel = isPanelOpen ? '取消展开文件面板' : '打开文件面板';
   const topBarTools: TopBarTool[] = [
     {
       id: "background-audio",
@@ -913,12 +913,12 @@ function TabBarInner({
     },
     {
       id: "file-panel",
-      visible: activeAgentSessionId !== null,
+      visible: activeAgentSessionId !== null && !rightSidePanelIsVisible,
       label: filePanelActionLabel,
       tooltip: `${filePanelActionLabel} (${navigator.platform.includes("Mac") ? "⌘⇧B" : "Ctrl+Shift+B"})`,
-      icon: rightSidePanelIsVisible ? <PanelRightClose className="size-3.5" /> : <PanelRight className="size-3.5" />,
+      icon: <PanelRight className="size-3.5" />,
       onClick: togglePanel,
-      badge: !rightSidePanelIsVisible && hasFileChanges ? (
+      badge: hasFileChanges ? (
         <span className="absolute right-1 top-1 size-[6px] rounded-full bg-primary ring-2 ring-[hsl(var(--control-surface))]" />
       ) : undefined,
     },

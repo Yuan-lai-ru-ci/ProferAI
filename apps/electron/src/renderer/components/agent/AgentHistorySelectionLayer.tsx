@@ -2,13 +2,14 @@
  * AgentHistorySelectionLayer — Agent 历史选区引用入口
  *
  * 在 Agent 历史消息里划选文本后，提供轻量动作：
- * 添加到当前 Agent 输入框引用
+ * 引用到 Agent 输入框、侧边聊天或探索分支
  */
 
 import * as React from 'react'
 import { useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
 import { agentSessionsAtom } from '@/atoms/agent-atoms'
+import { openSideChat } from '@/lib/side-chat'
 import { openExplorationBranchTab } from '@/lib/exploration-tab'
 import { pendingQuoteInsertMapAtom } from '@/atoms/preview-atoms'
 import type { QuotedSelection } from '@/atoms/preview-atoms'
@@ -16,6 +17,7 @@ import { SELECTION_ACTION_TARGET_SELECTOR } from '@/lib/quoted-selection'
 import {
   AGENT_BLOCK_ID_ATTRIBUTE,
   AGENT_BLOCK_SELECTION_EVENT,
+  AGENT_SELECTION_SIDE_CHAT_EVENT,
   AGENT_SELECTION_EXPLORE_EVENT,
   AGENT_SELECTION_QUOTE_EVENT,
 } from '@/components/ai-elements/agent-block-copy'
@@ -30,6 +32,18 @@ interface AgentHistorySelection {
   sourceLabel: string
   messageId?: string
   messageRole?: 'user' | 'assistant' | 'system'
+}
+
+function historyQuote(selection: AgentHistorySelection): QuotedSelection {
+  return {
+    text: selection.text,
+    filePath: selection.sourceLabel,
+    sourceType: 'agent-history',
+    sourceLabel: selection.sourceLabel,
+    messageId: selection.messageId,
+    messageRole: selection.messageRole,
+    capturedAt: Date.now(),
+  }
 }
 
 interface AgentHistorySelectionLayerProps {
@@ -249,15 +263,7 @@ export function AgentHistorySelectionLayer({
 
   const handleAddToAgent = React.useCallback((): void => {
     if (!selection) return
-    const quotedSelection: QuotedSelection = {
-      text: selection.text,
-      filePath: selection.sourceLabel,
-      sourceType: 'agent-history',
-      sourceLabel: selection.sourceLabel,
-      messageId: selection.messageId,
-      messageRole: selection.messageRole,
-      capturedAt: Date.now(),
-    }
+    const quotedSelection = historyQuote(selection)
     // 引用直接落到输入框正文里（内联 [n] 胶囊），这里只把请求交给 AgentView
     setPendingQuoteInsert((prev) => {
       const next = new Map(prev)
@@ -273,6 +279,23 @@ export function AgentHistorySelectionLayer({
     window.addEventListener(AGENT_SELECTION_QUOTE_EVENT, onQuoteCurrentSelection)
     return () => window.removeEventListener(AGENT_SELECTION_QUOTE_EVENT, onQuoteCurrentSelection)
   }, [handleAddToAgent])
+
+  React.useEffect(() => {
+    if (!selection) return
+    const onSideChat = (): void => {
+      void openSideChat(store, sessionId, historyQuote(selection)).catch((error) => {
+        toast.error('打开侧边聊天失败', { description: error instanceof Error ? error.message : undefined })
+      })
+      window.getSelection()?.removeAllRanges()
+      clearSelection()
+    }
+    window.addEventListener(AGENT_SELECTION_SIDE_CHAT_EVENT, onSideChat)
+    const unsubscribe = window.electronAPI.onAgentSideChatSelection?.(onSideChat)
+    return () => {
+      window.removeEventListener(AGENT_SELECTION_SIDE_CHAT_EVENT, onSideChat)
+      unsubscribe?.()
+    }
+  }, [clearSelection, selection, sessionId, store])
 
   // 右键菜单「引用到输入框」：主进程只转发点击，选区仍留在 DOM 里
   React.useEffect(() => {
@@ -315,15 +338,7 @@ export function AgentHistorySelectionLayer({
         upToMessageUuid: selection.messageId,
         explorationSourceLabel: sourceLabel,
       })
-      const quotedSelection: QuotedSelection = {
-        text: selection.text,
-        filePath: selection.sourceLabel,
-        sourceType: 'agent-history',
-        sourceLabel: selection.sourceLabel,
-        messageId: selection.messageId,
-        messageRole: selection.messageRole,
-        capturedAt: Date.now(),
-      }
+      const quotedSelection = historyQuote(selection)
       setAgentSessions((prev) => prev.some((item) => item.id === branch.id) ? prev : [branch, ...prev])
       setPendingQuoteInsert((prev) => new Map(prev).set(branch.id, [quotedSelection]))
       // 分支成为父会话上下文内的顶栏 Tab：激活分支，并自动与父会话并排（焦点在分支）。

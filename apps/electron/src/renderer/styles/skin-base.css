@@ -120,17 +120,6 @@ html[class*="skin-"] .minimap-visible-indicator {
  * 例：想让展开的胶囊用主色 —— --minimap-pill-bg: hsl(var(--primary));
  */
 
-/* ===== 滚动进度条（普通皮肤三态；terminal 等特殊皮肤用特例覆写） ===== */
-html[class*="skin-"] .scroll-progress-thumb {
-  background-color: var(--scroll-thumb-bg) !important;
-}
-html[class*="skin-"] .scroll-progress-thumb:hover {
-  background-color: var(--scroll-thumb-hover) !important;
-}
-html[class*="skin-"] .scroll-progress-thumb-active {
-  background-color: var(--scroll-thumb-active) !important;
-}
-
 /* ===== 计划模式虚线描边（深色皮肤加亮） ===== */
 html[class*="skin-"] .plan-mode-border .plan-mode-stroke {
   stroke: var(--plan-mode-stroke-color, hsl(var(--primary) / 0.45));

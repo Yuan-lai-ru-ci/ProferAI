@@ -23,6 +23,7 @@ export interface TextContextMenuOptions {
   quoteSelectionEnabled?: boolean
 }
 
+export const SIDE_CHAT_SELECTION_MENU_ID = 'agent-side-chat-selection'
 export const QUOTE_SELECTION_MENU_ID = 'agent-quote-selection'
 
 export function createTextContextMenuTemplate(
@@ -38,6 +39,7 @@ export function createTextContextMenuTemplate(
       ...(options.quoteSelectionEnabled
         ? [
             { id: QUOTE_SELECTION_MENU_ID, label: '引用到输入框', enabled: true },
+            { id: SIDE_CHAT_SELECTION_MENU_ID, label: '引用到侧边聊天', enabled: true },
             { type: 'separator' as const },
           ]
         : []),
@@ -93,10 +95,13 @@ export function installTextContextMenus(
       // 「引用到输入框」由渲染进程完成（它才知道选区落在哪条消息上），
       // 主进程只负责把点击转成事件；原生菜单不会清掉 DOM 选区。
       for (const item of template) {
-        if (item.id !== QUOTE_SELECTION_MENU_ID) continue
+        if (item.id !== QUOTE_SELECTION_MENU_ID && item.id !== SIDE_CHAT_SELECTION_MENU_ID) continue
+        const channel = item.id === SIDE_CHAT_SELECTION_MENU_ID
+          ? AGENT_IPC_CHANNELS.SIDE_CHAT_SELECTION_REQUEST
+          : AGENT_IPC_CHANNELS.QUOTE_SELECTION_REQUEST
         item.click = () => {
           if (!webContents.isDestroyed()) {
-            webContents.send(AGENT_IPC_CHANNELS.QUOTE_SELECTION_REQUEST)
+            webContents.send(channel)
           }
         }
       }

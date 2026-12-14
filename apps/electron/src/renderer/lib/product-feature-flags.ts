@@ -32,3 +32,10 @@ export function isAgentWorkspaceIdVisible(
  * 不受影响：会话内 Goal 执行、状态栏、终态通知、空闲自检、模型提议卡片。
  */
 export const GOAL_OVERVIEW_ENTRY_ENABLED = false
+
+/**
+ * 暂停主区左右分屏：不展示预览偏好、不自动组合、不恢复历史组合。
+ * 保留原偏好和分屏实现；右侧工作区、标签排序与拖出窗口不受影响。
+ * 顶栏向下拖拽新建组合仍沿用 TabBar 中原有的独立暂停策略。
+ */
+export const MAIN_SPLIT_VIEW_ENABLED = false

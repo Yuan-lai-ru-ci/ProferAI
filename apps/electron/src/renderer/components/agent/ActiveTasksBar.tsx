@@ -1,10 +1,3 @@
-/**
- * ActiveTasksBar — 后台任务实时视图
- *
- * 显示在 AgentView 输入框上方，水平排列运行中的后台任务。
- * 点击任务徽章滚动到对应的实时工具调用。
- */
-
 import * as React from 'react'
 import { TaskBadge } from './TaskBadge'
 import { cn } from '@/lib/utils'
@@ -23,11 +16,6 @@ export interface ActiveTasksBarProps {
   className?: string
 }
 
-/**
- * ActiveTasksBar 组件
- *
- * 只在有任务时显示，提供运行中任务的概览和快速导航。
- */
 export function ActiveTasksBar({
   tasks,
   onTaskClick,
@@ -39,26 +27,16 @@ export function ActiveTasksBar({
   if (tasks.length === 0) return null
 
   return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center gap-2 px-3 py-2',
-        'border-t border-border/50',
-        'bg-muted/30',
-        className
-      )}
-    >
-      <span className="shrink-0 text-xs text-muted-foreground font-medium">运行中任务</span>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {tasks.map((task) => (
-          <TaskBadge
-            key={task.toolUseId}
-            task={task}
-            onClick={() => onTaskClick(task.toolUseId)}
-            onStop={onTaskStop ? () => onTaskStop(task) : undefined}
-            onOutput={onTaskOutput ? () => onTaskOutput(task) : undefined}
-          />
-        ))}
-      </div>
+    <div className={cn('min-w-0', className)}>
+      {tasks.map(task => (
+        <TaskBadge
+          key={task.id}
+          task={task}
+          onClick={() => onTaskClick(task.toolUseId)}
+          onStop={onTaskStop ? () => onTaskStop(task) : undefined}
+          onOutput={onTaskOutput ? () => onTaskOutput(task) : undefined}
+        />
+      ))}
     </div>
   )
 }

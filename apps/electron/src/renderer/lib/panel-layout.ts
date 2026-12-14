@@ -42,6 +42,13 @@ export const PANE_SPLIT_GAP = 8
 export const SIDEBAR_WIDTH = 300
 /** 文件面板展开最小宽 */
 export const FILE_PANEL_MIN_WIDTH = 300
+export const RIGHT_PANEL_DEFAULT_WIDTH = 520
+
+/** 旧版会把默认的 280 自动钳到 300 并写回。只在没有新版偏好时识别旧默认值。 */
+export function initialRightPanelWidth(legacyWidth: number): number {
+  return legacyWidth > FILE_PANEL_MIN_WIDTH ? legacyWidth : RIGHT_PANEL_DEFAULT_WIDTH
+}
+
 /** 分栏间隙 + 边距余量 */
 export const GAP_BUFFER = 16
 /** 滞后带：从不可见恢复可见需要「所需宽 + 该值」，避免窗口停在临界值附近反复闪烁 */

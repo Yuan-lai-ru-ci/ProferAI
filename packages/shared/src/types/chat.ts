@@ -193,6 +193,8 @@ export interface Conversation {
 export interface ConversationMeta {
   /** Explicit workspace ownership. Missing means legacy/unassigned, never the default workspace. */
   workspaceId?: string
+  /** Agent session that owns this independent side chat. */
+  sideChatSessionId?: string
   /** 对话唯一标识 */
   id: string
   /** 对话标题 */
@@ -536,6 +538,8 @@ export const CHAT_IPC_CHANNELS = {
   // 对话管理
   /** 获取对话列表 */
   LIST_CONVERSATIONS: 'chat:list-conversations',
+  /** 创建与 Agent 会话关联的独立侧聊 */
+  CREATE_SIDE_CHAT: 'chat:create-side-chat',
   /** 创建对话 */
   CREATE_CONVERSATION: 'chat:create-conversation',
   /** 获取对话消息（全部） */

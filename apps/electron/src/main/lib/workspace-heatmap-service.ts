@@ -262,8 +262,10 @@ export function getWorkspaceHeatmapDaily(
   const ledger = readHeatmapLedger(getConfigDir(), workspaceId)
   if (!ledger) {
     if (cache) {
-      seedHeatmapLedger(getConfigDir(), workspaceId, cache.daily)
-      return cache.daily
+      // An absent ledger can be seeded from the legacy daily cache. An existing but
+      // incomplete ledger must be rebuilt from JSONL; otherwise its stale totals
+      // would be returned forever and new daily usage would never become visible.
+      if (seedHeatmapLedger(getConfigDir(), workspaceId, cache.daily)) return cache.daily
     }
     const daily = rebuildHeatmapLedger(getConfigDir(), workspaceId, selectedSessions, getAgentSessionMessagesPath)
     writeCache(workspaceId, { version: CACHE_VERSION, lastFinalizedDate: yesterday, daily, cachedAt: Date.now() })

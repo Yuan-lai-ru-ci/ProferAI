@@ -49,6 +49,7 @@ import type { HTMLAttributes, ComponentProps, ReactNode } from 'react'
 import type { FileAttachment } from '@profer/shared'
 import {
   AGENT_BLOCK_SELECTION_EVENT,
+  AGENT_SELECTION_SIDE_CHAT_EVENT,
   AGENT_SELECTION_EXPLORE_EVENT,
   AGENT_SELECTION_QUOTE_EVENT,
   findAgentSelectionToolbarAnchor,
@@ -1065,6 +1066,7 @@ function CopyableMarkdownBlock({ block, components, remarkPlugins, selected, sel
             {quoteEnabled && (
               <>
                 <SelectionToolbarButton label="引用" icon={<Quote className="size-3.5" />} onClick={onQuoteSelection} />
+                <SelectionToolbarButton label="在侧边聊天" icon={<MessageSquareText className="size-3.5" />} onClick={() => window.dispatchEvent(new CustomEvent(AGENT_SELECTION_SIDE_CHAT_EVENT))} />
                 <SelectionToolbarButton label="探索" icon={<MessageSquarePlus className="size-3.5" />} onClick={onExploreSelection} />
               </>
             )}

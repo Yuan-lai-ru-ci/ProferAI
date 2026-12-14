@@ -13,6 +13,17 @@ describe('Pi Harness tool facts', () => {
     expect(JSON.stringify(fact)).not.toContain('api_key=')
   })
 
+  test('后台验证启动回执不算通过，也不从回显的命令中提取退出码', () => {
+    const command = 'bun test # exit code 0'
+    const fact = createToolFact(context, {
+      toolName: 'Bash', input: { command, run_in_background: true },
+      result: JSON.stringify({ taskId: 'bg_test', command, status: 'running' }),
+    })!
+    expect(fact.outcome).toBe('unknown')
+    expect(fact.subject).not.toHaveProperty('exitCode')
+    expect(fact.subject).not.toHaveProperty('executionEvidence')
+  })
+
   test('classifies test command success and failure by actual exit evidence', () => {
     const success = createToolFact(context, {
       toolName: 'Bash', input: { command: 'bun test src/a.test.ts' }, result: '12 pass\nexit code 0',

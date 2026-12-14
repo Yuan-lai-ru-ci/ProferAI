@@ -92,15 +92,22 @@ export function GlobalUsageCard(): React.ReactElement {
     !workspace.isDeleted && (workspace as { type?: string }).type !== 'team',
   ), [workspaces])
 
-  React.useEffect(() => window.electronAPI.onAgentStreamEvent((event) => {
-    if (event.payload.kind === 'profer_event' && event.payload.event.type === 'session_persistence' && event.payload.event.status === 'saved') {
-      setReload((value) => value + 1)
+  React.useEffect(() => {
+    let refreshTimer: number | undefined
+    const unsubscribe = window.electronAPI.onAgentStreamEvent((event) => {
+      if (event.payload.kind === 'profer_event' && event.payload.event.type === 'session_persistence' && event.payload.event.status === 'saved') {
+        window.clearTimeout(refreshTimer)
+        refreshTimer = window.setTimeout(() => setReload((value) => value + 1), 350)
+      }
+    })
+    return () => {
+      window.clearTimeout(refreshTimer)
+      unsubscribe()
     }
-  }), [])
+  }, [])
 
   React.useEffect(() => {
     let cancelled = false
-    setLoading(true)
     setError(null)
     Promise.all(personalWorkspaces.map((workspace) => window.electronAPI.getWorkspaceHeatmapDaily(workspace.id)))
       .then((results) => {
@@ -159,7 +166,7 @@ export function GlobalUsageCard(): React.ReactElement {
           {error && <Button variant="ghost" size="icon" onClick={() => setReload((value) => value + 1)} aria-label="重新加载热力图"><RefreshCw className="size-4" /></Button>}
         </div>
       </div>
-      {loading && !error ? <HeatmapSkeleton months={months} /> : error ? <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive"><span>热力图读取失败：{error}</span><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>重试</Button></div> : (
+      {loading && entries.length === 0 && !error ? <HeatmapSkeleton months={months} /> : error && entries.length === 0 ? <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive"><span>热力图读取失败：{error}</span><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>重试</Button></div> : (
         <>
           <div className="mt-5" style={{ containerType: 'inline-size' }}>
             {/* 宽屏放大方格至多 18px，超宽时整体居中；窄屏保留 10px 并允许横向滚动。 */}

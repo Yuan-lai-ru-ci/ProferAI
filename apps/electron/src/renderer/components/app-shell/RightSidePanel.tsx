@@ -25,8 +25,8 @@ import {
 import { SidePanel } from '@/components/agent/SidePanel'
 import { TabContent } from '@/components/tabs/TabContent'
 import { FileViewTabs } from '@/components/diff/FileViewTabs'
+import { RightPanelNewTab } from '@/components/app-shell/RightPanelHeader'
 import { RightWorkTabs } from '@/components/app-shell/RightWorkTabs'
-import { TOPBAR_CONTENT_HEIGHT, TOPBAR_CONTENT_OFFSET, TOPBAR_HEIGHT } from '@/components/tabs/topbar-layout'
 import { activeTabIdAtom } from '@/atoms/tab-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
@@ -156,44 +156,43 @@ function RightSidePanelView({ width }: { width?: number }): React.ReactElement |
   }
 
   const header = (
-    <div className="relative" style={{ height: TOPBAR_HEIGHT }} data-tab-drop-target="right">
-      <div className="absolute inset-x-0 z-10 flex min-w-0 items-start pl-2" style={{ top: TOPBAR_CONTENT_OFFSET, height: TOPBAR_CONTENT_HEIGHT }}>
-        <div className="titlebar-no-drag flex shrink-0 items-center">
-          <FileViewTabs
-            activeView={selected ? null : visibleTab}
-            currentView={visibleTab}
-            onChangeView={changeView}
-            hideChanges={isRemoteCore}
-            showSystemFiles={isRemoteCore}
-            onAddFiles={() => {
-              void addFilesToSession().catch((error: unknown) => {
-                toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })
-              })
-            }}
-            onAttachFolder={() => {
-              void attachFolder().catch((error: unknown) => {
-                toast.error('附加文件夹失败', { description: error instanceof Error ? error.message : String(error) })
-              })
-            }}
-          />
-        </div>
-        <RightWorkTabs
-          tabs={workTabs}
-          selectedId={selected?.id ?? null}
-          pageOf={(tab) => tab.type === 'browser'
-            ? browserStateMap.get(tab.sessionId)?.tabs.find(item => item.tabId === tab.browserTabId)
-            : undefined}
-          selectedTabRef={selectedTabRef}
-          onSelect={(tab) => {
-            selectRightWorkspace(store, tab.id)
-            store.set(rightWorkspaceFocusAtom, tab.id)
+    <>
+      <div className="titlebar-no-drag flex shrink-0 items-center">
+        <FileViewTabs
+          activeView={selected ? null : visibleTab}
+          currentView={visibleTab}
+          onChangeView={changeView}
+          hideChanges={isRemoteCore}
+          showSystemFiles={isRemoteCore}
+          onAddFiles={() => {
+            void addFilesToSession().catch((error: unknown) => {
+              toast.error('添加文件失败', { description: error instanceof Error ? error.message : String(error) })
+            })
           }}
-          onClose={requestClose}
-          onMoveToMain={moveToMain}
-          onReorder={reorderWorkTab}
+          onAttachFolder={() => {
+            void attachFolder().catch((error: unknown) => {
+              toast.error('附加文件夹失败', { description: error instanceof Error ? error.message : String(error) })
+            })
+          }}
         />
       </div>
-    </div>
+      <RightWorkTabs
+        tabs={workTabs}
+        newTabButton={<RightPanelNewTab sessionId={currentSessionId} isRemoteCore={isRemoteCore} />}
+        selectedId={selected?.id ?? null}
+        pageOf={(tab) => tab.type === 'browser'
+          ? browserStateMap.get(tab.sessionId)?.tabs.find(item => item.tabId === tab.browserTabId)
+          : undefined}
+        selectedTabRef={selectedTabRef}
+        onSelect={(tab) => {
+          selectRightWorkspace(store, tab.id)
+          store.set(rightWorkspaceFocusAtom, tab.id)
+        }}
+        onClose={requestClose}
+        onMoveToMain={moveToMain}
+        onReorder={reorderWorkTab}
+      />
+    </>
   )
 
   return (
