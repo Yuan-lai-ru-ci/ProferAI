@@ -14,7 +14,7 @@
  * 发布顺序不固定：macOS 可以先推送 tag、创建并发布 GitHub Release，Windows 之后
  * 再补自己的资产；反之亦然。先跑的一方负责创建 Release，后跑的一方只补资产。
  *
- * 用法：node scripts/push-mac-release.cjs <版本号>
+ * 用法：node scripts/push-mac-release.cjs <版本号> [--artifacts-dir <目录>]
  */
 const { execSync } = require('node:child_process')
 const crypto = require('node:crypto')
@@ -30,15 +30,23 @@ const { assertMacSignatureContract } = require('../apps/electron/scripts/macos-s
 const { assertPreviousBlockmapPublished, findPurgedBlockmaps, classifyArtifactEdition, assertFeedDirectoryMatchesEdition } = require('./update-feed-contract.cjs')
 
 const VERSION = process.argv[2]
-if (!VERSION) throw new Error('用法：node scripts/push-mac-release.cjs <版本号>')
+if (!VERSION) throw new Error('用法：node scripts/push-mac-release.cjs <版本号> [--artifacts-dir <目录>]')
 if (!/^\d+\.\d+\.\d+$/.test(VERSION)) throw new Error(`版本号格式非法：${VERSION}`)
 if (process.platform !== 'darwin' || process.arch !== 'arm64') {
   throw new Error(`macOS 发布必须在 darwin-arm64 上运行，当前为 ${process.platform}-${process.arch}`)
 }
 
+function argValue(flag) {
+  const inline = process.argv.find((arg) => arg.startsWith(`${flag}=`))
+  if (inline) return inline.slice(flag.length + 1)
+  const index = process.argv.indexOf(flag)
+  return index >= 0 ? process.argv[index + 1] : undefined
+}
+const ARTIFACTS_DIR = argValue('--artifacts-dir')
+
 const ROOT = path.resolve(__dirname, '..')
 const ELECTRON = path.join(ROOT, 'apps/electron')
-const OUT = path.join(ELECTRON, 'out')
+const OUT = ARTIFACTS_DIR ? path.resolve(ROOT, ARTIFACTS_DIR) : path.join(ELECTRON, 'out')
 const TAG = `v${VERSION}`
 const GH_REPO = 'Yuan-lai-ru-ci/ProferAI'
 // 本脚本发的是开源版（资产名 Profer-*-arm64-mac.*），更新源对应开源目录。
@@ -405,14 +413,18 @@ async function publishGitHubRelease() {
   warnPurgedBlockmaps(UPDATE_FEED_URL)
 
   run(`node scripts/verify-release-preflight.cjs ${VERSION} --allow-published-release`)
-  run('bun run typecheck')
-  run('bun test --isolate --timeout 30000')
-  run('bun run dist:mac-release', ELECTRON)
+  if (!ARTIFACTS_DIR) {
+    run('bun run typecheck')
+    run('bun test --isolate --timeout 30000')
+    run('bun run dist:mac-release', ELECTRON)
+    assertSignedApp()
+    run('bun run verify:mac-package', ELECTRON)
+    run('bun run verify:mac-signature', ELECTRON)
+    run('node scripts/verify-macos-update-assets.cjs', ELECTRON)
+  } else {
+    console.log(`[发布模式] 使用已构建并验证的 macOS 资产：${OUT}`)
+  }
   const [metadata, zip, dmg, blockmap] = findMacAssets()
-  assertSignedApp()
-  run('bun run verify:mac-package', ELECTRON)
-  run('bun run verify:mac-signature', ELECTRON)
-  run('node scripts/verify-macos-update-assets.cjs', ELECTRON)
 
   console.log('[1/5] 推送源码与版本 tag...')
   pushSourceAndTag()

@@ -102,7 +102,7 @@ async function main() {
   }
   await Promise.all(prepared.map(prepareBuild))
 
-  for (const { edition, app, output, env } of prepared) {
+  const packageEdition = async ({ edition, app, output, env }) => {
     if (win) {
       const args = edition === 'oss'
         ? ['--win', '--x64', '--publish', 'never']
@@ -138,6 +138,9 @@ async function main() {
       }
     })
   }
+  // Windows 两版目录、TEMP 与产物各自隔离，并行打包缩短总耗时；macOS 保留顺序执行，避免 DMG 卷名冲突。
+  if (win) await Promise.all(prepared.map(packageEdition))
+  else for (const item of prepared) await packageEdition(item)
   fs.writeFileSync(join(result, 'timings.json'), JSON.stringify(timings, null, 2) + '\n')
 }
 
