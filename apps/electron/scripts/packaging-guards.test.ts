@@ -34,6 +34,7 @@ const {
 } = require('./macos-signature.cjs') as MacSignatureModule
 
 const temporaryRoots: string[] = []
+const afterPackSource = readFileSync(resolve(import.meta.dir, 'after-pack.cjs'), 'utf8')
 
 function createTemporaryRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'profer-packaging-guard-'))
@@ -60,6 +61,25 @@ afterEach(() => {
   for (const root of temporaryRoots.splice(0)) {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('Windows 安装器只在旧进程存在时等待，并对进程探测失败关闭', () => {
+  const nsis = readFileSync(join(import.meta.dir, 'nsis-custom.nsh'), 'utf8')
+  expect(nsis).toContain('tasklist exit code $0')
+  expect(nsis).not.toContain('Sleep 2000')
+  expect(nsis).toContain('${If} $R9 < 12')
+  expect(nsis).toContain('--quit')
+})
+
+describe('Windows Core 元数据清理合同', () => {
+  test('只清理声明与合法 source map，并跳过目录链接', () => {
+    expect(afterPackSource).toContain("name.endsWith('.d.ts')")
+    expect(afterPackSource).toContain("name.endsWith('.d.cts')")
+    expect(afterPackSource).toContain("name.endsWith('.d.mts')")
+    expect(afterPackSource).toContain("extname(name) === '.map' && isSourceMap(path)")
+    expect(afterPackSource).toContain('stat.isSymbolicLink()')
+    expect(afterPackSource).toContain('map.version === 3')
+  })
 })
 
 describe('Windows 打包宿主门禁', () => {

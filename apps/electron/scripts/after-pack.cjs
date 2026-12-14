@@ -1,24 +1,64 @@
+const { lstatSync, readFileSync, readdirSync, unlinkSync } = require('node:fs')
+const { extname, join } = require('node:path')
+
+const REMOVABLE_EXTENSIONS = new Set(['.d.ts', '.d.cts', '.d.mts'])
+
+/** Remove declarations and source maps from the copied Windows Core runtime only. */
+function pruneWindowsRuntimeMetadata(rootDir) {
+  let removed = 0
+
+  function visit(directory) {
+    for (const name of readdirSync(directory)) {
+      const path = join(directory, name)
+      const stat = lstatSync(path)
+      if (stat.isSymbolicLink()) continue
+      if (stat.isDirectory()) {
+        visit(path)
+        continue
+      }
+      if (!stat.isFile()) continue
+
+      const extension = name.endsWith('.d.ts') ? '.d.ts'
+        : name.endsWith('.d.cts') ? '.d.cts'
+          : name.endsWith('.d.mts') ? '.d.mts' : ''
+      const removableMap = extname(name) === '.map' && isSourceMap(path)
+      if (REMOVABLE_EXTENSIONS.has(extension) || removableMap) {
+        unlinkSync(path)
+        removed += 1
+      }
+    }
+  }
+
+  visit(rootDir)
+  return removed
+}
+
+function isSourceMap(path) {
+  try {
+    const map = JSON.parse(readFileSync(path, 'utf8'))
+    return map.version === 3 && Array.isArray(map.sources) && typeof map.mappings === 'string'
+  } catch {
+    return false
+  }
+}
+
 /**
- * electron-builder afterPack hook — 给 Windows exe 打 Profer 图标 + 版本信息
- * electron-builder v25 + Electron 43 需 rcedit >= 3.x（用仓库 node_modules 里的 rcedit）
- *
- * 校验契约：
- *  - rcedit 写入成功（版本信息 ProductName/FileDescription/CompanyName = Profer）
- *  - 失败必须抛出，阻断打包（避免"图标/元数据静默回退为 electron 默认"）
+ * electron-builder afterPack hook — 给 Windows exe 打 Profer 图标 + 版本信息，
+ * 并裁剪 Windows 安装包内 Core 副本的声明文件和 source map。
  */
 const { execFileSync } = require('node:child_process')
-const { existsSync, readFileSync } = require('node:fs')
-const { join } = require('node:path')
+const { existsSync } = require('node:fs')
+const { join: joinPath } = require('node:path')
 
 function findRcedit() {
-  const projDir = join(__dirname, '..')
-  const npmRcedit = join(projDir, '..', '..', 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe')
+  const projDir = joinPath(__dirname, '..')
+  const npmRcedit = joinPath(projDir, '..', '..', 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe')
   if (existsSync(npmRcedit)) return npmRcedit
   const { readdirSync } = require('node:fs')
   const { tmpdir } = require('node:os')
-  const cacheDir = join(tmpdir(), '..', '..', 'Local', 'electron-builder', 'Cache', 'winCodeSign')
+  const cacheDir = joinPath(tmpdir(), '..', '..', 'Local', 'electron-builder', 'Cache', 'winCodeSign')
   for (const dir of readdirSync(cacheDir, { encoding: 'utf8' })) {
-    const p = join(cacheDir, dir, 'rcedit-x64.exe')
+    const p = joinPath(cacheDir, dir, 'rcedit-x64.exe')
     if (existsSync(p)) return p
   }
   throw new Error('rcedit-x64.exe not found')
@@ -34,17 +74,13 @@ function isValidIco(filePath) {
       buf[1] === 0x00 &&
       buf[2] === 0x01 &&
       buf[3] === 0x00 &&
-      buf[4] > 0 // 至少包含一张图
+      buf[4] > 0
     )
   } catch {
     return false
   }
 }
 
-/**
- * 读取 Windows exe 的资源版本信息（VersionInfo）。只读不改，用 PowerShell
- * (Get-Item ...).VersionInfo 是最轻量可靠的方式（probe 一次性开销 ~100ms）。
- */
 function readExeVersionInfo(exePath) {
   const ps = execFileSync(
     'powershell',
@@ -58,8 +94,18 @@ function readExeVersionInfo(exePath) {
   return ps.trim()
 }
 
-module.exports = async function (context) {
+async function afterPack(context) {
   if (context.electronPlatformName !== 'win32') return
+
+  const coreRuntime = join(context.appOutDir, 'resources', 'bin', 'node_modules')
+  try {
+    if (lstatSync(coreRuntime).isDirectory() && !lstatSync(coreRuntime).isSymbolicLink()) {
+      const removed = pruneWindowsRuntimeMetadata(coreRuntime)
+      console.log(`  [afterPack] Removed ${removed} declaration/source-map files from Windows Core runtime copy`)
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+  }
 
   const exePath = join(context.appOutDir, 'Profer.exe')
   const icoPath = join(context.packager.projectDir, 'resources', 'icon.ico')
@@ -86,19 +132,17 @@ module.exports = async function (context) {
     throw new Error(`[afterPack] rcedit 打图标失败，打包已中断（避免图标回退为 electron 默认）: ${err.message || err}`)
   }
 
-  // 回读校验：确认版本信息确实写进 exe，防止 rcedit 写入被静默吞掉。
-  // 注意：该回读依赖系统 PowerShell（(Get-Item).VersionInfo），在某些受限 CI/无 shell 环境可能 ENOENT，
-  // 此时降级为警告而非阻断打包——图标本体已由上方 rcedit 强制打到 exe，不影响主目标。
   try {
     const written = readExeVersionInfo(exePath)
     const expected = 'Profer|Profer|Profer Team'
     if (written !== expected) {
-      throw new Error(
-        `exe 版本信息回读校验失败（期望 ${expected}，实际 ${written || '(无法读取)'}）`,
-      )
+      throw new Error(`exe 版本信息回读校验失败（期望 ${expected}，实际 ${written || '(无法读取)'}）`)
     }
     console.log('  [afterPack] Profer icon + metadata patched & verified')
   } catch (err) {
     console.warn(`  [afterPack] 版本信息回读校验被跳过（不影响图标）：${err?.message || err}`)
   }
 }
+
+module.exports = afterPack
+module.exports.pruneWindowsRuntimeMetadata = pruneWindowsRuntimeMetadata
