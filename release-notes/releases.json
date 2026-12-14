@@ -1,5 +1,16 @@
 [
   {
+    "id": "RE_kwDOTfo-884cvK3x",
+    "tag_name": "v0.17.43",
+    "name": "Profer v0.17.43",
+    "body": "# Profer v0.17.43\n\n- Windows 更新安装提速：安装包精简内置 Core 运行时的类型声明与 source map，移除应用内更新启动安装器时的 2 秒固定等待；进程探测失败时中止安装，避免覆盖运行中的程序。\n- 其余功能与 0.17.42 一致。\n- Core 版本 0.1.30。\n",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-14T18:37:52Z",
+    "published_at": "2026-12-14T18:47:45Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.43"
+  },
+  {
     "id": "RE_kwDOTfo-884cu4Gv",
     "tag_name": "v0.17.42",
     "name": "Profer v0.17.42",
