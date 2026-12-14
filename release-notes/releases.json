@@ -1,5 +1,16 @@
 [
   {
+    "id": "RE_kwDOTfo-884cu4Gv",
+    "tag_name": "v0.17.42",
+    "name": "Profer v0.17.42",
+    "body": "# Profer v0.17.42\n\n- 右侧面板新增「侧边聊天」：从当前 Agent 会话新建独立侧聊，支持在消息右键菜单中把选区引用到侧边聊天；侧聊与所属会话隔离展示、绑定创建时的模型，并在删除 Agent 会话时一并清理。\n- Pi 后台命令：支持 Bash 显式 `run_in_background` 后台执行，新增 `ListBackgroundTasks`、`TaskOutput`、`TaskStop` 工具；命令结束后自动把退出码与输出回注并唤醒会话继续原任务；退出应用时清理仍在运行的后台命令。\n- 后台任务与服务面板合并为一条入口：可展开查看活跃任务、已结束命令历史与输出，停止单个任务不影响其他命令；修复任务数量重复计数以及无进程登记时 shell 任务不展示的问题。\n- 右侧工作区与顶栏改进：右栏顶栏新增「＋」菜单（侧边聊天、浏览器页、终端），窄栏自适应标签宽度；跨栏拖拽提示、标签样式与预览打开行为优化；主区左右分屏入口暂停展示。\n- 统一滚动条与滚动小地图走 `ScrollRegion`，移除独立 Diff 滚动样式；输入框折叠/展开按钮与高度适配修正。\n- 修复工作区热力图在不完整账本下不更新、使用量卡片骨架闪烁与全局用量刷新抖动。\n- 新增双机四包打包编排：`dist:desktop` 一次触发在 macOS arm64 与 Windows x64 原生宿主并行构建开源版/商业版并回传校验。\n- Core 版本 0.1.30。\n",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-14T16:54:10Z",
+    "published_at": "2026-12-14T17:46:36Z",
+    "html_url": "https://github.com/Yuan-lai-ru-ci/ProferAI/releases/tag/v0.17.42"
+  },
+  {
     "id": "RE_kwDOTfo-884cpYln",
     "tag_name": "v0.17.41",
     "name": "Profer v0.17.41",
