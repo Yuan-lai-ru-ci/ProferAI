@@ -18,12 +18,16 @@
 !include "LogicLib.nsh"
 
 ; 探测 ${APP_EXECUTABLE_FILENAME} 是否有进程在跑，结果写入 $R8（"1"/"0"）。
-; 用 tasklist 而不是 nsProcess 插件：不依赖额外插件目录，安装器与卸载器都能用。
+; nsExec 返回命令退出码与输出；tasklist 查询失败时以非零退出码失败关闭。
 ; 注意：本宏不含标签，可在同一作用域内多次展开。
 !macro PROFER_DETECT_APP_RUNNING
   nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /NH'
   Pop $0
   Pop $1
+  ${If} $0 != 0
+    DetailPrint `进程探测失败（tasklist exit code $0），为避免覆盖运行中的程序，安装已中止。`
+    Abort
+  ${EndIf}
   StrLen $2 "${APP_EXECUTABLE_FILENAME}"
   StrCpy $3 $1 $2
   StrCpy $R8 "0"
@@ -35,12 +39,6 @@
 ; 关闭仍在运行的 Profer。_tag 给标签加后缀：同一个脚本里可能插入多次
 ; （安装段 / 卸载初始化），而 NSIS 标签不能重名。
 !macro PROFER_STOP_APP _tag
-  ; 应用内更新（安装器带 --updated /S 启动）：应用已被要求退出，且自带 12s
-  ; 强制退出兜底，先给 2s 让它把会话写完，避免刚起安装器就 /F。
-  ${If} ${isUpdated}
-    Sleep 2000
-  ${EndIf}
-
   StrCpy $R7 "0"
 
   profer_close_check_${_tag}:
