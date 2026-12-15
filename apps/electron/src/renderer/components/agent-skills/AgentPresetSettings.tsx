@@ -5,6 +5,9 @@
  * 编辑表单覆盖五类能力：提示词段、推理档位、权限模式、Skill 白名单、MCP 白名单。
  */
 
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
+import { fillPresetExample, validatePresetEditor } from './preset-editor'
+import { FileText, Cpu, Blocks, WandSparkles, ListPlus } from 'lucide-react'
 import * as React from "react";
 import { toast } from "sonner";
 import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
@@ -102,6 +105,7 @@ import type { AgentPresetSuppressKey } from "@profer/shared";
 
 // ===== 表单状态 =====
 
+type EditorPage = 'info' | 'model' | 'links' | 'tools'
 interface PresetFormState {
   name: string;
   description: string;
@@ -350,6 +354,9 @@ export function AgentPresetSettings({
     Array<{ name: string; enabled: boolean }>
   >([]);
   const [availableChannels, setAvailableChannels] = React.useState<Channel[]>([]);
+  const [page, setPage] = React.useState<EditorPage>('info');
+  const [fixed, setFixed] = React.useState(false);
+  const instructions = React.useRef<HTMLTextAreaElement>(null);
   const dialogOpen = creating || editing !== null;
 
   React.useEffect(() => {
@@ -489,6 +496,8 @@ export function AgentPresetSettings({
       disabledTools: [],
       baseKey: "",
     });
+    setPage('info');
+    setFixed(false);
     setCreating(true);
   }, []);
   // 挂载时以当前计数为基线，避免切回选项卡时重放历史请求。
@@ -502,6 +511,8 @@ export function AgentPresetSettings({
 
   const openEdit = React.useCallback((preset: AgentPreset) => {
     setError("");
+    setPage('info');
+    setFixed(Boolean(preset.channelId || preset.modelId));
     setForm(presetToForm(preset));
     setEditing(preset);
   }, []);
@@ -595,12 +606,10 @@ export function AgentPresetSettings({
 
 
   const handleSave = React.useCallback(async () => {
-    if (!form.name.trim()) {
-      setError("预设名称不能为空");
-      return;
-    }
-    if (form.channelId.trim() && !form.modelId.trim()) {
-      setError("选择了委派渠道后，还需要选择一个模型；如果要跟随父会话，请把渠道也设为跟随。");
+    const issue = validatePresetEditor(form, presets, editing, fixed, !!selectedModel);
+    if (issue) {
+      setPage(issue.section);
+      setError(issue.message);
       return;
     }
     setSaving(true);
@@ -647,7 +656,7 @@ export function AgentPresetSettings({
     }
   }, [
     editing,
-    form.name,
+    form, presets, fixed, selectedModel,
     buildUpdateInput,
     buildCreateInput,
     globalMode,
@@ -992,6 +1001,13 @@ export function AgentPresetSettings({
     }
   }, [exportRequestToken, handleExport]);
 
+  const inherited = presets.find(p => presetReferenceKey(p) === form.baseKey);
+  const pages = [
+    { key: 'info', label: '岗位与指令', icon: FileText, hint: inherited ? `继承 · ${inherited.name}` : '独立预设' },
+    { key: 'model', label: '模型与运行', icon: Cpu, hint: fixed ? selectedModel?.name || '待选择模型' : inherited?.modelId || '模型跟随任务' },
+    { key: 'links', label: 'Skills 与 MCP', icon: Blocks, hint: `${selectedSkillSlugs.size} 个技能 · ${selectedMcpNames.size} 个服务` },
+    { key: 'tools', label: '工具权限', icon: ShieldCheck, hint: `已关闭 ${new Set([...(inherited?.disabledToolGroups ?? []), ...form.disabledToolGroups]).size} 个工具组` },
+  ] as const;
   const formTitle = editing ? `编辑预设 · ${editing.name}` : "新建预设";
 
   const skillItems = React.useMemo<PickItem[]>(
@@ -1403,9 +1419,9 @@ export function AgentPresetSettings({
           }
         }}
       >
-        <DialogContent className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[920px]">
+        <DialogContent className="flex h-[min(640px,92dvh)] w-[96vw] max-h-[92dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[880px]">
           <DialogHeader className="shrink-0 border-b bg-muted/20 px-6 py-4 sm:px-8">
-            <DialogTitle className="pr-8 text-lg tracking-tight">{formTitle}</DialogTitle>
+            <DialogTitle className="pr-8 text-lg tracking-tight">{formTitle} <span className="ml-2 text-xs font-normal text-muted-foreground">{globalMode ? '全局' : workspaceSlug}</span></DialogTitle>
             <DialogDescription className="sr-only">
               配置预设的岗位信息、运行策略与工具权限。
             </DialogDescription>
@@ -1414,19 +1430,24 @@ export function AgentPresetSettings({
             )}
           </DialogHeader>
           {!(globalMode && editing?.scope === "builtin-meta") && (
-            <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-6 py-5 sm:px-8">
-              <div className="mb-5 flex items-center gap-2">
-                <div className="h-px flex-1 bg-border" />
-                <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">基础信息</span>
-                <div className="h-px flex-1 bg-border" />
-              </div>
-              <div className="flex flex-col gap-5">
-              <div className="grid gap-4 md:grid-cols-2">
+            <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+              <nav className="grid shrink-0 grid-cols-4 gap-1 border-b bg-muted/30 p-2 sm:flex sm:w-44 sm:flex-col sm:border-b-0 sm:border-r sm:pt-4" aria-label="预设设置">
+                {pages.map(({ key, label, icon: Icon, hint }) => (
+                  <button key={key} type="button" aria-pressed={page === key} onClick={() => setPage(key)}
+                    className={cn('flex min-w-0 items-center justify-center gap-2 rounded-lg px-1 py-2 text-left text-xs hover:bg-muted sm:justify-start sm:px-3 sm:py-3 sm:text-sm', page === key && 'bg-muted font-medium')}>
+                    <Icon className="hidden size-4 shrink-0 sm:block" />
+                    <span className="min-w-0">{label}<span className="hidden truncate text-[11px] font-normal text-muted-foreground sm:block">{hint}</span></span>
+                  </button>
+                ))}
+              </nav>
+              <ScrollRegion key={page} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5 sm:p-6">
+                {page === 'info' && <div className="flex min-h-full flex-col gap-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-2">
                   <label className="text-xs font-semibold text-foreground/80">
-                    名称 <span className="text-primary">*</span>
+                    预设名称 <span className="text-primary">*</span>
                   </label>
-                  <Input
+                  <Input aria-label="预设名称" autoFocus
                     value={form.name}
                     onChange={(e) =>
                       setForm((f) => ({ ...f, name: e.target.value }))
@@ -1434,29 +1455,7 @@ export function AgentPresetSettings({
                     placeholder="如：研究模式"
                   />
                 </div>
-                <div className="flex flex-col gap-2">
-                  <label className="text-xs font-semibold text-foreground/80">
-                    描述
-                  </label>
-                  <Input
-                    value={form.description}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, description: e.target.value }))
-                    }
-                    placeholder="一句话说明这个岗位"
-                  />
-                </div>
-              </div>
-              <div className="rounded-xl border bg-muted/15 p-4">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <div>
-                    <label className="text-sm font-semibold text-foreground/90">
-                      派生基座
-                    </label>
-                    <p className="mt-0.5 text-xs text-muted-foreground">可选：继承内置、全局或本工作区预设，减少重复配置</p>
-                  </div>
-                  <span className="rounded-full bg-background px-2 py-1 text-[10px] font-medium text-muted-foreground ring-1 ring-border">进阶</span>
-                </div>
+                    <div className="flex min-w-0 flex-col gap-2"><label className="text-xs font-semibold">继承自 · 可选</label>
                 <Select
                   value={form.baseKey || SELECT_DEFAULT_VALUE}
                   onValueChange={(v) =>
@@ -1487,46 +1486,52 @@ export function AgentPresetSettings({
                       ))}
                   </SelectContent>
                 </Select>
-                <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  只存储与基座的差异，基座升级后会自动跟随；下方字段仍可覆盖或追加。
-                  {selectedBaseOption?.reference?.presetScope === "workspace" &&
-                    "工作区基座只在当前工作区可用，提升为全局预设时会展开成独立配置。"}
-                  {form.baseKey !== "" &&
-                    !selectedBaseOption &&
-                    "当前基座不在可选范围内（已停用或属于其他作用域），保存不会改动这条基座线。"}
-                </p>
-              </div>
-              <div className="rounded-xl border bg-muted/15 p-4">
-                <div className="mb-3">
-                  <label className="text-sm font-semibold text-foreground/90">
-                    行为指令
-                  </label>
-                  <p className="mt-0.5 text-xs text-muted-foreground">追加到系统提示词，段落之间用空行分隔</p>
-                </div>
-                <Textarea
-                  value={form.promptText}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, promptText: e.target.value }))
-                  }
-                  placeholder={"## 研究模式\n\n本会话专注调研，只读不写……"}
-                  rows={6}
-                  className="min-h-32 resize-y bg-background/70 text-sm leading-6"
-                />
-              </div>
-              <div className="rounded-xl border bg-muted/15 p-4">
-                <div className="mb-4 flex items-start justify-between gap-4">
-                  <div>
-                    <label className="text-sm font-semibold text-foreground/90">
-                      委派路由
-                    </label>
-                    <p className="mt-0.5 max-w-2xl text-xs leading-5 text-muted-foreground">
-                      选择协作子会话使用的渠道和模型。留空时跟随父会话；保存的是稳定的渠道与模型绑定，不需要记忆模型 ID。
-                    </p>
+                    </div>
                   </div>
-                  <span className="shrink-0 rounded-full bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
-                    可选
-                  </span>
+                  {form.baseKey && <p className="text-xs text-muted-foreground">{selectedBaseOption ? '继承原有指令与限制，下方指令追加在后。' : '基座已不可用，未修改时保留原引用。'}</p>}
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs font-semibold text-foreground/80">
+                    一句话简介
+                  </label>
+                  <Input aria-label="一句话简介"
+                    value={form.description}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, description: e.target.value }))
+                    }
+                    placeholder="一句话说明这个岗位"
+                  />
                 </div>
+                  <div className="flex min-h-48 flex-1 flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="preset-instructions" className="text-xs font-semibold">{form.baseKey ? '补充指令' : '行为指令'}</label>
+                      <Button type="button" variant="ghost" size="sm" disabled={Boolean(form.promptText.trim())} onClick={() => setForm(f => fillPresetExample(f))}><WandSparkles size={13} />填入示例</Button>
+                    </div>
+                    <Textarea ref={instructions} id="preset-instructions" value={form.promptText} onChange={e => setForm(f => ({...f, promptText: e.target.value}))}
+                      className="min-h-32 flex-1 resize-none text-sm leading-6" placeholder="说明这个岗位要完成什么、如何工作，以及交付什么结果。" />
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => {
+                        const el = instructions.current;
+                        const start = el?.selectionStart ?? form.promptText.length;
+                        const text = (start ? '\n\n' : '') + '## 岗位职责\n\n## 工作边界\n\n## 交付要求\n';
+                        setForm(f => ({...f, promptText: f.promptText.slice(0, start) + text + f.promptText.slice(start)}));
+                        el?.focus();
+                      }}><ListPlus size={14} />插入指令框架</Button>
+                      {form.promptText.length} 字
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">未选中的 Skills 和 MCP 不会加载。<Button type="button" variant="ghost" size="sm" onClick={() => setPage('links')}>选择能力</Button></div>
+                </div>}
+                {page === 'model' && <div className="space-y-4">
+                  <div className="space-y-2"><h3 className="text-sm font-semibold">作为子代理时使用的模型</h3>
+                    <p className="text-xs text-muted-foreground">只影响新委派。直接选用此岗位不会切换主会话模型。</p>
+                    <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
+                      {[false, true].map(value => <button type="button" key={String(value)} aria-pressed={fixed === value}
+                        className={cn('rounded-md py-1.5 text-sm', fixed === value && 'bg-background shadow-sm')} onClick={() => {
+                          setFixed(value); setError('');
+                          if (!value) setForm(f => ({...f, channelId: '', modelId: ''}));
+                        }}>{value ? '指定模型' : inherited?.modelId ? '继承岗位模型' : '跟随任务'}</button>)}
+                    </div>
+                    {fixed ? <>
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-foreground/75">渠道</label>
@@ -1541,10 +1546,10 @@ export function AgentPresetSettings({
                       }
                     >
                       <SelectTrigger className="bg-background/70">
-                        <SelectValue placeholder="跟随父会话渠道" />
+                        <SelectValue placeholder="选择渠道" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={SELECT_DEFAULT_VALUE}>跟随父会话渠道</SelectItem>
+                        <SelectItem value={SELECT_DEFAULT_VALUE}>选择渠道</SelectItem>
                         {selectableChannels.map((channel) => (
                           <SelectItem key={channel.id} value={channel.id}>
                             <span className="flex min-w-0 items-center gap-2">
@@ -1569,12 +1574,12 @@ export function AgentPresetSettings({
                         <SelectValue placeholder={selectedChannel ? "选择模型" : bindingIsLegacy ? "清空旧版模型绑定" : "先选择渠道"} />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={SELECT_DEFAULT_VALUE}>跟随父会话模型</SelectItem>
+                        <SelectItem value={SELECT_DEFAULT_VALUE}>选择模型</SelectItem>
                         {bindingIsLegacy && (
                           <SelectItem value={form.modelId}>
                             <span className="flex min-w-0 flex-col">
                               <span className="truncate">旧版绑定：{form.modelId}</span>
-                              <span className="truncate text-[10px] text-muted-foreground">选择“跟随父会话模型”即可清除</span>
+                              <span className="truncate text-[10px] text-muted-foreground">选择“选择模型”即可清除</span>
                             </span>
                           </SelectItem>
                         )}
@@ -1592,7 +1597,7 @@ export function AgentPresetSettings({
                 </div>
                 {bindingIsLegacy && (
                   <p className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
-                    这是旧版仅绑定模型 ID 的配置。请选择渠道和模型来升级为明确路由，或清空模型后让它完全跟随父会话。
+                    这是旧版仅绑定模型 ID 的配置。请选择渠道和模型来升级为明确路由，或改为跟随任务。
                   </p>
                 )}
                 {bindingIsInvalid && !bindingIsLegacy && (
@@ -1610,7 +1615,8 @@ export function AgentPresetSettings({
                     当前没有同时启用 Agent 且包含可用模型的渠道。请先在渠道设置中启用渠道、Agent 内核和至少一个模型。
                   </p>
                 )}
-              </div>
+                    </> : <p className="text-xs text-muted-foreground">{inherited?.modelId ? `继承模型：${inherited.modelId}` : '按任务的子代理设置执行，未指定时采用工作区默认。'}</p>}
+                  </div>
               <div className="rounded-xl border bg-muted/15 p-4">
                 <div className="mb-3">
                   <p className="text-sm font-semibold text-foreground/90">运行策略</p>
@@ -1674,6 +1680,33 @@ export function AgentPresetSettings({
                 </div>
               </div>
               </div>
+              <div className="flex flex-col gap-4">
+                <label className="text-xs font-semibold text-foreground/80">
+                  此岗位是否可以委派子代理
+                </label>
+                <Select
+                  value={form.allowSubagents || SELECT_DEFAULT_VALUE}
+                  onValueChange={(v) =>
+                    setForm((f) => ({
+                      ...f,
+                      allowSubagents: v === SELECT_DEFAULT_VALUE ? "" : v,
+                    }))
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="跟随默认策略" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={SELECT_DEFAULT_VALUE}>
+                      跟随默认策略
+                    </SelectItem>
+                    <SelectItem value="yes">允许委派</SelectItem>
+                    <SelectItem value="no">禁止委派</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+                </div>}
+                {page === 'links' && <div className="space-y-4">
               <div className="rounded-xl border bg-muted/15 p-4">
                 <div className="mb-4">
                   <p className="text-sm font-semibold text-foreground/90">连接能力</p>
@@ -1732,43 +1765,21 @@ export function AgentPresetSettings({
               <p className="px-1 text-xs leading-5 text-muted-foreground">
                 留空表示不注入任何项；点击「全选」即可启用当前工作区的完整列表。未启用的项需要先在对应设置页开启。
               </p>
+                </div>}
+                {page === 'tools' && <div className="space-y-4">
               <div className="rounded-xl border bg-muted/15 p-4">
                 <div className="mb-3">
                   <p className="text-sm font-semibold text-foreground/90">访问边界</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">按需收窄工具和子 Agent 权限，打造更专注的工作模式</p>
                 </div>
-              <div className="flex flex-col gap-4">
-                <label className="text-xs font-semibold text-foreground/80">
-                  子 Agent 委派
-                </label>
-                <Select
-                  value={form.allowSubagents || SELECT_DEFAULT_VALUE}
-                  onValueChange={(v) =>
-                    setForm((f) => ({
-                      ...f,
-                      allowSubagents: v === SELECT_DEFAULT_VALUE ? "" : v,
-                    }))
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="跟随默认策略" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={SELECT_DEFAULT_VALUE}>
-                      跟随默认策略
-                    </SelectItem>
-                    <SelectItem value="yes">允许委派</SelectItem>
-                    <SelectItem value="no">禁止委派</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-semibold text-foreground/80">
                   能力开关
                 </label>
                 <div className="flex flex-col gap-3 rounded-lg border bg-background/50 p-4">
                   {TOOL_GROUP_OPTIONS.map((group) => {
-                    const groupDisabled = form.disabledToolGroups.includes(
+                    const inheritedOff = inherited?.disabledToolGroups?.includes(group.value);
+                    const groupDisabled = inheritedOff || form.disabledToolGroups.includes(
                       group.value,
                     );
                     const groupDefinition = AGENT_PRESET_CAPABILITY_GROUPS.find(
@@ -1785,6 +1796,7 @@ export function AgentPresetSettings({
                             </span>
                           </span>
                           <Switch
+                            disabled={inheritedOff}
                             checked={!groupDisabled}
                             onCheckedChange={(enabled) =>
                               setForm((f) => ({
@@ -1812,10 +1824,12 @@ export function AgentPresetSettings({
                             </summary>
                             <div className="flex flex-wrap gap-1.5 pt-1.5">
                               {(groupDefinition?.tools ?? []).map((tool) => {
-                                const checked = form.disabledTools.includes(tool.name);
+                                const locked = inherited?.disabledTools?.includes(tool.name);
+                                const checked = locked || form.disabledTools.includes(tool.name);
                                 return (
                                   <button
                                     key={tool.name}
+                                    disabled={locked}
                                     type="button"
                                     onClick={() => toggleDisabledTool(tool.name)}
                                     title={`${tool.label}：${tool.hint}；风险：${tool.risk}`}
@@ -1843,10 +1857,11 @@ export function AgentPresetSettings({
                 </p>
               </div>
               </div>
-              {error && <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
-            </div>
+                </div>}
+              </ScrollRegion>
             </div>
           )}
+              {error && <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
           {globalMode && editing?.scope === "builtin-meta" && (
             <p className="rounded-lg bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-300">
               这是 Profer 内置元预设，只读，不能编辑、重命名或删除。
@@ -1854,7 +1869,7 @@ export function AgentPresetSettings({
           )}
 
           <DialogFooter className="shrink-0 gap-2 border-t bg-background px-6 py-3 sm:items-center sm:gap-0 sm:px-8">
-            <p className="mr-auto hidden text-xs text-muted-foreground sm:block">保存后将在下一轮会话中生效</p>
+            <p className="mr-auto hidden text-xs text-muted-foreground sm:block">{editing ? '修改将在下一轮生效' : '创建后可在会话中选用，不切换当前预设'}</p>
             <Button
               variant="ghost"
               className="h-9 rounded-lg px-4 text-sm"
@@ -1872,7 +1887,7 @@ export function AgentPresetSettings({
                 disabled={saving}
                 className="h-9 rounded-lg px-5 text-sm shadow-sm"
               >
-                {saving ? "保存中…" : "保存预设"}
+                {saving ? "保存中…" : editing ? "保存修改" : "创建预设"}
               </Button>
             )}
           </DialogFooter>
