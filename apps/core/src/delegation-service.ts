@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentSessionMeta, SDKMessage, DelegationBlockedEvent, PermissionRequest, AskUserRequest } from '@profer/shared'
 import { getEffectiveDisabledToolNames, resolveEffectivePermissionMode, selectNewDelegationPreset } from '@profer/shared'
 import { createAgentRunContext, delegationReturnTurnId, delegationTurnId, DelegationBlockedRegistry, waitForDelegationProgress, decideDelegationBlockedWake, type AgentRunLedger, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
-import { resolveDelegationArrangement, resolveDelegationPermissionMode, buildDelegationDispatchFacts, buildDelegationPrompt, buildDelegationTaskWithSharedContext, MAX_RUNNING_DELEGATIONS_PER_PARENT } from '@profer/agent-runtime/delegation-tools'
+import { delegationModelRecovery, resolveDelegationModel, assertDelegationModelSnapshot, resolveDelegationArrangement, resolveDelegationPermissionMode, buildDelegationDispatchFacts, buildDelegationPrompt, buildDelegationTaskWithSharedContext, MAX_RUNNING_DELEGATIONS_PER_PARENT } from '@profer/agent-runtime/delegation-tools'
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, type DelegationContext, type DelegateInput, type DelegateBatchInput, type DelegationWaitInput, type DelegationAnswerInput, type DelegationToolOperations } from '@profer/agent-runtime/delegation-tool-operations'
 import { corePresetStore, resolveCorePreset } from './preset-resources'
 import type { CoreConfig } from './config'
@@ -79,10 +79,21 @@ export class CoreDelegationService implements DelegationToolOperations {
     const selected = target ? resolveCorePreset(this.config, { ...parent, presetId: target.presetId, presetReference: target, permissionMode: undefined, permissionModeSource: undefined }, workspace) : source
     return { source, selected }
   }
-  listAvailableModels(ctx: DelegationContext): Record<string, unknown> {
-    const parent = this.parent(ctx), channel = this.runtime!.listChannelConfigs().find(c => c.id === parent.channelId)
-    if (!channel || channel.enabled === false) throw new Error('当前Core渠道不可用')
-    return { channelId: channel.id, currentModelId: parent.modelId, models: channel.models?.filter(m => m.enabled) ?? [] }
+  private childPolicy(ctx: DelegationContext, parent: AgentSessionMeta) {
+    if (ctx.triggeredBy !== 'automation') return parent.childModelPolicy
+    return this.runtime!.automations.manager.listAutomationTriggers('running')
+      .find(t => t.targetSessionId === ctx.sessionId && t.runId === ctx.sourceRunId)?.execution?.childModelPolicy
+  }
+  listAvailableModels(ctx: DelegationContext, input: Pick<DelegateInput, 'channelId' | 'presetReference'> = {}): Record<string, unknown> {
+    const parent = this.parent(ctx)
+    const preset = input.presetReference ? this.resources(parent, input.presetReference, 'create').selected.preset : undefined
+    const workspace = this.runtime!.workspaces.list().find(w => w.id === parent.workspaceId)
+    const route = resolveDelegationModel({ parent, preset, policy: this.childPolicy(ctx, parent),
+      workspace: workspace?.executionPreferences?.childModel, global: () => this.runtime!.workspaces.getGlobalExecutionPreferences?.().preferences,
+      explicit: { channelId: input.channelId }, catalog: true })
+    const channel = this.runtime!.listChannelConfigs().find(c => c.id === route.channelId)
+    if (!channel || channel.enabled === false || channel.agentRuntimes && !channel.agentRuntimes.includes(parent.agentRuntime ?? 'claude')) throw new Error('目标Core渠道或runtime不可用')
+    return { channelId: channel.id, currentModelId: route.modelId, source: route.source, models: channel.models?.filter(m => m.enabled) ?? [] }
   }
   private async once(ctx: DelegationContext, operation: string, supplied: string | undefined, input: unknown, execute: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
     const id = supplied ?? ctx.operationId
@@ -119,8 +130,8 @@ export class CoreDelegationService implements DelegationToolOperations {
     this.parent(ctx, true)
     const { operationId, ...fields } = input
     return this.once(ctx, 'delegate', operationId, fields, async () => {
-      const record = this.start(ctx, fields)
-      return { delegation: this.view(record), effectivePermissionMode: record.permissionMode, effectiveModelId: record.modelId, effectivePresetReference: record.presetReference }
+      const { record, reused } = this.start(ctx, fields)
+      return { delegation: this.view(record), reused, effectivePermissionMode: record.permissionMode, effectiveModelId: record.modelId, effectivePresetReference: record.presetReference }
     })
   }
   async delegateBatch(ctx: DelegationContext, input: DelegateBatchInput): Promise<Record<string, unknown>> {
@@ -131,33 +142,57 @@ export class CoreDelegationService implements DelegationToolOperations {
   private async createBatch(ctx: DelegationContext, input: DelegateBatchInput): Promise<Record<string, unknown>> {
     this.parent(ctx, true)
     if (!Array.isArray(input.items) || !input.items.length || input.items.length > MAX_RUNNING_DELEGATIONS_PER_PARENT) throw new Error('批量委派数量无效')
-    if (this.records().filter(r => r.parentSessionId === ctx.sessionId && r.status === 'running').length + input.items.length > MAX_RUNNING_DELEGATIONS_PER_PARENT) throw new Error('父会话运行中委派超过上限')
-    const created: CoreDelegationRecord[] = [], failures: Array<{ index: number; error: string }> = []
+    const created: Array<{ record: CoreDelegationRecord; reused: boolean }> = [], failures: Array<{ index: number; error: string }> = []
     input.items.forEach((item, index) => {
       try { created.push(this.start(ctx, { ...item, task: buildDelegationTaskWithSharedContext({ sharedContext: input.sharedContext, task: item.task }) })) }
       catch (error) { failures.push({ index, error: String(error) }) }
     })
-    return { delegations: created.map(r => this.view(r)), failures }
+    return { delegations: created.map(({ record, reused }) => ({ ...this.view(record), reused })), failures }
   }
-  private start(ctx: DelegationContext, input: DelegateInput): CoreDelegationRecord {
+  private start(ctx: DelegationContext, input: DelegateInput) {
     const parent = this.assertWrite(ctx, 'delegate_agent'), runtime = this.runtime!
     this.parent(ctx, true)
     if (typeof input.task !== 'string' || !input.task.trim()) throw new Error('任务不能为空')
     if (input.role && !['explore', 'research', 'implement', 'review', 'custom'].includes(input.role)) throw new Error('委派角色无效')
+    const taskKey = input.taskKey?.trim()
+    if (input.taskKey !== undefined && (!taskKey || taskKey.length > 200)) throw new Error('taskKey 无效')
+    if (input.forceNew !== undefined && typeof input.forceNew !== 'boolean') throw new Error('forceNew 必须是布尔值')
+    const existing = taskKey && this.records().find(r => r.parentSessionId === parent.id && r.workspaceId === parent.workspaceId && r.taskKey === taskKey)
+    if (existing && !input.forceNew) {
+      const child = runtime.sessions.getMeta(existing.childSessionId)
+      const preset = input.presetReference
+      if (!child || child.workspaceId !== parent.workspaceId || child.channelId !== existing.channelId || child.modelId !== existing.modelId
+        || (input.channelId !== undefined && (!input.modelId || input.channelId !== existing.channelId))
+        || (input.modelId !== undefined && input.modelId !== existing.modelId)
+        || (input.placement !== undefined && input.placement !== existing.placement)
+        || (input.relation !== undefined && input.relation !== existing.relation)
+        || (preset && (preset.presetId !== existing.presetReference?.presetId || preset.presetScope !== existing.presetReference?.presetScope || preset.workspaceSlug !== existing.presetReference?.workspaceSlug))) {
+        throw new Error('taskKey 对应 Worker 不存在或配置不同，请核实后用 forceNew 新建')
+      }
+      return { record: existing, reused: true }
+    }
     if (this.records().filter(r => r.parentSessionId === parent.id && r.status === 'running').length >= MAX_RUNNING_DELEGATIONS_PER_PARENT) throw new Error('运行中委派超过上限')
     const arrangement = resolveDelegationArrangement(input), { source, selected } = this.resources(parent, input.presetReference, 'create')
-    const channelId = selected.preset.channelId?.trim() || parent.channelId
+    const workspace = runtime.workspaces.list().find(w => w.id === parent.workspaceId)
+    const route = resolveDelegationModel({ parent, preset: selected.preset, explicit: input, policy: this.childPolicy(ctx, parent),
+      workspace: workspace?.executionPreferences?.childModel, global: () => runtime.workspaces.getGlobalExecutionPreferences?.().preferences })
+    const { channelId, modelId } = route
     const channel = runtime.listChannelConfigs().find(c => c.id === channelId)
     const agentRuntime = parent.agentRuntime ?? 'claude'
-    if (!channel || channel.enabled === false || channel.agentRuntimes && !channel.agentRuntimes.includes(agentRuntime)) throw new Error('目标Core渠道或runtime不可用')
-    const modelId = input.modelId ?? selected.preset.modelId ?? parent.modelId
-    if (!modelId || !channel.models?.some(m => m.id === modelId && m.enabled)) throw new Error('委派模型不在所属Core的可用目录')
+    const recovery = { channelId, modelId, triggeredBy: ctx.triggeredBy }
+    if (!channel || channel.enabled === false || channel.agentRuntimes && !channel.agentRuntimes.includes(agentRuntime)) {
+      throw new Error(`目标Core渠道或runtime不可用。${delegationModelRecovery(recovery)}`)
+    }
+    if (!modelId || !channel.models?.some(m => m.id === modelId && m.enabled)) {
+      throw new Error(`委派模型不在所属Core的可用目录。${delegationModelRecovery({ ...recovery, models: channel.models })}`)
+    }
     const permissionMode = resolveDelegationPermissionMode(runtime.permissions.getMode(parent.id), selected.preset.permissionMode, agentRuntime)
     if (!source.policy.sessionCanUseSubagents) throw new Error('父级预设已禁用委派能力')
     const id = randomUUID(), now = Date.now(), task = input.task.trim(), title = (input.title?.trim() || `协作：${task}`).slice(0, 80)
     const child = runtime.sessions.create({ title, runtime: agentRuntime, workspaceId: parent.workspaceId, channelId, modelId, permissionMode, presetId: selected.preset.id, presetReference: selected.reference })
     // 继承父级能力上限，目标预设只可进一步收窄。
     runtime.sessions.updateMeta(child.id, {
+      delegationModelSnapshot: { ...route, modelId }, delegationTaskKey: taskKey,
       parentSessionId: arrangement.relation === 'subtask' ? parent.id : undefined, sourceSessionId: parent.id,
       sourceRunId: ctx.sourceRunId, sourceDelegationId: id, delegationRelation: arrangement.relation, delegationPlacement: arrangement.placement,
       rootSessionId: parent.rootSessionId ?? parent.id, sourceAutomationId: parent.sourceAutomationId,
@@ -165,16 +200,23 @@ export class CoreDelegationService implements DelegationToolOperations {
     })
     const record: CoreDelegationRecord = {
       schemaVersion: 1, delegationId: id, triggerId: delegationTurnId(id), sourceRunId: ctx.sourceRunId, parentSessionId: parent.id,
+      taskKey, delegationModelSnapshot: { ...route, modelId },
       ...arrangement, childSessionId: child.id, workspaceId: parent.workspaceId!, channelId: channel.id, modelId, title, role: input.role ?? 'custom',
       goal: task.slice(0, 1000), permissionMode, presetReference: selected.reference, status: 'running', startedAt: now, updatedAt: now,
       rootSessionId: parent.rootSessionId ?? parent.id, blockedEvents: [], parentPolicy: source.policy,
     }
-    const index = this.store.read(); index.records.push(record)
+    const index = this.store.read()
+    if (existing) {
+      const previous = index.records.find(r => r.delegationId === existing.delegationId)
+      if (previous) delete previous.taskKey
+    }
+    index.records.push(record)
     try { this.store.write(index) } catch (error) { this.failure = error; runtime.sessions.updateMeta(child.id, { delegationStatus: 'failed' }); throw error }
+    if (existing && runtime.sessions.getMeta(existing.childSessionId)) runtime.sessions.updateMeta(existing.childSessionId, { delegationTaskKey: undefined })
     this.publishSession(record)
     try { this.run(record, buildDelegationPrompt({ parentSessionId: parent.id, delegationId: id, role: record.role, task, expectedOutput: input.expectedOutput, relation: record.relation })) }
     catch (error) { this.finish(record, 'failed', String(error), undefined, undefined, false); throw error }
-    return record
+    return { record, reused: false }
   }
   private run(record: CoreDelegationRecord, prompt: string): void {
     const runtime = this.runtime!, session = runtime.sessions.getMeta(record.childSessionId)
@@ -313,12 +355,18 @@ export class CoreDelegationService implements DelegationToolOperations {
     if (typeof input.message !== 'string' || !input.message.trim()) throw new Error('追加指令不能为空')
     const child = this.runtime!.sessions.getMeta(previous.childSessionId)
     if (!child || child.workspaceId !== parent.workspaceId) throw new Error('原委派子会话不存在或工作区不符')
+    assertDelegationModelSnapshot(child)
+    if (child.channelId !== previous.channelId || child.modelId !== previous.modelId) throw new Error('原 Worker 渠道或模型已变更')
     const { selected, source } = this.resources(parent, previous.presetReference, 'continue')
     const channel = this.runtime!.listChannelConfigs().find(c => c.id === previous.channelId)
-    if (!channel || channel.enabled === false || !channel.models?.some(m => m.id === previous.modelId && m.enabled)) throw new Error('委派原渠道或模型已不可用')
+    const recovery = { channelId: previous.channelId, modelId: previous.modelId, triggeredBy: ctx.triggeredBy, continuing: true }
+    if (!channel || channel.enabled === false || !channel.models?.some(m => m.id === previous.modelId && m.enabled)) {
+      const supported = channel && channel.enabled !== false && (!channel.agentRuntimes || channel.agentRuntimes.includes(child.agentRuntime ?? 'claude'))
+      throw new Error(`委派原渠道或模型已不可用。${delegationModelRecovery({ ...recovery, models: supported ? channel.models : undefined })}`)
+    }
     if (this.runtime!.coordinator.ownership.getOwner(child.id)) throw new Error('原子会话仍有运行占用，不能续跑')
     if (child.agentRuntime !== parent.agentRuntime) throw new Error('子会话runtime与父级已不匹配')
-    if (channel.agentRuntimes && !channel.agentRuntimes.includes(child.agentRuntime ?? 'claude')) throw new Error('原渠道已禁用当前runtime')
+    if (channel.agentRuntimes && !channel.agentRuntimes.includes(child.agentRuntime ?? 'claude')) throw new Error(`原渠道已禁用当前runtime。${delegationModelRecovery(recovery)}`)
     const mode = resolveEffectivePermissionMode(selected.preset.permissionMode, this.runtime!.permissions.getMode(parent.id))
     this.runtime!.sessions.updateMeta(child.id, { permissionMode: mode, permissionModeSource: 'preset', delegationStatus: 'running' })
     const record = this.mutate(previous.delegationId, r => {

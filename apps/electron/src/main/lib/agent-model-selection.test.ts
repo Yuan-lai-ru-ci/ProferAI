@@ -89,6 +89,13 @@ describe('Agent 模型渠道校验', () => {
     })).toThrow('模型不属于当前渠道或未启用')
   })
 
+  test('委派询问只列出当前可用型号；定时触发不进入问答', () => {
+    const input = { channelId: 'pi-only-channel', modelId: 'removed', runtime: 'pi', purpose: '创建协作子会话' } as const
+    expect(() => assertEnabledModelForChannel({ ...input, delegation: { triggeredBy: 'user' } })).toThrow(/同渠道可用型号：\["enabled-model"\].*AskUserQuestion/)
+    expect(() => assertEnabledModelForChannel({ ...input, delegation: { triggeredBy: 'automation' } })).toThrow('不等待问答')
+    expect(() => assertEnabledModelForChannel({ ...input, delegation: { continuing: true } })).toThrow('保留原会话')
+  })
+
   test('Given 渠道同时开放 Pi 与 Claude When 按 Claude 校验 Then 允许使用', () => {
     writeChannels(['pi', 'claude'])
     expect(assertEnabledModelForChannel({

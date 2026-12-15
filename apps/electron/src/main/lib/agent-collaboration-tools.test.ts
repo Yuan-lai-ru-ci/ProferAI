@@ -31,7 +31,7 @@ mock.module('./agent-headless-runner-registry', () => ({
   stopRegisteredAgent: (id: string) => { stopped.push(id) },
 }))
 mock.module('./agent-workspace-manager', () => ({ getAgentWorkspace: () => ({ slug: 'project' }) }))
-mock.module('./agent-model-selection', () => ({ assertEnabledModelForChannel: ({ modelId }: { modelId: string }) => modelId, listEnabledAgentModelsForChannel: () => ({ models: [] }) }))
+mock.module('./agent-model-selection', () => ({ assertEnabledModelForChannel: ({ modelId }: { modelId: string }) => modelId, listEnabledAgentModelsForChannel: (channelId: string) => ({ channelId, models: [] }) }))
 mock.module('./agent-delegation-preset', () => ({ resolveDelegationPreset: () => resolvedPreset, resolveNewDelegationPreset: () => resolvedPreset }))
 let resolvedPreset: {
   reference: { presetId: string; presetScope: 'workspace'; workspaceSlug: string }
@@ -108,6 +108,8 @@ describe('真实会话派工', () => {
       preset: { id: 'code', name: '代码', permissionMode: 'auto', channelId: 'bound-channel', modelId: 'bound-model' },
     }
     const { invoke } = setup()
+    const catalog = await invoke('list_available_agent_models', { presetReference: resolvedPreset.reference })
+    expect(catalog.channelId).toBe('bound-channel')
     const { delegation } = await invoke('delegate_agent', { task: '跨渠道委派' })
     expect(delegation.channelId).toBe('bound-channel')
     expect(delegation.modelId).toBe('bound-model')
@@ -260,7 +262,7 @@ describe('真实会话派工', () => {
     const b = await invoke('delegate_agent', { task: '完全相同正文' })
     expect(a.delegation.childSessionId).not.toBe(b.delegation.childSessionId)
   })
-  test('taskKey 批量重复与持久化恢复不双建，续跑取 child 最新模型渠道', async () => {
+  test('taskKey 批量重复与持久化恢复不双建，历史会话取最新模型，新 Worker 拒绝路由漂移', async () => {
     const { source, invoke } = setup()
     const batch = await invoke('delegate_agents', { items: [{ task: '一', taskKey: 'batch-key' }, { task: '重复', taskKey: 'batch-key' }] })
     expect(batch.createdCount).toBe(1)
@@ -277,10 +279,8 @@ describe('真实会话派工', () => {
     expect(runs[1]!.input).toMatchObject({ sessionId: 'recovered-worker', channelId: 'new-channel', modelId: 'new-model' })
     runs[0]!.handlers.onComplete?.([])
     sessions.get(batch.delegations[0].childSessionId)!.modelId = 'changed-model'
-    const next = invoke('continue_delegation', { delegationId: batch.delegations[0].delegationId, message: '下一步' })
-    runs[2]!.handlers.onComplete?.([])
-    await next
-    expect(runs[2]!.input.modelId).toBe('changed-model')
+    await expect(invoke('continue_delegation', { delegationId: batch.delegations[0].delegationId, message: '下一步' })).rejects.toThrow('forceNew')
+    expect(runs).toHaveLength(2)
   })
 
   test('继续委派复用 taskId 并生成新的 triggerId', async () => {

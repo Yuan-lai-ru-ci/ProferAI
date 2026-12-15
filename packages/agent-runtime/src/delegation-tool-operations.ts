@@ -9,7 +9,7 @@ export interface DelegationContext {
   workspaceId?: string
   agentRuntime?: AgentRuntime
   permissionMode?: ProferPermissionMode
-  triggeredBy?: 'user' | 'automation' | 'delegation' | 'goal'
+  triggeredBy?: import('@profer/shared').AgentRunInitiator
   signal?: AbortSignal
   /** 宿主命令或真实工具调用身份；只用于业务防重，不是授权证明。 */
   operationId?: string
@@ -19,6 +19,9 @@ export interface DelegateInput {
   title?: string
   role?: AgentDelegationRole
   task: string
+  taskKey?: string
+  forceNew?: boolean
+  channelId?: string
   expectedOutput?: string
   modelId?: string
   presetReference?: PresetReference
@@ -38,7 +41,7 @@ export interface DelegationAnswerInput {
   permissionBehavior?: 'allow' | 'deny'
 }
 export interface DelegationToolOperations {
-  listAvailableModels(ctx: DelegationContext): Record<string, unknown>
+  listAvailableModels(ctx: DelegationContext, target?: Pick<DelegateInput, 'channelId' | 'presetReference'>): Record<string, unknown>
   delegate(ctx: DelegationContext, input: DelegateInput): Promise<Record<string, unknown>>
   delegateBatch(ctx: DelegationContext, input: DelegateBatchInput): Promise<Record<string, unknown>>
   wait(ctx: DelegationContext, input: DelegationWaitInput): Promise<Record<string, unknown>>

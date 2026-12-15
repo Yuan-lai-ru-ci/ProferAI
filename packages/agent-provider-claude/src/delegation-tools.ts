@@ -17,11 +17,11 @@ export async function injectClaudeDelegationTools(
   const fields = {
     operationId: z.string().min(1).max(200).optional(),
     title: z.string().optional(), role: z.enum(['explore', 'research', 'implement', 'review', 'custom']).optional(),
-    task: z.string().trim().min(1), expectedOutput: z.string().optional(), modelId: z.string().min(1).optional(), presetReference: reference,
+    task: z.string().trim().min(1), expectedOutput: z.string().optional(), taskKey: z.string().trim().min(1).max(200).optional(), forceNew: z.boolean().optional(), channelId: z.string().min(1).optional(), modelId: z.string().min(1).optional(), presetReference: reference,
     placement: z.enum(['current', 'child', 'independent']).optional(), relation: z.enum(['subtask', 'independent']).optional(),
   }
   const schemas: Record<string, Record<string, ZodType>> = {
-    list_available_agent_models: {}, delegate_agent: fields,
+    list_available_agent_models: { presetReference: reference, channelId: fields.channelId }, delegate_agent: fields,
     delegate_agents: { operationId: z.string().min(1).max(200).optional(), sharedContext: z.string().optional(), items: z.array(z.object(fields)).min(1).max(50) },
     wait_for_delegations: { delegationIds: z.array(z.string()).optional(), mode: z.enum(['all', 'any']).optional(), minCompleted: z.number().int().min(1).max(50).optional(), timeoutSeconds: z.number().int().min(1).max(7200).optional() },
     list_delegations: { includeCompleted: z.boolean().optional() }, get_delegation_results: { delegationIds: z.array(z.string()).min(1).max(50) },
@@ -36,7 +36,7 @@ export async function injectClaudeDelegationTools(
     answer_delegation_question: '回答子Agent阻塞；权限允许仍须宿主审批。', continue_delegation: '在原子会话追加指令并续跑。',
   }
   async function dispatch(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (name === 'list_available_agent_models') return operations.listAvailableModels(ctx)
+    if (name === 'list_available_agent_models') return operations.listAvailableModels(ctx, args as Pick<DelegateInput, 'channelId' | 'presetReference'>)
     if (name === 'delegate_agent') return operations.delegate(ctx, args as unknown as DelegateInput)
     if (name === 'delegate_agents') return operations.delegateBatch(ctx, args as unknown as Parameters<DelegationToolOperations['delegateBatch']>[1])
     if (name === 'wait_for_delegations') return operations.wait(ctx, args as Parameters<DelegationToolOperations['wait']>[1])

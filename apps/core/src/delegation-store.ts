@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import type { RecoveredDelegationState } from '@profer/agent-runtime/delegation-tools'
 
 export interface CoreDelegationRecord extends RecoveredDelegationState {
+  taskKey?: string
+  delegationModelSnapshot?: import('@profer/shared').AgentSessionMeta['delegationModelSnapshot']
   schemaVersion: 1
   sourceRunId?: string
   workspaceId: string

@@ -193,3 +193,62 @@ ${sharedContext}
 子任务：
 ${task}`
 }
+
+/** 先确定目标渠道，再在该渠道内应用旧 modelId 覆盖。目录查询允许暂缺型号。 */
+export function resolveDelegationModel(input: {
+  parent: { channelId?: string; modelId?: string }
+  preset?: { channelId?: string; modelId?: string }
+  policy?: import('@profer/shared').ChildModelPolicy
+  workspace?: import('@profer/shared').ExecutionModelRoute | null
+  global?: () => import('@profer/shared').ExecutionPreferences | undefined
+  explicit?: { channelId?: string; modelId?: string }
+  catalog?: boolean
+}) {
+  const { parent, preset, policy, workspace, explicit } = input
+  const parentChannelId = parent.channelId?.trim(), parentModelId = parent.modelId?.trim()
+  function selectRoute() {
+    if (explicit?.channelId !== undefined) return { ...explicit, source: 'explicit' as const }
+    if (preset?.channelId != null || preset?.modelId != null) {
+      return { channelId: preset.channelId ?? parentChannelId, modelId: preset.modelId, source: 'preset' as const }
+    }
+    if (policy?.mode === 'fixed') return { ...policy.route, source: 'task' as const }
+    if (!policy) {
+      if (workspace) return { ...workspace, source: 'workspace' as const }
+      // null 明确跟随父会话。只在真正继承时读取全局，保留执行快照的实际来源。
+      const global = workspace === undefined ? input.global?.()?.childModel : undefined
+      if (global) return { ...global, source: 'global' as const }
+    }
+    return { channelId: parentChannelId, modelId: parentModelId, source: 'parent' as const }
+  }
+  const target = selectRoute()
+  const channelId = target.channelId?.trim()
+  const modelId = (explicit?.modelId !== undefined ? explicit.modelId : target.modelId)?.trim()
+  if (!channelId) throw new Error('委派目标渠道不能为空，请重新选择渠道和模型')
+  if (!input.catalog && !modelId) throw new Error('委派目标没有绑定模型，请指定 modelId')
+  return { channelId, modelId, source: explicit?.modelId !== undefined ? 'explicit' as const : target.source, parentChannelId, parentModelId }
+}
+
+/** 只在路由校验失败时返回给父 Agent，批量操作由父 Agent 合并询问，后台运行不等待交互。 */
+export function delegationModelRecovery(input: {
+  channelId: string
+  modelId?: string
+  models?: readonly { id: string; enabled: boolean }[]
+  triggeredBy?: import('@profer/shared').AgentRunInitiator
+  continuing?: boolean
+}): string {
+  const route = JSON.stringify({ channelId: input.channelId, modelId: input.modelId })
+  if (input.triggeredBy && input.triggeredBy !== 'user') {
+    return `目标 ${route} 不可用。保留配置并报告受阻，不等待问答，不自动换模或重派。`
+  }
+  const candidates = input.models?.filter(m => m.enabled && m.id !== input.modelId).slice(0, 3).map(m => m.id)
+  const choices = candidates?.length ? `同渠道可用型号：${JSON.stringify(candidates)}。` : '请先查询可用渠道的模型目录，无可选型号时提示用户恢复配置。'
+  const action = input.continuing ? '保留原会话，确认后才能另建子会话。' : '确认后仅对失败项显式指定 channelId 和 modelId 重试，勿重派已成功项。'
+  return `目标 ${route} 不可用。${choices}有替代项时请酌情用 AskUserQuestion 询问是否改用候选或暂不执行，无法使用问答时直接告知用户并等待确认，同类失败合并询问。${action}不得静默换模或修改偏好。`
+}
+
+export function assertDelegationModelSnapshot(child: AgentSessionMeta) {
+  const snapshot = child.delegationModelSnapshot
+  if (snapshot && (child.channelId !== snapshot.channelId || child.modelId !== snapshot.modelId)) {
+    throw new Error('原 Worker 渠道或模型已变更，请恢复原配置或用 forceNew 新建')
+  }
+}

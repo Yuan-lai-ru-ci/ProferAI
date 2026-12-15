@@ -40,6 +40,7 @@ import {
   runAgentHeadless,
 } from './agent-service'
 import {
+  resolveDelegationModel, assertDelegationModelSnapshot,
   MAX_RUNNING_DELEGATIONS_PER_PARENT,
   buildRecoveredDelegationState,
   buildDelegationTaskWithSharedContext,
@@ -55,6 +56,7 @@ import {
   type AgentDelegationStatus,
 } from './agent-collaboration-utils'
 import { assertEnabledModelForChannel, listEnabledAgentModelsForChannel } from './agent-model-selection'
+import { globalExecutionPreferences } from './execution-preferences'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { resolveDelegationPreset, resolveNewDelegationPreset } from './agent-delegation-preset'
 import {
@@ -289,6 +291,7 @@ interface DelegateAgentArgs {
   taskKey?: string
   forceNew?: boolean
   expectedOutput?: string
+  channelId?: string
   modelId?: string
   presetReference?: PresetReference
   placement?: DelegationPlacement
@@ -847,13 +850,15 @@ function prepareDelegationContinuation(
 ): AgentSessionMeta {
   const child = getAgentSessionMeta(record.childSessionId)
   if (!child) throw new Error(`委派执行会话不存在: ${record.childSessionId}`)
-  // child 持久化配置是续跑权威来源，避免活记录与重启恢复使用不同模型/渠道。
+  // 旧 Worker 没有快照，继续按原有会话的最新绑定恢复。
+  assertDelegationModelSnapshot(child)
   const continuationChannelId = child.channelId ?? record.channelId
   const continuationModelId = assertEnabledModelForChannel({
     channelId: continuationChannelId,
     modelId: child.modelId ?? record.modelId,
     runtime: child.agentRuntime ?? ctx.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
     purpose: '续跑原 Worker',
+    delegation: { triggeredBy: ctx.triggeredBy, continuing: true },
   })
   record.channelId = continuationChannelId
   record.modelId = continuationModelId
@@ -958,15 +963,32 @@ function getCurrentParentPermissionMode(
   return latestParent?.permissionMode ?? parent?.permissionMode ?? fallback
 }
 
-function getAvailableAgentModels(ctx: CollaborationToolContext): Record<string, unknown> {
-  const currentModelId = ctx.modelId?.trim() || undefined
+type ModelQuery = Pick<DelegateAgentArgs, 'channelId' | 'presetReference'>
+
+function taskChildModel(ctx: CollaborationToolContext, parent?: AgentSessionMeta) {
+  if (ctx.triggeredBy !== 'automation') return parent?.childModelPolicy
+  // 指定会话的单次策略取自触发记录，绝不覆盖用户会话配置。
+  const { listAutomationTriggers } = require('./automation-manager') as typeof import('./automation-manager')
+  return listAutomationTriggers('running').find(t => t.targetSessionId === ctx.sessionId)?.execution?.childModelPolicy
+}
+
+function getAvailableAgentModels(ctx: CollaborationToolContext, input: ModelQuery = {}): Record<string, unknown> {
+  const parent = getAgentSessionMeta(ctx.sessionId)
+  const workspaceId = parent?.workspaceId ?? ctx.workspaceId
+  const workspace = workspaceId ? getAgentWorkspace(workspaceId) : undefined
+  const preset = input.presetReference ? resolveNewDelegationPreset(input.presetReference, workspace?.slug).preset : undefined
+  const route = resolveDelegationModel({ parent: ctx, preset, policy: taskChildModel(ctx, parent),
+    workspace: workspace?.executionPreferences?.childModel, global: globalExecutionPreferences,
+    explicit: { channelId: input.channelId }, catalog: true })
+  const currentModelId = route.modelId
   const summary = listEnabledAgentModelsForChannel(
-    ctx.channelId,
+    route.channelId,
     '读取协作子会话可用模型',
     ctx.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
   )
   return {
     channelId: summary.channelId,
+    source: route.source,
     channelName: summary.channelName,
     provider: summary.provider,
     currentModelId,
@@ -979,7 +1001,7 @@ function getAvailableAgentModels(ctx: CollaborationToolContext): Record<string, 
     })),
     modelCount: summary.models.length,
     note: summary.models.length > 0
-      ? '创建协作子会话时，可从 models[].id 中选择 modelId；不传则继承 currentModelId。'
+      ? '指定模型时请使用同一目录的 channelId 与 modelId。'
       : '当前渠道没有启用的 Agent 模型，请先在渠道设置中启用模型。',
   }
 }
@@ -1064,7 +1086,9 @@ function findDelegationByTaskKey(
 function assertCompatibleTaskWorker(record: DelegationRecord, args: DelegateAgentArgs): void {
   const child = getAgentSessionMeta(record.childSessionId)
   if (!child) throw new Error('原 Worker 已不存在；核实后用 forceNew 显式新建')
-  if ((args.placement !== undefined && args.placement !== record.placement)
+  assertDelegationModelSnapshot(child)
+  if ((args.channelId !== undefined && (!args.modelId || args.channelId !== child.channelId))
+    || (args.placement !== undefined && args.placement !== record.placement)
     || (args.relation !== undefined && args.relation !== record.relation)
     || (args.modelId !== undefined && args.modelId !== (child.modelId ?? record.modelId))) {
     throw new Error('taskKey 已绑定不同位置、关系或模型的 Worker；请续跑原委派，或用 forceNew 显式新建')
@@ -1121,21 +1145,22 @@ function startDelegation(
 
   // 会话持久化后的工作区是唯一权威来源。工具调用上下文可能来自已切换项目的旧流，
   // 不能让它把子会话创建或执行到另一个项目中。
-  const workspaceSlug = workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined
+  const workspace = workspaceId ? getAgentWorkspace(workspaceId) : undefined
+  const workspaceSlug = workspace?.slug
   if (workspaceId && !workspaceSlug) {
     throw new Error(`父会话工作区不存在: ${workspaceId}`)
   }
   // 所有可能失败的校验都必须发生在晋升草稿父会话之前，避免失败调用产生可见副作用。
   const resolvedPreset = resolveNewDelegationPreset(args.presetReference, workspaceSlug)
-  const effectiveChannelId = resolvedPreset.preset.channelId?.trim() || ctx.channelId
-  if (resolvedPreset.preset.channelId && !args.modelId && !resolvedPreset.preset.modelId) {
-    throw new Error(`预设「${resolvedPreset.preset.name}」已绑定渠道，但没有绑定模型`)
-  }
-  const requestedModelId = args.modelId ?? resolvedPreset.preset.modelId ?? ctx.modelId?.trim() ?? undefined
+  const route = resolveDelegationModel({ parent: ctx, preset: resolvedPreset.preset,
+    policy: taskChildModel(ctx, parent), workspace: workspace?.executionPreferences?.childModel, global: globalExecutionPreferences,
+    explicit: args })
+  const { channelId: effectiveChannelId, modelId: requestedModelId } = route
   const effectiveModelId = assertEnabledModelForChannel({
     channelId: effectiveChannelId,
     modelId: requestedModelId,
     runtime: inheritedRuntime,
+    delegation: { triggeredBy: ctx.triggeredBy },
     purpose: args.modelId !== undefined
       ? '创建协作子会话'
       : resolvedPreset.preset.modelId
@@ -1180,6 +1205,7 @@ function startDelegation(
     rootSessionId,
     sourceDelegationId: delegationId,
     delegationTaskKey: taskKey,
+    delegationModelSnapshot: effectiveModelId ? { ...route, modelId: effectiveModelId } : undefined,
     // 继承父会话的定时任务来源，保留自动化血缘；前端以 sourceDelegationId 优先
     // 展示委派徽章，不会被误判为定时任务（#993）。
     sourceAutomationId: effectiveParent?.sourceAutomationId,
@@ -1296,14 +1322,15 @@ function buildCollaborationSchemas(z: ZodModule['z']) {
     taskKey: nonBlankString.max(200).optional().describe('可选显式业务任务键；同来源会话和工作区内命中则只返回原 Worker，不执行本次 task；追加用 continue_delegation'),
     forceNew: z.boolean().optional().describe('显式新建并让同 taskKey 后续定位新 Worker；不停止或删除原 Worker'),
     expectedOutput: z.string().optional().describe('希望子 Agent 最终返回的格式或要点'),
-    modelId: nonBlankString.optional().describe('可选目标模型 ID；显式传入时覆盖目标预设绑定模型；不传且预设未绑定时继承父会话当前模型'),
+    channelId: nonBlankString.optional().describe('指定渠道须同时提供对应的 modelId'),
+    modelId: nonBlankString.optional().describe('覆盖目标预设或默认模型'),
     presetReference: buildZodDelegationPresetReferenceSchema(z),
     placement: z.enum(['current', 'child', 'independent']).optional().describe('承接位置：current 为父时间线投影且执行上下文隔离；child 为子会话（省略兼容旧调用）；independent 为独立工作会话'),
     relation: z.enum(['subtask', 'independent']).optional().describe('工作关系：subtask 随父停止；independent 保留来源且不随来源会话停止'),
   }
   const delegateItem = z.object(delegateFields)
   return {
-    availableModels: {},
+    availableModels: { channelId: delegateFields.channelId, presetReference: delegateFields.presetReference },
     delegate: delegateFields,
     delegateBatch: {
       sharedContext: z.string().optional().describe('批量子任务共用背景，会自动拼接到每个子任务前'),
@@ -1359,10 +1386,10 @@ export async function injectAgentCollaborationMcpServer(
   const tools = [
       sdk.tool(
         'list_available_agent_models',
-        '列出当前父会话渠道下已启用、可用于协作子 Agent 的模型。需要给 delegate_agent/delegate_agents 指定 modelId 前应先调用此工具。',
+        '按目标预设或渠道列出可用模型。指定型号前先查此目录。',
         schemas.availableModels,
-        async () => {
-          return jsonResult(getAvailableAgentModels(ctx))
+        async (args) => {
+          return jsonResult(getAvailableAgentModels(ctx, args))
         },
         { annotations: { readOnlyHint: true } },
       ),
@@ -1667,6 +1694,7 @@ export function buildPiCollaborationTools(
     taskKey: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: '显式任务键；同来源会话和工作区内命中只返回原 Worker，不执行本次 task；追加用 continue_delegation' })),
     forceNew: Type.Optional(Type.Boolean({ description: '显式新建并替换 taskKey 的后续定位，不停止或删除原 Worker' })),
     expectedOutput: Type.Optional(Type.String({ description: '希望子 Agent 最终返回的格式或要点' })),
+    channelId: Type.Optional(Type.String({ minLength: 1 })),
     modelId: Type.Optional(Type.String({ description: '可选目标模型 ID' })),
     presetReference: buildTypeBoxDelegationPresetReferenceSchema(Type),
     placement: Type.Optional(Type.Union([Type.Literal('current'), Type.Literal('child'), Type.Literal('independent')], { description: '承接位置：current 为父时间线投影且执行上下文隔离；child 为子会话（省略兼容旧调用）；independent 为独立工作会话' })),
@@ -1684,10 +1712,10 @@ export function buildPiCollaborationTools(
     sdk.defineTool({
       name: 'mcp__collaboration__list_available_agent_models',
       label: '列出可用模型',
-      description: '列出当前父会话渠道下已启用、可用于协作子 Agent 的模型。需要给 delegate_agent/delegate_agents 指定 modelId 前应先调用此工具。',
-      parameters: Type.Object({}),
-      async execute() {
-        return piJsonResult(getAvailableAgentModels(ctx))
+      description: '按目标预设或渠道列出可用模型。指定型号前先查此目录。',
+      parameters: Type.Object({ channelId: Type.Optional(Type.String({ minLength: 1 })), presetReference: buildTypeBoxDelegationPresetReferenceSchema(Type) }),
+      async execute(_id: string, params: unknown) {
+        return piJsonResult(getAvailableAgentModels(ctx, params as ModelQuery))
       },
     }),
     sdk.defineTool({

@@ -4,6 +4,7 @@
  * 在协作委派时验证目标渠道和模型的可用性。
  */
 
+import { delegationModelRecovery } from '@profer/agent-runtime/delegation-tools'
 import { getVisibleChannelById } from './channel-manager'
 import { DEFAULT_AGENT_RUNTIME, isChannelEnabledForRuntime } from '@profer/shared'
 import type { AgentRuntime, ChannelModel, ProviderType } from '@profer/shared'
@@ -26,6 +27,7 @@ export function assertEnabledModelForChannel(input: {
   modelId?: string
   runtime?: AgentRuntime
   purpose: string
+  delegation?: { triggeredBy?: 'user' | 'automation' | 'goal' | 'delegation'; continuing?: boolean }
 }): string | undefined {
   if (input.modelId == null) return undefined
   const runtime = input.runtime ?? DEFAULT_AGENT_RUNTIME
@@ -38,14 +40,17 @@ export function assertEnabledModelForChannel(input: {
     throw new Error(`${input.purpose}需要可用的 channelId`)
   }
 
-  const channel = getVisibleChannelById(input.channelId)
+  const channelId = input.channelId
+  const channel = getVisibleChannelById(channelId)
+  const recovery = (models?: ChannelModel[]) => input.delegation
+    ? `。${delegationModelRecovery({ ...input.delegation, channelId, modelId, models })}` : ''
   if (!channel || !isChannelEnabledForRuntime(channel, runtime)) {
-    throw new Error(`${input.purpose}引用的渠道不存在、未启用或未开放 Agent: ${input.channelId}`)
+    throw new Error(`${input.purpose}引用的渠道不存在、未启用或未开放 Agent: ${channelId}${recovery()}`)
   }
 
   const model = channel.models.find((item) => item.id === modelId && item.enabled)
   if (!model) {
-    throw new Error(`${input.purpose}模型不属于当前渠道或未启用: ${modelId}`)
+    throw new Error(`${input.purpose}模型不属于当前渠道或未启用: ${modelId}${recovery(channel.models)}`)
   }
 
   return modelId
