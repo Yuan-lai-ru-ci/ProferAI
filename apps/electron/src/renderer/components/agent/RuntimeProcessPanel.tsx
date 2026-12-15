@@ -1,9 +1,8 @@
 import * as React from 'react'
-import { atom, useAtom, useAtomValue, useStore } from 'jotai'
-import { Check, ChevronDown, ChevronUp, CircleAlert, ExternalLink, History, Loader2, RefreshCw, Square, Terminal } from 'lucide-react'
+import { useAtom, useAtomValue, useStore } from 'jotai'
+import { Check, ChevronDown, ChevronUp, CircleAlert, ExternalLink, Loader2, RefreshCw, Square, Terminal } from 'lucide-react'
 import type { BackgroundCommandSnapshot, SessionProcessInfo, SDKBackgroundTaskSummary } from '@profer/shared'
 import { sdkBackgroundTasksAtomFamily, agentSessionTaskPanelModeAtomFamily, reviewedBackgroundTaskFailuresAtomFamily } from '@/atoms/agent-atoms'
-import { AgentComposerToolTrigger } from '../ai-elements/composer/ComposerTool'
 import { ScrollRegion } from '../ai-elements/scroll-region'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -11,15 +10,7 @@ import {
 } from '@profer/ui/primitives/alert-dialog'
 import { toast } from 'sonner'
 
-// history 只保留工具栏的回看入口，不占用输入框上方的空间。
-export type TaskPanelMode = 'closed' | 'open' | 'history'
-export function TaskHistoryButton({ sessionId }: { sessionId: string }) {
-  const [mode, setMode] = useAtom(agentSessionTaskPanelModeAtomFamily(sessionId))
-  if (mode !== 'history') return null
-  return <AgentComposerToolTrigger label="后台命令历史" tooltip="后台命令历史" onClick={() => setMode('open')}>
-    <History className="size-4" />
-  </AgentComposerToolTrigger>
-}
+const COMPLETION_NOTICE_MS = 3000
 
 const TERMINAL_SDK_TASK_STATUSES = new Set(['exited', 'completed', 'failed', 'stopped', 'killed', 'cancelled'])
 
@@ -62,14 +53,14 @@ interface TaskRailProps {
 export function TaskRail({ count, failedCount, open, onToggle, children, latest }: TaskRailProps) {
   const regionId = React.useId()
   const Chevron = open ? ChevronDown : ChevronUp
-  const finished = latest === 'completed' ? '后台命令已完成' : latest === 'stopped' ? '后台命令已停止' : '后台命令历史'
+  const finished = latest === 'stopped' ? '后台命令已停止' : '后台命令已完成'
   return (
     <section aria-label="后台任务与服务" className="service-rail relative min-w-0 rounded-t-[24px] border-x-[0.5px] border-t-[0.5px] border-border bg-muted/25 pb-5">
       <button type="button" aria-expanded={open} aria-controls={open ? regionId : undefined} onClick={onToggle}
         className="flex h-9 w-full items-center gap-2 rounded-t-[24px] px-4 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus/30">
         {count > 0 ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
           : failedCount ? <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-            : latest === 'completed' ? <Check className="size-3.5 shrink-0 text-success" /> : <History className="size-3.5 shrink-0" />}
+            : latest === 'stopped' ? <Square className="size-3.5 shrink-0" /> : <Check className="size-3.5 shrink-0 text-success" />}
         <span className="flex min-w-0 flex-1 items-center gap-2" aria-live="polite">
           {count > 0 ? <span className="truncate">{count} 个任务运行中</span> : !failedCount && <span className="truncate">{finished}</span>}
           {failedCount > 0 && <span className="shrink-0 text-destructive">{failedCount} 项失败</span>}
@@ -122,6 +113,7 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
     return () => { version++; off() }
   }, [sessionId])
 
+  const noticeUntil = latest && latest.status !== 'failed' ? (latest.endedAt ?? latest.startedAt) + COMPLETION_NOTICE_MS : 0
   const previousCount = React.useRef(0)
   React.useEffect(() => {
     const wasRunning = previousCount.current > 0
@@ -132,13 +124,14 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
     }
     if (!latest) { setMode('closed'); return }
     if (viewingOutput || (open && !wasRunning) || mode === 'history') return
-    const remaining = Math.max(0, (latest.endedAt ?? latest.startedAt) + 3000 - Date.now())
-    if (latest.status === 'failed' || !remaining) { setMode('history'); return }
+    const remaining = noticeUntil - Date.now()
+    if (remaining <= 0) { setMode('history'); return }
     const timer = window.setTimeout(() => setMode('history'), remaining)
     return () => window.clearTimeout(timer)
-  }, [count, failures.length, mode, latest, open, viewingOutput, setMode])
+  }, [count, failures.length, mode, latest, noticeUntil, open, viewingOutput, setMode])
 
-  if (!count && !failures.length && (!latest || mode === 'history' || (mode === 'closed' && latest.status === 'failed'))) return null
+  // 恢复旧会话时首帧就隐藏过期提示，不等 effect 再收起输入区。
+  if (!count && !failures.length && (!latest || mode === 'history' || (!open && noticeUntil <= Date.now()))) return null
   const toggle = () => {
     if (open && failures.length) {
       setReviewed(previous => [...previous, ...failures.map(t => t.taskId)].slice(-64))

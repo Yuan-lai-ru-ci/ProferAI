@@ -3,7 +3,7 @@ import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createStore } from 'jotai'
 import { Dialog } from '@profer/ui/primitives/dialog'
-import { TaskRail, activeSdkShellTasks, extraSdkTasks, serviceUrl, sdkTaskServiceCount } from './RuntimeProcessPanel'
+import { RuntimeProcessPanel, TaskRail, activeSdkShellTasks, extraSdkTasks, serviceUrl, sdkTaskServiceCount } from './RuntimeProcessPanel'
 import { ActiveTasksBar } from './ActiveTasksBar'
 import { CommandHistory, TaskOutput } from './BackgroundTaskControls'
 import { activeTasks, asTask, createCommandAtom, watchOutput } from './background-command-state'
@@ -24,6 +24,18 @@ test('任务和服务共用一行入口，展开前不挂载明细，失败提�
   expect(closed).not.toContain('测试明细')
   expect(render(true, 3, 0)).toContain('测试明细')
   expect(render(false, 0, 1)).not.toContain('运行中')
+})
+
+test('打开历史会话时旧命令首帧不占输入区，新完成、未处理失败和运行任务仍可见', () => {
+  const completed = { ...running, status: 'completed', endedAt: Date.now() } as const
+  const old = { ...completed, endedAt: completed.endedAt - 4000 }
+  const render = (command: typeof completed | typeof failed, activeIds: string[] = []) =>
+    renderToStaticMarkup(<RuntimeProcessPanel sessionId="history" remote={false} activeIds={activeIds}
+      finished={[command]} viewingOutput={false} history={null}>{null}</RuntimeProcessPanel>)
+  expect(render(old)).toBe('')
+  expect(render(completed)).toContain('后台命令已完成')
+  expect(render(failed)).toContain('1 项失败')
+  expect(render(old, ['active'])).toContain('1 个任务运行中')
 })
 
 test('SDK 摘要不重复计入活跃任务，已结束的任务不占运行数', () => {

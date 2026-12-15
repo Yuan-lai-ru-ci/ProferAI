@@ -37,7 +37,6 @@ import { supportsChannelPlanQuota } from '@/lib/channel-plan-quota'
 import { isAgentModelSelectionValid, nextAgentChannelIdsAfterModelSelect, resolveAgentBindingState, resolveAgentModelSelection, resolveAgentRuntimeSelection, type AgentBindingState } from '@/lib/agent-channel-selection'
 import { dropRewoundSessionFileChanges } from '@/lib/session-file-changes'
 import { PermissionBanner } from './PermissionBanner'
-import { TaskHistoryButton } from './RuntimeProcessPanel'
 import { BackgroundTaskControls } from './BackgroundTaskControls'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { applyAuthoritativeSessionPermission, resolveSessionPermissionMode } from '@/lib/agent-session-permission'
@@ -106,7 +105,6 @@ import {
   agentMessageRefreshAtom,
   agentDiffRefreshVersionAtom,
   agentNonGitFileChangesAtom,
-  agentSessionTaskPanelModeAtomFamily,
   agentSessionsAtom,
   agentAttachedDirectoriesMapAtom,
   agentAttachedFilesMapAtom,
@@ -3432,7 +3430,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             />
 
             {/* Footer 工具栏 — 容器变窄时尾部按钮自动折叠进「更多」Popover */}
-              <ComposerToolbar items={inputToolbarItems} trailing={<><TaskHistoryButton sessionId={sessionId} />{inputTrailingNode}</>} />
+              <ComposerToolbar items={inputToolbarItems} trailing={inputTrailingNode} />
             </div>
 
     </div>
