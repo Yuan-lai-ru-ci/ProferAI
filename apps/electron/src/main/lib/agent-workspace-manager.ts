@@ -33,6 +33,7 @@ import { listAgentPresets, createAgentPreset } from './agent-preset-manager'
 import { resolveGlobalMcpForWorkspace, summarizeGlobalMcpForWorkspace } from './global-mcp-store'
 import { getIndexedWorkspaceId, canonicalizeWorkspaceRootPath, invalidateWorkspaceLocation, resolveWorkspaceLocation, type AgentWorkspaceIndexEntry } from './workspace-locator'
 import { assertNotProjectLifecyclePath } from './workspace-delete-guard'
+import { parseExecutionPreferences } from '@profer/shared'
 import type { AgentWorkspace, WorkspaceMcpConfig, McpServerEntry, SkillMeta, SkillImportSource, WorkspaceSkillSource, OtherWorkspaceSkillsGroup, OtherWorkspacePresetsGroup, WorkspaceSkillCardState, SkillManifestPatch, WorkspaceCapabilities, SkillFileNode, SkillFileContent, WorkspaceMemorySummary, AgentPreset, CreateProjectWorkspaceInput, OpenProjectWorkspaceInput, ProjectWorkspaceOpenResult, ProjectWorkspaceErrorCode } from '@profer/shared'
 
 interface AgentWorkspacesIndex {
@@ -436,7 +437,7 @@ export function createAgentWorkspace(
 /** 更新工作区名称或收纳状态（slug 和目录不变） */
 export function updateAgentWorkspace(
   id: string,
-  updates: { name?: string; archived?: boolean },
+  updates: import('@profer/shared').AgentWorkspaceUpdate,
 ): AgentWorkspace {
   const index = readIndex()
   const idx = index.workspaces.findIndex((w) => w.id === id)
@@ -474,9 +475,13 @@ export function updateAgentWorkspace(
 
   const updated: AgentWorkspace = {
     ...existing,
-    updatedAt: Date.now(),
+    updatedAt: Math.max(Date.now(), existing.updatedAt + 1),
   }
 
+  if (updates.executionPreferences !== undefined) {
+    if (updates.expectedUpdatedAt !== undefined && updates.expectedUpdatedAt !== existing.updatedAt) throw new Error('工作区已更新，请刷新后重试')
+    updated.executionPreferences = parseExecutionPreferences(updates.executionPreferences)
+  }
   // 只改归档状态时完全不触碰 name：读-改-写循环里不能把未提供的字段写成 undefined，
   // 否则历史数据中缺失 name 的工作区会把键抹掉（旧实现无条件写 name 就漏过这个坑）。
   if (updates.name !== undefined) {
@@ -1088,7 +1093,7 @@ export function relocateProjectWorkspace(input: { id: string; rootPath: string; 
   target.storageMode = 'project'
   target.name = resolvedName
   delete target.degradedFromProject
-  target.updatedAt = Date.now()
+  target.updatedAt = Math.max(Date.now(), target.updatedAt + 1)
   writeIndex(index)
   invalidateWorkspaceLocation(target.slug)
 

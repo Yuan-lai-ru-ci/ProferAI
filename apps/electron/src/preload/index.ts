@@ -1119,7 +1119,9 @@ export interface ElectronAPI {
   createAgentWorkspace: (name: string) => Promise<AgentWorkspace>
 
   /** 更新 Agent 工作区（改名 / 收纳切换） */
-  updateAgentWorkspace: (id: string, updates: { name?: string; archived?: boolean }) => Promise<AgentWorkspace>
+  getGlobalExecutionPreferences: () => Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot>
+  updateGlobalExecutionPreferences: (preferences: import('@profer/shared').ExecutionPreferences, expectedUpdatedAt: number) => Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot>
+  updateAgentWorkspace: (id: string, updates: import('@profer/shared').AgentWorkspaceUpdate) => Promise<AgentWorkspace>
 
   /** 删除 Agent 工作区 */
   deleteAgentWorkspace: (id: string) => Promise<void>
@@ -3115,7 +3117,9 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.CREATE_WORKSPACE, name)
   },
 
-  updateAgentWorkspace: (id: string, updates: { name?: string; archived?: boolean }) => {
+  getGlobalExecutionPreferences: () => ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_GLOBAL_EXECUTION_PREFERENCES),
+  updateGlobalExecutionPreferences: (preferences: import('@profer/shared').ExecutionPreferences, expectedUpdatedAt: number) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_GLOBAL_EXECUTION_PREFERENCES, preferences, expectedUpdatedAt),
+  updateAgentWorkspace: (id: string, updates: import('@profer/shared').AgentWorkspaceUpdate) => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.UPDATE_WORKSPACE, id, updates)
   },
 

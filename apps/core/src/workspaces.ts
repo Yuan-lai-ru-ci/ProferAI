@@ -1,17 +1,21 @@
+import { readGlobalExecutionPreferences, writeGlobalExecutionPreferences } from '@profer/session-store'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync, lstatSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve, relative, sep } from 'node:path'
 import { assertProjectRelocationHistory } from './project-relocation'
 import { assertProjectPathSafe } from '@profer/session-store/project-session-paths'
+import { parseExecutionPreferences } from '@profer/shared'
 import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 
 interface WorkspaceIndex { version: number; workspaces: AgentWorkspace[]; [key: string]: unknown }
 
 export interface CoreWorkspaceStore {
+  getGlobalExecutionPreferences?(): import('@profer/shared').GlobalExecutionPreferencesSnapshot
+  updateGlobalExecutionPreferences?(preferences: unknown, expectedUpdatedAt: number): import('@profer/shared').GlobalExecutionPreferencesSnapshot
   ensureDesktopDefault(): AgentWorkspace | undefined
   list(): AgentWorkspace[]
   createManaged(name: string): AgentWorkspace
-  update(id: string, updates: { name?: string; archived?: boolean }): AgentWorkspace
+  update(id: string, updates: import('@profer/shared').AgentWorkspaceUpdate): AgentWorkspace
   reorder(orderedIds: string[]): AgentWorkspace[]
   assertRemovable(id: string): AgentWorkspace
   assertManagedDeleteTarget(id: string): AgentWorkspace
@@ -96,6 +100,8 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
   // 未显式授权写入时，桌面索引仍是宿主权威，独立Core不得覆盖桌面数据。
   if (desktopIndexPath && !desktopIndexWritable) {
     return {
+      getGlobalExecutionPreferences: () => readGlobalExecutionPreferences(configDir),
+      updateGlobalExecutionPreferences() { throw new Error('桌面工作区索引为只读，请通过桌面管理工作区') },
       ensureDesktopDefault() { return undefined },
       list() {
         if (!existsSync(desktopIndexPath)) return []
@@ -177,7 +183,7 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
     write(index)
     return workspace
   }
-  const update = (id: string, updates: { name?: string; archived?: boolean }): AgentWorkspace => {
+  const update = (id: string, updates: import('@profer/shared').AgentWorkspaceUpdate): AgentWorkspace => {
     if (!updates || typeof updates !== 'object' || Array.isArray(updates)
       || (updates.name !== undefined && typeof updates.name !== 'string')
       || (updates.archived !== undefined && typeof updates.archived !== 'boolean')) throw new Error('工作区修改参数无效')
@@ -191,7 +197,11 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
       if (index.workspaces.some(item => item.id !== id && item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error(`工作区名称「${name}」已存在`)
     }
     if (updates.archived === true && existing.slug === 'default') throw new Error('默认工作区不能收纳')
-    const updated = { ...existing, ...(updates.name !== undefined ? { name: updates.name.trim() } : {}), updatedAt: Date.now() }
+    const updated = { ...existing, ...(updates.name !== undefined ? { name: updates.name.trim() } : {}), updatedAt: Math.max(Date.now(), existing.updatedAt + 1) }
+    if (updates.executionPreferences !== undefined) {
+      if (updates.expectedUpdatedAt !== undefined && updates.expectedUpdatedAt !== existing.updatedAt) throw new Error('工作区已更新，请刷新后重试')
+      updated.executionPreferences = parseExecutionPreferences(updates.executionPreferences)
+    }
     if (updates.archived === true) { updated.archived = true; updated.archivedAt = existing.archived ? existing.archivedAt : Date.now() }
     if (updates.archived === false) { delete updated.archived; delete updated.archivedAt }
     index.workspaces[position] = updated
@@ -285,6 +295,12 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
     assertManagedDeleteTarget,
     removeManagedAfterCascade,
     remove,
+    getGlobalExecutionPreferences: () => readGlobalExecutionPreferences(configDir),
+    updateGlobalExecutionPreferences(preferences, expectedUpdatedAt) {
+      const snapshot = writeGlobalExecutionPreferences(configDir, preferences, expectedUpdatedAt)
+      onChanged?.()
+      return snapshot
+    },
     ensureDesktopDefault() {
       if (!desktopIndexPath || !desktopIndexWritable) return undefined
       const existing = read().workspaces.find(item => item.slug.toLowerCase() === 'default')
@@ -330,7 +346,7 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
       assertProjectPathSafe(canonicalRoot, configDirectory)
       if (existsSync(configDirectory) && !statSync(configDirectory).isDirectory()) throw new Error('目标项目 .profer 不是目录')
       assertProjectRelocationHistory(target, canonicalRoot, listSessions?.() ?? [])
-      const updated = { ...target, storageMode: 'project' as const, rootPath: canonicalRoot, updatedAt: Date.now() }
+      const updated = { ...target, storageMode: 'project' as const, rootPath: canonicalRoot, updatedAt: Math.max(Date.now(), target.updatedAt + 1) }
       index.workspaces = index.workspaces.map(item => item.id === id ? updated : item)
       write(index)
       return { workspace: updated, created: false, warnings: [] }

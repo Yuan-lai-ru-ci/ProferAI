@@ -149,6 +149,8 @@ describe('本机 Core 会话 IPC 归属', () => {
     const cases: Array<{ channel: string; method: string; args: unknown[]; result: unknown }> = [
       { channel: 'LIST_WORKSPACES', method: 'listWorkspaces', args: [], result: [] },
       { channel: 'CREATE_WORKSPACE', method: 'createManagedWorkspace', args: ['new'], result: { id: 'w' } },
+      { channel: 'GET_GLOBAL_EXECUTION_PREFERENCES', method: 'getGlobalExecutionPreferences', args: [], result: { preferences: {}, updatedAt: 1 } },
+      { channel: 'UPDATE_GLOBAL_EXECUTION_PREFERENCES', method: 'updateGlobalExecutionPreferences', args: [{}, 0], result: { preferences: {}, updatedAt: 1 } },
       { channel: 'UPDATE_WORKSPACE', method: 'updateWorkspace', args: ['w', { name: 'new' }], result: { id: 'w' } },
       { channel: 'DELETE_WORKSPACE', method: 'deleteWorkspace', args: ['w'], result: undefined },
       { channel: 'REORDER_WORKSPACES', method: 'reorderWorkspaces', args: [['w']], result: [] },
@@ -412,6 +414,38 @@ describe('本机 Core 会话 IPC 归属', () => {
     await expect(handler('RELOCATE_PROJECT_WORKSPACE', { ...deps, getActiveCoreClient: () => stale })(input)).rejects.toThrow('Core已切换')
     await expect(handler('RELOCATE_PROJECT_WORKSPACE', { ...deps, getActiveCoreClient: () => null })(input)).rejects.toThrow('未连接')
     expect(broadcasts).toBe(1)
+  })
+
+  test('全局执行偏好仅使用当前目标，成功更新才广播', async () => {
+    const snapshot = { preferences: { todoSession: 'fresh' }, updatedAt: 2 }
+    let broadcasts = 0
+    const client = {
+      getGlobalExecutionPreferences: async () => snapshot,
+      updateGlobalExecutionPreferences: async (...args: unknown[]) => {
+        expect(args).toEqual([snapshot.preferences, 1])
+        return snapshot
+      },
+    }
+    const deps = { getCurrentCoreTargetId: () => 'remote', getActiveCoreClient: () => client,
+      getConfigDir: noDesktop, broadcastAgentWorkspacesChanged: () => { broadcasts++ } }
+    expect(await handler('GET_GLOBAL_EXECUTION_PREFERENCES', deps)()).toEqual(snapshot)
+    expect(await handler('UPDATE_GLOBAL_EXECUTION_PREFERENCES', deps)(snapshot.preferences, 1)).toEqual(snapshot)
+    for (const channel of ['GET_GLOBAL_EXECUTION_PREFERENCES', 'UPDATE_GLOBAL_EXECUTION_PREFERENCES']) {
+      await expect(handler(channel, { ...deps, getActiveCoreClient: () => null })()).rejects.toThrow('未连接')
+      await expect(handler(channel, { ...deps, getCurrentCoreTargetId: () => 'local', getLocalCoreClient: () => null,
+        isLocalCoreEnabled: () => true })()).rejects.toThrow('尚未就绪')
+    }
+    const desktop = { ...deps, getCurrentCoreTargetId: () => 'local', getLocalCoreClient: () => null,
+      getConfigDir: () => '/fixture', readGlobalExecutionPreferences: (dir: string) => {
+        expect(dir).toBe('/fixture')
+        return snapshot
+      }, writeGlobalExecutionPreferences: (...args: unknown[]) => {
+        expect(args).toEqual(['/fixture', snapshot.preferences, 1])
+        return snapshot
+      } }
+    expect(await handler('GET_GLOBAL_EXECUTION_PREFERENCES', desktop)()).toEqual(snapshot)
+    expect(await handler('UPDATE_GLOBAL_EXECUTION_PREFERENCES', desktop)(snapshot.preferences, 1)).toEqual(snapshot)
+    expect(broadcasts).toBe(2)
   })
 
   test('远程工作区断连不回退桌面路径', async () => {

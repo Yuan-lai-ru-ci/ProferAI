@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -212,4 +212,23 @@ test('桌面托管 runtime 首次启动即提供默认工作区，重启身份�
   runtime = createCoreAgentRuntime(config)
   try { expect(runtime.workspaces.list().map(item => item.id)).toEqual([id]) }
   finally { await runtime.shutdown() }
+})
+
+test('执行偏好按工作区保存，拒绝半对模型、过期修改，旧归档操作保留配置', () => {
+  const store = setup()
+  const first = store.createManaged('First')
+  const other = store.createManaged('Other')
+  const executionPreferences = { todoModel: null, todoSession: null, childModel: { channelId: 'a', modelId: 'fast' }, automationSession: 'fresh' as const }
+  const clock = spyOn(Date, 'now').mockReturnValue(first.updatedAt)
+  try {
+    const saved = store.update(first.id, { executionPreferences, expectedUpdatedAt: first.updatedAt })
+    const renamed = store.update(first.id, { name: 'Renamed' })
+    expect(renamed.executionPreferences).toEqual(executionPreferences)
+    expect(renamed.updatedAt).toBeGreaterThan(saved.updatedAt)
+    expect(store.update(first.id, { archived: true }).updatedAt).toBeGreaterThan(renamed.updatedAt)
+  } finally { clock.mockRestore() }
+  expect(store.list().find(w => w.id === other.id)?.executionPreferences).toBeUndefined()
+  expect(() => store.update(first.id, { executionPreferences: {}, expectedUpdatedAt: first.updatedAt })).toThrow('刷新')
+  expect(() => store.update(first.id, { executionPreferences: { childModel: { channelId: 'a', modelId: '' } } })).toThrow('模型')
+  expect(store.update(first.id, { executionPreferences: {} }).executionPreferences).toEqual({})
 })

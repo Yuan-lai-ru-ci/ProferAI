@@ -6,7 +6,7 @@ export type CoreRequestPrincipal = 'owner' | 'paired'
 
 /** 配对是同一Core的执行授权：可管理预设/Skills/MCP 等资源；账号/渠道凭据、宿主与任意系统目录管理仍仅限 owner。新增路由默认拒绝。 */
 export function pairedHttpAllowed(method: string | undefined, path: string): boolean {
-  if (method === 'GET' && ['/identity', '/channels', '/workspaces', '/sessions', '/automation-project-mirrors', '/profile/access'].includes(path)) return true
+  if (method === 'GET' && ['/identity', '/channels', '/workspaces', '/execution-preferences', '/sessions', '/automation-project-mirrors', '/profile/access'].includes(path)) return true
   if (method === 'POST' && ['/sessions', '/sessions/configured', '/project-draft-sessions', '/project-draft-sessions/configured', '/workspace-sessions', '/workspaces', '/chat/operations', '/planning/operations', '/domain/operations', '/resources/operations'].includes(path)) return true
   // 会话文件由既有session-root策略约束；这里不授予 /fs/* 系统目录能力。
   // 删除会话与权限应答只走既有 WS 命令，HTTP 没有对应 handler，因此不再放行。

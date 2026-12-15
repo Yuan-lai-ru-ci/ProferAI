@@ -40,6 +40,7 @@ import { McpCard } from "./McpCard";
 import { SkillDetailSheet } from "./SkillDetailSheet";
 import { McpDetailSheet } from "./McpDetailSheet";
 import { ImportSkillDialog } from "./ImportSkillDialog";
+import { ExecutionPreferences } from "./ExecutionPreferences";
 import { AgentWorkspaceSwitcher } from "./AgentWorkspaceSwitcher";
 import { AgentPresetSettings } from "./AgentPresetSettings";
 import { ImportPresetDialog } from "./ImportPresetDialog";
@@ -58,7 +59,7 @@ import {
   partitionSkills,
 } from "./skillListSections";
 
-type CapabilityTab = "skills" | "mcp" | "presets";
+type CapabilityTab = "skills" | "mcp" | "presets" | "preferences";
 
 function SkillsLoadingSkeleton(): React.ReactElement {
   return (
@@ -163,6 +164,7 @@ function AgentSkillsBody(): React.ReactElement {
       { value: "skills", label: "Skills", count: data.skills.length },
       { value: "mcp", label: "MCP", count: mcpList.total },
       { value: "presets", label: "预设", count: presetList.length },
+      { value: "preferences", label: "执行偏好" },
     ];
   const handleTabKeyDown = React.useCallback(
     (
@@ -363,6 +365,8 @@ function AgentSkillsBody(): React.ReactElement {
               importSkillRequestToken={globalImportSkillToken}
               createPresetRequestToken={globalCreatePresetToken}
             />
+          ) : tab === "preferences" ? (
+            <ExecutionPreferences workspace={workspaces.find((item) => item.id === currentWorkspaceId)} />
           ) : tab === "presets" ? (
             <AgentPresetSettings
               workspaceSlug={data.workspaceSlug}

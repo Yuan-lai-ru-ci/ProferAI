@@ -1,3 +1,4 @@
+import { readGlobalExecutionPreferences, writeGlobalExecutionPreferences } from '@profer/session-store'
 import { captureCoreDomainRoute, registerCoreDomainHandler } from './lib/core-domain-routing'
 import { logLifecycle } from './lib/lifecycle-diagnostics'
 import { isLocalCoreEnabled } from './lib/core-local-mode'
@@ -3185,10 +3186,53 @@ export function registerIpcHandlers(): void {
     }
   )
 
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.GET_GLOBAL_EXECUTION_PREFERENCES,
+    async (event): Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot> => {
+      assertSensitiveAgentIpcSender(event)
+      const target = getCurrentCoreTargetId()
+      const local = target === 'local'
+      const generation = getCoreTargetGeneration()
+      const client = local ? getLocalCoreClient() : getActiveCoreClient()
+      let snapshot: import('@profer/shared').GlobalExecutionPreferencesSnapshot
+      if (client) {
+        snapshot = await client.getGlobalExecutionPreferences()
+        if (target !== getCurrentCoreTargetId() || generation !== getCoreTargetGeneration() || client !== (local ? getLocalCoreClient() : getActiveCoreClient())) throw new Error('Core已切换，请在原Core查询执行偏好')
+      } else {
+        if (!local) throw new Error('当前远程内核未连接')
+        if (isLocalCoreEnabled()) throw new Error(localCoreNotReadyMessage())
+        snapshot = readGlobalExecutionPreferences(getConfigDir())
+      }
+      return snapshot
+    }
+  )
+
+  ipcMain.handle(
+    AGENT_IPC_CHANNELS.UPDATE_GLOBAL_EXECUTION_PREFERENCES,
+    async (event, preferences: import('@profer/shared').ExecutionPreferences, expectedUpdatedAt: number): Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot> => {
+      assertSensitiveAgentIpcSender(event)
+      const target = getCurrentCoreTargetId()
+      const local = target === 'local'
+      const generation = getCoreTargetGeneration()
+      const client = local ? getLocalCoreClient() : getActiveCoreClient()
+      let snapshot: import('@profer/shared').GlobalExecutionPreferencesSnapshot
+      if (client) {
+        snapshot = await client.updateGlobalExecutionPreferences(preferences, expectedUpdatedAt)
+        if (target !== getCurrentCoreTargetId() || generation !== getCoreTargetGeneration() || client !== (local ? getLocalCoreClient() : getActiveCoreClient())) throw new Error('Core已切换，请在原Core查询执行偏好')
+      } else {
+        if (!local) throw new Error('当前远程内核未连接')
+        if (isLocalCoreEnabled()) throw new Error(localCoreNotReadyMessage())
+        snapshot = writeGlobalExecutionPreferences(getConfigDir(), preferences, expectedUpdatedAt)
+      }
+      broadcastAgentWorkspacesChanged()
+      return snapshot
+    }
+  )
+
   // 更新 Agent 工作区
   ipcMain.handle(
     AGENT_IPC_CHANNELS.UPDATE_WORKSPACE,
-    async (event, id: string, updates: { name?: string; archived?: boolean }): Promise<AgentWorkspace> => {
+    async (event, id: string, updates: import('@profer/shared').AgentWorkspaceUpdate): Promise<AgentWorkspace> => {
       assertSensitiveAgentIpcSender(event)
       if (getCurrentCoreTargetId() === 'local' && !getLocalCoreClient() && !isLocalCoreEnabled()) {
         const workspace = updateAgentWorkspace(id, updates)

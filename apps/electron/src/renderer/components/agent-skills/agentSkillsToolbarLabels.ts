@@ -12,6 +12,7 @@ const CREATE_NOUN: Record<AgentSkillsToolbarDomain, string> = {
   marketplace: " Skill",
   mcp: " MCP 服务器",
   presets: "预设",
+  preferences: "执行偏好",
 };
 
 /** 唯一决定新建按钮文案的地方：领域变化必须同步到按钮文字，避免 MCP 页显示“新建 Skill”。 */

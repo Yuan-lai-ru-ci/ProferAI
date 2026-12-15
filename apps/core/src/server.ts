@@ -25,7 +25,7 @@ import { CORE_USER_PROFILE_OPERATIONS } from './user-profile-operations'
 import { validateProfileAccessPassword } from './profile-access'
 import { CORE_HOST_CAPABILITIES } from './host-capabilities'
 import { createCoreDirectory, describeCoreFileSystem, listCoreDirectories, planCoreProject, probeCoreDirectory } from './core-fs-service'
-import { buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES } from '@profer/shared'
+import { parseExecutionPreferences, buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES } from '@profer/shared'
 import { projectSessionForTransport } from './session-transport'
 
 export interface CoreHealth {
@@ -200,7 +200,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
             'agent.work-contract.v1',
             'agent.turn-user-mcp.v1',
             'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
-            'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
+            'planning', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
           // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
           // 账号凭据、渠道写入与用户画像不在此列（画像由领域操作单独管控）。
           ...(runtime ? ['resources.manage', CORE_RESOURCE_OPERATIONS_CAPABILITY, ...CORE_RESOURCE_OPERATIONS.map(coreResourceOperationCapability)] : []),
@@ -463,6 +463,18 @@ export function createCoreServer(options: CoreServerOptions): Server {
           return
         }
       }
+      if (request.method === 'GET' && url.pathname === '/execution-preferences') {
+        if (!runtime.workspaces.getGlobalExecutionPreferences) throw new Error('当前 Core 不支持全局执行偏好')
+        sendJson(response, 200, runtime.workspaces.getGlobalExecutionPreferences())
+        return
+      }
+      if (request.method === 'PUT' && url.pathname === '/execution-preferences') {
+        if (!runtime.workspaces.updateGlobalExecutionPreferences) throw new Error('当前 Core 不支持全局执行偏好')
+        const body = await readJson(request)
+        if (typeof body.expectedUpdatedAt !== 'number') throw new Error('全局执行偏好版本无效')
+        sendJson(response, 200, runtime.workspaces.updateGlobalExecutionPreferences(body.preferences, body.expectedUpdatedAt))
+        return
+      }
       if (request.method === 'GET' && url.pathname === '/workspaces') {
         sendJson(response, 200, { workspaces: runtime.workspaces.list() })
         return
@@ -583,7 +595,12 @@ export function createCoreServer(options: CoreServerOptions): Server {
         const body = await readJson(request)
         if (body.name !== undefined && typeof body.name !== 'string') throw new Error('invalid workspace name')
         if (body.archived !== undefined && typeof body.archived !== 'boolean') throw new Error('invalid workspace archived')
-        sendJson(response, 200, runtime.updateWorkspace(id, { ...(body.name !== undefined ? { name: body.name } : {}), ...(body.archived !== undefined ? { archived: body.archived } : {}) }))
+        if (body.expectedUpdatedAt !== undefined && typeof body.expectedUpdatedAt !== 'number') throw new Error('invalid workspace revision')
+        sendJson(response, 200, runtime.updateWorkspace(id, {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.archived !== undefined ? { archived: body.archived } : {}),
+          ...(body.executionPreferences !== undefined ? { executionPreferences: parseExecutionPreferences(body.executionPreferences), expectedUpdatedAt: body.expectedUpdatedAt } : {}),
+        }))
         return
       }
       if (request.method === 'DELETE' && url.pathname.startsWith('/workspaces/')) {

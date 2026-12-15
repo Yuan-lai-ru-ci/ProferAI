@@ -23,8 +23,11 @@ export type WorkspaceType = 'personal'
  */
 export type WorkspaceStorageMode = 'managed' | 'project'
 
+export * from './execution-preferences'
+
 /** Agent 工作区 */
 export interface AgentWorkspace {
+  executionPreferences?: import('./execution-preferences').WorkspaceExecutionPreferences
   /** 工作区唯一标识 */
   id: string
   /** 显示名称 */
@@ -1107,6 +1110,12 @@ export interface AgentSessionMeta {
   sourceDelegationId?: string
   /** 调用方显式任务键；仅在同一来源会话与工作区内定位原 Worker，不替代审计 taskId。 */
   delegationTaskKey?: string
+  childModelPolicy?: import('./execution-preferences').ChildModelPolicy
+  delegationModelSnapshot?: import('./execution-preferences').ExecutionModelRoute & {
+    source: 'explicit' | 'preset' | 'task' | 'workspace' | 'global' | 'parent'
+    parentChannelId?: string
+    parentModelId?: string
+  }
   /** 委派角色：explore / research / implement / review / custom */
   delegationRole?: string
   /** 委派任务目标描述 */
@@ -2737,6 +2746,8 @@ export const AGENT_IPC_CHANNELS = {
   /** 重新定位项目工作区（保留 id/slug，只换 rootPath） */
   RELOCATE_PROJECT_WORKSPACE: 'agent:relocate-project-workspace',
   /** 更新工作区 */
+  GET_GLOBAL_EXECUTION_PREFERENCES: 'agent:get-global-execution-preferences',
+  UPDATE_GLOBAL_EXECUTION_PREFERENCES: 'agent:update-global-execution-preferences',
   UPDATE_WORKSPACE: 'agent:update-workspace',
   /** 删除工作区 */
   DELETE_WORKSPACE: 'agent:delete-workspace',

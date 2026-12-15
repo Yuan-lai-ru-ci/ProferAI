@@ -19,6 +19,7 @@ mock.module('jotai', () => ({ atom, getDefaultStore: () => store, useAtom: (targ
 for (const name of ['GeneralSettings', 'UsageSettings', 'ChannelSettings', 'AccountSettings', 'AppearanceSettings', 'AboutSettings', 'AgentSettings', 'PromptSettings', 'ToolSettings', 'BotHubSettings', 'ShortcutSettings', 'DataManagementSettings', 'CreditsSettings', 'SubscriptionSettings', 'OpenApiSettings', 'ProxySettings', 'PluginSettings', 'DeveloperSettings', 'DevicesSettings', 'ComposerToolbarSettings']) {
   mock.module(`./${name}`, () => ({ [name]: () => null }))
 }
+mock.module('../agent-skills/ExecutionPreferences', () => ({ ExecutionPreferences: () => null }))
 const { SettingsPanel } = await import('./SettingsPanel')
 const { settingsTabAtom, channelFormDirtyAtom, channelFormControllerAtom, settingsCloseRequestedAtom, settingsOpenAtom } = await import('../../atoms/settings-tab')
 const { appModeAtom } = await import('../../atoms/app-mode')
@@ -65,6 +66,7 @@ describe('设置面板可见集合与导航协议', () => {
     expect(groups.map((group) => group.title)).toEqual(['账户与方案', '偏好与界面', '模型与行为', '连接与设备', '应用与支持'])
     expect(groups[0]?.items.map((item) => item.id)).toEqual(['account', 'credits', 'subscription'])
     expect(groups[1]?.items.map((item) => item.id)).toEqual(['general', 'notifications', 'sidebar', 'reading', 'input', 'session', 'appearance', 'shortcuts', 'composer-toolbar'])
+    expect(groups[2]?.items.map(item => item.id)).toContain('execution-preferences')
     expect(groups[1]?.items.some((item) => item.id === 'usage')).toBe(false)
     const old = mount([{ id: 'usage', label: '使用偏好', icon: null }])
     await old.host.settle()

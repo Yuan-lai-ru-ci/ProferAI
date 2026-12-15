@@ -61,6 +61,7 @@ import { UsageSettings } from "./UsageSettings";
 import { AccountSettings } from "./AccountSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { AboutSettings } from "./AboutSettings";
+import { ExecutionPreferences } from "../agent-skills/ExecutionPreferences";
 import { AgentSettings } from "./AgentSettings";
 import { PromptSettings } from "./PromptSettings";
 import { ToolSettings } from "./ToolSettings";
@@ -100,6 +101,7 @@ function resolveSettingsSearchAnchor(item: SettingsTabItem, rawQuery: string): s
 /** 模型与能力：渠道 / Agent / 提示词 / Chat 工具 */
 const MODEL_GROUP_ITEMS: SettingsTabItem[] = [
   { id: "channels", label: "模型配置", icon: <Radio size={16} />, searchTerms: ["渠道", "供应商", "模型", "API Key", "密钥", "Base URL", "endpoint", "Claude", "OpenAI", "DeepSeek"] },
+  { id: "execution-preferences", label: "执行偏好", icon: <ListTodo size={16} />, searchTerms: ["定时任务", "Todo", "子代理", "默认模型", "会话策略"] },
   { id: "agent", label: "Agent 配置", icon: <Plug size={16} />, searchTerms: ["Agent", "代理", "推理", "内置工具", "运行时", "Claude", "Pi"] },
   { id: "prompts", label: "提示词管理", icon: <BookOpen size={16} />, searchTerms: ["系统提示词", "提示词内容", "prompt", "默认提示词", "用户名", "日期时间"] },
   { id: "tools", label: "Chat 工具", icon: <Wrench size={16} />, searchTerms: ["工具", "联网搜索", "Tavily", "AI 图片生成", "图片", "自定义工具", "HTTP API"] },
@@ -184,6 +186,8 @@ function renderTabContent(tab: SettingsTab, revealAdvanced: boolean): React.Reac
       return <ChannelSettings />;
     case "prompts":
       return <PromptSettings />;
+    case "execution-preferences":
+      return <ExecutionPreferences global />;
     case "agent":
       return <AgentSettings />;
     case "tools":

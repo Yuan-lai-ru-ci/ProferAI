@@ -392,7 +392,15 @@ export class CoreClient {
     return body.workspaces ?? []
   }
 
-  async updateWorkspace(id: string, updates: { name?: string; archived?: boolean }): Promise<AgentWorkspace> {
+  async getGlobalExecutionPreferences(): Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot> {
+    return this.request('/execution-preferences') as Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot>
+  }
+
+  async updateGlobalExecutionPreferences(preferences: import('@profer/shared').ExecutionPreferences, expectedUpdatedAt: number): Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot> {
+    return this.request('/execution-preferences', { method: 'PUT', body: { preferences, expectedUpdatedAt } }) as Promise<import('@profer/shared').GlobalExecutionPreferencesSnapshot>
+  }
+
+  async updateWorkspace(id: string, updates: import('@profer/shared').AgentWorkspaceUpdate): Promise<AgentWorkspace> {
     return this.request(`/workspaces/${encodeURIComponent(id)}`, { method: 'PATCH', body: updates }) as Promise<AgentWorkspace>
   }
 

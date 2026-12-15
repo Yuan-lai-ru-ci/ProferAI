@@ -156,7 +156,7 @@ describe('core server', () => {
         protocolVersion: 1, coreId: 'ubuntu-staging', version: 'identity-test', platform: process.platform,
         ...(osId ? { osId } : {}),
         hostCapabilities: (await import('./host-capabilities')).CORE_HOST_CAPABILITIES,
-        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'desktop.host', 'agent.turn-skills.v1', 'agent.work-contract.v1', 'agent.turn-user-mcp.v1', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), 'channels.oauth', ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1', 'chat.requests.v1'],
+        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'desktop.host', 'agent.turn-skills.v1', 'agent.work-contract.v1', 'agent.turn-user-mcp.v1', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), 'channels.oauth', ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1', 'chat.requests.v1'],
       } })
     } finally {
       await closeCoreServer(server)
@@ -211,6 +211,33 @@ describe('core server', () => {
       expect((await requestJson((paired.address() as AddressInfo).port, '/resources/operations', { method: 'POST', body: { operation: 'listGlobalMcpServers', args: [] } })).statusCode).toBe(200)
     } finally {
       for (const server of [owner, paired, empty]) await closeCoreServer(server)
+      await runtime.shutdown()
+      await rm(configDir, { recursive: true, force: true })
+    }
+  })
+
+  test('全局执行偏好按 Core 保存，配对只读，拒绝过期覆盖', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'profer-core-preferences-'))
+    const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: join(configDir, 'workspaces') })
+    const owner = createCoreServer({ version: 'test', runtime, apiKey: 'test' })
+    const paired = createCoreServer({ version: 'test', runtime, authorizeRequest: () => true })
+    try {
+      await listenCoreServer(owner, '127.0.0.1', 0)
+      await listenCoreServer(paired, '127.0.0.1', 0)
+      const port = (owner.address() as AddressInfo).port
+      const remote = (paired.address() as AddressInfo).port
+      const path = '/execution-preferences'
+      const preferences = { todoSession: 'fresh' }
+      const update = { apiKey: 'test', method: 'PUT', body: { preferences, expectedUpdatedAt: 0 } }
+      expect((await requestJson(port, path)).statusCode).toBe(401)
+      expect((await requestJson(remote, path, update)).statusCode).toBe(403)
+      const saved = await requestJson(port, path, update)
+      expect(saved).toMatchObject({ statusCode: 200, body: { preferences, updatedAt: expect.any(Number) } })
+      expect((await requestJson(port, path, update)).statusCode).not.toBe(200)
+      expect(await requestJson(remote, path)).toEqual(saved)
+      expect(saved.body).toEqual((await import('@profer/session-store')).readGlobalExecutionPreferences(configDir))
+    } finally {
+      for (const server of [owner, paired]) await closeCoreServer(server)
       await runtime.shutdown()
       await rm(configDir, { recursive: true, force: true })
     }

@@ -4,6 +4,7 @@ import {
   Blocks,
   BriefcaseBusiness,
   Search,
+  SlidersHorizontal,
   Plus,
   Upload,
   Download,
@@ -17,6 +18,7 @@ export type AgentSkillsToolbarDomain =
   | "skills"
   | "marketplace"
   | "mcp"
+  | "preferences"
   | "presets";
 export type AgentSkillsToolbarScope = "workspace" | "global";
 
@@ -101,6 +103,7 @@ export function AgentSkillsToolbar({
             {tab.value === "skills" && <Blocks size={13} />}
             {tab.value === "marketplace" && <Store size={13} />}
             {tab.value === "presets" && <BriefcaseBusiness size={13} />}
+            {tab.value === "preferences" && <SlidersHorizontal size={13} />}
             {tab.label}
             {tab.count !== undefined && (
               <span className="text-[11px] tabular-nums text-muted-foreground">
@@ -111,7 +114,7 @@ export function AgentSkillsToolbar({
         ))}
       </div>
 
-      <div className="flex h-8 min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-border/60 bg-content-area px-2.5 transition-colors focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/10">
+      {domain !== "preferences" && <div className="flex h-8 min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-border/60 bg-content-area px-2.5 transition-colors focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/10">
         <Search size={13} className="shrink-0 text-foreground/40" />
         <Input
           aria-label={searchPlaceholder}
@@ -120,7 +123,7 @@ export function AgentSkillsToolbar({
           placeholder={searchPlaceholder}
           className="h-auto w-full border-0 bg-transparent p-0 text-[13px] shadow-none focus-visible:ring-0"
         />
-      </div>
+      </div>}
 
       {onCreate && (
         <Button
