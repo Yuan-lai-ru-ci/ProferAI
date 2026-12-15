@@ -39,6 +39,7 @@ export interface PlanningSqliteStatement {
 export interface PlanningSqliteDatabase { exec(sql: string): void; prepare(sql: string): PlanningSqliteStatement; close(): void }
 
 type TodoRow = {
+  last_execution_session_id?: string | null
   id: string; title: string; notes: string | null; status: 'open' | 'completed'; priority: 'low' | 'medium' | 'high'
   due_at: number | null; group_id: string | null; workspace_id: string | null
   created_at: number; updated_at: number; completed_at: number | null
@@ -57,6 +58,7 @@ type ReminderRow = {
 type TodoSessionLinkRow = { todo_id: string; session_id: string; first_touched_at: number; last_touched_at: number }
 
 export function createPlanningStore(options: {
+  onTodoExecutionClosed?: (id: string) => void
   databasePath: () => string
   openDatabase: (path: string) => PlanningSqliteDatabase
 }) {
@@ -159,6 +161,10 @@ export function createPlanningStore(options: {
       CREATE INDEX IF NOT EXISTS planning_reminders_target_idx ON planning_reminders(target_type, target_id);
       CREATE INDEX IF NOT EXISTS todo_session_links_recent_idx ON todo_session_links(todo_id, last_touched_at DESC);
     `)
+    const columns = db.prepare('PRAGMA table_info(todos)').all() as { name: string }[]
+    if (!columns.some(column => column.name === 'last_execution_session_id')) {
+      db.exec('ALTER TABLE todos ADD COLUMN last_execution_session_id TEXT')
+    }
     database = db
     return db
   }
@@ -277,7 +283,7 @@ export function createPlanningStore(options: {
     return rows.map((row) => ({
       id: row.id, title: row.title, notes: row.notes ?? undefined, status: row.status, priority: row.priority,
       dueAt: row.due_at ?? undefined, groupId: row.group_id ?? undefined, group: row.group_id ? groups.get(row.group_id) : undefined,
-      tags: tags.get(row.id) ?? [], reminders: reminders.get(row.id) ?? [], sessionLinks: links.get(row.id) ?? [],
+      tags: tags.get(row.id) ?? [], reminders: reminders.get(row.id) ?? [], lastExecutionSessionId: row.last_execution_session_id ?? undefined, sessionLinks: links.get(row.id) ?? [],
       workspaceId: row.workspace_id ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at ?? undefined,
     }))
   }
@@ -295,7 +301,7 @@ export function createPlanningStore(options: {
     }))
   }
   function todoFromRow(row: TodoRow): Todo {
-    return { id: row.id, title: row.title, notes: row.notes ?? undefined, status: row.status, priority: row.priority, dueAt: row.due_at ?? undefined, groupId: row.group_id ?? undefined, group: getPlanningGroup(row.group_id, 'todo'), tags: getTags('todo', row.id), reminders: getReminders('todo', row.id), sessionLinks: getTodoSessionLinks(row.id), workspaceId: row.workspace_id ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at ?? undefined }
+    return { id: row.id, title: row.title, notes: row.notes ?? undefined, status: row.status, priority: row.priority, dueAt: row.due_at ?? undefined, groupId: row.group_id ?? undefined, group: getPlanningGroup(row.group_id, 'todo'), tags: getTags('todo', row.id), reminders: getReminders('todo', row.id), lastExecutionSessionId: row.last_execution_session_id ?? undefined, sessionLinks: getTodoSessionLinks(row.id), workspaceId: row.workspace_id ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at ?? undefined }
   }
   function calendarEventFromRow(row: CalendarEventRow): CalendarEvent {
     return { id: row.id, title: row.title, notes: row.notes ?? undefined, startAt: row.start_at, endAt: row.end_at ?? undefined, allDay: row.all_day === 1, groupId: row.calendar_group_id ?? undefined, group: getPlanningGroup(row.calendar_group_id, 'calendar'), tags: getTags('calendar_event', row.id), reminders: getReminders('calendar_event', row.id), workspaceId: row.workspace_id ?? undefined, todoId: row.todo_id ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at }
@@ -436,6 +442,15 @@ export function createPlanningStore(options: {
     })
     return getTodo(todo.id)!
   }
+  // 交接只记目标，不伪造编辑记录，也不重置任何提醒。
+  function recordTodoExecution(todo: Todo, sessionId: string): Todo {
+    const result = getDatabase().prepare(`UPDATE todos SET last_execution_session_id=:sessionId
+      WHERE id=:id AND workspace_id=:workspaceId AND status='open' AND updated_at=:updatedAt`).run({
+      id: todo.id, workspaceId: todo.workspaceId, sessionId, updatedAt: todo.updatedAt,
+    }) as { changes: number }
+    if (!result.changes) throw new Error(PLANNING_CONFLICT_ERROR)
+    return { ...todo, lastExecutionSessionId: sessionId }
+  }
   function updateTodo(input: UpdateTodoInput): Todo | undefined {
     const old = getTodo(input.id)
     if (!old) return undefined
@@ -460,21 +475,24 @@ export function createPlanningStore(options: {
     withPlanningTransaction(() => {
       const params: Record<string, unknown> = { id: updated.id, title: updated.title, notes: updated.notes ?? null, status: updated.status, priority: updated.priority, dueAt: updated.dueAt ?? null, groupId: updated.groupId ?? null, workspaceId: updated.workspaceId ?? null, updatedAt: updated.updatedAt, completedAt: updated.completedAt ?? null }
       if (input.expectedUpdatedAt !== undefined) params.expectedUpdatedAt = input.expectedUpdatedAt
-      const result = getDatabase().prepare(`UPDATE todos SET title=:title,notes=:notes,status=:status,priority=:priority,due_at=:dueAt,group_id=:groupId,workspace_id=:workspaceId,updated_at=:updatedAt,completed_at=:completedAt WHERE id=:id${input.expectedUpdatedAt === undefined ? '' : ' AND updated_at=:expectedUpdatedAt'}`).run(params) as { changes?: number }
+      const result = getDatabase().prepare(`UPDATE todos SET title=:title,notes=:notes,status=:status,priority=:priority,due_at=:dueAt,group_id=:groupId,last_execution_session_id=CASE WHEN workspace_id IS :workspaceId THEN last_execution_session_id END,workspace_id=:workspaceId,updated_at=:updatedAt,completed_at=:completedAt WHERE id=:id${input.expectedUpdatedAt === undefined ? '' : ' AND updated_at=:expectedUpdatedAt'}`).run(params) as { changes?: number }
       if ((result.changes ?? 0) === 0) throw new Error(PLANNING_CONFLICT_ERROR)
       if (input.tagIds !== undefined) replaceTags('todo', old.id, input.tagIds)
       if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) syncTodoDueAtReminder(old.id, updated.dueAt, updated.updatedAt)
       if (status === 'completed' && old.status !== 'completed') setTodoRemindersCompleted(old.id, updated.updatedAt)
     })
+    if ((status === 'completed' && old.status !== 'completed') || updated.workspaceId !== old.workspaceId) options.onTodoExecutionClosed?.(old.id)
     return getTodo(old.id)
   }
   function deleteTodo(id: string): boolean {
-    return withPlanningTransaction(() => {
+    const removed = withPlanningTransaction(() => {
       const db = getDatabase()
       db.prepare(`DELETE FROM planning_reminders WHERE target_type='todo' AND target_id=:id`).run({ id })
       const result = db.prepare('DELETE FROM todos WHERE id=:id').run({ id }) as { changes?: number }
       return (result.changes ?? 0) > 0
     })
+    if (removed) options.onTodoExecutionClosed?.(id)
+    return removed
   }
 
   function listCalendarEvents(query: CalendarEventListQuery = {}): CalendarEvent[] {
@@ -600,6 +618,7 @@ export function createPlanningStore(options: {
     deletePlanningTag,
     listTodos,
     getTodo,
+    recordTodoExecution,
     touchTodoSession,
     createTodo,
     updateTodo,

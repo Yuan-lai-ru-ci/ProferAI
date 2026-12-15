@@ -31,7 +31,7 @@ import {
   type AutomationPendingTrigger,
 } from '@profer/shared'
 import { presetReferenceForId, resolvePresetReference } from './agent-preset-manager'
-import { enqueueAutomationTrigger as enqueueTrigger, normalizeAutomationTriggerRecords, transitionAutomationTrigger, validateBoundAutomationChannel, validateBoundAutomationSession } from './automation-dispatch'
+import { resolveAutomationRoute, enqueueAutomationTrigger as enqueueTrigger, normalizeAutomationTriggerRecords, transitionAutomationTrigger, validateBoundAutomationChannel, validateBoundAutomationSession } from './automation-dispatch'
 
 /** 索引文件格式 */
 interface AutomationsIndex {
@@ -66,7 +66,16 @@ function presetReferenceForAutomation(workspaceId: string | undefined, presetId:
   return reference
 }
 
-function assertValidBoundAutomation(automation: Pick<Automation, 'boundSessionId' | 'workspaceId' | 'channelId' | 'modelId' | 'agentRuntime' | 'presetId'>): void {
+function assertValidBoundAutomation(automation: Pick<Automation, 'boundSessionId' | 'workspaceId' | 'channelId' | 'modelId' | 'agentRuntime' | 'presetId' | 'modelPolicy'>): void {
+  if (automation.modelPolicy === 'workspace') {
+    const { getAgentWorkspace } = require('./agent-workspace-manager') as typeof import('./agent-workspace-manager')
+    const { globalExecutionPreferences } = require('./execution-preferences') as typeof import('./execution-preferences')
+    const { getVisibleChannelById } = require('./channel-manager') as typeof import('./channel-manager')
+    const task = resolveAutomationRoute(automation, automation.workspaceId ? getAgentWorkspace(automation.workspaceId) : undefined, globalExecutionPreferences)
+    const availability = validateBoundAutomationChannel(task, task, getVisibleChannelById(task.channelId))
+    if (!availability.valid) throw new Error(availability.reason)
+    return
+  }
   if (!automation.boundSessionId) return
   const { getAgentSessionMeta } = require('./agent-session-manager') as typeof import('./agent-session-manager')
   const { getAgentWorkspace } = require('./agent-workspace-manager') as typeof import('./agent-workspace-manager')

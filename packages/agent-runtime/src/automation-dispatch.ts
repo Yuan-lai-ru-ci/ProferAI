@@ -1,3 +1,5 @@
+import { automationDayKey } from './automation-schedule'
+import { resolveExecutionPreferences, type ExecutionPreferences, type AgentWorkspace, type Todo } from '@profer/shared'
 import type { ActorRef, TaskAuthorization, TaskOrigin } from '@profer/agent-fabric'
 import type { AgentRuntime, AgentSessionMeta, AgentSendInput, Automation, AutomationTriggerRecord, Channel } from '@profer/shared'
 import { DEFAULT_AGENT_RUNTIME, isChannelEnabledForRuntime } from '@profer/shared'
@@ -108,7 +110,7 @@ export function transitionAutomationTrigger(
   record: AutomationTriggerRecord,
   status: AutomationTriggerRecord['status'],
   now: number,
-  patch: Partial<Pick<AutomationTriggerRecord, 'boundSessionId' | 'targetSessionId' | 'runId' | 'error'>> = {},
+  patch: Partial<Pick<AutomationTriggerRecord, 'boundSessionId' | 'targetSessionId' | 'lockedSessionId' | 'execution' | 'runId' | 'error'>> = {},
 ): AutomationTriggerRecord {
   const allowed = record.status === 'queued' && (status === 'queued' || status === 'running' || status === 'blocked' || status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'interrupted')
     || record.status === 'blocked' && (status === 'blocked' || status === 'queued' || status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'interrupted')
@@ -135,4 +137,41 @@ export function isRecoverableAutomationTrigger(record: Pick<AutomationTriggerRec
 
 export function runtimeForAutomation(automation: Pick<Automation, 'agentRuntime'>): AgentRuntime {
   return automation.agentRuntime ?? DEFAULT_AGENT_RUNTIME
+}
+
+export function resolveAutomationRoute<T extends Pick<Automation, 'modelPolicy' | 'boundSessionId' | 'channelId' | 'modelId'>>(task: T, workspace?: AgentWorkspace, global?: () => ExecutionPreferences | undefined): T {
+  if (task.modelPolicy !== 'workspace') return task
+  if (task.boundSessionId) throw new Error('指定会话须固定模型')
+  const route = resolveExecutionPreferences(global?.(), workspace?.executionPreferences).automationModel
+  if (!route?.channelId?.trim() || !route.modelId?.trim()) throw new Error('工作区未配置定时任务模型')
+  return { ...task, channelId: route.channelId, modelId: route.modelId }
+}
+
+export function checkAutomationTodo(task: Pick<Automation, 'linkedTodoId' | 'workspaceId'>, get: (id: string) => Todo | undefined): void {
+  if (!task.linkedTodoId) return
+  const todo = get(task.linkedTodoId)
+  if (!todo || !task.workspaceId || todo.workspaceId !== task.workspaceId || todo.status !== 'open') throw new Error('关联待办不存在、已完成或不属于当前工作区')
+}
+
+export function automationSessionReason(task: Automation, session: AgentSessionMeta | undefined, now: number, ratio: (id: string) => number | undefined): string {
+  if (task.sessionMode === 'fresh') return '每次新建'
+  if (!task.lastSessionId) return '首次执行'
+  if (!session) return '原会话不存在'
+  if (session.automationGraduated || session.parentSessionId || (session.sourceAutomationId && session.sourceAutomationId !== task.id)) return '非任务专用会话或已被接管'
+  if (task.presetId && session.presetId !== task.presetId) return '执行预设已变化'
+  if (!validateBoundAutomationSession(task, session).valid || (task.modelId && task.modelId !== session.modelId)) return '原会话路由不兼容'
+  if (task.sessionMode !== 'reuse') {
+    if (!task.lastRunAt || automationDayKey(task.lastRunAt, task.timeZone) !== automationDayKey(now, task.timeZone)) return '任务时区已跨日'
+    if ((ratio(session.id) ?? 0) >= 0.7) return '上下文占用已达70%'
+  }
+  return '复用专用会话'
+}
+
+export function assertAutomationTarget(task: Automation, trigger: AutomationTriggerRecord): void {
+  if (trigger.boundSessionId !== task.boundSessionId || (trigger.execution && (trigger.execution.channelId !== task.channelId || trigger.execution.modelId !== task.modelId))) throw new Error('等待期间执行目标已变化，请重新确认')
+}
+
+export function automationExecution(task: Automation, sessionReason: string) {
+  return { channelId: task.channelId, modelId: task.modelId, sessionReason,
+    childModelPolicy: task.childModelPolicy, linkedTodoId: task.linkedTodoId }
 }

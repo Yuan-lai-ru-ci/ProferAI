@@ -85,6 +85,8 @@ export interface Todo {
   reminders: PlanningReminder[]
   /** 仅由 Agent 成功创建或更新 Todo 时写入，按 Session 去重。 */
   sessionLinks: TodoSessionLink[]
+  /** 最后一次明确的处理目标，独立于编辑历史。 */
+  lastExecutionSessionId?: string
   workspaceId?: string
   createdAt: number
   updatedAt: number
@@ -149,6 +151,10 @@ export interface CreateTodoInput {
 }
 
 export interface StartTodoAgentInput {
+  targetSessionId?: string
+  agentRuntime?: import('./agent-provider').AgentRuntime
+  presetId?: string
+  childModelPolicy?: import('./agent').ChildModelPolicy
   todoId: string
   /** 用户在项目选择器中确认的执行项目。 */
   workspaceId: string
@@ -300,3 +306,14 @@ export const PLANNING_IPC_CHANNELS = {
   CHANGED: 'planning:changed',
   AGENT_OPERATION: 'planning:agent-operation',
 } as const
+
+/** 显式继续只接受普通、同区、未漂移的交互会话。 */
+export function assertTodoTarget(input: StartTodoAgentInput, session: import('./agent').AgentSessionMeta | undefined, busy: boolean): asserts session is import('./agent').AgentSessionMeta {
+  if (!session || session.id !== input.targetSessionId || session.workspaceId !== input.workspaceId
+    || session.draft || session.archived || session.sourceDelegationId || session.parentSessionId
+    || (session.sourceAutomationId && !session.automationGraduated)) throw new Error('目标会话已不可用，请重新选择')
+  if (busy) throw new Error('目标会话正在运行，请稍后再试')
+  if (session.channelId !== input.channelId || session.modelId !== input.modelId
+    || (input.agentRuntime && (session.agentRuntime ?? 'claude') !== input.agentRuntime)
+    || (input.presetId && input.presetId !== session.presetId)) throw new Error('目标会话的执行配置已变化，请刷新后重试')
+}

@@ -57,7 +57,7 @@ export interface AutomationManagerPorts {
   now?(): number
   presetReferenceForAutomation(workspaceId: string | undefined, presetId: string): PresetReference
   validatePresetReference?(workspaceId: string | undefined, reference: PresetReference): void
-  assertValidBoundAutomation(automation: Pick<Automation, 'boundSessionId' | 'workspaceId' | 'channelId' | 'modelId' | 'agentRuntime' | 'presetId'>): void
+  assertValidBoundAutomation(automation: Pick<Automation, 'boundSessionId' | 'workspaceId' | 'channelId' | 'modelId' | 'agentRuntime' | 'presetId' | 'modelPolicy' | 'linkedTodoId'>): void
 }
 /** 桌面与Core共用定义、排队和原子结算规则；路径、校验、事务由所属宿主注入。 */
 export function createAutomationManager(ports: AutomationManagerPorts) {
@@ -140,6 +140,19 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     return max !== undefined && count >= max
   }
 
+  function validatePolicies(input: UpdateAutomationInput | CreateAutomationInput): void {
+    if (input.modelPolicy !== undefined && !['fixed', 'workspace'].includes(input.modelPolicy)) throw new Error('无效模型策略')
+    if (input.sessionMode !== undefined && !['daily', 'reuse', 'fresh'].includes(input.sessionMode)) throw new Error('无效会话策略')
+    if (input.linkedTodoId !== undefined && !input.linkedTodoId.trim()) throw new Error('关联待办不能为空')
+    const child = input.childModelPolicy
+    if (child === null && 'id' in input) return
+    if (child !== undefined && child?.mode !== 'parent' && (child?.mode !== 'fixed' || !child.route?.channelId?.trim() || !child.route.modelId?.trim())) throw new Error('无效子模型策略')
+  }
+
+  function checkUnique(index: AutomationsIndex, todo: string | undefined, except?: string): void {
+    if (todo && index.automations.some(item => item.id !== except && item.active && item.linkedTodoId === todo)) throw new Error('该待办已有有效执行计划')
+  }
+
   /** 创建定时任务 */
   function createAutomation(input: CreateAutomationInput): Automation {
     if (input.presetReference) ports.validatePresetReference?.(input.workspaceId, input.presetReference)
@@ -147,8 +160,10 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     const index = readIndex()
     const now = clock()
     // 草稿态（缺 channelId / workspaceId）强制不启用，避免空配置任务进入调度
+    validatePolicies(input)
     const requestedActive = input.active ?? true
     const active = requestedActive && isAutomationRunnable(input)
+    if (active) checkUnique(index, input.linkedTodoId)
 
     // 归一化多值字段（兼容旧调用传入单值）
     const timeOfDay = normalizeTimeOfDay(input.timeOfDay)
@@ -171,6 +186,9 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
       agentRuntime: input.agentRuntime,
       channelId: input.channelId,
       modelId: input.modelId,
+      modelPolicy: input.modelPolicy,
+      childModelPolicy: input.childModelPolicy,
+      linkedTodoId: input.linkedTodoId,
       workspaceId: input.workspaceId,
       permissionMode: input.permissionMode ?? AUTOMATION_DEFAULT_PERMISSION_MODE,
       presetId: input.presetReference?.presetId ?? (input.presetId?.trim() || undefined),
@@ -209,7 +227,11 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     if (!target) return undefined
 
     const now = clock()
+    validatePolicies(input)
+    if (input.active ?? target.active) checkUnique(index, input.linkedTodoId ?? target.linkedTodoId, target.id)
     const nextRoute = {
+      modelPolicy: input.modelPolicy ?? target.modelPolicy,
+      linkedTodoId: input.linkedTodoId ?? target.linkedTodoId,
       workspaceId: input.workspaceId !== undefined ? (input.workspaceId || undefined) : target.workspaceId,
       channelId: input.channelId ?? target.channelId,
       modelId: input.modelId ?? target.modelId,
@@ -218,7 +240,10 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
       presetReference: input.presetReference ?? (input.presetId !== undefined ? undefined : target.presetReference),
       boundSessionId: input.boundSessionId !== undefined ? (input.boundSessionId.trim() || undefined) : target.boundSessionId,
     }
-    const routeChanged = nextRoute.workspaceId !== target.workspaceId
+    const routeChanged = nextRoute.modelPolicy !== target.modelPolicy || nextRoute.linkedTodoId !== target.linkedTodoId
+      || (input.sessionMode !== undefined && input.sessionMode !== target.sessionMode)
+      || (input.childModelPolicy !== undefined && JSON.stringify(input.childModelPolicy ?? undefined) !== JSON.stringify(target.childModelPolicy))
+      || nextRoute.workspaceId !== target.workspaceId
       || nextRoute.channelId !== target.channelId
       || nextRoute.modelId !== target.modelId
       || nextRoute.agentRuntime !== target.agentRuntime
@@ -229,12 +254,13 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     if (routeChanged) {
       index.triggers = (index.triggers ?? []).map((trigger) => {
         if (trigger.automationId !== target.id || (trigger.status !== 'queued' && trigger.status !== 'blocked')) return trigger
-        const routePatch = { boundSessionId: nextRoute.boundSessionId, error: undefined }
-        return trigger.status === 'blocked'
-          ? transitionAutomationTrigger(trigger, 'queued', now, routePatch)
-          : { ...trigger, ...routePatch, updatedAt: now }
+        return transitionAutomationTrigger(trigger, 'cancelled', now, { error: '执行配置已变化，原触发已取消，请重新确认运行' })
       })
+      target.lastSessionId = undefined
     }
+    target.modelPolicy = nextRoute.modelPolicy
+    target.linkedTodoId = nextRoute.linkedTodoId
+    if (input.childModelPolicy !== undefined) target.childModelPolicy = input.childModelPolicy ?? undefined
     if (input.name !== undefined) target.name = input.name
     if (input.prompt !== undefined) target.prompt = input.prompt
     if (input.agentRuntime !== undefined) target.agentRuntime = input.agentRuntime
@@ -391,7 +417,7 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
   function transitionAutomationTriggerRecord(
     triggerId: string,
     status: AutomationTriggerRecord['status'],
-    patch: Partial<Pick<AutomationTriggerRecord, 'boundSessionId' | 'targetSessionId' | 'runId' | 'error'>> = {},
+    patch: Partial<Pick<AutomationTriggerRecord, 'boundSessionId' | 'targetSessionId' | 'lockedSessionId' | 'execution' | 'runId' | 'error'>> = {},
   ): AutomationTriggerRecord | undefined {
     const index = readIndex()
     const position = (index.triggers ?? []).findIndex((trigger) => trigger.triggerId === triggerId)
@@ -434,7 +460,7 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
       error: run.error,
     })
     Object.assign(trigger, next)
-    applyAutomationRun(target, { ...run, triggerId, runId: next.runId }, now)
+    applyAutomationRun(target, { execution: trigger.execution, ...run, triggerId, runId: next.runId }, now)
     writeIndex(index)
     return target
   }

@@ -1,3 +1,4 @@
+import { resolveExecutionPreferences } from '@profer/shared'
 import { createCoreDomainOperations } from './domain-operations'
 import { corePerfMetrics } from './perf-metrics'
 import { PiExecutorAdapter } from './pi-executor-host'
@@ -179,7 +180,7 @@ export interface CoreAgentRuntime {
   previewSystemFile(path: string): { path: string; base64: string; mime: string; size: number } | null
   coordinator: AgentRuntimeCoordinator
   ensureWorkspaceSession(input: { workspaceId: string; channelId?: string; modelId?: string }): AgentSessionMeta
-  updateWorkspace(id: string, updates: { name?: string; archived?: boolean }): AgentWorkspace
+  updateWorkspace(id: string, updates: import('@profer/shared').AgentWorkspaceUpdate): AgentWorkspace
   deleteWorkspace(id: string, options?: { projectOnly?: boolean; operationId?: string }): Promise<void>
   retryWorkspaceDelete(operationId: string): Promise<void>
   listWorkspaceDeleteOperations(): import('./workspace-operation-store').CoreWorkspaceOperation[]
@@ -842,7 +843,14 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     },
   }
   const credentials = config.mockAgent ? createMockCredentialPort() : createCredentialPort(channels, account)
-  const planning = createPlanningStore({ databasePath: () => join(config.configDir, 'planning.db'), openDatabase: openCorePlanningDatabase })
+  const planning = createPlanningStore({
+    databasePath: () => join(config.configDir, 'planning.db'), openDatabase: openCorePlanningDatabase,
+    onTodoExecutionClosed: id => {
+      for (const task of automations.list()) {
+        if (task.linkedTodoId === id && task.active) automations.update({ id: task.id, active: false })
+      }
+    },
+  })
   const createPlanningOperations = (approve?: (toolName: string, input: Record<string, unknown>) => Promise<void>, providerGatesWrites = false) => createPlanningAgentOperations(planning, {
     beforeWrite: async (ctx, toolName, input) => {
       const session = sessions.getMeta(ctx.sessionId)
@@ -1016,6 +1024,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       }
       const automationContext = { sessionId: session.id, workspaceId: session.workspaceId, channelId: input.channelId ?? session.channelId ?? '', modelId: input.modelId ?? session.modelId, agentRuntime: input.runtime, triggeredBy: input.initiator === 'automation' ? 'automation' as const : undefined }
       const automationOperations: AutomationToolOperations = {
+        executionPreferences: () => resolveExecutionPreferences(workspaces.getGlobalExecutionPreferences?.()?.preferences, workspaces.list().find(item => item.id === session.workspaceId)?.executionPreferences),
         listAutomations: () => automations.list().filter(task => task.workspaceId === session.workspaceId),
         getAutomation: id => automations.list().find(task => task.id === id && task.workspaceId === session.workspaceId),
         getAgentSessionMeta: id => { const meta = sessions.getMeta(id); return meta?.workspaceId === session.workspaceId ? meta : undefined },
@@ -1031,7 +1040,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         if (toolDisabled(session!.id, `mcp__automation__${name}`)) throw new Error('当前预设已禁用此Automation工具')
         if (id && !automationOperations.getAutomation(id)) throw new Error('Automation不存在或不属于当前工作区')
       }
-      const delegationContext: CollaborationToolContext = { sessionId: session.id, sourceRunId: input.runId, channelId: input.channelId ?? session.channelId ?? '', modelId: input.modelId ?? session.modelId, workspaceId: session.workspaceId, agentRuntime: input.runtime, permissionMode: effectiveMode(session.id), signal }
+      const delegationContext: CollaborationToolContext = { triggeredBy: input.initiator, sessionId: session.id, sourceRunId: input.runId, channelId: input.channelId ?? session.channelId ?? '', modelId: input.modelId ?? session.modelId, workspaceId: session.workspaceId, agentRuntime: input.runtime, permissionMode: effectiveMode(session.id), signal }
       const toolContext = { sessionId: session.id, runId: input.runId!, signal, disabledTools }
       // 界面能力门禁：本会话（或父会话）此刻没有在线桌面宿主时，host 工具**不注册**。
       // 这是结构性的（工具不存在），不是提示词约束：否则 CLI / automation / 飞书 里

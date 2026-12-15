@@ -1,5 +1,6 @@
 import type {
   Automation,
+  ChildModelPolicy,
   AutomationNotificationTarget,
   AutomationScheduleType,
   AutomationPermissionMode,
@@ -11,6 +12,12 @@ import { AUTOMATION_DEFAULT_PERMISSION_MODE, AUTOMATION_DEFAULT_SESSION_MODE, DE
 /** 自动任务编辑草稿；无 id 表示创建模式。 */
 export interface AutomationDraft {
   id?: string
+  scheduledAt?: number
+  linkedTodoId?: string
+  modelPolicy?: 'fixed' | 'workspace'
+  childModelPolicy?: ChildModelPolicy
+  childPending?: boolean
+  bindingPending?: boolean
   name: string
   prompt: string
   scheduleType: AutomationScheduleType
@@ -25,6 +32,8 @@ export interface AutomationDraft {
   presetId?: string
   permissionMode: AutomationPermissionMode
   sessionMode: AutomationSessionMode
+  /** 仅用于新建表单，手动选择后不再接受异步默认值。 */
+  sessionModeSelected?: boolean
   notificationTargets?: AutomationNotificationTarget[]
   sourceSessionId?: string
   boundSessionId?: string
@@ -55,6 +64,10 @@ export function createEmptyDraft(): AutomationDraft {
 export function automationToDraft(a: Automation): AutomationDraft {
   return {
     id: a.id,
+    scheduledAt: a.scheduledAt,
+    linkedTodoId: a.linkedTodoId,
+    modelPolicy: a.modelPolicy ?? 'fixed',
+    childModelPolicy: a.childModelPolicy,
     name: a.name,
     prompt: a.prompt,
     scheduleType: a.scheduleType,

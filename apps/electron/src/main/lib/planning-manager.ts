@@ -6,6 +6,12 @@ import { getPlanningDatabasePath } from './config-paths'
 
 const store = createPlanningStore({
   databasePath: getPlanningDatabasePath,
+  onTodoExecutionClosed: id => {
+    const { listAutomations, updateAutomation } = require('./automation-manager') as typeof import('./automation-manager')
+    const linked = listAutomations().filter(task => task.linkedTodoId === id && task.active)
+    for (const task of linked) updateAutomation({ id: task.id, active: false })
+    if (linked.length) (require('./automation-scheduler') as typeof import('./automation-scheduler')).broadcastChanged()
+  },
   openDatabase(path) {
     const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => PlanningSqliteDatabase }
     return new DatabaseSync(path)
@@ -42,6 +48,7 @@ export const {
   deletePlanningTag,
   listTodos,
   getTodo,
+  recordTodoExecution,
   touchTodoSession,
   createTodo,
   updateTodo,

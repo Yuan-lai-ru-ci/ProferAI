@@ -58,6 +58,8 @@ import {
   broadcastChanged as broadcastAutomationsChanged,
   runAutomationNow,
 } from '../automation-scheduler'
+import { effectiveExecutionPreferences } from '../execution-preferences'
+import { getAgentWorkspace } from '../agent-workspace-manager'
 import { getAgentSessionMeta } from '../agent-session-manager'
 import { goalProposalService, normalizeGoalProposalInput } from '../goal-proposal-service'
 import {
@@ -984,7 +986,7 @@ function buildWebTools(sdk: PiSdk): ToolDefinition[] {
 // ===== Automation 工具 =====
 
 function buildAutomationTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
- return buildPiAutomationToolDefinitions(sdk, ctx, { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta })
+ return buildPiAutomationToolDefinitions(sdk, ctx, { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta, executionPreferences: () => effectiveExecutionPreferences(ctx.workspaceId ? getAgentWorkspace(ctx.workspaceId) : undefined) })
 }
 
 // ===== Collaboration 工具 =====

@@ -28,3 +28,21 @@ test('Claude Automation使用真实SDK工具/schema与宿主操作，保留时�
   expect(manager.getAutomation(task.id)?.prompt).toBe('fixture only')
   expect(captured.map(tool => tool.name)).toEqual(['list_automations', 'get_automation', 'create_automation', 'update_automation', 'delete_automation', 'run_automation_now'])
 })
+
+test('对话新建默认跟随工作区，显式跨渠道覆盖须成对，旧任务不跨区', async () => {
+  const { scopedAutomationTools, taskModelInput } = await import('@profer/agent-runtime/automation-tool-operations')
+  let index: AutomationsIndex = { version: 4, automations: [], triggers: [] }
+  const manager = createAutomationManager({ readIndex: () => structuredClone(index), writeIndex: value => { index = structuredClone(value) },
+    presetReferenceForAutomation: (_workspace, presetId) => ({ presetId, presetScope: 'builtin-meta' }), assertValidBoundAutomation() {},
+  })
+  const ctx = { sessionId: 'source', workspaceId: 'first', channelId: 'parent', modelId: 'pro' }
+  const operations = scopedAutomationTools(ctx, { ...manager, getAgentSessionMeta: () => undefined, broadcastAutomationsChanged() {}, runAutomationNow: async () => {},
+    executionPreferences: () => ({ automationModel: { channelId: 'second', modelId: 'lite' }, automationSession: 'fresh' }) })
+  const input = { name: 'check', prompt: 'offline', scheduleType: 'interval' as const, intervalMinutes: 10, channelId: 'parent', modelId: 'pro', active: false }
+  expect(operations.createAutomation(input)).toMatchObject({ workspaceId: 'first', channelId: 'second', modelId: 'lite', modelPolicy: 'workspace', sessionMode: 'fresh' })
+  expect(operations.createAutomation({ ...input, ...taskModelInput({ channelId: 'third', modelId: 'lite' }) })).toMatchObject({ channelId: 'third', modelId: 'lite', modelPolicy: 'fixed' })
+  expect(() => taskModelInput({ modelId: 'lite' })).toThrow('完整渠道')
+  const foreign = manager.createAutomation({ ...input, workspaceId: 'foreign' })
+  expect(operations.listAutomations()).toHaveLength(2)
+  expect(() => operations.updateAutomation({ id: foreign.id, active: true })).toThrow('工作区')
+})

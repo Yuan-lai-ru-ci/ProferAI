@@ -42,8 +42,8 @@ export function registerAutomationIpc(): void {
   const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0
   const isNonBlankString = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
   const isFiniteInt = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v)
-  const validScheduleType = (v: unknown): v is 'interval' | 'daily' | 'weekly' | 'monthly' =>
-    v === 'interval' || v === 'daily' || v === 'weekly' || v === 'monthly'
+  const validScheduleType = (v: unknown): v is 'interval' | 'daily' | 'weekly' | 'monthly' | 'once' =>
+    v === 'interval' || v === 'daily' || v === 'weekly' || v === 'monthly' || v === 'once'
   const validPermissionMode = (v: unknown): v is 'auto' | 'bypassPermissions' =>
     v === 'auto' || v === 'bypassPermissions'
   const validAutomationNotificationTrigger = (v: unknown): v is 'always' | 'success' | 'error' =>
@@ -94,6 +94,7 @@ export function registerAutomationIpc(): void {
     if (i.scheduleType !== undefined && !validScheduleType(i.scheduleType)) {
       throw new Error(`非法的 scheduleType: ${String(i.scheduleType)}`)
     }
+    if (i.scheduledAt !== undefined && !isFiniteInt(i.scheduledAt)) throw new Error('执行时间无效')
     if (i.intervalMinutes !== undefined && (!isFiniteInt(i.intervalMinutes) || i.intervalMinutes < 1)) {
       throw new Error(`非法的 intervalMinutes: ${String(i.intervalMinutes)}`)
     }
@@ -109,7 +110,7 @@ export function registerAutomationIpc(): void {
     if (i.permissionMode !== undefined && !validPermissionMode(i.permissionMode)) {
       throw new Error(`非法的 permissionMode: ${String(i.permissionMode)}`)
     }
-    if (i.sessionMode !== undefined && i.sessionMode !== 'daily' && i.sessionMode !== 'reuse') {
+    if (i.sessionMode !== undefined && i.sessionMode !== 'daily' && i.sessionMode !== 'reuse' && i.sessionMode !== 'fresh') {
       throw new Error(`非法的 sessionMode: ${String(i.sessionMode)}`)
     }
     if (i.boundSessionId !== undefined && (typeof i.boundSessionId !== 'string' || i.boundSessionId.length > 200)) {
@@ -186,6 +187,7 @@ export function registerAutomationIpc(): void {
       // channelId / workspaceId 允许为空（草稿态），但此时任务不能被启用
       validateAutomationFields(input)
       validateBoundSession(input)
+      if (input.scheduleType === 'once' && (!input.scheduledAt || input.scheduledAt <= Date.now())) throw new Error('一次性任务需要未来时间')
       if (input.scheduleType === 'interval' && !isFiniteInt(input.intervalMinutes)) throw new Error('scheduleType=interval 时 intervalMinutes 必填')
       if ((input.scheduleType === 'daily' || input.scheduleType === 'weekly' || input.scheduleType === 'monthly') && !validTimeOfDayArr(input.timeOfDay)) throw new Error('scheduleType=daily/weekly/monthly 时 timeOfDay 必填（支持数组）')
       if (input.scheduleType === 'weekly' && !validDayOfWeekArr(input.dayOfWeek)) throw new Error('scheduleType=weekly 时 dayOfWeek 必填（支持数组）')

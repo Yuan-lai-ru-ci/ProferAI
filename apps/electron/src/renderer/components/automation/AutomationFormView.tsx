@@ -11,7 +11,11 @@
 import * as React from 'react'
 import { AutomationPendingTriggers } from './AutomationPendingTriggers'
 import * as automationApi from '@/domains/automation/automation-api'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
+import { Button } from '@profer/ui/primitives/button'
+import { executionScopeAtom } from '@/atoms/execution-preferences'
+import { ModelRecovery } from '@/components/agent-skills/ModelRecovery'
+import { useExecutionPreferences } from '@/hooks/useExecutionPreferences'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { toast } from 'sonner'
 import { AlertTriangle, ArrowLeft, Bell, Check, Clock, Loader2, Pencil, Play, Settings, X } from 'lucide-react'
@@ -54,7 +58,7 @@ import { DEFAULT_AGENT_RUNTIME, DEFAULT_PRESET_ID } from '@profer/shared'
 import { selectableAgentPresets } from '@/components/agent/preset-selector-utils'
 
 import {
-  canPersistDraft, isReadyToRun, listMissingFields, getDraftSignature,
+  applyExecutionDefaults, canAutoSave, requiresConfirmation, sessionLabels, canPersistDraft, isReadyToRun, listMissingFields, getDraftSignature,
   draftToCreateInput, draftToUpdateInput, getFeishuTarget,
   getFeishuBindingValue, formatFeishuBinding, createFeishuTarget,
 } from '@/domains/automation/automation-form-utils'
@@ -162,7 +166,7 @@ export function AutomationFormView(): React.ReactElement | null {
   const openSession = useOpenSession()
 
   const [form, setForm] = React.useState<AutomationDraft | null>(null)
-  const [bindToSession, setBindToSession] = React.useState(false)
+
 
   // 任务已绑定的工作区可能已被收纳：选项里必须保留它，
   // 否则 Select 会因缺少对应 value 而显示空白，用户看不清任务归属。
@@ -200,7 +204,7 @@ export function AutomationFormView(): React.ReactElement | null {
   React.useEffect(() => {
     if (formState.open && formState.draft) {
       setForm({ ...formState.draft })
-      setBindToSession(Boolean(formState.draft.boundSessionId))
+
       lastSavedSignatureRef.current = formState.draft.id && canPersistDraft(formState.draft)
         ? getDraftSignature(formState.draft)
         : ''
@@ -211,18 +215,45 @@ export function AutomationFormView(): React.ReactElement | null {
 
   React.useEffect(() => {
     if (!formState.open) return
+    let current = true
     automationApi.listAgentSessions(true)
-      .then(setAgentSessions)
+      .then(items => { if (current) setAgentSessions(items) })
       .catch((err: unknown) => console.error('[定时任务] 获取目标会话失败:', err))
-  }, [formState.open, setAgentSessions])
+    return () => { current = false }
+  }, [formState.open, setAgentSessions, coreTarget.generation])
 
-  // 新建模式下若 workspaceId 为空，按优先级填入默认值：
-  // 1. 当前 Agent 模式选中的工作区（≈ 当前会话所在工作区）
-  // 2. 第一个工作区（fallback）
-  // 编辑模式不动；用户已显式选过的也不覆盖。
+  const workspace = allWorkspaces.find(ws => ws.id === form?.workspaceId)
+  const { preferences, available, channels, snapshot, error: preferenceError, retry, scope } = useExecutionPreferences(workspace?.executionPreferences, formState.open)
+  const store = useStore()
+  const formScope = React.useRef(scope)
   React.useEffect(() => {
-    if (!formState.open || !form || form.id || form.workspaceId) return
-    const fallback = currentAgentWorkspaceId ?? workspaces[0]?.id
+    if (formScope.current !== scope) {
+      persistInFlightRef.current = null
+      if (formState.open) setFormState({ open: false, draft: null })
+    }
+    formScope.current = scope
+  }, [scope, formState.open, setFormState])
+  const defaultRoute = preferences?.automationModel
+  const follows = !form?.bindToSession && form?.modelPolicy === 'workspace'
+  const needsDefaults = !form?.id && !form?.bindToSession && !form?.modelPolicy && !form?.channelId && !form?.modelId
+  const waiting = Boolean(form?.workspaceId && (needsDefaults || follows) && (!preferences || !workspace))
+  const routeToCheck = follows ? defaultRoute : form?.channelId && form.modelId
+    ? { channelId: form.channelId, modelId: form.modelId } : undefined
+  const checking = !!routeToCheck && !channels && !preferenceError
+  const unavailable = form && !waiting && (routeToCheck ? available(routeToCheck, form.agentRuntime) === false : follows)
+  const blocked = waiting || checking || unavailable || formScope.current !== scope
+  React.useEffect(() => {
+    if (!formState.open || !form?.workspaceId || form.bindToSession || !preferences || !workspace) return
+    setForm((prev) => {
+      if (!prev || prev.workspaceId !== form.workspaceId || prev.bindToSession) return prev
+      return applyExecutionDefaults(prev, preferences)
+    })
+  }, [formState.open, form?.workspaceId, form?.bindToSession, preferences, workspace])
+
+  // 仅预填可见的当前工作区，未选择项目时保留草稿。
+  React.useEffect(() => {
+    if (!formState.open || !form || form.id || form.linkedTodoId || form.workspaceId) return
+    const fallback = workspaces.find(ws => ws.id === currentAgentWorkspaceId)?.id
     if (fallback) {
       setForm((prev) => (prev && !prev.id && !prev.workspaceId ? { ...prev, workspaceId: fallback } : prev))
     }
@@ -286,13 +317,17 @@ export function AutomationFormView(): React.ReactElement | null {
     return list
   }, [setAutomations])
 
-  const persistDraft = React.useCallback((draft: AutomationDraft): Promise<string | null> => {
+  const persistDraft = React.useCallback((draft: AutomationDraft, confirmed = false): Promise<string | null> => {
+    if (blocked) return Promise.resolve(null)
+    if (!confirmed && !canAutoSave(draft)) return Promise.resolve(null)
     if (!canPersistDraft(draft)) return Promise.resolve(draft.id ?? null)
 
     const previousPersist = persistInFlightRef.current
     const persistTask = (async (): Promise<string | null> => {
       const previousId = previousPersist ? await previousPersist.catch(() => null) : null
-      const latestDraft = latestFormRef.current
+      if (store.get(executionScopeAtom) !== scope) return null
+      const latestDraft = confirmed ? draft : latestFormRef.current
+      if (latestDraft && !confirmed && !canAutoSave(latestDraft)) return null
       const baseDraft = latestDraft
         ? { ...latestDraft, id: latestDraft.id ?? previousId ?? draft.id }
         : { ...draft, id: draft.id ?? previousId ?? undefined }
@@ -311,6 +346,7 @@ export function AutomationFormView(): React.ReactElement | null {
         if (isMountedRef.current) setSaveStatus('saving')
         if (draftToSave.id) {
           const updated = await automationApi.updateAutomation(draftToUpdateInput(draftToSave))
+          if (store.get(executionScopeAtom) !== scope) return null
           if (!updated) throw new Error('定时任务不存在')
           lastSavedSignatureRef.current = signature
           setAutomations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
@@ -322,6 +358,7 @@ export function AutomationFormView(): React.ReactElement | null {
           return updated.id
         } else {
           const created = await automationApi.createAutomation(draftToCreateInput(draftToSave))
+          if (store.get(executionScopeAtom) !== scope) return null
           const createdDraft = automationToDraft(created)
           lastSavedSignatureRef.current = getDraftSignature(createdDraft)
           setAutomations((prev) => [created, ...prev.filter((a) => a.id !== created.id)])
@@ -333,6 +370,7 @@ export function AutomationFormView(): React.ReactElement | null {
           return created.id
         }
       } catch (err) {
+        if (store.get(executionScopeAtom) !== scope) return null
         console.error('[定时任务] 自动保存失败:', err)
         if (isMountedRef.current) {
           setSaveStatus('error')
@@ -349,10 +387,10 @@ export function AutomationFormView(): React.ReactElement | null {
       }
     })
     return persistTask
-  }, [setAutomations])
+  }, [setAutomations, blocked, scope, store])
 
   React.useEffect(() => {
-    if (!formState.open || !form || !canPersistDraft(form)) return
+    if (blocked || !formState.open || !form || !canAutoSave(form)) return
 
     const signature = getDraftSignature(form)
     if (signature === lastSavedSignatureRef.current) {
@@ -376,7 +414,7 @@ export function AutomationFormView(): React.ReactElement | null {
         saveTimerRef.current = undefined
       }
     }
-  }, [form, formState.open, persistDraft])
+  }, [form, formState.open, persistDraft, blocked])
 
   // "已保存 · 刚刚" 高亮 3 秒后退化为静态"已保存"，避免一直占用视觉焦点
   React.useEffect(() => {
@@ -425,20 +463,32 @@ export function AutomationFormView(): React.ReactElement | null {
 
   const handleRunNow = async (): Promise<void> => {
     const latest = latestFormRef.current
+    if (blocked) return
     if (!latest || !isReadyToRun(latest)) {
       const missing = latest ? listMissingFields(latest) : ['任务名称', '任务描述', '模型', '工作区']
       toast.error(`请先补全：${missing.join('、')}`)
       return
     }
 
+    if (requiresConfirmation(latest)) {
+      if (persistInFlightRef.current) return
+      setRunningNow(true)
+      try {
+        if (await persistDraft(latest, true)) {
+          toast.success('已创建定时任务')
+          setFormState({ open: false, draft: null })
+        }
+      } finally {
+        setRunningNow(false)
+      }
+      return
+    }
     setRunningNow(true)
-    toast.success('已开始运行定时任务', {
-      description: latest.boundSessionId ? '任务将在指定会话中执行，忙碌时会排队。' : '本次任务会创建新的 Agent 会话，可在左侧会话列表查看',
-    })
     try {
       const automationId = await persistDraft(latest)
       if (!automationId) throw new Error('任务尚未创建')
       await automationApi.runAutomationNow(automationId)
+      toast.success('已提交运行请求', { description: '请在运行记录中查看排队、阻塞或执行结果。' })
       await refreshAutomations()
       const sessions = await automationApi.listAgentSessions()
       setAgentSessions(sessions)
@@ -505,12 +555,13 @@ export function AutomationFormView(): React.ReactElement | null {
   const isEdit = !!form.id
 
   const compatibleBoundSessions = agentSessions.filter((session) =>
-    session.workspaceId === form.workspaceId
-    && session.channelId === form.channelId
-    && (session.agentRuntime ?? DEFAULT_AGENT_RUNTIME) === form.agentRuntime
-    && (!form.modelId || session.modelId === form.modelId)
-    && (session.presetId ?? defaultPresetId) === (form.presetId ?? defaultPresetId),
+    session.workspaceId === form.workspaceId && session.channelId && session.modelId && !session.archived
+    && !session.draft && !session.sourceDelegationId && !session.parentSessionId
+    && (!session.permissionMode || session.permissionMode === 'bypassPermissions'),
   )
+  const mode = form.bindToSession ? 'bind' : form.sessionMode
+  const linkedCreation = requiresConfirmation(form)
+  const childMode = form.childPending ? 'fixed' : form.childModelPolicy?.mode ?? 'workspace'
   const selectedModel = form.channelId && form.modelId
     ? { channelId: form.channelId, modelId: form.modelId }
     : null
@@ -534,7 +585,7 @@ export function AutomationFormView(): React.ReactElement | null {
             aria-label="返回任务列表"
           >
             <ArrowLeft className="size-3.5" />
-            <span>自动任务</span>
+            <span>{linkedCreation ? '取消' : '自动任务'}</span>
           </button>
           <Clock className="size-4 text-primary flex-shrink-0" />
           {editingName ? (
@@ -574,7 +625,8 @@ export function AutomationFormView(): React.ReactElement | null {
               </button>
             </div>
           )}
-          <SaveStatusBadge status={saveStatus} lastSavedAt={lastSavedAt} />
+          {linkedCreation ? <span className="text-xs text-muted-foreground">待确认 · 未创建</span>
+            : <SaveStatusBadge status={saveStatus} lastSavedAt={lastSavedAt} />}
         </div>
         <div className="flex-1 min-h-0 px-6 pb-6 flex flex-col gap-3">
           <div className="flex items-center">
@@ -630,7 +682,7 @@ export function AutomationFormView(): React.ReactElement | null {
             <Switch
               id="auto-active"
               checked={form.active && isReadyToRun(form)}
-              disabled={!isReadyToRun(form)}
+              disabled={blocked || !isReadyToRun(form)}
               onCheckedChange={(checked) => update({ active: checked })}
             />
           </div>
@@ -673,6 +725,7 @@ export function AutomationFormView(): React.ReactElement | null {
             >
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
+                <SelectItem value="once">仅一次</SelectItem>
                 <SelectItem value="interval">每隔一段时间</SelectItem>
                 <SelectItem value="daily">每天定点</SelectItem>
                 <SelectItem value="weekly">每周定点</SelectItem>
@@ -680,6 +733,15 @@ export function AutomationFormView(): React.ReactElement | null {
               </SelectContent>
             </Select>
           </div>
+
+          {form.scheduleType === 'once' && (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="auto-once">执行时间 · {Intl.DateTimeFormat().resolvedOptions().timeZone}</Label>
+              <input id="auto-once" type="datetime-local" className="rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+                value={form.scheduledAt ? new Date(form.scheduledAt - new Date(form.scheduledAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''}
+                onChange={(event) => update({ scheduledAt: Date.parse(event.target.value) || undefined })} />
+            </div>
+          )}
 
           {/* interval 模式：自定义分钟 */}
           {form.scheduleType === 'interval' && (
@@ -976,56 +1038,6 @@ export function AutomationFormView(): React.ReactElement | null {
             </div>
           )}
 
-          {/* 运行时决定模型协议，切换时清空旧模型，避免把 Claude 模型带给 Pi（或反向）。 */}
-          <div className="flex flex-col gap-2">
-            <Label>运行时</Label>
-            <Select
-              value={form.agentRuntime}
-              onValueChange={(value) => {
-                const agentRuntime = value as AgentRuntime
-                if (agentRuntime === form.agentRuntime) return
-                update({ agentRuntime, channelId: '', modelId: undefined })
-              }}
-            >
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="claude">Claude</SelectItem>
-                <SelectItem value="pi">Pi</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* 选择模型（Claude 仅显示 Agent 兼容渠道；Pi 使用 OpenAI 协议模型）。 */}
-          <div className="flex flex-col gap-2">
-            <Label>选择模型</Label>
-            {form.agentRuntime === 'claude' && agentChannelIds.length === 0 ? (
-              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-foreground">
-                <Settings size={14} className="shrink-0" />
-                <span>尚未启用任何 Agent 兼容渠道</span>
-                <button
-                  type="button"
-                  className="ml-auto text-xs underline underline-offset-2 hover:text-foreground transition-colors"
-                  onClick={() => {
-                    setSettingsTab('channels')
-                    setSettingsOpen(true)
-                  }}
-                >
-                  前往渠道设置
-                </button>
-              </div>
-            ) : (
-              <ModelSelector
-                filterChannelIds={form.agentRuntime === 'pi' ? undefined : agentChannelIds}
-                externalSelectedModel={selectedModel}
-                showChannelInTrigger
-                preferredProtocol={form.agentRuntime === 'pi' ? 'openai' : 'anthropic'}
-                strictProtocolFilter
-                runtime={form.agentRuntime}
-                onModelSelect={(opt) => update({ channelId: opt.channelId, modelId: opt.modelId })}
-              />
-            )}
-          </div>
-
           {/* 工作区（必选，默认填入当前会话所在工作区） */}
           <div className="flex flex-col gap-2">
             <Label>工作区</Label>
@@ -1046,8 +1058,9 @@ export function AutomationFormView(): React.ReactElement | null {
               </div>
             ) : (
               <Select
+                disabled={form.bindToSession || !!form.linkedTodoId}
                 value={form.workspaceId ?? ''}
-                onValueChange={(v) => update({ workspaceId: v })}
+                onValueChange={(v) => update({ workspaceId: v, presetId: undefined, ...(!form.id && form.modelPolicy !== 'fixed' ? { modelPolicy: undefined, channelId: '', modelId: undefined } : {}) })}
               >
                 <SelectTrigger><SelectValue placeholder="选择工作区" /></SelectTrigger>
                 <SelectContent>
@@ -1061,46 +1074,141 @@ export function AutomationFormView(): React.ReactElement | null {
             )}
           </div>
 
-          {/* 指定会话绑定：开启后忙碌/失效只保留排队或失败原因，不静默新建会话 */}
-          <div className="flex flex-col gap-2 rounded-lg bg-foreground/[0.03] p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex flex-col gap-0.5">
-                <Label htmlFor="auto-bound-session">在指定会话中执行</Label>
-                <span className="text-xs text-muted-foreground">目标会话忙时排队，不会改投其他会话</span>
-              </div>
-              <Switch
-                id="auto-bound-session"
-                checked={bindToSession}
-                onCheckedChange={(checked) => {
-                  setBindToSession(checked)
-                  update({ bindToSession: checked, boundSessionId: checked ? form.boundSessionId : undefined })
-                }}
-              />
+          <div className="flex flex-col gap-2">
+            <Label>执行会话</Label>
+            <div className="grid grid-cols-4 rounded-lg bg-foreground/[0.05] p-1">
+              {(['daily', 'reuse', 'fresh', 'bind'] as const).map((key) => (
+                <button key={key} type="button" aria-pressed={mode === key}
+                  className="rounded-md py-1.5 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                  onClick={() => {
+                    if (mode === key) return
+                    update({ bindToSession: key === 'bind', sessionMode: key === 'bind' ? form.sessionMode : key,
+                      sessionModeSelected: true, boundSessionId: undefined, bindingPending: false })
+                  }}>{sessionLabels[key]}</button>
+              ))}
             </div>
-            {bindToSession && (
-              <Select
-                value={form.boundSessionId ?? ''}
-                onValueChange={(value) => update({ boundSessionId: value })}
-              >
+            {form.bindToSession && (
+              <Select value={form.boundSessionId ?? ''} onValueChange={(id) => {
+                const target = compatibleBoundSessions.find((session) => session.id === id)
+                if (target?.channelId && target.modelId) update({ boundSessionId: id, bindingPending: true,
+                  modelPolicy: 'fixed', channelId: target.channelId, modelId: target.modelId,
+                  agentRuntime: target.agentRuntime ?? DEFAULT_AGENT_RUNTIME, presetId: target.presetId })
+              }}>
                 <SelectTrigger><SelectValue placeholder="选择目标会话" /></SelectTrigger>
                 <SelectContent>
                   {compatibleBoundSessions.map((session) => (
-                    <SelectItem key={session.id} value={session.id}>{session.title}</SelectItem>
+                    <SelectItem key={session.id} value={session.id}>{session.title || '未命名会话'}</SelectItem>
                   ))}
                   {form.boundSessionId && !compatibleBoundSessions.some((session) => session.id === form.boundSessionId) && (
-                    <SelectItem value={form.boundSessionId} disabled>
-                      目标会话不可用或配置不匹配
-                    </SelectItem>
+                    <SelectItem value={form.boundSessionId} disabled>目标会话不可用</SelectItem>
                   )}
                 </SelectContent>
               </Select>
             )}
+            {form.bindToSession && form.boundSessionId && (
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={!form.bindingPending} disabled={form.boundSessionId === live?.boundSessionId && !form.bindingPending}
+                  onChange={(event) => update({ bindingPending: !event.target.checked })} />允许定时向此会话追加消息
+              </label>
+            )}
+            <p className="text-xs text-muted-foreground">{{ daily: '跨日或上下文占用达到 70% 时新建。', reuse: '跨天延续任务会话，配置不兼容时新建。', fresh: '不带入旧对话，保留运行记录。', bind: '沿用会话配置，忙碌时排队。切换模式可解除绑定。' }[mode]}</p>
+          </div>
+
+          {/* 运行时决定模型协议，切换时清空旧模型，避免把 Claude 模型带给 Pi（或反向）。 */}
+          <div className="flex flex-col gap-2">
+            <Label>运行时</Label>
+            <Select
+              disabled={form.bindToSession}
+              value={form.agentRuntime}
+              onValueChange={(value) => {
+                const agentRuntime = value as AgentRuntime
+                if (agentRuntime === form.agentRuntime) return
+                update({ agentRuntime, modelPolicy: 'fixed', channelId: '', modelId: undefined })
+              }}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="claude">Claude</SelectItem>
+                <SelectItem value="pi">Pi</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {/* 选择模型（Claude 仅显示 Agent 兼容渠道；Pi 使用 OpenAI 协议模型）。 */}
+          <div className="flex flex-col gap-2">
+            <Label>主模型</Label>
+            {preferenceError && <div role="alert" className="text-xs text-destructive">{preferenceError} <Button size="sm" variant="outline" onClick={() => void retry()}>重新加载</Button></div>}
+            {waiting && !preferenceError && <p role="status" className="text-xs text-muted-foreground">正在加载执行偏好…</p>}
+            {checking && <p role="status" className="text-xs text-muted-foreground">正在核对模型目录…</p>}
+            {unavailable && (form.bindToSession
+              ? <p role="alert" className="text-xs text-destructive">绑定会话的模型不可用。请更换执行会话，或先解除绑定再选择模型。</p>
+              : <ModelRecovery scope="automation" channels={channels} runtime={form.agentRuntime} original={routeToCheck}
+                  preferred={follows ? snapshot?.preferences.automationModel : defaultRoute}
+                  onChoose={route => update({ ...route, modelPolicy: 'fixed' })} />)}
+            <Select disabled={form.bindToSession} value={form.modelPolicy ?? 'fixed'}
+              onValueChange={(value) => update(value === 'workspace'
+                ? { modelPolicy: 'workspace', channelId: defaultRoute?.channelId ?? '', modelId: defaultRoute?.modelId }
+                : { modelPolicy: 'fixed' })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="workspace" disabled={!defaultRoute}>跟随工作区默认{!defaultRoute && '（未配置）'}</SelectItem>
+                <SelectItem value="fixed">{form.bindToSession ? '沿用会话' : '固定模型'}</SelectItem>
+              </SelectContent>
+            </Select>
+            {coreTarget.currentId === 'local' && form.agentRuntime === 'claude' && agentChannelIds.length === 0 ? (
+              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-foreground">
+                <Settings size={14} className="shrink-0" />
+                <span>尚未启用任何 Agent 兼容渠道</span>
+                <button
+                  type="button"
+                  className="ml-auto text-xs underline underline-offset-2 hover:text-foreground transition-colors"
+                  onClick={() => {
+                    setSettingsTab('channels')
+                    setSettingsOpen(true)
+                  }}
+                >
+                  前往渠道设置
+                </button>
+              </div>
+            ) : (
+              <ModelSelector
+                filterChannelIds={coreTarget.currentId !== 'local' || form.agentRuntime === 'pi' ? undefined : agentChannelIds}
+                disabled={form.bindToSession || form.modelPolicy === 'workspace'}
+                externalSelectedModel={selectedModel}
+                showChannelInTrigger
+                preferredProtocol={form.agentRuntime === 'pi' ? 'openai' : 'anthropic'}
+                strictProtocolFilter
+                runtime={form.agentRuntime}
+                onModelSelect={(opt) => update({ modelPolicy: 'fixed', channelId: opt.channelId, modelId: opt.modelId })}
+              />
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <Label>子代理默认模型</Label>
+            <Select value={childMode} onValueChange={(value) => update({ childPending: value === 'fixed',
+              childModelPolicy: value === 'parent' ? { mode: 'parent' } : undefined })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="workspace">跟随工作区默认</SelectItem>
+                <SelectItem value="parent">跟随主模型</SelectItem>
+                <SelectItem value="fixed">固定模型</SelectItem>
+              </SelectContent>
+            </Select>
+            {childMode === 'fixed' && <ModelSelector
+              filterChannelIds={coreTarget.currentId !== 'local' || form.agentRuntime === 'pi' ? undefined : agentChannelIds}
+              externalSelectedModel={form.childModelPolicy?.mode === 'fixed' ? form.childModelPolicy.route : null}
+              showChannelInTrigger runtime={form.agentRuntime} strictProtocolFilter
+              preferredProtocol={form.agentRuntime === 'pi' ? 'openai' : 'anthropic'}
+              onModelSelect={({ channelId, modelId }) => update({ childPending: false, childModelPolicy: { mode: 'fixed', route: { channelId, modelId } } })}
+            />}
           </div>
 
           {/* 预设：决定子会话的岗位能力（提示词段/工具裁剪/推理档位），权限与推理以本任务配置优先 */}
           <div className="flex flex-col gap-2">
             <Label>预设</Label>
             <Select
+              disabled={form.bindToSession}
               value={form.presetId ?? PRESET_FOLLOW_DEFAULT}
               onValueChange={(v) => update({ presetId: v === PRESET_FOLLOW_DEFAULT ? undefined : v })}
             >
@@ -1199,9 +1307,6 @@ export function AutomationFormView(): React.ReactElement | null {
             )}
           </div>
 
-          {/* 会话模式选择已隐藏：默认采用 daily（同日复用、跨日新建）。
-              schema/scheduler/Agent 工具层仍保留 reuse 模式，方便老配置和高级用户继续使用。 */}
-
           {/* 权限模式 */}
           <div className="flex flex-col gap-2">
             <Label>运行权限</Label>
@@ -1259,6 +1364,7 @@ export function AutomationFormView(): React.ReactElement | null {
                           </button>
                         </TooltipTrigger>
                         <TooltipContent side="left">
+                          {run.execution && <div>{run.execution.channelId} / {run.execution.modelId ?? '未记录型号'} · {run.execution.sessionReason}</div>}
                           {hasSessionId ? '点击以跳转到该次会话' : '这条记录没有可打开的会话'}
                         </TooltipContent>
                       </Tooltip>
@@ -1271,17 +1377,22 @@ export function AutomationFormView(): React.ReactElement | null {
         </div>
         {/* 底部运行一次按钮 */}
         <div className="flex-shrink-0 px-4 py-6 border-t border-border/50 bg-content-area">
+          <div className="mb-3 text-xs leading-5 text-muted-foreground">
+            <p className="truncate">{workspaceOptions.find(item => item.id === form.workspaceId)?.name ?? '请选择工作区'} · {form.agentRuntime} · {form.bindToSession ? compatibleBoundSessions.find(s => s.id === form.boundSessionId)?.title ?? '目标不可用' : sessionLabels[mode]}</p>
+            <p className="truncate">{form.channelId || '待选渠道'} · {form.modelId || '待选模型'}{form.modelPolicy === 'workspace' && '（跟随工作区）'}</p>
+            {linkedCreation && <p>无人值守执行 · {form.scheduleType === 'once' && form.scheduledAt ? new Date(form.scheduledAt).toLocaleString() : '按所选频率调度'}</p>}
+          </div>
           <Tooltip>
             <TooltipTrigger asChild>
               <span className="w-full">
                 <button
                   type="button"
                   onClick={() => { void handleRunNow() }}
-                  disabled={runningNow || !isReadyToRun(form)}
+                  disabled={blocked || runningNow || !isReadyToRun(form)}
                   className="titlebar-no-drag w-full h-9 rounded-md text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 shadow-sm"
                 >
                   {runningNow ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />}
-                  <span>{runningNow ? '运行中' : '运行一次'}</span>
+                  <span>{linkedCreation ? (runningNow ? '创建中' : '确认创建') : (runningNow ? '运行中' : '运行一次')}</span>
                 </button>
               </span>
             </TooltipTrigger>

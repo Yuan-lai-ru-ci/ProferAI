@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import {
+  assertTodoTarget, isExecutionModelRoute,
   PLANNING_IPC_CHANNELS,
   PLANNING_CONFLICT_ERROR,
   type ActivePlanningReminder,
@@ -38,6 +39,7 @@ import {
   listTodos,
   createTodo,
   getTodo,
+  recordTodoExecution,
   updateTodo,
   deleteTodo,
   listCalendarEvents,
@@ -47,7 +49,9 @@ import {
 } from './planning-manager'
 import { broadcastPlanningChanged } from './planning-events'
 import { getAgentWorkspace } from './agent-workspace-manager'
-import { createAgentSession } from './agent-session-manager'
+import { createAgentSession, getAgentSessionMeta, updateAgentSessionMeta } from './agent-session-manager'
+import { isAgentSessionActive } from './agent-service'
+import { assertEnabledModelForChannel } from './agent-model-selection'
 import { getSettings } from './settings-service'
 import { feishuBridgeManager } from './feishu-bridge-manager'
 import { routePlanningToCore } from './planning-core-routing'
@@ -143,20 +147,30 @@ export function registerPlanningIpc(): void {
     if (!existing) throw new Error('Todo 不存在')
     if (existing.updatedAt !== input.expectedUpdatedAt) throw new Error(PLANNING_CONFLICT_ERROR)
 
-    const todo = existing.workspaceId === input.workspaceId
+    if (existing.status !== 'open') throw new Error('待办已完成')
+    if (input.agentRuntime !== undefined && input.agentRuntime !== 'pi' && input.agentRuntime !== 'claude') throw new Error('无效运行时')
+    const runtime = input.agentRuntime ?? getSettings().agentRuntime ?? 'pi'
+    if (input.childModelPolicy !== undefined && input.childModelPolicy?.mode !== 'parent'
+      && (input.childModelPolicy?.mode !== 'fixed' || !isExecutionModelRoute(input.childModelPolicy.route))) throw new Error('子代理模型无效')
+    if (input.modelId) assertEnabledModelForChannel({ ...input, runtime, purpose: 'Todo 执行' })
+    const target = input.targetSessionId ? getAgentSessionMeta(input.targetSessionId) : undefined
+    if (input.targetSessionId !== undefined) assertTodoTarget(input, target, isAgentSessionActive(input.targetSessionId))
+    const assigned = existing.workspaceId === input.workspaceId
       ? existing
       : updateTodo({ id: existing.id, workspaceId: input.workspaceId, expectedUpdatedAt: existing.updatedAt })
-    if (!todo) throw new Error('Todo 不存在')
-    if (todo !== existing) broadcastPlanningChanged(['todos', 'reminders'])
+    if (!assigned) throw new Error('Todo 不存在')
 
-    const session = createAgentSession(
-      `处理：${todo.title}`,
+    const session = target ?? createAgentSession(
+      `处理：${assigned.title}`,
       input.channelId,
       input.workspaceId,
       input.modelId,
-      getSettings().agentRuntime ?? 'pi',
+      runtime, false, input.presetId,
     )
-    feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
+    if (!target && input.childModelPolicy) updateAgentSessionMeta(session.id, { childModelPolicy: input.childModelPolicy })
+    const todo = recordTodoExecution(assigned, session.id)
+    broadcastPlanningChanged(['todos', 'reminders'])
+    if (!target) feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
       console.error('[飞书 Session 镜像] Todo 启动会话建群失败:', error)
     })
 

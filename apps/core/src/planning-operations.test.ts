@@ -44,6 +44,16 @@ describe('Core-owned Planning protocol', () => {
       const result = started.body.result as { session: { id: string; workspaceId: string } }
       expect(first.runtime.sessions.getMeta(result.session.id)?.workspaceId).toBe(workspace.id)
       expect(second.runtime.sessions.getMeta(result.session.id)).toBeUndefined()
+      expect(first.runtime.planning.getTodo(todo.id)?.lastExecutionSessionId).toBe(result.session.id)
+      const previous = first.runtime.sessions.list().length
+      const request = { todoId: todo.id, workspaceId: workspace.id, channelId: 'planning-channel', expectedUpdatedAt: todo.updatedAt, targetSessionId: result.session.id }
+      const continued = await first.call('startTodoAgent', [request])
+      expect(continued.body.result).toMatchObject({ session: { id: result.session.id } })
+      const foreign = first.runtime.workspaces.createManaged('other')
+      expect((await first.call('startTodoAgent', [{ ...request, workspaceId: foreign.id }])).status).toBe(400)
+      expect((await first.call('startTodoAgent', [{ ...request, targetSessionId: 'missing' }])).status).toBe(400)
+      expect(first.runtime.sessions.list()).toHaveLength(previous)
+      expect(first.runtime.planning.getTodo(todo.id)?.workspaceId).toBe(workspace.id)
       expect((await first.call('updateTodo', [{ id: todo.id, expectedUpdatedAt: todo.updatedAt, status: 'completed' }])).status).toBe(200)
       expect((await first.call('updateTodo', [{ id: todo.id, expectedUpdatedAt: todo.updatedAt, title: 'stale' }])).status).toBe(409)
       const event = await first.call('createCalendarEvent', [{ title: 'Core event', startAt: 2000, reminders: [] }])

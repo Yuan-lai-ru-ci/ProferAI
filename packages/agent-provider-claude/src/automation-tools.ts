@@ -1,3 +1,4 @@
+import { scopedAutomationTools, taskModelInput } from '@profer/agent-runtime/automation-tool-operations'
 import { DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import type { AutomationAgentToolContext, AutomationToolOperations } from '@profer/agent-runtime/automation-tool-operations'
 /**
@@ -89,7 +90,7 @@ function validateScheduleFields(input: Partial<CreateAutomationInput | UpdateAut
   if (input.agentRuntime !== undefined && input.agentRuntime !== 'claude' && input.agentRuntime !== 'pi') {
     throw new Error(`非法的 agentRuntime: ${String(input.agentRuntime)}`)
   }
-  if (input.sessionMode !== undefined && input.sessionMode !== 'daily' && input.sessionMode !== 'reuse') {
+  if (input.sessionMode !== undefined && input.sessionMode !== 'daily' && input.sessionMode !== 'reuse' && input.sessionMode !== 'fresh') {
     throw new Error(`非法的 sessionMode: ${String(input.sessionMode)}`)
   }
 }
@@ -111,6 +112,7 @@ function summarizeAutomation(a: Automation, includeHistory: boolean): Record<str
     agentRuntime: a.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
     completedAt: a.completedAt,
     sessionMode: a.sessionMode,
+    channelId: a.channelId, modelId: a.modelId, modelPolicy: a.modelPolicy, childModelPolicy: a.childModelPolicy,
     presetId: a.presetId,
     workspaceId: a.workspaceId,
     sourceSessionId: a.sourceSessionId,
@@ -144,7 +146,7 @@ function getCurrentAutomationId(ctx: AutomationAgentToolContext, getAgentSession
 
 function buildAutomationSchemas(z: ZodModule['z']) {
   const scheduleType = z.enum(['interval', 'daily', 'weekly', 'monthly', 'once'])
-  const sessionMode = z.enum(['daily', 'reuse'])
+  const sessionMode = z.enum(['daily', 'reuse', 'fresh'])
   const agentRuntime = z.enum(['claude', 'pi'])
   return {
     list: {
@@ -170,7 +172,10 @@ function buildAutomationSchemas(z: ZodModule['z']) {
       maxRuns: z.number().int().min(1).optional().describe('最大运行次数上限（按实际执行次数计，成功+失败都算）；达到后任务自动停用。不传=不限次。可与任意 scheduleType 叠加，如 interval+maxRuns=3 表示"每隔一段时间跑，共跑 3 次就停"'),
       active: z.boolean().optional().describe('创建后是否启用，默认 true'),
       agentRuntime: agentRuntime.optional().describe('运行该任务的 Agent runtime：claude 或 pi。不传则继承当前会话 runtime'),
-      sessionMode: sessionMode.optional().describe('会话模式：daily=同一自然日内的触发复用同一个子会话，跨日新建（默认）；reuse=始终复用同一个子会话（保留长期上下文，token 成本更高）'),
+      modelPolicy: z.enum(['fixed', 'workspace']).optional().describe('workspace 每次执行跟随工作区有效偏好（可继承全局），省略渠道和型号；fixed 须同时指定 channelId 和 modelId。新建时省略三者则优先跟随偏好，未配置时使用当前会话。'),
+      channelId: z.string().min(1).optional().describe('固定时与 modelId 一起提供'),
+      modelId: z.string().min(1).optional(),
+      sessionMode: sessionMode.optional().describe('省略时采用工作区有效会话偏好（可继承全局，系统默认 daily）；fresh 每次新建，daily 每日复用，reuse 长期复用。'),
       presetId: z.string().min(1).max(200).optional().describe('运行该任务的 Agent 预设 ID（内置 standard/code/minimal 或任务工作区的自定义预设）。不传则继承当前会话预设；未知或停用预设明确拒绝'),
       boundSessionId: z.string().min(1).max(200).optional().describe('可选的固定目标会话 ID；指定后忙碌时排队，目标失效时不静默换会话'),
     },
@@ -191,7 +196,10 @@ function buildAutomationSchemas(z: ZodModule['z']) {
       maxRuns: z.number().int().min(1).optional().describe('新的最大运行次数上限（按实际执行次数计）；改动会重置已执行次数计数'),
       active: z.boolean().optional().describe('启用或暂停任务'),
       agentRuntime: agentRuntime.optional().describe('新的 Agent runtime：claude 或 pi'),
-      sessionMode: sessionMode.optional().describe('新的会话模式：daily=同一自然日内复用，跨日新建；reuse=始终复用同一个子会话'),
+      modelPolicy: z.enum(['fixed', 'workspace']).optional().describe('workspace 每次执行跟随工作区有效偏好（可继承全局），省略渠道和型号；fixed 须同时指定 channelId 和 modelId。新建时省略三者则优先跟随偏好，未配置时使用当前会话。'),
+      channelId: z.string().min(1).optional().describe('固定时与 modelId 一起提供'),
+      modelId: z.string().min(1).optional(),
+      sessionMode: sessionMode.optional().describe('新的会话模式：fresh=每次新建；daily=同一自然日内复用，跨日新建；reuse=始终复用同一个子会话'),
       presetId: z.string().max(200).optional().describe('新的 Agent 预设 ID（内置或任务工作区的自定义预设）；下次触发生效。传空字符串恢复跟随工作区默认'),
       boundSessionId: z.string().max(200).optional().describe('新的固定目标会话 ID；传空字符串清除绑定'),
     },
@@ -212,7 +220,7 @@ export async function injectAutomationMcpServer(
   operations?: AutomationToolOperations,
 ): Promise<void> {
   if (!operations) throw new Error('Automation工具缺少所属宿主操作')
-  const { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta } = operations
+  const { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta } = scopedAutomationTools(ctx, operations)
   const { z } = await import('zod')
   const schemas = buildAutomationSchemas(z)
 
@@ -264,6 +272,7 @@ export async function injectAutomationMcpServer(
             agentRuntime: args.agentRuntime ?? ctx.agentRuntime,
             channelId: ctx.channelId,
             modelId: ctx.modelId,
+            ...taskModelInput(args),
             workspaceId: ctx.workspaceId,
             sessionMode: args.sessionMode,
             presetId: args.presetId ?? getAgentSessionMeta(ctx.sessionId)?.presetId,
@@ -303,6 +312,7 @@ export async function injectAutomationMcpServer(
           if (!id) throw new Error('id 必填；只有定时任务自动执行中才可以省略 id')
           const input: UpdateAutomationInput = {
             id,
+            ...taskModelInput(args),
             name: args.name?.trim(),
             prompt: args.prompt?.trim(),
             scheduleType: args.scheduleType,

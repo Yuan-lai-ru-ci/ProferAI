@@ -1,3 +1,4 @@
+import { scopedAutomationTools, taskModelInput } from '@profer/agent-runtime/automation-tool-operations'
 import { DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import { Type } from 'typebox'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
@@ -36,6 +37,7 @@ function summarizeAutomation(a: import('@profer/shared').Automation, includeHist
     agentRuntime: a.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
     completedAt: a.completedAt,
     sessionMode: a.sessionMode,
+    channelId: a.channelId, modelId: a.modelId, modelPolicy: a.modelPolicy, childModelPolicy: a.childModelPolicy,
     presetId: a.presetId,
     workspaceId: a.workspaceId,
     sourceSessionId: a.sourceSessionId,
@@ -121,13 +123,13 @@ function validateScheduleFields(input: Partial<CreateAutomationInput | UpdateAut
   if (input.agentRuntime !== undefined && input.agentRuntime !== 'claude' && input.agentRuntime !== 'pi') {
     throw new Error(`非法的 agentRuntime: ${String(input.agentRuntime)}`)
   }
-  if (input.sessionMode !== undefined && input.sessionMode !== 'daily' && input.sessionMode !== 'reuse') {
+  if (input.sessionMode !== undefined && input.sessionMode !== 'daily' && input.sessionMode !== 'reuse' && input.sessionMode !== 'fresh') {
     throw new Error(`非法的 sessionMode: ${String(input.sessionMode)}`)
   }
 }
 
 export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgentToolContext, operations: AutomationToolOperations): ToolDefinition[] {
- const { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta } = operations
+ const { listAutomations, getAutomation, createAutomation, updateAutomation, deleteAutomation, runAutomationNow, broadcastAutomationsChanged, getAgentSessionMeta } = scopedAutomationTools(ctx, operations)
 
   return [
     sdk.defineTool({
@@ -185,7 +187,10 @@ export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgen
         maxRuns: Type.Optional(Type.Number({ description: '最大运行次数上限；达到后任务自动停用' })),
         active: Type.Optional(Type.Boolean({ description: '创建后是否启用，默认 true' })),
         agentRuntime: Type.Optional(Type.Union([Type.Literal('claude'), Type.Literal('pi')], { description: '运行该任务的 Agent runtime；不传则继承当前会话 runtime' })),
-        sessionMode: Type.Optional(Type.Union([Type.Literal('daily'), Type.Literal('reuse')], { description: '会话模式' })),
+        modelPolicy: Type.Optional(Type.Union([Type.Literal('fixed'), Type.Literal('workspace')], { description: 'workspace 每次执行跟随工作区有效偏好（可继承全局），省略渠道和型号；fixed 须同时指定 channelId 和 modelId。新建时省略三者则优先跟随偏好，未配置时使用当前会话。' })),
+        channelId: Type.Optional(Type.String({ minLength: 1, description: '固定时与 modelId 一起提供' })),
+        modelId: Type.Optional(Type.String({ minLength: 1 })),
+        sessionMode: Type.Optional(Type.Union([Type.Literal('daily'), Type.Literal('reuse'), Type.Literal('fresh')], { description: '省略时采用工作区有效会话偏好（可继承全局，系统默认 daily）；fresh 每次新建，daily 每日复用，reuse 长期复用。' })),
         presetId: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: '运行该任务的 Agent 预设 ID（内置 standard/code/minimal 或任务工作区的自定义预设）。不传则继承当前会话预设；未知或停用预设明确拒绝' })),
         boundSessionId: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: '可选的固定目标会话 ID；指定后忙碌时排队，目标失效时不静默换会话' })),
       }),
@@ -208,8 +213,9 @@ export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgen
           agentRuntime: (args.agentRuntime as AgentRuntime | undefined) ?? ctx.agentRuntime,
           channelId: ctx.channelId,
           modelId: ctx.modelId,
+          ...taskModelInput(args),
           workspaceId: ctx.workspaceId,
-          sessionMode: args.sessionMode as 'daily' | 'reuse' | undefined,
+          sessionMode: args.sessionMode as 'daily' | 'reuse' | 'fresh' | undefined,
           presetId: (args.presetId as string | undefined) ?? getAgentSessionMeta(ctx.sessionId)?.presetId,
           ...(args.presetId === undefined ? { presetReference: getAgentSessionMeta(ctx.sessionId)?.presetReference } : {}),
           sourceSessionId: ctx.sessionId,
@@ -262,7 +268,10 @@ export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgen
         maxRuns: Type.Optional(Type.Number({ description: '新的最大运行次数上限' })),
         active: Type.Optional(Type.Boolean({ description: '启用或暂停任务' })),
         agentRuntime: Type.Optional(Type.Union([Type.Literal('claude'), Type.Literal('pi')], { description: '新的 Agent runtime' })),
-        sessionMode: Type.Optional(Type.Union([Type.Literal('daily'), Type.Literal('reuse')])),
+        modelPolicy: Type.Optional(Type.Union([Type.Literal('fixed'), Type.Literal('workspace')], { description: 'workspace 每次执行跟随工作区有效偏好（可继承全局），省略渠道和型号；fixed 须同时指定 channelId 和 modelId。新建时省略三者则优先跟随偏好，未配置时使用当前会话。' })),
+        channelId: Type.Optional(Type.String({ minLength: 1, description: '固定时与 modelId 一起提供' })),
+        modelId: Type.Optional(Type.String({ minLength: 1 })),
+        sessionMode: Type.Optional(Type.Union([Type.Literal('daily'), Type.Literal('reuse'), Type.Literal('fresh')])),
         presetId: Type.Optional(Type.String({ maxLength: 200, description: '新的 Agent 预设 ID（内置或任务工作区的自定义预设）；下次触发生效。传空字符串恢复跟随工作区默认' })),
         boundSessionId: Type.Optional(Type.String({ maxLength: 200, description: '新的固定目标会话 ID；传空字符串清除绑定' })),
       }),
@@ -272,6 +281,7 @@ export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgen
         if (!id) throw new Error('id 必填；只有定时任务自动执行中才可以省略 id')
         const input: UpdateAutomationInput = {
           id,
+          ...taskModelInput(args),
           name: (args.name as string)?.trim(),
           prompt: (args.prompt as string)?.trim(),
           scheduleType: args.scheduleType as AutomationScheduleType | undefined,
@@ -284,7 +294,7 @@ export function buildPiAutomationToolDefinitions(sdk: PiSdk, ctx: AutomationAgen
           maxRuns: args.maxRuns as number | undefined,
           active: args.active as boolean | undefined,
           agentRuntime: args.agentRuntime as AgentRuntime | undefined,
-          sessionMode: args.sessionMode as 'daily' | 'reuse' | undefined,
+          sessionMode: args.sessionMode as 'daily' | 'reuse' | 'fresh' | undefined,
           presetId: args.presetId as string | undefined,
           boundSessionId: args.boundSessionId as string | undefined,
           ...(args.prompt !== undefined ? { promptAuthor: { type: 'agent', id: ctx.sessionId } } : {}),

@@ -1,12 +1,22 @@
+import type { ChildModelPolicy } from './agent'
 /**
  * Automation（定时任务）相关类型
  *
  * 用户用自然语言描述一个任务，调度器按设定间隔在后台自动新建子会话执行。
- * 每次执行都新建独立子会话（不污染来源会话，规避 orchestrator 同会话并发守卫）。
+ * 按策略复用专用会话、新建或绑定指定会话。
  */
 
 /** 单次自动运行的记录 */
+export interface AutomationExecution {
+  channelId: string
+  modelId?: string
+  sessionReason: string
+  linkedTodoId?: string
+  childModelPolicy?: ChildModelPolicy
+}
+
 export interface AutomationRun {
+  execution?: AutomationExecution
   /** 本次触发的时间戳 */
   runAt: number
   /** 本轮新建的子会话 ID（可点进去查看执行详情） */
@@ -43,7 +53,7 @@ export const AUTOMATION_DEFAULT_PERMISSION_MODE: AutomationPermissionMode = 'byp
  * - daily：同一自然日内的触发写入同一个子会话，跨日时自动新建（默认，兼顾上下文连续性与成本控制）
  * - reuse：始终复用同一个子会话（保留长期上下文，会话越长 token 成本越高，由用户自行承担）
  */
-export type AutomationSessionMode = 'daily' | 'reuse'
+export type AutomationSessionMode = 'daily' | 'reuse' | 'fresh'
 
 /** 定时任务默认会话模式 */
 export const AUTOMATION_DEFAULT_SESSION_MODE: AutomationSessionMode = 'daily'
@@ -101,6 +111,9 @@ export interface Automation {
   channelId: string
   /** 模型 ID（可选，继承来源会话或渠道默认） */
   modelId?: string
+  modelPolicy?: 'fixed' | 'workspace'
+  childModelPolicy?: ChildModelPolicy
+  linkedTodoId?: string
   /** 工作区 ID（可选，决定子会话 cwd） */
   workspaceId?: string
   /** 权限模式（无人值守运行时的工具审批策略，默认 bypassPermissions） */
@@ -216,6 +229,9 @@ export interface CreateAutomationInput {
   agentRuntime?: import('./agent-provider').AgentRuntime
   channelId: string
   modelId?: string
+  modelPolicy?: 'fixed' | 'workspace'
+  childModelPolicy?: ChildModelPolicy
+  linkedTodoId?: string
   workspaceId?: string
   permissionMode?: AutomationPermissionMode
   /** 运行子会话绑定的 Agent 预设 ID；不传则跟随工作区默认预设 */
@@ -254,6 +270,9 @@ export interface UpdateAutomationInput {
   agentRuntime?: import('./agent-provider').AgentRuntime
   channelId?: string
   modelId?: string
+  modelPolicy?: 'fixed' | 'workspace'
+  childModelPolicy?: ChildModelPolicy | null
+  linkedTodoId?: string
   /** 工作区（用户可在创建后调整子会话归属的工作区） */
   workspaceId?: string
   permissionMode?: AutomationPermissionMode
@@ -271,6 +290,9 @@ export interface UpdateAutomationInput {
 
 /** 持久化调度 occurrence；不等同于已启动的 AutomationRun。 */
 export interface AutomationTriggerRecord {
+  /** 仅锁定等待目标，不等于已发送。 */
+  lockedSessionId?: string
+  execution?: AutomationExecution
   triggerId: string
   occurrenceId: string
   automationId: string

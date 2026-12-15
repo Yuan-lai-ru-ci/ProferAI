@@ -1,4 +1,4 @@
-import { PLANNING_CONFLICT_ERROR, type StartTodoAgentInput } from '@profer/shared'
+import { assertTodoTarget, isExecutionModelRoute, PLANNING_CONFLICT_ERROR, type StartTodoAgentInput } from '@profer/shared'
 import type { CoreAgentRuntime } from './runtime'
 
 const OPERATIONS = new Set([
@@ -53,15 +53,27 @@ export function executeCorePlanningOperation(runtime: CoreAgentRuntime, body: Re
     validateInput(input)
     if (typeof input.expectedUpdatedAt !== 'number' || !Number.isFinite(input.expectedUpdatedAt) || input.expectedUpdatedAt <= 0) throw new Error('Todo expectedUpdatedAt is required')
     if (!runtime.workspaces.list().some(workspace => workspace.id === input.workspaceId)) throw new Error('Planning workspace not found on this Core')
-    const channel = runtime.channels.find(channel => channel.id === input.channelId)
+    if (input.agentRuntime !== undefined && input.agentRuntime !== 'pi' && input.agentRuntime !== 'claude') throw new Error('无效运行时')
+    if (input.targetSessionId !== undefined) id(input.targetSessionId)
+    if (input.presetId !== undefined) id(input.presetId)
+    const channel = runtime.listChannelConfigs().find(channel => channel.id === input.channelId)
     if (!channel || channel.enabled === false) throw new Error('Planning Agent channel not found on this Core')
     const todo = runtime.planning.getTodo(input.todoId)
     if (!todo) throw new Error('Todo not found')
     if (todo.updatedAt !== input.expectedUpdatedAt) throw new Error(PLANNING_CONFLICT_ERROR)
     const typed = input as unknown as StartTodoAgentInput
+    if (todo.status !== 'open') throw new Error('待办已完成')
+    if (typed.childModelPolicy !== undefined && typed.childModelPolicy?.mode !== 'parent'
+      && (typed.childModelPolicy?.mode !== 'fixed' || !isExecutionModelRoute(typed.childModelPolicy.route))) throw new Error('子代理模型无效')
+    const agentRuntime = typed.agentRuntime ?? 'pi'
+    if (channel.agentRuntimes && !channel.agentRuntimes.includes(agentRuntime)) throw new Error('运行时不支持该渠道')
+    if (channel.models && typed.modelId && !channel.models.some(model => model.id === typed.modelId && model.enabled)) throw new Error('目标模型不可用')
+    const target = typed.targetSessionId ? runtime.sessions.getMeta(typed.targetSessionId) : undefined
+    if (typed.targetSessionId) assertTodoTarget(typed, target, runtime.coordinator.isRunning(typed.targetSessionId) || !!runtime.coordinator.ownership.getOwner(typed.targetSessionId))
     const updated = todo.workspaceId === typed.workspaceId ? todo : runtime.planning.updateTodo({ id: todo.id, workspaceId: typed.workspaceId, expectedUpdatedAt: todo.updatedAt })!
-    const session = runtime.sessions.create({ title: `处理：${todo.title}`, workspaceId: typed.workspaceId, channelId: typed.channelId, modelId: typed.modelId, runtime: 'pi' })
-    return { todo: updated, session }
+    const session = target ?? runtime.sessions.create({ title: `处理：${todo.title}`, workspaceId: typed.workspaceId, channelId: typed.channelId, modelId: typed.modelId, runtime: agentRuntime, presetId: typed.presetId })
+    if (!target && typed.childModelPolicy) runtime.sessions.updateMeta(session.id, { childModelPolicy: typed.childModelPolicy })
+    return { todo: runtime.planning.recordTodoExecution(updated, session.id), session: runtime.sessions.getMeta(session.id) }
   }
   const noArguments = ['listPlanningTags', 'listActivePlanningReminders']
   if (noArguments.includes(operation)) {

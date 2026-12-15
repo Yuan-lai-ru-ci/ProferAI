@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAutomationManager, type AutomationManager } from '@profer/agent-runtime/automation-manager'
-import { buildAutomationDispatchMetadata, createAutomationTriggerId, validateBoundAutomationSession } from '@profer/agent-runtime/automation-dispatch'
-import { automationDayKey } from '@profer/agent-runtime/automation-schedule'
+import { resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution, buildAutomationDispatchMetadata, createAutomationTriggerId, validateBoundAutomationSession } from '@profer/agent-runtime/automation-dispatch'
 import { createAgentRunContext, type AgentRunLedger, type AgentRun, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
 import { calculateContextUsageRatio, resolveContextWindowFromModelUsage, inferContextWindow, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type Automation, type AutomationTriggerRecord, type CreateAutomationInput, type UpdateAutomationInput, type AgentSessionMeta, type AutomationDesktopTerminal, type AutomationOutboxEntry } from '@profer/shared'
 import type { CoreConfig } from './config'
@@ -41,7 +40,7 @@ export class CoreAutomationService {
       now, readIndex: () => this.transaction ?? store.read(), writeIndex: index => { if (this.transaction) { this.transaction = index; return }; this.commit(index) },
       validatePresetReference: (workspaceId, presetReference) => { this.resolvePreset({ workspaceId, presetId: presetReference.presetId, presetReference }) },
       presetReferenceForAutomation: (workspaceId, presetId) => this.resolvePreset({ workspaceId, presetId }).reference,
-      assertValidBoundAutomation: automation => { this.validateRoute(automation); if (automation.boundSessionId) this.validateSession(automation, this.runtime?.sessions.getMeta(automation.boundSessionId)) },
+      assertValidBoundAutomation: automation => { this.validateRoute(this.effectiveRoute(automation)); if (automation.boundSessionId) this.validateSession(automation, this.runtime?.sessions.getMeta(automation.boundSessionId)) },
     })
   }
   /** 自动到点调度是否开启：embedded 默认关（启动零执行），宿主显式开关可恢复。 */
@@ -169,7 +168,7 @@ export class CoreAutomationService {
     if (current.workspaceId && this.deletingWorkspaces.has(current.workspaceId)) throw new Error('工作区正在删除，不能修改Automation')
     const defined = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as UpdateAutomationInput
     input = this.normalizePresetInput(defined, defined.workspaceId ?? current.workspaceId)
-    const next = { ...current, ...input }
+    const next = { ...current, ...input, childModelPolicy: input.childModelPolicy === null ? undefined : input.childModelPolicy ?? current.childModelPolicy }
     if (next.workspaceId && this.deletingWorkspaces.has(next.workspaceId)) throw new Error('目标工作区正在删除，不能迁入Automation')
     if (input.presetId !== undefined && input.presetReference === undefined) next.presetReference = undefined
     // 失效路径或渠道不能妨碍用户暂停；配置修复/启用仍须完整校验。
@@ -223,9 +222,20 @@ export class CoreAutomationService {
         if (!this.settle(trigger, previous)) this.manager.transitionAutomationTriggerRecord(trigger.triggerId, 'interrupted', { runId: previous.id, error: '已存在未确认终态的共享Run，不重放' })
         this.changed(); return
       }
+      automation = this.effectiveRoute(automation)
+      assertAutomationTarget(automation, trigger)
+      checkAutomationTodo(automation, id => runtime.planning.getTodo(id))
       this.validateRoute(automation)
-      let session = this.selectSession(automation, trigger)
-      if (session && (runtime.coordinator.isRunning(session.id) || runtime.coordinator.ownership.getOwner(session.id))) return
+      const target = trigger.lockedSessionId ?? automation.boundSessionId
+      const last = automation.lastSessionId ? runtime.sessions.getMeta(automation.lastSessionId) : undefined
+      const reason = trigger.execution?.sessionReason ?? (target ? '指定会话' : automationSessionReason(automation, last, this.now(), id => this.contextRatio(id)))
+      const execution = automationExecution(automation, reason)
+      let session = target ? runtime.sessions.getMeta(target) : reason === '复用专用会话' ? last : undefined
+      if (target && (!session || (!automation.boundSessionId && session.automationGraduated))) throw new Error('原等待会话已不可用')
+      if (session && (runtime.coordinator.isRunning(session.id) || runtime.coordinator.ownership.getOwner(session.id))) {
+        if (!trigger.lockedSessionId) this.manager.transitionAutomationTriggerRecord(trigger.triggerId, 'queued', { lockedSessionId: session.id, execution })
+        return
+      }
       if (!session) {
         const preset = this.resolvePreset(automation)
         session = runtime.sessions.create({ title: automation.name, workspaceId: automation.workspaceId, channelId: automation.channelId, modelId: automation.modelId, runtime: automation.agentRuntime ?? 'claude', presetId: preset.preset.id, presetReference: preset.reference, permissionMode: 'bypassPermissions' })
@@ -234,13 +244,16 @@ export class CoreAutomationService {
       this.validateSession(automation, session)
       // 已绑定的plan/auto会话不能为无人值守任务被静默提权。
       if (runtime.permissions.getMode(session.id) !== 'bypassPermissions') throw new Error('Automation执行会话未授权无人值守模式')
+      if (!automation.boundSessionId && (automation.childModelPolicy || session.childModelPolicy)) {
+        runtime.sessions.updateMeta(session.id, { childModelPolicy: automation.childModelPolicy })
+      }
       const metadata = buildAutomationDispatchMetadata({ automation, triggerId: trigger.triggerId })
       const context = createAgentRunContext({ ...metadata, sessionId: session.id, initiator: 'automation' }, randomUUID, this.now)
       const base = runtime.createQuery(session, automation.prompt, { context })
       const runId = randomUUID()
       // 先持久化即将派发事实。崩溃窗口会成为interrupted而不是重复执行。
       this.manager.setLastSessionId(automation.id, session.id)
-      this.manager.transitionAutomationTriggerRecord(trigger.triggerId, 'running', { targetSessionId: session.id, runId })
+      this.manager.transitionAutomationTriggerRecord(trigger.triggerId, 'running', { targetSessionId: session.id, runId, execution })
       this.changed()
       const handle = runtime.coordinator.run({ ...base, runId, initiator: 'automation', taskId: metadata.taskId, context })
       this.active.set(trigger.triggerId, handle)
@@ -289,22 +302,6 @@ export class CoreAutomationService {
     if (publishDesktop && terminal) this.runtime?.publish({ type: 'automation', sessionId: '', payload: { desktopTerminal: terminal } })
     return true
   }
-  private selectSession(automation: Automation, trigger: AutomationTriggerRecord): AgentSessionMeta | undefined {
-    const runtime = this.runtime!
-    if (automation.boundSessionId) {
-      const session = runtime.sessions.getMeta(automation.boundSessionId); this.validateSession(automation, session); return session
-    }
-    const id = trigger.targetSessionId ?? automation.lastSessionId
-    const session = id ? runtime.sessions.getMeta(id) : undefined
-    if (!session || session.automationGraduated) return undefined
-    if (session.workspaceId !== automation.workspaceId || (session.agentRuntime ?? 'claude') !== (automation.agentRuntime ?? 'claude') || session.channelId !== automation.channelId || (automation.modelId && session.modelId !== automation.modelId)) return undefined
-    if ((automation.sessionMode ?? 'daily') === 'daily') {
-      if (!automation.lastRunAt || automationDayKey(automation.lastRunAt, automation.timeZone) !== automationDayKey(this.now(), automation.timeZone)) return undefined
-      const ratio = this.contextRatio(session.id)
-      if (typeof ratio === 'number' && ratio >= 0.7) return undefined
-    }
-    return session
-  }
   private contextRatio(sessionId: string): number | undefined {
     const messages = this.runtime!.sessions.readMessages(sessionId)
     for (const message of [...messages].reverse()) {
@@ -335,6 +332,11 @@ export class CoreAutomationService {
     if (presetReference && automation.presetId !== undefined && automation.presetId !== presetReference.presetId) throw new Error('Automation预设ID与引用不一致')
     return resolveCorePreset(this.config, { workspaceId: automation.workspaceId, presetId: automation.presetId, presetReference, permissionMode: 'bypassPermissions' } as AgentSessionMeta, workspace)
   }
+  private effectiveRoute<T extends Pick<Automation, 'workspaceId' | 'modelPolicy' | 'boundSessionId' | 'channelId' | 'modelId'>>(task: T): T {
+    if (task.modelPolicy !== 'workspace') return task
+    const store = this.runtime?.workspaces
+    return resolveAutomationRoute(task, store?.list().find(w => w.id === task.workspaceId), () => store?.getGlobalExecutionPreferences?.()?.preferences)
+  }
   private validateRoute(automation: Pick<Automation, 'workspaceId' | 'channelId' | 'agentRuntime' | 'modelId' | 'presetId'>): void {
     const runtime = this.runtime
     if (!runtime) throw new Error('Core Automation尚未装配')
@@ -362,7 +364,7 @@ export class CoreAutomationService {
     if (input.active !== undefined && typeof input.active !== 'boolean') throw new Error('Automation active必须是boolean')
     if (input.agentRuntime !== undefined && !['pi', 'claude'].includes(input.agentRuntime)) throw new Error('Automation runtime无效')
     if (input.permissionMode !== undefined && input.permissionMode !== 'bypassPermissions') throw new Error('Automation权限模式无效')
-    if (input.sessionMode !== undefined && !['daily', 'reuse'].includes(input.sessionMode)) throw new Error('Automation会话模式无效')
+    if (input.sessionMode !== undefined && !['daily', 'reuse', 'fresh'].includes(input.sessionMode)) throw new Error('Automation会话模式无效')
     // 通知宿主未装配时保留目标，投递状态由outbox如实记录。
     if (input.maxRuns !== undefined && (!Number.isInteger(input.maxRuns) || input.maxRuns < 0)) throw new Error('Automation运行上限无效')
     for (const field of ['channelId', 'workspaceId', 'modelId', 'presetId', 'boundSessionId', 'sourceSessionId', 'timeZone'] as const) if (input[field] !== undefined && typeof input[field] !== 'string') throw new Error(`Automation ${field}必须是字符串`)
@@ -380,7 +382,8 @@ export class CoreAutomationService {
     if (input.scheduleType === 'interval' && (!Number.isFinite(input.intervalMinutes) || input.intervalMinutes < 1)) throw new Error('Automation间隔无效')
     if (input.scheduleType === 'once' && (!input.scheduledAt || !Number.isFinite(input.scheduledAt) || input.scheduledAt < 1)) throw new Error('Automation一次性触发时间无效')
     if (input.timeZone) new Intl.DateTimeFormat('en', { timeZone: input.timeZone }).format()
-    this.validateRoute(input)
+    if (input.linkedTodoId && input.active !== false) checkAutomationTodo(input, id => this.runtime?.planning.getTodo(id))
+    this.validateRoute(this.effectiveRoute(input))
     if (input.boundSessionId) this.validateSession(input, this.runtime?.sessions.getMeta(input.boundSessionId))
   }
   private commit(index: CoreAutomationIndex): void {

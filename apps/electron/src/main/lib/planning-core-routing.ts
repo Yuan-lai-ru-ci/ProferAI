@@ -55,6 +55,13 @@ export async function routePlanningToCore(channel: string, args: unknown[]): Pro
   const input = forwarded[0]
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     const record = { ...input } as Record<string, unknown>
+    if (operation === 'startTodoAgent' && (record.targetSessionId || record.childModelPolicy || record.presetId || record.agentRuntime === 'claude')
+      && !target.capabilities?.includes('task.execution.v1')) throw new Error('当前 Core 尚不支持所选执行配置，请更新 Core')
+    if (record.targetSessionId !== undefined) {
+      const owner = typeof record.targetSessionId === 'string' ? parseCoreSessionId(record.targetSessionId) : null
+      if (local ? owner !== null : !owner || owner.coreId !== coreId) throw new Error('Todo 目标不属于当前 Core')
+      if (owner) record.targetSessionId = owner.sessionId
+    }
     if (record.sessionId !== undefined) {
       const owner = typeof record.sessionId === 'string' ? parseCoreSessionId(record.sessionId) : null
       if (local ? owner !== null || typeof record.sessionId !== 'string' || !record.sessionId : !owner || owner.coreId !== coreId) throw new Error('Planning 会话不属于当前 Core')
@@ -67,7 +74,7 @@ export async function routePlanningToCore(channel: string, args: unknown[]): Pro
   if (!operation.startsWith('list')) broadcastPlanningChanged()
   if (local) return { result: result ?? undefined }
   if (!coreId) throw new Error('当前 Core 未连接')
-  const namespace = (todo: Todo): Todo => ({ ...todo, sessionLinks: todo.sessionLinks.map(link => ({ ...link, sessionId: namespaceCoreSessionId(link.sessionId, coreId) })) })
+  const namespace = (todo: Todo): Todo => ({ ...todo, ...(todo.lastExecutionSessionId ? { lastExecutionSessionId: namespaceCoreSessionId(todo.lastExecutionSessionId, coreId) } : {}), sessionLinks: todo.sessionLinks.map(link => ({ ...link, sessionId: namespaceCoreSessionId(link.sessionId, coreId) })) })
   if (operation === 'startTodoAgent') {
     const started = result as StartTodoAgentResult
     return { result: { todo: namespace(started.todo), session: { ...started.session, id: namespaceCoreSessionId(started.session.id, coreId) } } }

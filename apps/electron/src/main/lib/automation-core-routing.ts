@@ -2,7 +2,7 @@ import { isLocalCoreEnabled } from './core-local-mode'
 import { randomUUID } from 'node:crypto'
 import { AUTOMATION_IPC_CHANNELS, type Automation } from '@profer/shared'
 import { getLocalCoreClient } from './core-local-bridge'
-import { currentCoreId, getActiveCoreClient, getCoreTargetGeneration, getCurrentCoreTargetId, namespaceCoreSessionId, parseCoreSessionId } from './core-target-service'
+import { listCoreTargets, currentCoreId, getActiveCoreClient, getCoreTargetGeneration, getCurrentCoreTargetId, namespaceCoreSessionId, parseCoreSessionId } from './core-target-service'
 
 /** 任务ID与关联会话都带Core身份；工作区/渠道只在已选Core命名空间中解析。 */
 export function projectCoreAutomation(task: Automation, coreId: string): Automation {
@@ -30,6 +30,10 @@ export async function routeAutomationToCore(channel: string, args: unknown[]): P
   else if (channel === AUTOMATION_IPC_CHANNELS.CREATE || channel === AUTOMATION_IPC_CHANNELS.UPDATE) {
     if (!args[0] || typeof args[0] !== 'object' || Array.isArray(args[0])) throw new Error('Automation输入必须是对象')
     const fields = { ...args[0] } as Record<string, unknown>
+    if (!local && (fields.modelPolicy === 'workspace' || fields.childModelPolicy || fields.linkedTodoId || fields.sessionMode === 'fresh')) {
+      const target = listCoreTargets().targets.find(item => item.id === getCurrentCoreTargetId())
+      if (!target?.capabilities?.includes('task.execution.v1')) throw new Error('当前 Core 不支持所选任务配置，请先更新 Core')
+    }
     if (typeof fields.operationId === 'string' && fields.operationId.trim()) operationId = fields.operationId.trim()
     delete fields.operationId
     operation = channel === AUTOMATION_IPC_CHANNELS.CREATE ? 'create' : 'update'

@@ -6,7 +6,7 @@ import { isLocalCoreEnabled } from './core-local-mode'
  * - 用「下次触发时间戳 + 短 tick 轮询」而非长 setInterval，避免系统休眠导致的定时器漂移
  * - 子会话归属按 sessionMode 决定：
  *     · daily（默认）：同一自然日内的触发复用同一个子会话，跨日自动新建（兼顾上下文连续性与成本控制）。
- *       叠加安全阀：同日若上次会话上下文占用率已达 DAILY_CONTEXT_ROLLOVER_THRESHOLD，本次也主动新建，
+ *       叠加安全阀：同日若上次会话上下文占用率已达 70%，本次也主动新建，
  *       避免运行刚开始就触发 SDK 自动压缩。
  *     · reuse：始终复用同一个子会话（用户主动选择，长期 token 成本由用户承担）
  * - 强制 bypassPermissions，否则无人值守时写操作会因权限弹窗永久阻塞
@@ -24,7 +24,6 @@ import {
   AUTOMATION_MAX_CONSECUTIVE_FAILURES,
   AUTOMATION_IPC_CHANNELS,
   RECOMMENDATION_IPC_CHANNELS,
-  AUTOMATION_DEFAULT_SESSION_MODE,
   type AgentRuntime,
   type AgentSendInput,
   type Automation,
@@ -46,8 +45,10 @@ import {
   transitionAutomationTriggerRecord,
   setNextRunAt,
 } from './automation-manager'
-import { createAutomationTriggerId, buildAutomationDispatchMetadata, validateBoundAutomationChannel, validateBoundAutomationSession, isSettledAutomationTrigger } from './automation-dispatch'
+import { getTodo } from './planning-manager'
+import { resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution, createAutomationTriggerId, buildAutomationDispatchMetadata, validateBoundAutomationChannel, validateBoundAutomationSession, isSettledAutomationTrigger } from './automation-dispatch'
 import { createAgentSession, updateAgentSessionMeta, getAgentSessionMeta } from './agent-session-manager'
+import { globalExecutionPreferences } from './execution-preferences'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { getVisibleChannelById } from './channel-manager'
 import { resolvePresetId, getDefaultPresetId } from './agent-preset-manager'
@@ -60,27 +61,6 @@ const TICK_INTERVAL_MS = 30_000
 
 /** 单次任务执行的超时上限：2 小时。超时后强制标记为 error 并释放 runningAutomations 槽位 */
 const RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
-
-/**
- * daily 模式下的上下文占用率切换阈值。
- * 当同日复用的会话上下文占用 ≥ 此值时，本次自动新建会话。
- * 留出与 SDK 自动压缩阈值（约 77.5%）的安全余量，避免本次运行刚开始就被压缩。
- */
-const DAILY_CONTEXT_ROLLOVER_THRESHOLD = 0.7
-
-/**
- * 判断两个时间戳是否落在同一个本地自然日。
- * 用 new Date().getFullYear/Month/Date 直接取本地时区年月日，避免引入时区库或字符串解析。
- */
-function isSameLocalDay(a: number, b: number): boolean {
-  const da = new Date(a)
-  const db = new Date(b)
-  return (
-    da.getFullYear() === db.getFullYear() &&
-    da.getMonth() === db.getMonth() &&
-    da.getDate() === db.getDate()
-  )
-}
 
 function formatScheduleLabel(a: Automation): string {
   if (a.scheduleType === 'once') {
@@ -238,39 +218,17 @@ export async function runAutomation(automation: Automation, manual = false): Pro
       return
     }
 
-    // 根据 sessionMode 决定新建或复用子会话
-    //  - reuse：lastSessionId 存在且会话还活着就复用，否则新建
-    //  - daily：再叠加一层「同一自然日」+「上下文占用率 < 阈值」双重判断
-    //    （基于 automation.lastRunAt 排除 skipped 运行；占用率读不到时按"未知"保守复用）
-    const sessionMode = automation.sessionMode ?? AUTOMATION_DEFAULT_SESSION_MODE
+    automation = resolveAutomationRoute(automation, automationWorkspace, globalExecutionPreferences)
+    assertAutomationTarget(automation, trigger)
+    checkAutomationTodo(automation, id => getTodo(id))
     const agentRuntime: AgentRuntime = normalizeAgentRuntime(automation.agentRuntime)
-
-    let reuseSessionId: string | undefined
-    const lastSessionMeta = automation.lastSessionId ? getAgentSessionMeta(automation.lastSessionId) : undefined
-    // 已被用户手动接管（毕业）的会话不再复用，强制新建，避免把定时任务消息注入用户的私人会话
-    if (lastSessionMeta?.automationGraduated) {
-      console.log(`[定时任务] ${automation.name} 上次会话已被用户接管，本次自动开新会话`)
-    }
-    // 任务改内核时另开会话；旧会话及其 transcript/检查点保留。
-    if (automation.lastSessionId && lastSessionMeta && !lastSessionMeta.automationGraduated
-      && lastSessionMeta.workspaceId === automation.workspaceId
-      && normalizeAgentRuntime(lastSessionMeta.agentRuntime) === agentRuntime) {
-      if (sessionMode === 'reuse') {
-        reuseSessionId = automation.lastSessionId
-      } else if (
-        sessionMode === 'daily' &&
-        automation.lastRunAt &&
-        isSameLocalDay(automation.lastRunAt, runAt)
-      ) {
-        const usageRatio = getSessionContextUsageRatio(automation.lastSessionId)
-        if (usageRatio === undefined || usageRatio < DAILY_CONTEXT_ROLLOVER_THRESHOLD) {
-          reuseSessionId = automation.lastSessionId
-        } else {
-          console.log(
-            `[定时任务] ${automation.name} 上下文占用 ${(usageRatio * 100).toFixed(1)}% 已达阈值 ${DAILY_CONTEXT_ROLLOVER_THRESHOLD * 100}%，本次自动开新会话`,
-          )
-        }
-      }
+    const last = automation.lastSessionId ? getAgentSessionMeta(automation.lastSessionId) : undefined
+    const reason = trigger.execution?.sessionReason ?? (automation.boundSessionId ? '指定会话' : automationSessionReason(automation, last, runAt, getSessionContextUsageRatio))
+    const execution = automationExecution(automation, reason)
+    const reuseSessionId = trigger.lockedSessionId ?? (reason === '复用专用会话' ? last?.id : undefined)
+    if (!automation.boundSessionId && automation.modelId) {
+      const available = validateBoundAutomationChannel(automation, automation, getVisibleChannelById(automation.channelId))
+      if (!available.valid) throw new Error(available.reason)
     }
 
     let targetSessionId: string
@@ -285,6 +243,7 @@ export async function runAutomation(automation: Automation, manual = false): Pro
       if (!bound) throw new Error('定时任务目标会话不可用：绑定会话不存在或不可访问')
       const boundAvailability = validateBoundAutomationChannel(automation, bound, getVisibleChannelById(automation.channelId))
       if (!boundAvailability.valid) throw new Error(`定时任务目标会话不可用：${boundAvailability.reason}`)
+      if (bound.permissionMode && bound.permissionMode !== 'bypassPermissions') throw new Error('指定会话未授权无人值守运行')
       targetSessionId = automation.boundSessionId
     } else if (reuseSessionId) {
       targetSessionId = reuseSessionId
@@ -305,19 +264,16 @@ export async function runAutomation(automation: Automation, manual = false): Pro
       trigger = transitionAutomationTriggerRecord(trigger.triggerId, 'queued', { error: undefined }) ?? { ...trigger, status: 'queued', error: undefined }
       broadcastChanged()
     }
+    if (trigger.lockedSessionId && (!validateBoundAutomationSession(automation, targetSessionMeta).valid
+      || (automation.modelId && automation.modelId !== targetSessionMeta.modelId))) throw new Error('等待期间目标会话配置已变化')
+    if (!automation.boundSessionId && targetSessionMeta.automationGraduated) throw new Error('等待会话已被接管')
     if (isAgentSessionActive(targetSessionId)) {
+      if (!trigger.lockedSessionId) transitionAutomationTriggerRecord(trigger.triggerId, 'queued', { lockedSessionId: targetSessionId, execution })
       console.log(`[定时任务] ${automation.name} 目标会话忙，保留 queued trigger: ${trigger.triggerId}`)
       return
     }
-    // 复用会话时同步任务预设：用户改了任务 presetId，下一轮消息就按新预设生效
-    //（与「会话内切换预设，下一轮消息完整生效」语义一致）。未指定 presetId 时不覆盖会话现状。
-    if (reuseSessionId && automation.presetId?.trim()) {
-      const workspaceSlug = automation.workspaceId ? getAgentWorkspace(automation.workspaceId)?.slug : undefined
-      const resolvedPresetId = resolvePresetId(workspaceSlug, automation.presetId.trim())
-      if (targetSessionMeta && targetSessionMeta.presetId !== resolvedPresetId) {
-        updateAgentSessionMeta(targetSessionId, { presetId: resolvedPresetId })
-        console.log(`[定时任务] ${automation.name} 已同步预设到复用会话: ${resolvedPresetId}`)
-      }
+    if (!automation.boundSessionId && (automation.childModelPolicy || targetSessionMeta.childModelPolicy)) {
+      updateAgentSessionMeta(targetSessionId, { childModelPolicy: automation.childModelPolicy })
     }
 
     await new Promise<void>((resolveRun, rejectRun) => {
@@ -419,7 +375,7 @@ export async function runAutomation(automation: Automation, manual = false): Pro
         return
       }
       runningAutomations.add(automation.id)
-      trigger = transitionAutomationTriggerRecord(trigger.triggerId, 'running', { targetSessionId }) ?? trigger
+      trigger = transitionAutomationTriggerRecord(trigger.triggerId, 'running', { targetSessionId, execution }) ?? trigger
       broadcastChanged()
       executionStarted = true
       try {
@@ -437,7 +393,7 @@ export async function runAutomation(automation: Automation, manual = false): Pro
     })
   } catch (err) {
     const triggerError = err instanceof Error ? err.message : '未知错误'
-    if (!executionStarted && automation.boundSessionId) {
+    if (!executionStarted && (automation.boundSessionId || automation.linkedTodoId || automation.modelPolicy || trigger.lockedSessionId)) {
       blockTrigger(triggerError)
       return
     }

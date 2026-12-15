@@ -43,6 +43,7 @@ interface ScheduleText {
  * 列表右栏须保持紧凑，避免多时刻文字溢出覆盖任务摘要；完整计划由 hover 提示提供。
  */
 function formatSchedule(a: Automation): ScheduleText {
+  if (a.scheduleType === 'once') return { summary: a.scheduledAt ? new Date(a.scheduledAt).toLocaleString() : '一次执行' }
   const times = Array.isArray(a.timeOfDay) ? a.timeOfDay : a.timeOfDay ? [a.timeOfDay] : []
   const timesStr = (times.length ? times : ['09:00']).join(' / ')
   const timeSummary = times.length > 1 ? `${times.length} 个时刻` : timesStr
@@ -70,8 +71,9 @@ function formatSchedule(a: Automation): ScheduleText {
   return { summary: `每 ${min / 1440} 天` }
 }
 
-export function AutomationsListView({ embedded = false }: { embedded?: boolean } = {}): React.ReactElement {
-  const automations = useAtomValue(automationsAtom)
+export function AutomationsListView({ embedded = false, scope = 'all' }: { embedded?: boolean; scope?: string } = {}): React.ReactElement {
+  const all = useAtomValue(automationsAtom)
+  const automations = React.useMemo(() => all.filter(a => scope === 'all' || (a.workspaceId ?? 'inbox') === scope), [all, scope])
   const setAutomations = useSetAtom(automationsAtom)
   const setForm = useSetAtom(automationFormAtom)
   const workspaces = useAtomValue(agentWorkspacesAtom)
@@ -131,6 +133,7 @@ export function AutomationsListView({ embedded = false }: { embedded?: boolean }
       if (m) maxN = Math.max(maxN, Number(m[1]))
     }
     const draft = createEmptyDraft()
+    if (scope !== 'all' && scope !== 'inbox') draft.workspaceId = scope
     draft.name = `定时任务 ${maxN + 1}`
     setForm({ open: true, draft })
   }
@@ -173,6 +176,7 @@ interface SectionProps {
 
 function Section({ title, automations, onEdit, onRefresh, variant, presetNames }: SectionProps): React.ReactElement {
   /** 列表上的任务是否具备运行 / 启用所需的最小完整度 */
+  const projects = useAtomValue(agentWorkspacesAtom)
   const isRunnable = (a: Automation): boolean => !!a.channelId && !!a.workspaceId
 
   const handleRunNow = async (e: React.MouseEvent, a: Automation): Promise<void> => {
@@ -182,11 +186,9 @@ function Section({ title, automations, onEdit, onRefresh, variant, presetNames }
       onEdit(a)
       return
     }
-    toast.success(`已开始运行「${a.name}」`, {
-      description: '本次任务会创建新的 Agent 会话，可在左侧会话列表查看',
-    })
     try {
       await automationApi.runAutomationNow(a.id)
+      toast.success(`已提交「${a.name}」的运行请求`, { description: '请在运行记录中查看排队、阻塞或执行结果。' })
     } catch (err) {
       toast.error('运行失败')
       console.error('[定时任务] 立即运行失败:', err)
@@ -250,6 +252,7 @@ function Section({ title, automations, onEdit, onRefresh, variant, presetNames }
             <div className="flex-1 min-w-0">
               <div className="flex items-baseline gap-2">
                 <span className="text-[14px] font-medium text-foreground truncate">{a.name}</span>
+                <span className="truncate text-xs text-muted-foreground">{projects.find(p => p.id === a.workspaceId)?.name ?? '未配置工作区'} · {a.boundSessionId ? '指定会话' : ({ daily: '按天复用', reuse: '长期续跑', fresh: '每次新建' })[a.sessionMode ?? 'daily']}</span>
                 {a.presetId && presetNames.get(a.presetId) && (
                   <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-px text-[10px] text-foreground/50">
                     {presetNames.get(a.presetId)}

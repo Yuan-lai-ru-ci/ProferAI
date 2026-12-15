@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type { AgentRun } from '@profer/agent-runtime'
 import type { HeadlessAgentRunCallbacks } from './agent-headless-runner-registry'
-import { buildAutomationDispatchMetadata, createAutomationTriggerId, transitionAutomationTrigger, isSettledAutomationTrigger } from './automation-dispatch'
+import { resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution, buildAutomationDispatchMetadata, createAutomationTriggerId, transitionAutomationTrigger, isSettledAutomationTrigger } from './automation-dispatch'
 import { normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type AgentRuntime, type AgentSessionMeta, type AgentSendInput, type Automation, type AutomationRun, type AutomationTriggerRecord } from '@profer/shared'
 
 // 真实调度函数配受控 headless/存储边界；不启动调度器、不连接模型或发送通知。
@@ -56,6 +56,8 @@ function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse'
   const deps = {
     isLocalCoreEnabled: () => false,
     normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES,
+    globalExecutionPreferences: () => ({ automationModel: { channelId: 'channel', modelId: 'model' } }),
+    resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution,
     randomUUID, createAutomationTriggerId, buildAutomationDispatchMetadata, transitionAutomationTrigger, isSettledAutomationTrigger,
     findAgentRunForTrigger: (triggerId: string) => { if (ledgerError) throw ledgerError; return sharedRuns.get(triggerId) },
     validateBoundAutomationChannel: (automation: Automation, session: AgentSessionMeta, channel: { enabled: boolean; provider: string; agentRuntimes?: AgentRuntime[]; agentExperimentalEnabled?: boolean; models: Array<{ id: string; enabled: boolean }> } | undefined) => {
@@ -654,4 +656,11 @@ describe('工作区已移除时绝不执行（P1-3）', () => {
     expect(f.runtimeInputs).toHaveLength(0)
     expect(f.updateCalls).toEqual([{ id: 'task', active: false }])
   })
+})
+
+
+test('跟随任务派发时以全局模型替代旧快照', async () => {
+  const f = fixture('pi', 'pi', 'reuse')
+  await f.run({ ...f.task, modelPolicy: 'workspace', channelId: 'old-channel', modelId: 'removed' })
+  expect(f.runtimeInputs[0] ?? f.inputs[0]).toMatchObject({ channelId: 'channel', modelId: 'model' })
 })
