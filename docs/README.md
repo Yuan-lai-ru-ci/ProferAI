@@ -55,6 +55,7 @@
 | 运行与存储 | [P0 自动执行盘点](./research/2026-11-30-core-auto-execution-inventory.md) → [P1 合并写与镜像](./plans/2026-11-30-core-p1-delivery.md) → [P2 执行器进程](./plans/2026-11-30-core-p2a-executor-process.md) → [P3 Profile 组装](./plans/2026-11-30-core-p3-profile-assembly.md) |
 | 连接与审查 | [P4 执行环境](./plans/2026-11-30-core-p4-environment.md) → [P5 SSH](./plans/2026-11-30-core-p5-ssh-environment.md) → [P6 中继与深链](./plans/2026-11-30-core-p6-relay-deeplink.md) → [P0–P6 审计](./plans/2026-11-30-p0-p6-audit.md) |
 | 宿主进程 | [跨平台进程监控](./plans/2026-08-27-cross-platform-process-monitoring.md) |
+| Windows 更新 | [快速更新方案](./plans/2026-12-15-windows-fast-update.md)：预安装校验、辅助程序与打包模板补丁；当前沿用原更新流程 |
 
 ### 模型与渠道
 
