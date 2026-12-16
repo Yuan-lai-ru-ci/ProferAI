@@ -48,11 +48,17 @@ export function loadRemoteToken(): string {
   return migrateRemoteToken(file, legacyFile, protectSecret, revealSecret)
 }
 export function lanEndpoints(interfaces: ReturnType<typeof networkInterfaces>, port: number) {
-  const addresses = new Set<string>()
-  for (const nets of Object.values(interfaces)) for (const net of nets ?? []) {
-    if (!net.internal && isPrivateHost(net.address)) addresses.add(net.address)
+  // 精简二维码仅携带一个 LAN 地址。虚拟网桥与隧道仍可兜底，但不能抢在 Wi-Fi / 有线网卡前面。
+  const ranks = new Map<string, number>()
+  for (const [name, nets] of Object.entries(interfaces)) {
+    const virtual = /^(?:bridge\d+|utun\d+|tun\d+|tap\d+|docker\d+|br-[a-f\d]+|veth.*|vboxnet\d+|vmnet\d+|virbr\d+|vEthernet.*|VMware.*|VirtualBox.*)$/i.test(name)
+    for (const net of nets ?? []) {
+      if (net.internal || !isPrivateHost(net.address)) continue
+      const rank = (virtual ? 2 : 0) + (net.family === 'IPv4' ? 0 : 1)
+      ranks.set(net.address, Math.min(rank, ranks.get(net.address) ?? rank))
+    }
   }
-  return [...addresses].sort().slice(0, 15).map((ip) => validateEndpoint({ url: `ws://${ip.includes(':') ? `[${ip}]` : ip}:${port}/ws`, scope: 'lan' }))
+  return [...ranks.keys()].sort((a, b) => ranks.get(a)! - ranks.get(b)! || a.localeCompare(b)).slice(0, 15).map((ip) => validateEndpoint({ url: `ws://${ip.includes(':') ? `[${ip}]` : ip}:${port}/ws`, scope: 'lan' }))
 }
 export function getConnectionProfile(port: number, publicEndpoint?: string | RemoteEndpoint): RemoteProfile {
   const id = loadIdentity()

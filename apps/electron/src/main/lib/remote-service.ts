@@ -121,7 +121,7 @@ import { updateToolState } from './chat-tool-config'
 import { RemoteAgentEventLog, type RemoteAgentEventRecord } from './remote-agent-event-log'
 import { RemoteAgentReplayRegistry, type RemoteReplayRecord } from './remote-agent-replay-registry'
 import { REMOTE_PROTOCOL, createCompactPairingQr, createCompactPairingQrV3, type RemoteProfile } from '@profer/shared'
-import { authenticateRemote, getConnectionProfile, listBindings, loadRemoteToken, pairDevice, pairingManager, refreshPairing, revokeBinding, protectSecret, revealSecret } from './remote-identity'
+import { authenticateRemote, lanEndpoints, getConnectionProfile, listBindings, loadRemoteToken, pairDevice, pairingManager, refreshPairing, revokeBinding, protectSecret, revealSecret } from './remote-identity'
 import { getFrpStatus, getFrpPublicEndpoint, startFrp, stopFrp, ensureFrpReady } from './remote-frp-service'
 import { ensurePublicTlsIdentity, getPublicEndpoint, getPublicEndpointInfo, type PublicEndpointInfo } from './remote-public-endpoint'
 import { RemoteLifecycleQueue, closeOwnedHttp } from './remote-lifecycle'
@@ -625,11 +625,8 @@ let remoteNotice: string | null = null
 
 function getLanUrl(port: number): string | null {
   try {
-    for (const name of Object.keys(networkInterfaces())) {
-      for (const net of networkInterfaces()[name] || []) {
-        if (net.family === 'IPv4' && !net.internal) return `http://${net.address}:${port}`
-      }
-    }
+    const lan = lanEndpoints(networkInterfaces(), port)[0]
+    if (lan) return `http://${new URL(lan.url).host}`
   } catch { /* ignore */ }
   return null
 }
@@ -2751,20 +2748,11 @@ function startRemoteServiceAttempt(port: number): Promise<RemoteListenOutcome> {
       listenAddress = `http://127.0.0.1:${actualPort}`
       activeListenPort = actualPort
       remoteError = null
-      // 探测局域网 IP（仅供日志提示，不保证一定成功）
-      let lanIp = '局域网IP'
-      try {
-        for (const name of Object.keys(networkInterfaces())) {
-          for (const net of networkInterfaces()[name] || []) {
-            if (net.family === 'IPv4' && !net.internal) { lanIp = net.address; break }
-          }
-          if (lanIp !== '局域网IP') break
-        }
-      } catch { /* ignore */ }
+      const lanUrl = getLanUrl(actualPort)
       console.log('\n════════════════════════════════════════════════════')
       console.log('[Remote] Profer 移动版已启动')
       console.log(`[Remote] 本机访问:  ${listenAddress}`)
-      console.log(`[Remote] 移动端访问:  http://${lanIp}:${actualPort}`)
+      if (lanUrl) console.log(`[Remote] 移动端访问:  ${lanUrl}`)
       console.log('[Remote] 连接凭据已保护，请从设置页配对')
       console.log('════════════════════════════════════════════════════\n')
       console.log(`[Remote] 服务已在 ${HOST}:${actualPort} 就绪`)

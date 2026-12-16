@@ -162,6 +162,16 @@ describe('desktop protected identity and install failure injection', () => {
     const net = (address: string, internal = false) => ({ address, internal, family: 'IPv4' as const, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: null })
     expect(lanEndpoints({ b: [net('192.168.1.2'), net('10.0.0.2')], a: [net('192.168.1.2'), net('127.0.0.1', true), net('169.254.1.2'), net('8.8.8.8')] }, 7788).map((e) => e.url)).toEqual(['ws://10.0.0.2:7788/ws', 'ws://192.168.1.2:7788/ws'])
   })
+  test('二维码优先使用实体网卡，只有虚拟网卡时保留兜底', () => {
+    const net = (address: string) => ({ address, internal: false, family: 'IPv4' as const, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: null })
+    const bridge100 = [net('192.168.139.3')]
+    const en0 = [net('192.168.31.161')]
+    const docker0 = [net('172.17.0.1')]
+    for (const interfaces of [{ bridge100, docker0, en0 }, { en0, docker0, bridge100 }]) {
+      expect(lanEndpoints(interfaces, 7789)[0]?.url).toBe('ws://192.168.31.161:7789/ws')
+    }
+    expect(lanEndpoints({ bridge100 }, 7789)[0]?.url).toBe('ws://192.168.139.3:7789/ws')
+  })
   test('safe install, interruption/hash/architecture/version failure leaves old pointer', async () => {
     await saveFrpConfig(config, 'REMOTE_TEST_SECRET'); await installFrp(version); const path = join(root, 'remote-frp', 'current.json'); const original = readFileSync(path, 'utf8'); expect(getFrpStatus().installedVersion).toBe(version)
     expect(readFileSync(join(root, 'remote-frp', 'config.json'), 'utf8')).not.toContain(config.authToken)
