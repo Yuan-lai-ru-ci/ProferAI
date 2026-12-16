@@ -1,3 +1,5 @@
+import { isExecutionModelRoute } from './execution-preferences'
+
 /** 本地任务与日程（Planning）类型。Todo 与日程分别持久化，Automation 保持独立。 */
 
 export type TodoStatus = 'open' | 'completed'
@@ -67,7 +69,56 @@ export interface ActivePlanningReminder extends PlanningReminder {
   tags: PlanningTag[]
 }
 
+/** 只允许用户指定执行时刻与会话配置，执行身份和结果均由宿主生成。 */
+export type TodoExecutionTarget = Pick<StartTodoAgentInput,
+  'targetSessionId' | 'agentRuntime' | 'presetId' | 'childModelPolicy' | 'channelId' | 'modelId'>
+export interface TodoExecutionInput {
+  startAt: number
+  target?: TodoExecutionTarget
+}
+export interface TodoExecutionResult {
+  summary?: string
+  status: 'succeeded' | 'failed' | 'missed' | 'interrupted' | 'blocked'
+  error?: string
+  finishedAt: number
+}
+export interface TodoExecution {
+  summary?: string
+  waitingForUser?: boolean
+  id: string
+  todoId: string
+  workspaceId: string
+  startAt: number
+  eventId?: string
+  target: TodoExecutionTarget
+  status: 'pending' | 'running' | TodoExecutionResult['status']
+  sessionId?: string
+  runId?: string
+  error?: string
+  finishedAt?: number
+}
+
+/** 有日程来源时，时间和版本均从关联日程投影。 */
+export interface TodoArrangement {
+  startAt: number
+  endAt?: number
+  eventId?: string
+  eventUpdatedAt?: number
+  remind: boolean
+}
+
+/** 日历主动安排待办。普通 todoId 仅表示关联。 */
+export interface CalendarTodoPlan {
+  expectedUpdatedAt?: number
+  create?: Pick<CreateTodoInput, 'title' | 'notes' | 'workspaceId' | 'dueAt'>
+  remind: boolean
+  target?: TodoExecutionTarget
+}
+
 export interface Todo {
+  arrangement?: TodoArrangement
+  lastExecution?: TodoExecution
+  execution?: TodoExecution
   id: string
   /** 团队规划记录的协作字段；个人 SQLite 记录保持未定义。 */
   assigneeId?: string
@@ -111,6 +162,10 @@ export interface CalendarEvent {
   reminders: PlanningReminder[]
   workspaceId?: string
   todoId?: string
+  /** 用户明确授权日程开始时运行关联 Todo；旧日程缺省为关闭。 */
+  autoExecuteTodo?: boolean
+  /** 已生成的日程自动执行 Automation ID。 */
+  autoExecuteAutomationId?: string
   createdAt: number
   updatedAt: number
 }
@@ -136,6 +191,8 @@ export interface CreatePlanningReminderInput {
 }
 
 export interface CreateTodoInput {
+  arrangement?: TodoArrangement | null
+  execution?: TodoExecutionInput
   title: string
   notes?: string
   priority?: TodoPriority
@@ -176,6 +233,11 @@ export interface TodoAgentSessionActivation {
 }
 
 export interface UpdateTodoInput {
+  arrangement?: TodoArrangement | null
+  /** 用户明确请求立即领取，保留原来的日历时段。 */
+  runNow?: boolean
+  /** 未传则保持安排；null 撤销尚未开始的执行。 */
+  execution?: TodoExecutionInput | null
   id: string
   title?: string
   notes?: string
@@ -192,6 +254,7 @@ export interface UpdateTodoInput {
 }
 
 export interface CreateCalendarEventInput {
+  todoPlan?: CalendarTodoPlan
   title: string
   notes?: string
   startAt: number
@@ -202,11 +265,13 @@ export interface CreateCalendarEventInput {
   reminders?: CreatePlanningReminderInput[]
   workspaceId?: string
   todoId?: string
+  autoExecuteTodo?: boolean
   /** 团队规划中的单一负责人；个人规划忽略。 */
   assigneeId?: string
 }
 
 export interface UpdateCalendarEventInput {
+  todoPlan?: CalendarTodoPlan
   id: string
   title?: string
   notes?: string
@@ -217,6 +282,7 @@ export interface UpdateCalendarEventInput {
   tagIds?: string[]
   workspaceId?: string | null
   todoId?: string | null
+  autoExecuteTodo?: boolean
   /** 团队规划中的单一负责人；传 null/undefined 表示取消指派。 */
   assigneeId?: string | null
   /** 详情面板保存时携带的版本号，用于拒绝跨窗口的旧草稿覆盖。 */
@@ -282,6 +348,7 @@ export const PLANNING_IPC_CHANNELS = {
   CREATE_TODO: 'planning:create-todo',
   /** 原子地确认 Todo 项目归属并创建对应 Agent 会话。 */
   START_TODO_AGENT: 'planning:start-todo-agent',
+  OPEN_TODO_SESSION: 'planning:open-todo-session',
   TODO_AGENT_SESSION_READY: 'planning:todo-agent-session-ready',
   UPDATE_TODO: 'planning:update-todo',
   DELETE_TODO: 'planning:delete-todo',
@@ -316,4 +383,21 @@ export function assertTodoTarget(input: StartTodoAgentInput, session: import('./
   if (session.channelId !== input.channelId || session.modelId !== input.modelId
     || (input.agentRuntime && (session.agentRuntime ?? 'claude') !== input.agentRuntime)
     || (input.presetId && input.presetId !== session.presetId)) throw new Error('目标会话的执行配置已变化，请刷新后重试')
+}
+
+/** 桌面 IPC 和 Core 共享约束，拒绝把旧投影（含状态、运行 ID）当作新授权。 */
+export function assertTodoExecutionInput(value: unknown): asserts value is TodoExecutionInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => key !== 'startAt' && key !== 'target')) throw new Error('Todo 执行安排无效')
+  const { startAt, target } = value as Partial<TodoExecutionInput>
+  if (typeof startAt !== 'number' || !Number.isSafeInteger(startAt) || startAt <= 0 || startAt > 8.64e15) throw new Error('Todo 开始时间无效')
+  if (target === undefined) return
+  const fields = ['targetSessionId', 'agentRuntime', 'presetId', 'channelId', 'modelId', 'childModelPolicy']
+  if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).some(key => !fields.includes(key))
+    || typeof target.channelId !== 'string' || !target.channelId.trim()
+    || [target.targetSessionId, target.presetId, target.modelId].some(id => id !== undefined && (typeof id !== 'string' || !id.trim()))
+    || (target.agentRuntime !== undefined && target.agentRuntime !== 'claude' && target.agentRuntime !== 'pi')) throw new Error('Todo 执行目标无效')
+  const child = target.childModelPolicy
+  if (child !== undefined && (!child || target.targetSessionId || (child.mode !== 'parent'
+    && (child.mode !== 'fixed' || !isExecutionModelRoute(child.route))))) throw new Error('Todo 子代理模型无效')
 }

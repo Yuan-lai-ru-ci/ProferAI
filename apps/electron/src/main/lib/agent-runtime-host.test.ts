@@ -1025,3 +1025,11 @@ describe('真实权限请求的运行生命周期', () => {
     expect(transitions).toEqual([`wait:${request.requestId}`, `resume:${request.requestId}`])
   })
 })
+
+test('Todo 预写的运行 ID 进入协调器请求，普通请求仍由宿主分配', () => {
+  const input = { sessionId: 'session-query', userMessage: '任务', channelId: 'channel-1', runId: 'reserved' }
+  const query = createElectronAgentRuntimeQuery({ ...input, initiator: 'todo', taskId: 'todo:1', triggerId: 'gen' }, { runtime: 'pi' })
+  expect(query.runId).toBe('reserved')
+  expect(query.context?.trigger.id).toBe('gen')
+  expect(createElectronAgentRuntimeQuery(input, { runtime: 'pi' }).runId).toBeUndefined()
+})

@@ -352,6 +352,8 @@ function PlanningInitializer(): null {
   const setCoreLoaded = useSetAtom(coreTargetsLoadedAtom)
   const core = useAtomValue(coreTargetsAtom)
   const planningAvailable = core.currentId === 'local' || core.targets.some(target => target.id === core.currentId && target.capabilities?.includes('planning'))
+  const setProjects = useSetAtom(agentWorkspacesAtom)
+  const setSessions = useSetAtom(agentSessionsAtom)
   const setTodos = useSetAtom(todosAtom)
   const setCalendarEvents = useSetAtom(calendarEventsAtom)
   const setTodoGroups = useSetAtom(todoPlanningGroupsAtom)
@@ -425,10 +427,16 @@ function PlanningInitializer(): null {
     // 启动期先等当前目标可路由，避免向尚未就绪的 Core 发起一屏失败请求。
     if (!coreReady) return
     if (!planningAvailable) { if (core.currentId !== 'local') toast.error('当前 Core 尚不支持任务/日程，请更新 Core；未读取本机数据', { id: 'core-planning-unavailable' }); return }
+    if (isPlanningWindow) {
+      setProjects([])
+      setSessions([])
+      void window.electronAPI.listAgentWorkspaces().then(items => { if (!disposed) setProjects(items) }).catch(console.error)
+      void window.electronAPI.listAgentSessions().then(items => { if (!disposed) setSessions(items) }).catch(console.error)
+    }
     load()
     const unsubscribe = window.electronAPI.onPlanningChanged((change) => load(change.resources))
     return () => { disposed = true; unsubscribe() }
-  }, [core.currentId, core.generation, core.startup, coreReady, planningAvailable, setCalendarEvents, setCalendarGroups, setTags, setTodoGroups, setTodos])
+  }, [core.currentId, core.generation, core.startup, coreReady, planningAvailable, setCalendarEvents, setCalendarGroups, setTags, setTodoGroups, setTodos, setProjects, setSessions])
 
   return null
 }

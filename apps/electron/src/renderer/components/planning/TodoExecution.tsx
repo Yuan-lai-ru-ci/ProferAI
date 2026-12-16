@@ -4,48 +4,128 @@ import { Bot, Clock } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@profer/ui/primitives/select'
-import { DEFAULT_AGENT_RUNTIME, type AgentPreset, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo } from '@profer/shared'
+import { DEFAULT_AGENT_RUNTIME, type AgentPreset, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo, type TodoExecutionTarget } from '@profer/shared'
 import { agentChannelIdAtom, agentModelIdAtom, agentRuntimeAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
-import { automationFormAtom, automationsAtom, automationToDraft, createEmptyDraft } from '@/atoms/automation-atoms'
+import { automationFormAtom, automationsAtom, automationToDraft } from '@/atoms/automation-atoms'
 import { ModelRecovery } from '@/components/agent-skills/ModelRecovery'
 import { useExecutionPreferences } from '@/hooks/useExecutionPreferences'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { selectableAgentPresets } from '@/components/agent/preset-selector-utils'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { listAgentPresets } from '@/domains/automation/automation-api'
-import { buildTodoAgentPrompt } from '@/lib/todo-agent-prompt'
+import { formatTodoDueDate } from '@profer/ui/primitives/todo-date-picker'
+import { TodoSchedule, immediatePatch, type SchedulePatch, type PlanValue } from './TodoSchedule'
 import { cn } from '@/lib/utils'
 
 interface Props {
   todo: Todo
-  workspace: AgentWorkspace
+  workspace?: AgentWorkspace
   disabled: boolean
+  onOpen?: (sessionId: string) => void
+  onSchedule: (patch: SchedulePatch) => Promise<boolean>
   onStart: (input: StartTodoAgentInput) => Promise<void>
 }
 
 export function TodoExecution(props: Props) {
   const core = useAtomValue(coreTargetsAtom)
-  return <TodoControls key={JSON.stringify([core.currentId, core.generation, props.workspace.id, props.todo.id])} {...props} />
+  return <TodoControls key={JSON.stringify([core.currentId, core.generation, props.workspace?.id, props.todo.id, props.todo.execution?.id])} {...props} />
 }
 
-function TodoControls({ todo, workspace, disabled, onStart }: Props) {
+function TodoControls({ todo, workspace, disabled, onStart, onSchedule, onOpen }: Props) {
+  const [saving, setSaving] = React.useState(false)
+  const automations = useAtomValue(automationsAtom)
+  const setForm = useSetAtom(automationFormAtom)
+  const linked = automations.find(a => a.workspaceId === workspace?.id && a.linkedTodoId === todo.id && a.active)
+  const core = useAtomValue(coreTargetsAtom)
+  const current = core.targets.find(t => t.id === core.currentId)
+  const native = (current?.kind === 'local' && (current.executionOwner === 'legacy' || !current.capabilities?.includes('planning')))
+    || !!current?.capabilities?.includes('planning.todo-execution.v1')
+  const [target, setTarget] = React.useState<TodoExecutionTarget>()
+  const inactive = disabled || saving || todo.status !== 'open' || todo.execution?.status === 'running'
+  const pending = todo.execution?.status === 'pending'
+  const retry = todo.execution && ['failed', 'missed', 'interrupted', 'blocked'].includes(todo.execution.status)
+  async function save(patch: SchedulePatch) {
+    if (inactive) return false
+    if (!patch.runNow && patch.execution && patch.execution.startAt <= Date.now()) {
+      toast.error('请选择未来的开始时间')
+      return false
+    }
+    setSaving(true)
+    try { return await onSchedule(patch) } finally { setSaving(false) }
+  }
+  function start() {
+    if (!target || !workspace || inactive) return
+    if (native) void save(immediatePatch(target))
+    else void onStart({ todoId: todo.id, expectedUpdatedAt: todo.updatedAt, workspaceId: workspace.id, ...target })
+  }
+  return <div className="min-w-0 space-y-3">
+    {linked && <Button type="button" size="sm" variant="outline" onClick={() => setForm({ open: true, draft: automationToDraft(linked) })}>
+      <Clock size={14} />查看已关联的定时任务
+    </Button>}
+    {!native && <p className="text-xs text-muted-foreground">更新 Core 后可安排开始时间和自动执行。</p>}
+    <TodoSchedule todo={todo} native={native && !linked} disabled={inactive} onSave={save} onOpen={onOpen}
+      controls={(value, onChange, startAt) => <TodoPlanControls {...{ todo, workspace, value, onChange, startAt }} dueAt={todo.dueAt} disabled={inactive} />}>
+    {workspace && todo.status === 'open' && todo.execution?.status !== 'running' && <>
+      <TargetControls todo={todo} workspace={workspace} disabled={inactive} onTarget={setTarget} />
+      <div className="flex justify-end"><Button type="button" size="sm" onClick={start} disabled={inactive || !target}>
+        <Bot size={14} />{pending ? '提前执行本次' : retry ? '重试' : '现在执行'}
+      </Button></div>
+    </>}
+    </TodoSchedule>
+  </div>
+}
+
+interface PlanProps {
+  todo?: Todo
+  workspace?: AgentWorkspace
+  startAt?: number
+  dueAt?: number
+  disabled: boolean
+  value: PlanValue
+  onChange: (value: PlanValue) => void
+}
+
+export function TodoPlanControls({ todo, workspace, startAt, dueAt, disabled, value, onChange }: PlanProps) {
+  const core = useAtomValue(coreTargetsAtom)
+  const { agent, remind, target } = value
+  const key = JSON.stringify([core.currentId, core.generation, workspace?.id, todo?.id, todo?.execution?.id])
+  return <fieldset disabled={disabled} className="min-w-0 space-y-2 text-xs">
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="flex items-center gap-1"><input type="checkbox" checked={remind} onChange={e => onChange({ ...value, remind: e.target.checked })} />开始时提醒</label>
+      <label className="flex items-center gap-1"><input type="checkbox" checked={agent} disabled={!workspace && !agent} onChange={e => onChange({ remind, agent: e.target.checked })} />交给 Agent</label>
+    </div>
+    {!workspace && <p className="text-muted-foreground">选择工作区后可交给 Agent，也可以自己处理。</p>}
+    {agent && workspace && <>
+      <p className="break-words">{startAt ? `${formatTodoDueDate(startAt)} 自动开始` : '请选择开始时间'} · {workspace.name} · {target?.targetSessionId ? '继续指定会话' : '新建会话'}{dueAt && ` · ${formatTodoDueDate(dueAt)} 截止`}</p>
+      {startAt && startAt <= Date.now() ? <p role="alert">请选择未来的开始时间</p> : null}
+      <TargetControls key={key} todo={todo} workspace={workspace} disabled={disabled} onTarget={next => {
+        if (JSON.stringify(next) !== JSON.stringify(target)) onChange({ ...value, target: next })
+      }} />
+    </>}
+  </fieldset>
+}
+
+function TargetControls({ todo, workspace, disabled, onTarget }: {
+  todo?: Todo
+  workspace: AgentWorkspace
+  disabled: boolean
+  onTarget: (target?: TodoExecutionTarget) => void
+}) {
   const { preferences: prefs, available, channels, error, retry } = useExecutionPreferences(workspace.executionPreferences)
   const core = useAtomValue(coreTargetsAtom)
   const sessions = useAtomValue(agentSessionsAtom)
   const runtime = useAtomValue(agentRuntimeAtom)
   const currentChannel = useAtomValue(agentChannelIdAtom)
   const currentModel = useAtomValue(agentModelIdAtom)
-  const automations = useAtomValue(automationsAtom)
-  const setForm = useSetAtom(automationFormAtom)
-  const linked = automations.find(a => a.workspaceId === workspace.id && a.linkedTodoId === todo.id && a.active)
   const [override, setMode] = React.useState<'fresh' | 'last' | 'bind'>()
-  const mode = override ?? (todo.lastExecutionSessionId && prefs?.todoSession !== 'fresh' ? 'last' : 'fresh')
-  const [selected, setSelected] = React.useState('')
-  const [preset, setPreset] = React.useState('')
+  const pending = todo?.execution?.status === 'pending' ? todo?.execution : undefined
+  const mode = override ?? (pending ? (pending.target.targetSessionId ? 'bind' : 'fresh') : todo?.lastExecutionSessionId && prefs?.todoSession !== 'fresh' ? 'last' : 'fresh')
+  const [selected, setSelected] = React.useState(pending?.target.targetSessionId ?? '')
+  const [preset, setPreset] = React.useState(pending?.target.presetId ?? '')
   const [choices, setChoices] = React.useState<AgentPreset[]>([])
-  const [fixed, setFixed] = React.useState<ExecutionModelRoute>()
-  const [child, setChild] = React.useState('workspace')
-  const [childRoute, setChildRoute] = React.useState<ExecutionModelRoute>()
+  const [fixed, setFixed] = React.useState<ExecutionModelRoute | undefined>(pending?.target.modelId ? { channelId: pending.target.channelId, modelId: pending.target.modelId } : undefined)
+  const [child, setChild] = React.useState<string>(pending?.target.childModelPolicy?.mode ?? 'workspace')
+  const [childRoute, setChildRoute] = React.useState<ExecutionModelRoute | undefined>(pending?.target.childModelPolicy?.mode === 'fixed' ? pending.target.childModelPolicy.route : undefined)
   React.useEffect(() => {
     let active = true
     listAgentPresets(workspace.slug).then(items => {
@@ -56,37 +136,37 @@ function TodoControls({ todo, workspace, disabled, onStart }: Props) {
   const options = sessions.filter(s => s.workspaceId === workspace.id && !s.archived && !s.draft && s.channelId
     && !s.sourceDelegationId && !s.parentSessionId && (!s.sourceAutomationId || s.automationGraduated))
   const locked = mode !== 'fresh'
-  const target = locked ? options.find(s => s.id === (mode === 'last' ? todo.lastExecutionSessionId : selected)) : undefined
-  const agentRuntime = target ? target.agentRuntime ?? DEFAULT_AGENT_RUNTIME : runtime
-  const route = locked ? target : fixed ?? prefs?.todoModel ?? { channelId: currentChannel, modelId: currentModel }
+  const target = locked ? options.find(s => s.id === (mode === 'last' ? todo?.lastExecutionSessionId : selected)) : undefined
+  const agentRuntime = target ? target.agentRuntime ?? DEFAULT_AGENT_RUNTIME : pending?.target.agentRuntime ?? runtime
+  const route = locked ? target : fixed ?? (pending && !override ? pending.target : undefined) ?? prefs?.todoModel ?? { channelId: currentChannel, modelId: currentModel }
   const selectedRoute = route?.channelId && route.modelId ? { channelId: route.channelId, modelId: route.modelId } : undefined
   const unavailable = selectedRoute && available(selectedRoute, agentRuntime) === false
   const checking = !!selectedRoute && !channels && !error
-  if (!prefs && !error) return <p role="status">正在加载执行偏好…</p>
   const childModelPolicy = child === 'parent' ? { mode: 'parent' as const } : child === 'fixed' && childRoute ? { mode: 'fixed' as const, route: childRoute } : undefined
-  const start = () => {
-    if (checking || (!prefs && !locked && !fixed) || unavailable || !route?.channelId || (locked && !target)) return
-    void onStart({ todoId: todo.id, expectedUpdatedAt: todo.updatedAt, workspaceId: workspace.id, agentRuntime,
-      channelId: route.channelId, modelId: route.modelId ?? undefined, targetSessionId: target?.id,
-      presetId: target ? target.presetId : preset || undefined, childModelPolicy: locked ? undefined : childModelPolicy })
-  }
-  const schedule = () => {
-    if (linked) { setForm({ open: true, draft: automationToDraft(linked) }); return }
-    if (!prefs) return
-    const draft = createEmptyDraft()
-    const when = new Date()
-    when.setDate(when.getDate() + 1)
-    when.setHours(9, 0, 0, 0)
-    setForm({ open: true, draft: { ...draft, name: todo.title, workspaceId: workspace.id, linkedTodoId: todo.id,
-      prompt: buildTodoAgentPrompt(todo.id, agentRuntime, todo), scheduleType: 'once', scheduledAt: when.getTime(),
-      agentRuntime, presetId: target ? target.presetId : preset || undefined, sessionMode: prefs.automationSession ?? 'daily',
-      modelPolicy: prefs?.automationModel ? 'workspace' : 'fixed', channelId: prefs?.automationModel?.channelId ?? route?.channelId ?? '',
-      modelId: prefs?.automationModel?.modelId ?? route?.modelId ?? undefined, childModelPolicy: locked ? undefined : childModelPolicy } })
-  }
-  return <div className="space-y-3">
+  const invalidChild = !locked && child === 'fixed' && childRoute && available(childRoute, agentRuntime) === false
+  const choice: TodoExecutionTarget | undefined = !checking && !unavailable && !invalidChild && route?.channelId && route.modelId
+    && (locked ? !!target : (!!prefs || !!fixed) && (child !== 'fixed' || !!childRoute))
+    ? { agentRuntime, channelId: route.channelId, modelId: route.modelId ?? undefined, targetSessionId: target?.id,
+        presetId: target ? target.presetId : preset || undefined, childModelPolicy: locked ? undefined : childModelPolicy }
+    : undefined
+  // 仅改期时保留已授权目标，包括未指定模型的渠道默认配置。
+  const unchanged = pending && !override && selected === (pending.target.targetSessionId ?? '')
+    && preset === (pending.target.presetId ?? '') && fixed?.modelId === pending.target.modelId
+    && (!fixed || fixed.channelId === pending.target.channelId)
+    && JSON.stringify(childModelPolicy) === JSON.stringify(pending.target.childModelPolicy)
+  const resolved = choice && unchanged ? pending.target : choice
+  const signature = JSON.stringify(resolved)
+  const notify = React.useRef(onTarget)
+  notify.current = onTarget
+  React.useEffect(() => { notify.current(resolved) }, [signature])
+  if (!prefs && !error) return <p role="status">正在加载执行偏好…</p>
+  return <fieldset disabled={disabled} className="min-w-0 space-y-2 text-xs">
+    <details open={unavailable || !!error || (!checking && !choice)} className="min-w-0">
+      <summary className="cursor-pointer break-words text-muted-foreground">执行设置 · {locked ? target?.title || '选择会话' : '新建会话'} · {route?.modelId || '选择模型'}</summary>
+      <div className="space-y-3">
     {error && <div role="alert">{error} <Button size="sm" onClick={() => void retry()}>重新加载</Button></div>}
     <div className="flex rounded-lg bg-muted p-1">
-      {(['fresh', 'last', 'bind'] as const).map(key => <button type="button" key={key} disabled={key === 'last' && !todo.lastExecutionSessionId}
+      {(['fresh', 'last', 'bind'] as const).map(key => <button type="button" key={key} disabled={key === 'last' && !todo?.lastExecutionSessionId}
         aria-pressed={key === mode} onClick={() => setMode(key)} className={cn('flex-1 rounded-md py-1.5 text-xs disabled:opacity-40', key === mode && 'bg-background font-medium shadow-sm')}>
         {{ fresh: '新建会话', last: '继续上次', bind: '指定会话' }[key]}</button>)}
     </div>
@@ -99,7 +179,7 @@ function TodoControls({ todo, workspace, disabled, onStart }: Props) {
         <SelectTrigger aria-label="执行预设"><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem value="default-preset">跟随工作区默认预设</SelectItem>{choices.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
       </Select>
-      <div className="flex min-w-0 items-center justify-between gap-2"><span className="shrink-0 text-xs">主模型 · {agentRuntime}</span>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2"><span className="shrink-0 text-xs">主模型 · {agentRuntime}</span>
         <ModelSelector strictProtocolFilter runtime={agentRuntime} showChannelInTrigger externalSelectedModel={route?.channelId && route.modelId ? { channelId: route.channelId, modelId: route.modelId } : null}
           onModelSelect={({ channelId, modelId }) => setFixed({ channelId, modelId })} /></div>
       <Select value={child} onValueChange={setChild}><SelectTrigger aria-label="子代理默认模型"><SelectValue /></SelectTrigger><SelectContent>
@@ -107,6 +187,7 @@ function TodoControls({ todo, workspace, disabled, onStart }: Props) {
       </SelectContent></Select>
       {child === 'fixed' && <ModelSelector strictProtocolFilter runtime={agentRuntime} showChannelInTrigger externalSelectedModel={childRoute ?? null} onModelSelect={({ channelId, modelId }) => setChildRoute({ channelId, modelId })} />}
     </>}
+    {invalidChild && <p role="alert">子代理模型不可用，请重新选择。</p>}
     {checking && <p role="status" className="text-xs text-muted-foreground">正在核对模型目录…</p>}
     {unavailable && (locked
       ? <div role="alert" className="space-y-2 text-xs"><p>原会话模型不可用。要新建会话重新选择模型吗？原会话会保留。</p>
@@ -114,9 +195,7 @@ function TodoControls({ todo, workspace, disabled, onStart }: Props) {
       : <ModelRecovery scope="todo" channels={channels} runtime={agentRuntime} original={selectedRoute} disabled={disabled}
           preferred={fixed && prefs?.todoModel ? prefs.todoModel : currentChannel && currentModel ? { channelId: currentChannel, modelId: currentModel } : undefined}
           onChoose={setFixed} />)}
-    <div className="flex flex-wrap justify-end gap-2">
-      <Button type="button" size="sm" variant="outline" onClick={schedule} disabled={disabled || (!linked && !prefs) || (!linked && todo.status !== 'open')}><Clock size={14} />{linked ? '查看定时任务' : '设为定时执行'}</Button>
-      <Button type="button" size="sm" onClick={start} disabled={disabled || checking || (!prefs && !locked && !fixed) || unavailable || todo.status !== 'open' || !route?.channelId || (!locked && child === 'fixed' && !childRoute)}><Bot size={14} />{locked ? '继续执行' : '交给 Agent'}</Button>
     </div>
-  </div>
+    </details>
+  </fieldset>
 }

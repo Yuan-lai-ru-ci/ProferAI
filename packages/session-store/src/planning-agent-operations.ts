@@ -65,6 +65,7 @@ export function createPlanningAgentOperations(
   }
 
   async function createPlanningTodo(ctx: PlanningAgentToolContext, input: Omit<CreateTodoInput, 'sessionId' | 'workspaceId'>): Promise<Todo> {
+    if (input.execution !== undefined || input.arrangement !== undefined || 'runNow' in input) throw new Error('请在规划中心设置 Todo 自动执行')
     await events.beforeWrite?.(ctx, 'mcp__planning__create_todo', input)
     const todo = createTodo({ ...input, workspaceId: ctx.workspaceId, sessionId: ctx.sessionId })
     broadcastPlanningChanged(['todos', 'reminders'])
@@ -73,6 +74,7 @@ export function createPlanningAgentOperations(
   }
 
   async function updatePlanningTodo(ctx: PlanningAgentToolContext, input: Omit<UpdateTodoInput, 'workspaceId'>): Promise<Todo> {
+    if (input.execution !== undefined || input.arrangement !== undefined || 'runNow' in input) throw new Error('请在规划中心设置 Todo 自动执行')
     await events.beforeWrite?.(ctx, 'mcp__planning__update_todo', input)
     await getPlanningTodo(ctx, input.id)
     if (input.expectedUpdatedAt === undefined) throw new Error('更新 Todo 前必须提供 expectedUpdatedAt；请先读取 Todo 的最新记录')
@@ -105,6 +107,7 @@ export function createPlanningAgentOperations(
   }
 
   async function createPlanningCalendarEvent(ctx: PlanningAgentToolContext, input: Omit<CreateCalendarEventInput, 'workspaceId'>): Promise<CalendarEvent> {
+    if (input.autoExecuteTodo !== undefined || input.todoPlan !== undefined) throw new Error('请在规划中心设置 Todo 自动执行')
     await events.beforeWrite?.(ctx, 'mcp__planning__create_calendar_event', input)
     const event = createCalendarEvent({ ...input, workspaceId: ctx.workspaceId })
     broadcastPlanningChanged(['calendar_events', 'reminders'])
@@ -113,8 +116,12 @@ export function createPlanningAgentOperations(
   }
 
   async function updatePlanningCalendarEvent(ctx: PlanningAgentToolContext, input: Omit<UpdateCalendarEventInput, 'workspaceId'>): Promise<CalendarEvent> {
+    if (input.autoExecuteTodo !== undefined || input.todoPlan !== undefined) throw new Error('请在规划中心设置 Todo 自动执行')
     await events.beforeWrite?.(ctx, 'mcp__planning__update_calendar_event', input)
-    await getPlanningCalendarEvent(ctx, input.id)
+    const current = await getPlanningCalendarEvent(ctx, input.id)
+    if (current.autoExecuteTodo && ((input.todoId !== undefined && input.todoId !== current.todoId)
+      || (input.startAt !== undefined && input.startAt !== current.startAt)
+      || (input.allDay !== undefined && input.allDay !== current.allDay))) throw new Error('请在规划中心调整已授权的执行安排')
     // 同 Todo：更新日程不改变归属项目。
     if (input.expectedUpdatedAt === undefined) throw new Error('更新日程前必须提供 expectedUpdatedAt；请先读取日程的最新记录')
     const updated = updateCalendarEvent({ ...input, workspaceId: ctx.workspaceId ?? null })

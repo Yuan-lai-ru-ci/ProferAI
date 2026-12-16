@@ -1,12 +1,14 @@
+import { todoList } from './todo-list'
 import { EmptyState } from '@profer/ui/primitives/empty-state'
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { TodoExecution } from './TodoExecution'
+import { executionLabel } from './TodoSchedule'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { CalendarDays, Check, ChevronRight, Flag, ListTodo, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { PLANNING_CONFLICT_ERROR } from '@profer/shared'
-import type { PlanningGroup, Todo, StartTodoAgentInput } from '@profer/shared'
+import type { PlanningGroup, Todo, UpdateTodoInput, StartTodoAgentInput } from '@profer/shared'
 import { cn } from '@/lib/utils'
 import { automationsAtom, automationFormAtom, createEmptyDraft } from '@/atoms/automation-atoms'
 import { AutomationsListView } from '@/components/automation/AutomationsListView'
@@ -86,25 +88,21 @@ export function PlanningView({ standalone = false }: { standalone?: boolean } = 
   const activeProject = useAtomValue(currentAgentWorkspaceIdAtom)
   const [scope, setScope] = React.useState(standalone ? 'all' : activeProject ?? 'all')
   const workspaceFilter = projects.some(project => project.id === scope) || scope === 'inbox' ? scope : 'all'
-  const todos = useAtomValue(todosAtom).filter(t => workspaceFilter === 'all' || (t.workspaceId ?? 'inbox') === workspaceFilter)
+  const allTodos = useAtomValue(todosAtom)
+  const dayStart = useLocalDayVersion()
+  const list = React.useMemo(() => todoList(allTodos, workspaceFilter, dayStart), [allTodos, workspaceFilter, dayStart])
   const generation = React.useRef(core.generation)
   React.useEffect(() => {
     if (core.generation !== generation.current) setScope('all')
     generation.current = core.generation
   }, [core.generation])
-  const todayEnd = endOfToday()
-  const weekEnd = endOfToday(addLocalDays(Date.now(), 7))
-  const openTodoCount = todos.filter((todo) => todo.status === 'open').length
-  const todayTodoCount = todos.filter((todo) => todo.status === 'open' && todo.dueAt !== undefined && todo.dueAt <= todayEnd).length
-  const weekTodoCount = todos.filter((todo) => todo.status === 'open' && todo.dueAt !== undefined && todo.dueAt > todayEnd && todo.dueAt <= weekEnd).length
+  const openTodoCount = list.openTodos.length
   const setAutomationForm = useSetAtom(automationFormAtom)
   const requestTodoCreate = useSetAtom(planningTodoCreateRequestAtom)
   const requestCalendarCreate = useSetAtom(planningCalendarCreateRequestAtom)
   const setPlanningTab = useSetAtom(planningTabAtom)
   const setSelectedTodoId = useSetAtom(planningSelectedTodoIdAtom)
-  const nextPlannedTodo = todos
-    .filter((todo) => todo.status === 'open' && todo.dueAt !== undefined)
-    .sort((a, b) => (a.dueAt ?? Number.MAX_SAFE_INTEGER) - (b.dueAt ?? Number.MAX_SAFE_INTEGER))[0]
+  const nextPlannedTodo = list.next?.todo
   const todayLabel = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date())
   const openNextPlannedTodo = React.useCallback(() => {
     if (!nextPlannedTodo) return
@@ -171,11 +169,11 @@ export function PlanningView({ standalone = false }: { standalone?: boolean } = 
     <div className="flex min-w-0 items-center gap-2">
       <span className="shrink-0">{todayLabel}</span>
       <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border/70" />
-      {nextPlannedTodo ? (
+      {nextPlannedTodo && list.next ? (
         <button type="button" onClick={openNextPlannedTodo} title={`查看：${nextPlannedTodo.title}`} className="group flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-muted/55 hover:text-foreground">
           <span className="shrink-0 text-xs">下一项</span>
           <span className="max-w-56 truncate font-medium text-foreground/85 group-hover:text-foreground">{nextPlannedTodo.title}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">· {formatTodoDueDate(nextPlannedTodo.dueAt!)}</span>
+          <span className="hidden shrink-0 text-xs text-muted-foreground lg:inline">· {dateTimeLabel(list.next.at, list.next.kind)}</span>
         </button>
       ) : (
         <span className="truncate">{openTodoCount ? '今天没有安排，留出时间专注' : '从一个清晰的待办开始'}</span>
@@ -197,15 +195,15 @@ export function PlanningView({ standalone = false }: { standalone?: boolean } = 
         meta={tab === 'todos' ? (
           <>
             <PlanningStat label="待完成" value={openTodoCount} />
-            <PlanningStat label="今天" value={todayTodoCount} />
-            <PlanningStat label="本周" value={weekTodoCount} />
+            <PlanningStat label="今天" value={list.today.length} />
+            <PlanningStat label="未来 7 天" value={list.upcoming.length} />
           </>
         ) : undefined}
         subtitle={headerSubtitle}
         back={standalone ? undefined : { label: '返回当前 Agent 会话', onClick: () => setActiveView('conversations') }}
-        actions={<>{(tab === 'todos' || tab === 'automations') && <Select value={workspaceFilter} onValueChange={value => { setScope(value); setSelectedTodoId(null) }}>
-          <SelectTrigger className="h-8 w-40" aria-label="工作区筛选"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="all">全部工作区</SelectItem>{projects.map(w => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}<SelectItem value="inbox">{tab === 'todos' ? '收件箱' : '未配置工作区'}</SelectItem></SelectContent>
+        actions={<>{tab !== 'goals' && <Select value={workspaceFilter} onValueChange={value => { setScope(value); setSelectedTodoId(null) }}>
+          <SelectTrigger className="h-8 w-28 sm:w-40" aria-label="工作区筛选"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">全部工作区</SelectItem>{projects.map(w => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}<SelectItem value="inbox">{tab !== 'automations' ? '收件箱' : '未配置工作区'}</SelectItem></SelectContent>
         </Select>}{primaryAction}</>}
       />
       {/* 独立规划窗口没有 rail，分区切换仍留在页头下方的工具条里。 */}
@@ -215,8 +213,12 @@ export function PlanningView({ standalone = false }: { standalone?: boolean } = 
           {/* 日历自带一条工具条（时间导航 / 视图切换），通过 portal 挂到卡片顶边。 */}
           {tab === 'calendar' && <div ref={setCalendarToolbarTarget} className="shrink-0 titlebar-drag-region" />}
           <div className="min-h-0 flex-1 overflow-hidden">
-            {tab === 'todos' && <TodoWorkspace standalone={standalone} embedded scope={workspaceFilter} />}
-            {tab === 'calendar' && <CalendarWorkspace embedded toolbarTarget={calendarToolbarTarget} toolbarStart={tabNav} />}
+            {tab === 'todos' && <TodoWorkspace list={list} onScopeChange={setScope} standalone={standalone} embedded scope={workspaceFilter} />}
+            {tab === 'calendar' && <CalendarWorkspace embedded scope={workspaceFilter} onOpenTodo={id => {
+              if (!list.todos.some(todo => todo.id === id)) setScope('inbox')
+              setSelectedTodoId(id)
+              setTab('todos')
+            }} toolbarTarget={calendarToolbarTarget} toolbarStart={tabNav} />}
             {tab === 'automations' && <AutomationsListView embedded scope={workspaceFilter} />}
             {tab === 'goals' && <GoalOverviewList />}
           </div>
@@ -231,12 +233,6 @@ type TodoListView = 'all' | 'today' | 'upcoming' | 'completed' | `group:${string
 function endOfToday(value: number | Date = Date.now()): number {
   const date = new Date(value)
   date.setHours(23, 59, 59, 999)
-  return date.getTime()
-}
-
-function addLocalDays(value: number, amount: number): number {
-  const date = new Date(value)
-  date.setDate(date.getDate() + amount)
   return date.getTime()
 }
 
@@ -266,13 +262,20 @@ function useLocalDayVersion(): number {
 }
 
 /** Todo 默认以“当天”为计划单位；只有用户主动选时间时才显示精确时分。 */
-function dateTimeLabel(timestamp: number): string {
-  return formatTodoDueDate(timestamp)
+function dateTimeLabel(timestamp: number, kind: '开始' | '自动开始' | '截止'): string {
+  const [day, time] = formatTodoDueDate(timestamp).split(' · ')
+  return `${day}${kind}${time ? ` · ${time}` : ''}`
 }
 
-function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: { standalone?: boolean; embedded?: boolean; scope?: string } = {}): React.ReactElement {
+function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
+  onScopeChange: (scope: string) => void
+  list: ReturnType<typeof todoList<Todo>>
+  standalone: boolean
+  embedded: boolean
+  scope: string
+}): React.ReactElement {
   const allTodos = useAtomValue(todosAtom)
-  const todos = React.useMemo(() => allTodos.filter(t => scope === 'all' || (t.workspaceId ?? 'inbox') === scope), [allTodos, scope])
+  const { todos, openTodos, today, upcoming, todayEnd } = list
   const groups = useAtomValue(todoPlanningGroupsAtom)
   const tags = useAtomValue(planningTagsAtom)
   const todoCreateRequest = useAtomValue(planningTodoCreateRequestAtom)
@@ -325,11 +328,6 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
 
   const selected = todos.find((todo) => todo.id === selectedId)
   React.useEffect(() => {
-    // 用户已在“全部任务”中点击时，保持列表上下文；仅在当前视图看不到目标时才切换定位。
-    if (!selected || view === 'all') return
-    setView(selected.status === 'completed' ? 'completed' : selected.groupId ? `group:${selected.groupId}` : 'all')
-  }, [selected, view])
-  React.useEffect(() => {
     if (!selected) {
       selectedTodoIdRef.current = null
       todoBaseUpdatedAtRef.current = null
@@ -379,7 +377,7 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
         toast.error('Todo 已在其他窗口更新，请重新加载后再试')
       } else {
         console.error('[任务/日程] 更新 Todo 失败:', error)
-        toast.error('更新 Todo 失败')
+        toast.error((input.execution !== undefined || input.arrangement !== undefined) && error instanceof Error ? error.message : '更新 Todo 失败')
       }
       return undefined
     }
@@ -513,6 +511,7 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
       })
       if (!updatedTodo) throw new Error('Todo 不存在')
       setTodos((items) => items.map((item) => item.id === updatedTodo.id ? updatedTodo : item))
+      if (scope !== 'all' && selectedTodoIdRef.current === todo.id) onScopeChange(workspaceId)
       setProjectPickerOpen(false)
     } catch (error) {
       console.error('[Todo] 选择项目失败:', error)
@@ -523,7 +522,7 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
     } finally {
       setAssigningTodoId(null)
     }
-  }, [assigningTodoId, setTodos])
+  }, [assigningTodoId, onScopeChange, scope, setTodos])
 
   const startTodoInWorkspace = React.useCallback(async (input: StartTodoAgentInput): Promise<void> => {
     if (startingTodoId) return
@@ -561,35 +560,54 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
     }
   }, [agentWorkspaces, openSession, setAgentSessions, setCurrentWorkspaceId, setPendingPrompt, setTodos, standalone, startingTodoId])
 
-  const dayVersion = useLocalDayVersion()
-  const openTodos = todos.filter((todo) => todo.status === 'open')
+  const patchSelected = async (patch: Pick<UpdateTodoInput, 'execution' | 'arrangement' | 'runNow'>): Promise<boolean> => {
+    if (!selected || todoConflict) return false
+    return !!(await updateTodo(selected.id, { ...patch, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }))
+  }
+
+  const openLinkedSession = async (id: string): Promise<void> => {
+    if (!selected) return
+    try {
+      if (standalone) {
+        const { openPlanningSession } = await import('./openPlanningSession')
+        return await openPlanningSession(selected, id)
+      }
+      const session = agentSessions.find(item => item.id === id) ?? await window.electronAPI.getAgentSessionMeta(id)
+      if (!session) throw new Error('关联会话不可用')
+      setAgentSessions(items => upsertAgentSession(items, session))
+      await openSession('agent', id, session.title)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '打开会话失败')
+    }
+  }
+
   const todoGroupUsageCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
     for (const todo of todos) if (todo.status === 'open' && todo.groupId) counts.set(todo.groupId, (counts.get(todo.groupId) ?? 0) + 1)
     return counts
   }, [todos])
   const todoGroupHasAssociatedItems = React.useMemo(() => new Set(allTodos.flatMap((todo) => todo.groupId ? [todo.groupId] : [])), [allTodos])
-  const todayEnd = React.useMemo(() => endOfToday(dayVersion), [dayVersion])
-  const weekEnd = React.useMemo(() => endOfToday(addLocalDays(dayVersion, 7)), [dayVersion])
   const visibleTodos = view === 'all' ? openTodos
-    : view === 'today' ? openTodos.filter((todo) => todo.dueAt !== undefined && todo.dueAt <= todayEnd)
-      : view === 'upcoming' ? openTodos.filter((todo) => todo.dueAt !== undefined && todo.dueAt > todayEnd && todo.dueAt <= weekEnd)
+    : view === 'today' ? today
+      : view === 'upcoming' ? upcoming
         : view === 'completed' ? todos.filter((todo) => todo.status === 'completed')
           : openTodos.filter((todo) => todo.groupId === view.slice('group:'.length))
   const viewTitle = view === 'all' ? '全部任务' : view === 'today' ? '今天' : view === 'upcoming' ? '未来 7 天' : view === 'completed' ? '已完成' : groups.find((group) => `group:${group.id}` === view)?.name ?? '分组'
-  const count = (predicate: (todo: Todo) => boolean): number => openTodos.filter(predicate).length
+  React.useEffect(() => {
+    if (selected && !visibleTodos.includes(selected)) setView(selected.status === 'completed' ? 'completed' : 'all')
+  }, [selected, visibleTodos])
 
   const navItems: Array<{ id: TodoListView; label: string; icon: React.ReactNode; count?: number }> = [
     { id: 'all', label: '全部任务', icon: <ListTodo size={15} />, count: openTodos.length },
-    { id: 'today', label: '今天', icon: <CalendarDays size={15} />, count: count((todo) => todo.dueAt !== undefined && todo.dueAt <= todayEnd) },
-    { id: 'upcoming', label: '未来 7 天', icon: <ChevronRight size={15} />, count: count((todo) => todo.dueAt !== undefined && todo.dueAt > todayEnd && todo.dueAt <= weekEnd) },
+    { id: 'today', label: '今天', icon: <CalendarDays size={15} />, count: today.length },
+    { id: 'upcoming', label: '未来 7 天', icon: <ChevronRight size={15} />, count: upcoming.length },
     { id: 'completed', label: '已完成', icon: <Check size={15} /> },
   ]
 
   return (
-    <section className={cn('relative h-full min-h-[580px] overflow-hidden bg-surface-raised', embedded ? 'rounded-b-2xl' : 'rounded-2xl border border-surface-border/50 shadow-lg')}>
-      <div className="grid h-full min-h-0 w-full grid-cols-[minmax(10.5rem,13.5rem)_minmax(0,1fr)] overflow-hidden">
-        <aside className="flex min-h-0 flex-col overflow-y-auto border-r border-surface-border/45 bg-surface-sunken/35 p-3 scrollbar-thin">
+    <section className={cn('relative h-full min-h-0 overflow-hidden bg-surface-raised', embedded ? 'rounded-b-2xl' : 'rounded-2xl border border-surface-border/50 shadow-lg')}>
+      <div className="grid h-full min-h-0 w-full grid-cols-[9rem_minmax(0,1fr)] md:grid-cols-[minmax(10.5rem,13.5rem)_minmax(0,1fr)] overflow-hidden">
+        <aside className="flex min-h-0 flex-col overflow-y-auto border-r border-surface-border/45 bg-surface-sunken/35 p-1 md:p-3 scrollbar-thin">
           <div className="px-2 pb-3 pt-1 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Todo</div>
           <nav className="space-y-1" aria-label="Todo 清单">
             {navItems.map((item) => <button key={item.id} type="button" onClick={() => { setView(item.id); setSelectedId(null) }} className={cn('relative flex h-10 w-full items-center gap-2 rounded-xl px-2.5 text-sm transition-colors', view === item.id ? 'bg-surface-raised font-semibold text-foreground shadow-sm ring-1 ring-surface-border/35 before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary' : 'text-muted-foreground hover:bg-surface-selected/70 hover:text-foreground')}><span className="text-muted-foreground">{item.icon}</span><span className="flex-1 text-left">{item.label}</span>{item.count !== undefined && <span className={cn('rounded-full px-1.5 py-0.5 text-[11px] tabular-nums', view === item.id ? 'bg-primary/10 text-primary' : 'bg-muted/70 text-muted-foreground')}>{item.count}</span>}</button>)}
@@ -605,11 +623,10 @@ function TodoWorkspace({ standalone = false, embedded = false, scope = 'all' }: 
         {selected && <PlanningFloatingInspector label="Todo 详情" onClose={() => setSelectedId(null)}><div className="space-y-7 p-5">
           {todoConflict && <div className="flex items-center justify-between gap-3 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"><span>此 Todo 已在其他窗口更新，请重新加载后再编辑。</span><Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0 text-xs" onClick={reloadTodoDetail}>重新加载</Button></div>}
           <div className="pr-12"><label className="sr-only" htmlFor="todo-title">任务标题</label><Input id="todo-title" value={detailTitle} onChange={(event) => { detailTitleRef.current = event.target.value; setDetailTitle(event.target.value) }} onBlur={() => { if (!todoConflict && detailTitle.trim() && detailTitle.trim() !== selected.title) void updateTodo(selected.id, { title: detailTitle.trim(), expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'title') }} disabled={todoConflict} className="h-auto border-0 bg-transparent px-0 text-lg font-semibold shadow-none focus-visible:ring-0" /></div><div><label className="mb-2 block text-xs font-medium text-muted-foreground">描述</label><Textarea value={detailNotes} onChange={(event) => { detailNotesRef.current = event.target.value; setDetailNotes(event.target.value) }} onBlur={() => { if (!todoConflict && detailNotes !== (selected.notes ?? '')) void updateTodo(selected.id, { notes: detailNotes, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'notes') }} placeholder="添加描述…" disabled={todoConflict} className="min-h-64 resize-y overflow-y-auto scrollbar-thin border-0 bg-surface-sunken/45 shadow-none focus-visible:ring-2" /></div><DetailSection title="时间"><DetailField label="计划完成时间"><TodoDatePicker value={selected.dueAt} onChange={(dueAt) => void updateTodo(selected.id, { dueAt: dueAt ?? null, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className="h-8 w-full justify-start bg-muted/45 text-xs text-foreground hover:bg-muted" /></DetailField></DetailSection><DetailSection title="组织"><DetailField label="优先级"><Select value={selected.priority} onValueChange={(value) => void updateTodo(selected.id, { priority: value as Todo['priority'], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-0 bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="high">高优先级</SelectItem><SelectItem value="medium">中优先级</SelectItem><SelectItem value="low">低优先级</SelectItem></SelectContent></Select></DetailField><DetailField label="Todo 分组"><Select value={selected.groupId ?? '__none__'} onValueChange={(value) => void updateTodo(selected.id, { groupId: value === '__none__' ? null : value, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-0 bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select></DetailField><DetailField label="标签"><div className="flex flex-wrap gap-1">{tags.length ? tags.map((tag) => <button key={tag.id} type="button" onClick={() => void updateTodo(selected.id, { tagIds: selected.tags.some((item) => item.id === tag.id) ? selected.tags.filter((item) => item.id !== tag.id).map((item) => item.id) : [...selected.tags.map((item) => item.id), tag.id], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className={cn('rounded-md px-2 py-1 text-xs transition-colors', selected.tags.some((item) => item.id === tag.id) ? 'bg-primary text-primary-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-muted')}>#{tag.name}</button>) : <span className="text-xs text-muted-foreground">暂无标签</span>}</div></DetailField></DetailSection><DetailSection title="项目与 Agent"><DetailField label="执行项目"><Popover open={projectPickerOpen} onOpenChange={setProjectPickerOpen}><PopoverTrigger asChild><button type="button" disabled={startingTodoId === selected.id || assigningTodoId === selected.id || agentWorkspaces.length === 0} className="flex h-9 w-full items-center gap-2 rounded-md bg-muted/45 px-2 text-left text-xs transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60"><span className="min-w-0 flex-1 truncate">{selected.workspaceId ? agentWorkspaces.find((workspace) => workspace.id === selected.workspaceId)?.name ?? '关联项目已不可用' : agentWorkspaces.length ? '选择项目' : '暂无可用项目'}</span><ChevronRight size={14} className="shrink-0 text-muted-foreground" /></button></PopoverTrigger><PopoverContent align="start" className="w-72 overflow-hidden p-1"><p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">选择 Todo 的执行项目</p><div className="max-h-60 overflow-y-auto">{agentWorkspaces.map((workspace) => { const isCurrent = selected.workspaceId === workspace.id; const isAssigning = assigningTodoId === selected.id; return <button key={workspace.id} type="button" disabled={isAssigning} onClick={() => void assignTodoWorkspace(selected, workspace.id)} className={cn('flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60', isCurrent && 'bg-primary/10')}><span className="min-w-0 flex-1 truncate">{workspace.name}</span><span className={cn('shrink-0 text-xs', isCurrent ? 'text-primary' : 'text-muted-foreground')}>{isAssigning ? '选择中…' : isCurrent ? '当前项目' : '选择'}</span></button> })}</div></PopoverContent></Popover></DetailField>
-            {agentWorkspaces.filter(w => w.id === selected.workspaceId).map(workspace => (
-              <TodoExecution key={`${selected.id}:${workspace.id}`} workspace={workspace} todo={selected} onStart={startTodoInWorkspace}
-                disabled={todoConflict || startingTodoId === selected.id || assigningTodoId === selected.id} />
-            ))}
-            <DetailField label="关联会话">{selected.sessionLinks.length ? <div className="space-y-1">{selected.sessionLinks.map((link) => { const session = agentSessions.find((item) => item.id === link.sessionId); return <button key={link.sessionId} type="button" disabled={!session || standalone} title={standalone && session ? '请在主窗口查看关联会话' : undefined} onClick={() => { if (session && !standalone) openSession('agent', session.id, session.title) }} className={cn('flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors', session && !standalone ? 'bg-muted/45 hover:bg-muted' : 'cursor-not-allowed bg-muted/25 text-muted-foreground/60')}><span className="min-w-0 flex-1 truncate">{session?.title ?? '会话不可用'}</span><time className="shrink-0 tabular-nums text-[11px] text-muted-foreground">{new Date(link.lastTouchedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</time></button> })}</div> : <span className="text-xs text-muted-foreground">尚未由 Agent Session 操作</span>}</DetailField></DetailSection><div className="flex items-center justify-between border-t border-border/60 pt-4"><Button size="sm" variant="ghost" onClick={() => void updateTodo(selected.id, { status: selected.status === 'completed' ? 'open' : 'completed', expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}>{selected.status === 'completed' ? '恢复任务' : '标记完成'}</Button><Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setTodoPendingDeletion(selected)}><Trash2 size={14} />删除</Button></div></div></PlanningFloatingInspector>}
+            <TodoExecution workspace={agentWorkspaces.find(w => w.id === selected.workspaceId)} todo={selected} onStart={startTodoInWorkspace}
+              onOpen={openLinkedSession} onSchedule={patchSelected}
+              disabled={todoConflict || startingTodoId === selected.id || assigningTodoId === selected.id} />
+            <DetailField label="关联会话">{selected.sessionLinks.length ? <div className="space-y-1">{selected.sessionLinks.map((link) => { const session = agentSessions.find((item) => item.id === link.sessionId); return <button key={link.sessionId} type="button" onClick={() => void openLinkedSession(link.sessionId)} className="flex w-full items-center justify-between gap-2 rounded-md bg-muted/45 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted"><span className="min-w-0 flex-1 truncate">{session?.title ?? '打开关联会话'}</span><time className="shrink-0 tabular-nums text-[11px] text-muted-foreground">{new Date(link.lastTouchedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</time></button> })}</div> : <span className="text-xs text-muted-foreground">尚未由 Agent Session 操作</span>}</DetailField></DetailSection><div className="flex items-center justify-between border-t border-border/60 pt-4"><Button size="sm" variant="ghost" onClick={() => void updateTodo(selected.id, { status: selected.status === 'completed' ? 'open' : 'completed', expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}>{selected.status === 'completed' ? '恢复任务' : '标记完成'}</Button><Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setTodoPendingDeletion(selected)}><Trash2 size={14} />删除</Button></div></div></PlanningFloatingInspector>}
       </div>
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="top-[34%] max-w-xl gap-0 p-3" hideClose>
@@ -677,10 +694,12 @@ function TodoListItem({
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-sm font-medium', todo.status === 'completed' && 'text-muted-foreground line-through')}>{todo.title}</span>
         <span className="mt-2 flex flex-wrap items-center gap-1.5">
-          {todo.dueAt && <TodoMetaBadge tone={todo.dueAt < Date.now() && todo.status === 'open' ? 'overdue' : todo.dueAt <= todayEnd ? 'today' : 'neutral'}>{todo.dueAt < Date.now() && todo.status === 'open' ? `已逾期 · ${dateTimeLabel(todo.dueAt)}` : `计划 ${dateTimeLabel(todo.dueAt)}`}</TodoMetaBadge>}
+          {todo.arrangement && todo.execution?.status !== 'pending' && <TodoMetaBadge tone={new Date(todo.arrangement.startAt).toDateString() === new Date(todayEnd).toDateString() ? 'today' : 'neutral'}>{dateTimeLabel(todo.arrangement.startAt, '开始')}</TodoMetaBadge>}
+          {todo.dueAt !== undefined && <TodoMetaBadge tone={todo.dueAt < Date.now() && todo.status === 'open' ? 'overdue' : todo.dueAt <= todayEnd ? 'today' : 'neutral'}>{todo.dueAt < Date.now() && todo.status === 'open' && '已逾期 · '}{dateTimeLabel(todo.dueAt, '截止')}</TodoMetaBadge>}
           <TodoMetaBadge tone={todo.priority === 'high' ? 'high' : todo.priority === 'low' ? 'low' : 'medium'}>{priorityLabel}</TodoMetaBadge>
           {todo.group && <TodoMetaBadge>{todo.group.name}</TodoMetaBadge>}
           {todo.tags.map((tag) => <TodoMetaBadge key={tag.id}>#{tag.name}</TodoMetaBadge>)}
+          {todo.execution && <TodoMetaBadge>{todo.execution.status === 'pending' ? dateTimeLabel(todo.execution.startAt, '自动开始') : executionLabel(todo.execution)}</TodoMetaBadge>}
           {pendingReminders > 0 && <TodoMetaBadge>提醒 {pendingReminders}</TodoMetaBadge>}
           {todo.sessionLinks.length > 0 && <TodoMetaBadge>会话 {todo.sessionLinks.length}</TodoMetaBadge>}
         </span>
@@ -703,5 +722,5 @@ function TodoMetaBadge({
         : tone === 'medium' ? 'bg-warning/10 text-warning-foreground'
           : tone === 'low' ? 'bg-slate-500/10 text-slate-600 dark:text-slate-300'
             : 'bg-muted/70 text-muted-foreground'
-  return <span className={cn('inline-flex h-5 items-center rounded-md px-1.5 text-[11px] leading-none transition-colors', toneClass)}>{children}</span>
+  return <span className={cn('inline-flex min-h-5 max-w-full items-center break-words rounded-md px-1.5 text-[11px] leading-none transition-colors', toneClass)}>{children}</span>
 }

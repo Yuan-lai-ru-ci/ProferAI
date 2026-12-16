@@ -1153,6 +1153,7 @@ export function createElectronAgentRuntimeQuery(input: AgentSendInput, options: 
   return {
     sessionId: input.sessionId,
     context: createAgentRunContext(input, randomUUID),
+    ...(input.initiator === 'todo' && input.runId ? { runId: input.runId } : {}),
     ...(input.taskId ? { taskId: input.taskId } : {}),
     onRunAdmitted: admitted => {
       mergeAgentRuntimeRunFacts(admitted.sessionId, { sourceRunId: admitted.runId })

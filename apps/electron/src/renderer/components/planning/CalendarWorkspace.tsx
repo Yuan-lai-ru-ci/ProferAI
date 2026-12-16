@@ -1,3 +1,4 @@
+import { CalendarLink, calendarPlan, useCalendarPlans, type CalendarPlanDraft } from './CalendarTodoPlan'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
@@ -36,7 +37,7 @@ function calendarEventGroupColor(event: CalendarEvent): string | undefined {
   return calendarGroupColor(event.group)
 }
 
-type CalendarMode = 'month' | 'week'
+type CalendarMode = 'month' | 'week' | 'day'
 
 interface CalendarCreatePointer {
   clientX: number
@@ -54,7 +55,7 @@ interface CalendarDraftPreview {
   allDay: boolean
 }
 
-interface EventDraft {
+interface EventDraft extends CalendarPlanDraft {
   title: string
   notes: string
   startAt: number
@@ -64,6 +65,7 @@ interface EventDraft {
   tagIds: string[]
   todoId: string
   assigneeId: string
+  autoExecuteTodo: boolean
 }
 
 type EventSaveResult =
@@ -159,12 +161,14 @@ function draftFromEvent(event?: CalendarEvent, startAt = Math.ceil(Date.now() / 
     allDay: event?.allDay ?? false,
     groupId: event?.groupId ?? '__none__',
     tagIds: event?.tags.map((tag) => tag.id) ?? [],
+    eventId: event?.id,
     todoId: event?.todoId ?? '__none__',
+    autoExecuteTodo: event?.autoExecuteTodo ?? false,
     assigneeId: event?.assigneeId ?? '__none__',
   }
 }
 
-export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, toolbarTarget }: { embedded?: boolean; toolbarStart?: React.ReactNode; toolbarEnd?: React.ReactNode; toolbarTarget?: HTMLElement | null } = {}): React.ReactElement {
+export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, toolbarTarget, scope = 'all', onOpenTodo }: { scope?: string; onOpenTodo?: (id: string) => void; embedded?: boolean; toolbarStart?: React.ReactNode; toolbarEnd?: React.ReactNode; toolbarTarget?: HTMLElement | null } = {}): React.ReactElement {
   const calendarRef = React.useRef<HTMLElement>(null)
   const calendarBodyRef = React.useRef<HTMLDivElement>(null)
   const [events, setEvents] = useAtom(calendarEventsAtom)
@@ -185,12 +189,15 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
   const [saving, setSaving] = React.useState(false)
   const today = useLocalDayStart()
 
-  const selected = events.find((event) => event.id === selectedId)
+  const visible = (id?: string) => scope === 'all' || !id || scope === id
+  const owners = new Map(todos.map(todo => [todo.id, todo.workspaceId]))
+  const visibleEvents = events.filter(event => !event.todoId || visible(owners.get(event.todoId) ?? event.workspaceId))
+  const selected = visibleEvents.find((event) => event.id === selectedId)
   const selectedTodo = todos.find((todo) => todo.id === selectedTodoId)
-  const openTodos = todos.filter((todo) => todo.status === 'open')
+  const native = useCalendarPlans()
   /** 日程中显示的 todo（含已完成）；已完成项以灰色展示，故不再按状态过滤。 */
-  const scheduleTodos = todos
-  const activeAutomations = automations.filter((automation) => automation.active)
+  const scheduleTodos = todos.filter(todo => visible(todo.workspaceId))
+  const activeAutomations = automations.filter((automation) => automation.active && visible(automation.workspaceId))
   const calendarGroupUsageCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
     for (const event of events) if (event.groupId) counts.set(event.groupId, (counts.get(event.groupId) ?? 0) + 1)
@@ -198,8 +205,8 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
   }, [events])
   const calendarCreateRequest = useAtomValue(planningCalendarCreateRequestAtom)
   const handledCreateRequest = React.useRef(calendarCreateRequest)
-  const rangeStart = mode === 'week' ? startOfWeek(cursor) : new Date(new Date(cursor).getFullYear(), new Date(cursor).getMonth(), 1).getTime()
-  const heading = mode === 'week'
+  const rangeStart = mode === 'day' ? startOfDay(cursor) : mode === 'week' ? startOfWeek(cursor) : new Date(new Date(cursor).getFullYear(), new Date(cursor).getMonth(), 1).getTime()
+  const heading = mode === 'day' ? formatDay(rangeStart) : mode === 'week'
     ? `${formatDay(rangeStart)} — ${formatDay(addDays(rangeStart, 6))}`
     : new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long' }).format(rangeStart)
 
@@ -329,9 +336,11 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
         groupId: draft.groupId === '__none__' ? undefined : draft.groupId,
         tagIds: draft.tagIds,
         todoId: draft.todoId === '__none__' ? undefined : draft.todoId,
+        workspaceId: draft.newTodo?.workspaceId ?? todos.find(todo => todo.id === draft.todoId)?.workspaceId,
+        todoPlan: native ? calendarPlan(draft, todos.find(todo => todo.id === draft.todoId)) : undefined,
         assigneeId: draft.assigneeId === '__none__' ? undefined : draft.assigneeId,
       })
-      setEvents((current) => [...current, event].sort((a, b) => a.startAt - b.startAt))
+      setEvents((current) => [...current.filter(item => item.id !== event.id), event].sort((a, b) => a.startAt - b.startAt))
       setSelectedTodoId(null)
       setSelectedId(null)
       setShowDraftPreview(false)
@@ -339,7 +348,7 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
       toast.success('已创建日程')
     } catch (error) {
       console.error('[日程] 创建失败:', error)
-      toast.error('创建日程失败')
+      toast.error(error instanceof Error ? error.message : '创建日程失败')
     } finally {
       setSaving(false)
     }
@@ -352,6 +361,10 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
       return { kind: 'failed' }
     }
     try {
+      const linked = native && next.todoId !== '__none__'
+        ? (await window.electronAPI.listTodos()).find(todo => todo.id === next.todoId)
+        : todos.find(todo => todo.id === next.todoId)
+      // 只在主动编辑安排时发送授权。普通改期由存储层移动仍在等待的执行。
       const event = await window.electronAPI.updateCalendarEvent({
         id,
         title: next.title.trim(),
@@ -362,6 +375,9 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
         groupId: next.groupId === '__none__' ? null : next.groupId,
         tagIds: next.tagIds,
         todoId: next.todoId === '__none__' ? null : next.todoId,
+        workspaceId: linked?.workspaceId ?? null,
+        todoPlan: native ? calendarPlan(next, linked) : undefined,
+        autoExecuteTodo: native ? undefined : next.autoExecuteTodo ? undefined : false,
         assigneeId: next.assigneeId === '__none__' ? null : next.assigneeId,
         expectedUpdatedAt,
       })
@@ -375,10 +391,10 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
         return { kind: 'conflict' }
       }
       console.error('[日程] 更新失败:', error)
-      if (!silent) toast.error('更新日程失败')
+      if (!silent) toast.error(next.autoExecuteTodo && error instanceof Error ? error.message : '更新日程失败')
       return { kind: 'failed' }
     }
-  }, [setEvents])
+  }, [setEvents, todos, native])
 
   const requestDeleteEvent = async (event: CalendarEvent): Promise<void> => {
     setEventPendingDeletion(event)
@@ -404,10 +420,11 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
   }
   const selectTodo = (id: string): void => {
     setSelectedId(null)
+    if (onOpenTodo) return onOpenTodo(id)
     setSelectedTodoId(id)
   }
 
-  const navigate = (amount: number): void => setCursor((current) => mode === 'week' ? addDays(current, amount * 7) : addMonths(current, amount))
+  const navigate = (amount: number): void => setCursor((current) => mode === 'day' ? addDays(current, amount) : mode === 'week' ? addDays(current, amount * 7) : addMonths(current, amount))
 
   // 月视图保留离散翻页；周视图由 WeekCalendar 的原生横向轨道处理连续触控板滚动。
   React.useEffect(() => {
@@ -451,6 +468,7 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {toolbarStart}
       <div className="flex h-9 items-center gap-0.5 rounded-lg border border-border/45 bg-muted/35 p-0.5">
+        <Button type="button" variant={mode === 'day' ? 'secondary' : 'ghost'} size="sm" className="h-8 rounded-md px-3" onClick={() => setMode('day')}>日</Button>
         <Button type="button" variant={mode === 'week' ? 'secondary' : 'ghost'} size="sm" className="h-8 rounded-md px-3" onClick={() => setMode('week')}>周</Button>
         <Button type="button" variant={mode === 'month' ? 'secondary' : 'ghost'} size="sm" className="h-8 rounded-md px-3" onClick={() => setMode('month')}>月</Button>
       </div>
@@ -464,12 +482,12 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
       {toolbarTarget ? createPortal(calendarToolbar, toolbarTarget) : calendarToolbar}
       <div className="relative grid min-h-0 flex-1 grid-cols-1">
         <div ref={calendarBodyRef} className="min-h-0 overflow-hidden">
-          {mode === 'month' ? <MonthCalendar monthStart={rangeStart} today={today} events={events} todos={scheduleTodos} automations={activeAutomations} onSelectEvent={selectEvent} onSelectTodo={selectTodo} /> : <WeekCalendar weekStart={rangeStart} events={events} todos={scheduleTodos} automations={activeAutomations} draftPreview={showDraftPreview && createOpen ? draft : undefined} quickCreateOpen={createOpen} onNavigate={navigate} onSelectEvent={selectEvent} onCreateAt={openCreate} onSelectTodo={selectTodo} />}
+          {mode === 'month' ? <MonthCalendar monthStart={rangeStart} today={today} events={visibleEvents} todos={scheduleTodos} automations={activeAutomations} onSelectEvent={selectEvent} onSelectTodo={selectTodo} /> : <WeekCalendar key={mode} dayCount={mode === 'day' ? 1 : 7} weekStart={rangeStart} events={visibleEvents} todos={scheduleTodos} automations={activeAutomations} draftPreview={showDraftPreview && createOpen ? draft : undefined} quickCreateOpen={createOpen} onNavigate={navigate} onSelectEvent={selectEvent} onCreateAt={openCreate} onSelectTodo={selectTodo} />}
         </div>
-        {selected && <CalendarEventDetail event={selected} groups={groups} tags={tags} todos={openTodos} tagUsageCounts={tagUsageCounts} onCreateTag={createPlanningTag} onRenameTag={renamePlanningTag} onDeleteTag={deletePlanningTag} onClose={() => setSelectedId(null)} onSave={updateEvent} onDelete={requestDeleteEvent} />}
+        {selected && <CalendarEventDetail event={selected} groups={groups} tags={tags} todos={todos} tagUsageCounts={tagUsageCounts} onCreateTag={createPlanningTag} onRenameTag={renamePlanningTag} onDeleteTag={deletePlanningTag} onClose={() => setSelectedId(null)} onSave={updateEvent} onDelete={requestDeleteEvent} />}
         {selectedTodo && <CalendarTodoDetail todo={selectedTodo} onClose={() => setSelectedTodoId(null)} />}
       </div>
-      <CalendarQuickCreatePopover open={createOpen} anchor={createAnchor} draft={draft} setDraft={setDraft} groups={groups} saving={saving} onCreateGroup={createCalendarGroup} onOpenChange={handleCreateOpenChange} onSave={() => void createEvent()} />
+      <CalendarQuickCreatePopover todos={scheduleTodos} scope={scope} open={createOpen} anchor={createAnchor} draft={draft} setDraft={setDraft} groups={groups} saving={saving} onCreateGroup={createCalendarGroup} onOpenChange={handleCreateOpenChange} onSave={() => void createEvent()} />
       <AlertDialog open={eventPendingDeletion !== null} onOpenChange={(open) => { if (!open) setEventPendingDeletion(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>确认删除日程</AlertDialogTitle><AlertDialogDescription>删除「{eventPendingDeletion?.title}」后无法恢复。</AlertDialogDescription></AlertDialogHeader>
@@ -488,11 +506,27 @@ interface AutomationDayEntry {
 
 interface CalendarDayItems {
   events: CalendarEvent[]
-  todos: Todo[]
+  todos: TodoMark[]
   automations: AutomationDayEntry[]
 }
 
-function MonthCalendar({ monthStart, today, events, todos, automations, onSelectEvent, onSelectTodo }: { monthStart: number; today: number; events: CalendarEvent[]; todos: Todo[]; automations: Automation[]; onSelectEvent: (id: string) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
+type TodoMark = { todo: Todo; startAt: number; endAt: number; kind: 'start' | 'due' }
+
+function todoMarks(todos: Todo[]): TodoMark[] {
+  const marks: TodoMark[] = []
+  for (const todo of todos) {
+    const plan = todo.arrangement
+    if (plan && !plan.eventId) marks.push({ todo, kind: 'start', startAt: plan.startAt, endAt: plan.endAt ?? plan.startAt })
+    if (todo.dueAt !== undefined) marks.push({ todo, kind: 'due', startAt: todo.dueAt, endAt: todo.dueAt })
+  }
+  return marks.sort((a, b) => a.startAt - b.startAt)
+}
+
+function occurs(mark: TodoMark, day: number): boolean {
+  return mark.startAt < nextDayStart(day) && (mark.startAt >= day || mark.endAt > day)
+}
+
+export function MonthCalendar({ monthStart, today, events, todos, automations, onSelectEvent, onSelectTodo }: { monthStart: number; today: number; events: CalendarEvent[]; todos: Todo[]; automations: Automation[]; onSelectEvent: (id: string) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
   const monthDate = new Date(monthStart)
   const firstWeekday = monthDate.getDay()
   const days = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0).getDate()
@@ -508,9 +542,8 @@ function MonthCalendar({ monthStart, today, events, todos, automations, onSelect
     for (const event of events) {
       for (const day of visibleDays) if (eventOccursOnDay(event, day)) result.get(day)!.events.push(event)
     }
-    for (const todo of todos) {
-      if (!todo.dueAt) continue
-      result.get(startOfDay(todo.dueAt))?.todos.push(todo)
+    for (const mark of todoMarks(todos)) {
+      for (const day of visibleDays) if (occurs(mark, day)) result.get(day)!.todos.push(mark)
     }
     // 定时任务：按调度规则展开可见范围内的全部触发日（调度器只持久化 nextRunAt 一个锚点），
     // 同一任务同一天聚合为一个标记 + count，避免高频 interval 刷屏
@@ -527,17 +560,20 @@ function MonthCalendar({ monthStart, today, events, todos, automations, onSelect
     return result
   }, [automations, events, todos, visibleDays])
 
-  return <div className="flex h-full min-h-0 flex-col"><div className="grid shrink-0 grid-cols-7 border-b border-border/60 text-center text-xs text-muted-foreground">{['日', '一', '二', '三', '四', '五', '六'].map((day) => <div key={day} className="py-2.5">{day}</div>)}</div><div className="grid min-h-0 flex-1 grid-cols-7" style={{ gridTemplateRows: `repeat(${weekCount}, minmax(0, 1fr))` }}>{cells.map((day, index) => { const valid = day > 0 && day <= days; const timestamp = valid ? startOfDay(new Date(monthDate.getFullYear(), monthDate.getMonth(), day, 9).getTime()) : undefined; const items = timestamp === undefined ? undefined : itemsByDay.get(timestamp); return <div key={index} className="flex min-h-0 flex-col border-b border-r border-border/50 p-2 last:border-r-0 hover:bg-muted/20 sm:p-2.5"><time className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs tabular-nums', timestamp === today && 'bg-primary text-primary-foreground')}>{valid ? day : ''}</time><div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto scrollbar-thin">{items?.events.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px]" />)}{items?.todos.map((todo) => <TodoCalendarMarker key={todo.id} todo={todo} onSelect={() => onSelectTodo(todo.id)} />)}{items?.automations.map((entry) => <AutomationCalendarMarker key={entry.automation.id} automation={entry.automation} occurrenceCount={entry.count} className="flex min-w-0 items-center gap-1 bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-700 dark:text-violet-300" />)}</div></div> })}</div></div>
+  return <div className="flex h-full min-h-0 flex-col"><div className="grid shrink-0 grid-cols-7 border-b border-border/60 text-center text-xs text-muted-foreground">{['日', '一', '二', '三', '四', '五', '六'].map((day) => <div key={day} className="py-2.5">{day}</div>)}</div><div className="grid min-h-0 flex-1 grid-cols-7" style={{ gridTemplateRows: `repeat(${weekCount}, minmax(0, 1fr))` }}>{cells.map((day, index) => { const valid = day > 0 && day <= days; const timestamp = valid ? startOfDay(new Date(monthDate.getFullYear(), monthDate.getMonth(), day, 9).getTime()) : undefined; const items = timestamp === undefined ? undefined : itemsByDay.get(timestamp); return <div key={index} className="flex min-h-0 flex-col border-b border-r border-border/50 p-2 last:border-r-0 hover:bg-muted/20 sm:p-2.5"><time className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs tabular-nums', timestamp === today && 'bg-primary text-primary-foreground')}>{valid ? day : ''}</time><div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto scrollbar-thin">{items?.events.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px]" />)}{items?.todos.map(({ todo, kind }) => <TodoCalendarMarker key={kind + todo.id} kind={kind} todo={todo} onSelect={() => onSelectTodo(todo.id)} />)}{items?.automations.map((entry) => <AutomationCalendarMarker key={entry.automation.id} automation={entry.automation} occurrenceCount={entry.count} className="flex min-w-0 items-center gap-1 bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-700 dark:text-violet-300" />)}</div></div> })}</div></div>
 }
 
-function TodoCalendarMarker({ todo, onSelect, className }: { todo: Todo; onSelect: () => void; className?: string }): React.ReactElement {
+function TodoCalendarMarker({ todo, kind = 'due', onSelect, className }: { kind?: TodoMark['kind']; todo: Todo; onSelect: () => void; className?: string }): React.ReactElement {
+  const plan = kind === 'start' ? todo.arrangement : undefined
+  const label = plan ? (plan.endAt ? `${formatTime(plan.startAt)}–${formatTime(plan.endAt)}` : `开始 ${formatTime(plan.startAt)}`)
+    : todo.dueAt && !isTodoDateOnly(todo.dueAt) ? `截止 ${formatTime(todo.dueAt)}` : '截止'
   const completed = todo.status === 'completed'
-  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px] shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-amber-500/15 text-amber-800 dark:text-amber-200', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
+  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px] shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-amber-500/15 text-amber-800 dark:text-amber-200', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{label} · {todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
 }
 
 function TodoPreviewContent({ todo }: { todo: Todo }): React.ReactElement {
   const priority = todo.priority === 'high' ? '高优先级' : todo.priority === 'low' ? '低优先级' : '中优先级'
-  return <div className="space-y-2"><div><p className="font-medium text-tooltip-foreground">{todo.title}</p>{todo.notes && <p className="mt-1 line-clamp-3 leading-relaxed text-tooltip-muted">{todo.notes}</p>}</div><div className="flex flex-wrap gap-1.5 text-[11px] text-tooltip-muted"><span>{priority}</span>{todo.dueAt && <span>计划 {new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(todo.dueAt)}</span>}{todo.group && <span>{todo.group.name}</span>}{todo.tags.map((tag) => <span key={tag.id}>#{tag.name}</span>)}</div></div>
+  return <div className="space-y-2"><div><p className="font-medium text-tooltip-foreground">{todo.title}</p>{todo.notes && <p className="mt-1 line-clamp-3 leading-relaxed text-tooltip-muted">{todo.notes}</p>}</div><div className="flex flex-wrap gap-1.5 text-[11px] text-tooltip-muted"><span>{priority}</span>{todo.dueAt && <span>截止 {new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(todo.dueAt)}</span>}{todo.group && <span>{todo.group.name}</span>}{todo.tags.map((tag) => <span key={tag.id}>#{tag.name}</span>)}</div></div>
 }
 
 function formatAutomationTimestamp(value: number | undefined): string | undefined {
@@ -590,7 +626,7 @@ function CalendarEventPreviewContent({ event }: { event: CalendarEvent }): React
 
 type TimedItem =
   | { kind: 'event'; id: string; startAt: number; endAt: number; event: CalendarEvent }
-  | { kind: 'todo'; id: string; startAt: number; endAt: number; todo: Todo }
+  | { kind: 'todo'; mark: TodoMark['kind']; id: string; startAt: number; endAt: number; todo: Todo }
   | { kind: 'automation'; id: string; startAt: number; endAt: number; automation: Automation; count: number }
 
 interface TimedSegment {
@@ -609,12 +645,12 @@ interface WeekDayItems {
 
 /**
  * 对同一天内所有有时间点的项目做简单分栏：相交的项目并排，不相交的项目占满宽度。
- * Todo / 自动化采用短视觉时段，只解决可读性，不改变它们的真实截止/触发时间。
+ * 自动化采用短视觉时段，只解决可读性，不改变它们的真实截止/触发时间。
  */
 function getTimedSegments(items: TimedItem[], day: number): TimedSegment[] {
   const dayEnd = nextDayStart(day)
   const raw = items
-    .filter((item) => item.startAt < dayEnd && item.endAt > day)
+    .filter((item) => item.startAt < dayEnd && (item.startAt >= day || item.endAt > day))
     .sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt)
 
   const result: TimedSegment[] = []
@@ -638,7 +674,9 @@ function getTimedSegments(items: TimedItem[], day: number): TimedSegment[] {
       clusterLaneCount = 1
     }
 
-    active = active.filter((segment) => segment.endAt > startAt)
+    // 点标记只参与视觉避让，不延长实际时长。
+    const visualEnd = (segment: TimedSegment) => segment.endAt === segment.startAt ? segment.startAt + 1 : segment.endAt
+    active = active.filter((segment) => visualEnd(segment) > startAt)
     const occupiedLanes = new Set(active.map((segment) => segment.lane))
     let lane = 0
     while (occupiedLanes.has(lane)) lane += 1
@@ -646,7 +684,7 @@ function getTimedSegments(items: TimedItem[], day: number): TimedSegment[] {
     const segment: TimedSegment = { item, startAt, endAt, lane, laneCount: 1 }
     active.push(segment)
     cluster.push(segment)
-    clusterEnd = Math.max(clusterEnd, endAt)
+    clusterEnd = Math.max(clusterEnd, visualEnd(segment))
     clusterLaneCount = Math.max(clusterLaneCount, ...active.map((activeSegment) => activeSegment.lane + 1))
     result.push(segment)
   }
@@ -683,8 +721,8 @@ interface WeekView {
 }
 
 /** 仅用于冒烟测试导出的内部归组逻辑。 */
-export function buildWeekView(weekStart: number, events: CalendarEvent[], todos: Todo[], automations: Automation[]): WeekView {
-  const days = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))
+export function buildWeekView(weekStart: number, events: CalendarEvent[], todos: Todo[], automations: Automation[], dayCount = 7): WeekView {
+  const days = Array.from({ length: dayCount }, (_, index) => addDays(weekStart, index))
   const items = new Map<number, { allDayEvents: CalendarEvent[]; allDayTodos: Todo[]; timedItems: TimedItem[] }>()
   for (const day of days) items.set(day, { allDayEvents: [], allDayTodos: [], timedItems: [] })
 
@@ -695,13 +733,13 @@ export function buildWeekView(weekStart: number, events: CalendarEvent[], todos:
       else items.get(day)!.timedItems.push({ id: event.id, kind: 'event', startAt: event.startAt, endAt: eventEndAt(event), event })
     }
   }
-  for (const todo of todos) {
-    if (!todo.dueAt) continue
-    const day = startOfDay(todo.dueAt)
-    const item = items.get(day)
-    if (!item) continue
-    if (isTodoDateOnly(todo.dueAt)) item.allDayTodos.push(todo)
-    else item.timedItems.push({ id: todo.id, kind: 'todo', startAt: todo.dueAt, endAt: todo.dueAt + 30 * 60 * 1000, todo })
+  for (const mark of todoMarks(todos)) {
+    const { todo, kind, startAt, endAt } = mark
+    for (const [day, item] of items) {
+      if (!occurs(mark, day)) continue
+      if (kind === 'due' && isTodoDateOnly(startAt)) item.allDayTodos.push(todo)
+      else item.timedItems.push({ id: todo.id, kind: 'todo', mark: kind, startAt, endAt, todo })
+    }
   }
 
   const weekRangeEnd = nextDayStart(days[days.length - 1]!) - 1
@@ -732,11 +770,11 @@ export function buildWeekView(weekStart: number, events: CalendarEvent[], todos:
 }
 
 function WeekHeaderPanel({ week, today, active }: { week: WeekView; today: number; active: boolean }): React.ReactElement {
-  return <div aria-hidden={!active} className="grid w-1/3 min-w-0 shrink-0 grid-cols-7 snap-start">{week.days.map((day) => <div key={day} className={cn('min-w-0 border-r border-border/60 px-2 py-2 text-center text-xs font-medium', startOfDay(day) === today && 'bg-primary/8 text-primary')}><span className="block">{new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(day)}</span><span className="mt-0.5 inline-flex size-6 items-center justify-center rounded-full tabular-nums">{new Date(day).getDate()}</span></div>)}</div>
+  return <div aria-hidden={!active} className="grid w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start">{week.days.map((day) => <div key={day} className={cn('min-w-0 border-r border-border/60 px-2 py-2 text-center text-xs font-medium', startOfDay(day) === today && 'bg-primary/8 text-primary')}><span className="block">{new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(day)}</span><span className="mt-0.5 inline-flex size-6 items-center justify-center rounded-full tabular-nums">{new Date(day).getDate()}</span></div>)}</div>
 }
 
 function WeekAllDayPanel({ week, active, onSelectEvent, onSelectTodo }: { week: WeekView; active: boolean; onSelectEvent: (id: string) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
-  return <div aria-hidden={!active} className={cn('grid w-1/3 min-w-0 shrink-0 grid-cols-7 snap-start', !active && 'pointer-events-none')}>{week.days.map((day) => {
+  return <div aria-hidden={!active} className={cn('grid w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start', !active && 'pointer-events-none')}>{week.days.map((day) => {
     const items = week.dayItems.get(day)!
     return <div key={day} className="min-h-12 min-w-0 border-r border-border/60 p-1.5">{items.allDayEvents.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="mb-1 flex w-full min-w-0 items-center gap-1 px-1.5 py-1 text-left text-[11px] shadow-sm" />)}{items.allDayTodos.map((todo) => <div key={todo.id} className="mb-1"><TodoCalendarMarker todo={todo} onSelect={() => onSelectTodo(todo.id)} /></div>)}</div>
   })}</div>
@@ -761,7 +799,7 @@ interface WeekTimePanelProps {
 
 function WeekTimePanel({ week, hours, hourHeight, today, currentMinute, dragSelection, previewSelection, interactive, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onSelectEvent, onSelectTodo }: WeekTimePanelProps): React.ReactElement {
   const includesToday = today >= week.weekStart && today < addDays(week.weekStart, 7)
-  return <div aria-hidden={!interactive} className={cn('grid h-full w-1/3 min-w-0 shrink-0 grid-cols-7 snap-start', !interactive && 'pointer-events-none')}>{week.days.map((day) => {
+  return <div aria-hidden={!interactive} className={cn('grid h-full w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start', !interactive && 'pointer-events-none')}>{week.days.map((day) => {
     const segments = week.dayItems.get(day)!.timedSegments
     const selection = interactive ? (dragSelection?.day === day ? dragSelection : previewSelection?.day === day ? previewSelection : undefined) : undefined
     return <div key={day} onPointerDown={interactive ? (event) => onPointerDown(event, day) : undefined} onPointerMove={interactive ? (event) => onPointerMove(event, day) : undefined} onPointerUp={interactive ? (event) => onPointerUp(event, day) : undefined} onPointerCancel={interactive ? (event) => onPointerCancel(event, day) : undefined} className={cn('relative min-w-0 border-r border-border/60', interactive && 'cursor-crosshair select-none')}>
@@ -775,7 +813,7 @@ function WeekTimePanel({ week, hours, hourHeight, today, currentMinute, dragSele
           const event = segment.item.event
           return <CalendarEventMarker key={`event-${event.id}`} event={event} onSelect={() => onSelectEvent(event.id)} className="absolute z-10 overflow-hidden border-l-2 border-primary-foreground/50 px-1.5 py-1 text-left text-[11px] shadow-sm" style={style}><span className="block truncate font-medium">{event.title}</span>{height >= 28 && <span className="block truncate text-primary-foreground/75">{formatTime(segment.startAt)}–{formatTime(segment.endAt)}</span>}</CalendarEventMarker>
         }
-        if (segment.item.kind === 'todo') return <div key={`todo-${segment.item.id}`} className="absolute z-20" style={style}><TodoCalendarMarker todo={segment.item.todo} onSelect={() => onSelectTodo(segment.item.id)} className="h-full" /></div>
+        if (segment.item.kind === 'todo') return <div key={`todo-${segment.item.mark}-${segment.item.id}`} className="absolute z-20" style={style}><TodoCalendarMarker kind={segment.item.mark} todo={segment.item.todo} onSelect={() => onSelectTodo(segment.item.id)} className="h-full" /></div>
         return <AutomationCalendarMarker key={`automation-${segment.item.id}`} automation={segment.item.automation} occurrenceCount={segment.item.count} iconClassName="mt-0.5" className="absolute z-20 flex items-start gap-1 overflow-hidden bg-violet-500/20 px-1 py-0.5 text-[10px] text-violet-900 shadow-sm dark:text-violet-100" style={style} />
       })}
       {selection && <div aria-hidden="true" className="pointer-events-none absolute inset-x-1 z-20 overflow-hidden border border-primary/70 border-l-2 bg-primary/15 px-1.5 py-1 text-[11px] text-primary shadow-sm" style={{ top: `${selection.startMinute / 60 * hourHeight}px`, height: `${(selection.endMinute - selection.startMinute) / 60 * hourHeight}px` }}>{selection.endMinute - selection.startMinute >= 30 && <span className="block truncate font-medium">新建日程 · {formatTime(atLocalMinute(day, selection.startMinute))}–{formatTime(atLocalMinute(day, selection.endMinute))}</span>}</div>}
@@ -784,12 +822,12 @@ function WeekTimePanel({ week, hours, hourHeight, today, currentMinute, dragSele
   })}</div>
 }
 
-function WeekCalendar({ weekStart, events, todos, automations, draftPreview, quickCreateOpen, onNavigate, onSelectEvent, onCreateAt, onSelectTodo }: { weekStart: number; events: CalendarEvent[]; todos: Todo[]; automations: Automation[]; draftPreview?: CalendarDraftPreview; quickCreateOpen: boolean; onNavigate: (amount: number) => void; onSelectEvent: (id: string) => void; onCreateAt: (startAt: number, endAt?: number, pointer?: CalendarCreatePointer) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
+function WeekCalendar({ dayCount, weekStart, events, todos, automations, draftPreview, quickCreateOpen, onNavigate, onSelectEvent, onCreateAt, onSelectTodo }: { dayCount: number; weekStart: number; events: CalendarEvent[]; todos: Todo[]; automations: Automation[]; draftPreview?: CalendarDraftPreview; quickCreateOpen: boolean; onNavigate: (amount: number) => void; onSelectEvent: (id: string) => void; onCreateAt: (startAt: number, endAt?: number, pointer?: CalendarCreatePointer) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
   const weekViews = React.useMemo(() => [
-    buildWeekView(addDays(weekStart, -7), events, todos, automations),
-    buildWeekView(weekStart, events, todos, automations),
-    buildWeekView(addDays(weekStart, 7), events, todos, automations),
-  ], [automations, events, todos, weekStart])
+    buildWeekView(addDays(weekStart, -dayCount), events, todos, automations, dayCount),
+    buildWeekView(weekStart, events, todos, automations, dayCount),
+    buildWeekView(addDays(weekStart, dayCount), events, todos, automations, dayCount),
+  ], [automations, events, todos, weekStart, dayCount])
   const hours = Array.from({ length: 24 }, (_, hour) => hour)
   const timeScrollRef = React.useRef<HTMLDivElement>(null)
   const headerScrollRef = React.useRef<HTMLDivElement>(null)
@@ -814,7 +852,7 @@ function WeekCalendar({ weekStart, events, todos, automations, draftPreview, qui
 
   const now = currentTime
   const today = startOfDay(now)
-  const isCurrentWeek = today >= weekStart && today < addDays(weekStart, 7)
+  const isCurrentWeek = today >= weekStart && today < addDays(weekStart, dayCount)
   const currentMinute = minuteOffset(now, today)
   const totalHeight = hourHeight * 24
   const previewSelection = React.useMemo<WeekTimeSelection | undefined>(() => {
@@ -1068,7 +1106,7 @@ function CalendarEventDetail({ event, groups, tags, todos, tagUsageCounts, onCre
 
   React.useEffect(() => {
     if (serializedDraft === savedDraftRef.current || conflictRef.current) return
-    if (!draft.title.trim() || draft.endAt < draft.startAt) {
+    if (!draft.title.trim() || draft.endAt < draft.startAt || (draft.plan && (draft.todoId === '__none__' || (draft.plan.agent && !draft.plan.target)))) {
       setSaveState('invalid')
       return
     }
@@ -1079,10 +1117,11 @@ function CalendarEventDetail({ event, groups, tags, todos, tagUsageCounts, onCre
       savingRef.current = true
       setSaveState('saving')
       const snapshot = serializedDraft
-      const result = await onSave(event.id, draft, baseUpdatedAtRef.current, true)
+      const result = await onSave(event.id, draft, baseUpdatedAtRef.current, !draft.plan)
       if (result.kind === 'saved') {
         baseUpdatedAtRef.current = result.event.updatedAt
-        savedDraftRef.current = snapshot
+        savedDraftRef.current = JSON.stringify({ ...draft, plan: undefined })
+        if (draft.plan) setDraft(current => current.plan === draft.plan ? { ...current, plan: undefined } : current)
         failedDraftRef.current = null
         setSaveState('saved')
       } else if (result.kind === 'conflict') {
@@ -1126,7 +1165,7 @@ function CalendarTodoDetail({ todo, onClose }: { todo: Todo; onClose: () => void
   return <PlanningFloatingInspector label="Todo 详情" onClose={onClose}><div className="space-y-6 p-5 pr-14"><div><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Todo 详情</p><h3 className="mt-2 text-lg font-semibold leading-snug">{todo.title}</h3></div><div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground"><span className="rounded-md bg-muted px-2 py-1">{priority}</span>{plannedAt && <span className="rounded-md bg-muted px-2 py-1">计划 {plannedAt}</span>}{todo.group && <span className="rounded-md bg-muted px-2 py-1">{todo.group.name}</span>}{todo.tags.map((tag) => <span key={tag.id} className="rounded-md bg-muted px-2 py-1">#{tag.name}</span>)}</div><section><h4 className="mb-2 text-sm font-medium">更多信息</h4><p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{todo.notes || '暂无更多信息'}</p></section><div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-4 text-sm"><div><p className="text-xs text-muted-foreground">提醒</p><p className="mt-1 font-medium">{todo.reminders.filter((item) => item.status === 'pending').length} 条待处理</p></div><div><p className="text-xs text-muted-foreground">关联会话</p><p className="mt-1 font-medium">{todo.sessionLinks.length} 个</p></div></div></div></PlanningFloatingInspector>
 }
 
-function CalendarQuickCreatePopover({ open, anchor, draft, setDraft, groups, saving, onCreateGroup, onOpenChange, onSave }: { open: boolean; anchor?: CalendarPopoverAnchor; draft: EventDraft; setDraft: React.Dispatch<React.SetStateAction<EventDraft>>; groups: PlanningGroup[]; saving: boolean; onCreateGroup: (name: string) => Promise<PlanningGroup | undefined>; onOpenChange: (open: boolean) => void; onSave: () => void }): React.ReactElement {
+function CalendarQuickCreatePopover({ todos, scope, open, anchor, draft, setDraft, groups, saving, onCreateGroup, onOpenChange, onSave }: { todos: Todo[]; scope: string; open: boolean; anchor?: CalendarPopoverAnchor; draft: EventDraft; setDraft: React.Dispatch<React.SetStateAction<EventDraft>>; groups: PlanningGroup[]; saving: boolean; onCreateGroup: (name: string) => Promise<PlanningGroup | undefined>; onOpenChange: (open: boolean) => void; onSave: () => void }): React.ReactElement {
   const [newGroupName, setNewGroupName] = React.useState('')
   const [creatingGroup, setCreatingGroup] = React.useState(false)
   const [savingGroup, setSavingGroup] = React.useState(false)
@@ -1144,7 +1183,7 @@ function CalendarQuickCreatePopover({ open, anchor, draft, setDraft, groups, sav
   const setAllDay = (allDay: boolean): void => setDraft((current) => {
     const startAt = allDay ? startOfDay(current.startAt) : current.startAt
     const endAt = allDay ? Math.max(nextDayStart(startAt), nextDayStart(current.endAt)) : Math.max(current.endAt, startAt + 30 * 60 * 1000)
-    return { ...current, allDay, startAt, endAt }
+    return { ...current, allDay, plan: allDay ? undefined : current.plan, newTodo: allDay ? undefined : current.newTodo, startAt, endAt }
   })
   const setStart = (startAt: number): void => setDraft((current) => {
     const normalizedStartAt = current.allDay ? startOfDay(startAt) : startAt
@@ -1169,7 +1208,7 @@ function CalendarQuickCreatePopover({ open, anchor, draft, setDraft, groups, sav
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild><span aria-hidden="true" className="pointer-events-none absolute size-px" style={anchorStyle} /></PopoverAnchor>
-      <PopoverContent side={anchor ? 'right' : 'bottom'} align={anchor ? 'start' : 'center'} sideOffset={12} className="w-[380px] rounded-2xl border-border/60 p-3 shadow-xl">
+      <PopoverContent side={anchor ? 'right' : 'bottom'} align={anchor ? 'start' : 'center'} sideOffset={12} className="max-h-[var(--radix-popover-content-available-height)] w-[min(380px,95vw)] overflow-y-auto rounded-2xl border-border/60 p-3 shadow-xl">
         <form onSubmit={(event) => { event.preventDefault(); onSave() }} className="space-y-3">
           <div className="flex items-start gap-2 rounded-xl bg-muted/45 p-2">
             <label className="min-w-0 flex-1"><span className="sr-only">日程标题</span><Input autoFocus value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="新建日程" className="h-10 border-0 bg-transparent px-1 text-lg font-semibold shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0" /></label>
@@ -1180,7 +1219,8 @@ function CalendarQuickCreatePopover({ open, anchor, draft, setDraft, groups, sav
           </div>
           {creatingGroup && <div className="flex items-center gap-2 rounded-xl bg-muted/35 p-2"><Input autoFocus value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void createGroup() }; if (event.key === 'Escape') { setCreatingGroup(false); setNewGroupName('') } }} placeholder="日程分组名称" className="h-9 border-0 bg-background px-2 text-sm shadow-none" /><Button type="button" size="sm" className="h-9" disabled={!newGroupName.trim() || savingGroup} onClick={() => void createGroup()}>{savingGroup ? '添加中…' : '添加'}</Button></div>}
           <div className="space-y-2 rounded-xl bg-muted/35 p-3"><div className="flex items-center justify-between"><span className="text-xs font-medium text-muted-foreground">时间</span><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft.allDay} onChange={(event) => setAllDay(event.target.checked)} className="size-3.5 accent-primary" />全天</label></div><div className="grid grid-cols-2 gap-2"><label className="grid gap-1"><span className="text-[11px] text-muted-foreground">开始</span><TodoDatePicker value={draft.startAt} onChange={(value) => { if (value !== undefined) setStart(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择开始日期时间" className="h-9 w-full justify-start rounded-lg border-0 bg-background px-2 text-xs text-foreground hover:bg-background" /></label><label className="grid gap-1"><span className="text-[11px] text-muted-foreground">结束</span><TodoDatePicker value={draft.allDay ? Math.max(draft.startAt, previousDayStart(draft.endAt)) : draft.endAt} onChange={(value) => { if (value !== undefined) setEnd(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择结束日期时间" className="h-9 w-full justify-start rounded-lg border-0 bg-background px-2 text-xs text-foreground hover:bg-background" /></label></div></div>
-          <div className="flex items-center justify-between gap-3 px-1 pt-0.5"><span className="text-[11px] text-muted-foreground">更多信息可在创建后补充</span><div className="flex items-center gap-1"><Button type="button" variant="ghost" size="sm" className="h-9 px-2" onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" size="sm" className="h-9 px-3" disabled={saving || !draft.title.trim()}>{saving ? '创建中…' : '创建'}</Button></div></div>
+          <CalendarLink draft={draft} patch={fields => setDraft(current => ({ ...current, ...fields }))} todos={todos} scope={scope} saving={saving} />
+          <div className="flex items-center justify-between gap-3 px-1 pt-0.5"><span className="text-[11px] text-muted-foreground">{draft.plan ? '结束时间仅表示预留时段' : '更多信息可在创建后补充'}</span><div className="flex items-center gap-1"><Button type="button" variant="ghost" size="sm" className="h-9 px-2" onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" size="sm" className="h-9 px-3" disabled={saving || !draft.title.trim()}>{saving ? '创建中…' : '创建'}</Button></div></div>
         </form>
       </PopoverContent>
     </Popover>
@@ -1192,12 +1232,14 @@ function CalendarEventFields({ draft, setDraft, groups, tags, todos, tagUsageCou
   const setAllDay = (allDay: boolean): void => setDraft((current) => {
     const startAt = allDay ? startOfDay(current.startAt) : current.startAt
     const endAt = allDay ? Math.max(nextDayStart(startAt), nextDayStart(current.endAt)) : Math.max(current.endAt, startAt + 30 * 60 * 1000)
-    return { ...current, allDay, startAt, endAt }
+    return { ...current, allDay, plan: allDay ? undefined : current.plan, autoExecuteTodo: allDay ? false : current.autoExecuteTodo, startAt, endAt }
   })
   const setStart = (startAt: number): void => setDraft((current) => {
     const normalizedStartAt = current.allDay ? startOfDay(startAt) : startAt
     return { ...current, startAt: normalizedStartAt, endAt: current.endAt < normalizedStartAt ? (current.allDay ? nextDayStart(normalizedStartAt) : normalizedStartAt + DEFAULT_EVENT_DURATION) : current.endAt }
   })
   const setEnd = (endAt: number): void => setDraft((current) => ({ ...current, endAt: current.allDay ? nextDayStart(endAt) : endAt }))
-  return <div className="space-y-5"><div><label className="mb-2 block text-sm font-medium" htmlFor="calendar-event-title">标题</label><Input id="calendar-event-title" autoFocus value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="例如：产品评审" className="text-base" /></div><div className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2"><div><p className="text-sm font-medium">全天</p><p className="text-xs text-muted-foreground">不占用具体小时段</p></div><input type="checkbox" checked={draft.allDay} onChange={(event) => setAllDay(event.target.checked)} className="size-4 accent-primary" /></div><div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-medium">开始<TodoDatePicker value={draft.startAt} onChange={(value) => { if (value !== undefined) setStart(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择开始日期时间" className="h-10 w-full justify-start rounded-none border border-border/60 bg-transparent px-3 text-foreground hover:bg-muted/40" /></label><label className="grid gap-2 text-sm font-medium">结束<TodoDatePicker value={draft.allDay ? Math.max(draft.startAt, previousDayStart(draft.endAt)) : draft.endAt} onChange={(value) => { if (value !== undefined) setEnd(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择结束日期时间" className="h-10 w-full justify-start rounded-none border border-border/60 bg-transparent px-3 text-foreground hover:bg-muted/40" /></label></div><div><label className="mb-2 block text-sm font-medium" htmlFor="calendar-event-notes">更多信息</label><Textarea id="calendar-event-notes" value={draft.notes} onChange={(event) => update('notes', event.target.value)} placeholder="补充地点、议程、会议链接或其他上下文；Agent 可以读取这里的内容。" className="min-h-28 resize-y" /></div><div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-medium">日程分组<Select value={draft.groupId} onValueChange={(value) => update('groupId', value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select></label><label className="grid gap-2 text-sm font-medium">关联 Todo<Select value={draft.todoId} onValueChange={(value) => update('todoId', value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不关联 Todo</SelectItem>{todos.map((todo) => <SelectItem key={todo.id} value={todo.id}>{todo.title}</SelectItem>)}</SelectContent></Select></label></div><div><div className="mb-2 flex items-center justify-between"><p className="text-sm font-medium">标签</p><PlanningTagManager tags={tags} getUsageCount={(id) => tagUsageCounts.get(id) ?? 0} onCreate={onCreateTag} onRename={onRenameTag} onDelete={onDeleteTag} onCreated={(tag) => update('tagIds', draft.tagIds.includes(tag.id) ? draft.tagIds : [...draft.tagIds, tag.id])} /></div><div className="flex flex-wrap gap-1.5">{tags.length ? tags.map((tag) => { const selected = draft.tagIds.includes(tag.id); return <button key={tag.id} type="button" onClick={() => update('tagIds', selected ? draft.tagIds.filter((id) => id !== tag.id) : [...draft.tagIds, tag.id])} className={cn('rounded-md px-2 py-1 text-xs transition-colors', selected ? 'bg-primary text-primary-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-muted')}>#{tag.name}</button> }) : <span className="text-xs text-muted-foreground">暂无标签，请先创建</span>}</div></div></div>
+  return <div className="space-y-5"><div><label className="mb-2 block text-sm font-medium" htmlFor="calendar-event-title">标题</label><Input id="calendar-event-title" autoFocus value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="例如：产品评审" className="text-base" /></div><div className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2"><div><p className="text-sm font-medium">全天</p><p className="text-xs text-muted-foreground">不占用具体小时段</p></div><input type="checkbox" checked={draft.allDay} onChange={(event) => setAllDay(event.target.checked)} className="size-4 accent-primary" /></div><div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-medium">开始<TodoDatePicker value={draft.startAt} onChange={(value) => { if (value !== undefined) setStart(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择开始日期时间" className="h-10 w-full justify-start rounded-none border border-border/60 bg-transparent px-3 text-foreground hover:bg-muted/40" /></label><label className="grid gap-2 text-sm font-medium">结束<TodoDatePicker value={draft.allDay ? Math.max(draft.startAt, previousDayStart(draft.endAt)) : draft.endAt} onChange={(value) => { if (value !== undefined) setEnd(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择结束日期时间" className="h-10 w-full justify-start rounded-none border border-border/60 bg-transparent px-3 text-foreground hover:bg-muted/40" /></label></div><div><label className="mb-2 block text-sm font-medium" htmlFor="calendar-event-notes">更多信息</label><Textarea id="calendar-event-notes" value={draft.notes} onChange={(event) => update('notes', event.target.value)} placeholder="补充地点、议程、会议链接或其他上下文；Agent 可以读取这里的内容。" className="min-h-28 resize-y" /></div><div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-medium">日程分组<Select value={draft.groupId} onValueChange={(value) => update('groupId', value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select></label></div>
+    <CalendarLink draft={draft} patch={fields => setDraft(current => ({ ...current, ...fields }))} todos={todos} />
+    <div><div className="mb-2 flex items-center justify-between"><p className="text-sm font-medium">标签</p><PlanningTagManager tags={tags} getUsageCount={(id) => tagUsageCounts.get(id) ?? 0} onCreate={onCreateTag} onRename={onRenameTag} onDelete={onDeleteTag} onCreated={(tag) => update('tagIds', draft.tagIds.includes(tag.id) ? draft.tagIds : [...draft.tagIds, tag.id])} /></div><div className="flex flex-wrap gap-1.5">{tags.length ? tags.map((tag) => { const selected = draft.tagIds.includes(tag.id); return <button key={tag.id} type="button" onClick={() => update('tagIds', selected ? draft.tagIds.filter((id) => id !== tag.id) : [...draft.tagIds, tag.id])} className={cn('rounded-md px-2 py-1 text-xs transition-colors', selected ? 'bg-primary text-primary-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-muted')}>#{tag.name}</button> }) : <span className="text-xs text-muted-foreground">暂无标签，请先创建</span>}</div></div></div>
 }

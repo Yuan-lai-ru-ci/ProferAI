@@ -138,6 +138,8 @@ import { executePresentVisualization, executeInspectVisualization, PRESENT_VISUA
 
 export interface PiBuiltinToolsContext {
   skinInstallAllowed?: boolean
+  /** 原生 Todo 执行只挂载单个只读 Todo 查询，不启用整个 Automation 工具组。 */
+  todoExecution?: boolean
   sessionId: string
   /** 宿主提供的当前真实 run 引用，用于派工来源追溯。 */
   sourceRunId?: string
@@ -1465,6 +1467,23 @@ export async function buildPiBuiltinTools(
   })
 
   const tools: ToolDefinition[] = []
+
+  if (ctx.todoExecution && !ctx.disabledTools?.includes('get_todo') && !ctx.disabledTools?.includes('mcp__planning__get_todo')) {
+    tools.push(sdk.defineTool({
+      name: 'mcp__planning__get_todo',
+      label: '读取执行中的 Todo',
+      description: '读取本次原生 Todo 执行对应工作区中的原始最新 Todo。仅用于执行已授权的关联 Todo。',
+      parameters: Type.Object({ id: Type.String({ minLength: 1 }) }),
+      async execute(_toolCallId, params) {
+        try {
+          const { id } = params as { id: string }
+          return jsonToolResult({ todo: await getPlanningTodo({ sessionId: ctx.sessionId, workspaceId: ctx.workspaceId }, id.trim()) })
+        } catch (error) {
+          return jsonToolError(error)
+        }
+      },
+    }) as unknown as ToolDefinition)
+  }
 
   if (ctx.reportGoalResult) {
     tools.push(...buildPiGoalTools(sdk, ctx))

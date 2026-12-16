@@ -41,7 +41,7 @@
     },
     "apps/core": {
       "name": "@profer/core-daemon",
-      "version": "0.1.30",
+      "version": "0.1.31",
       "bin": {
         "profer-core": "./src/index.ts",
       },
@@ -67,7 +67,7 @@
     },
     "apps/electron": {
       "name": "@profer/electron",
-      "version": "0.17.46",
+      "version": "0.17.47",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.316",
         "@anthropic-ai/sdk": "^0.93.0",
@@ -252,7 +252,7 @@
     },
     "packages/agent-runtime": {
       "name": "@profer/agent-runtime",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
         "@profer/session-core": "workspace:*",
@@ -329,7 +329,7 @@
     },
     "packages/session-store": {
       "name": "@profer/session-store",
-      "version": "0.1.13",
+      "version": "0.1.14",
       "dependencies": {
         "@profer/agent-runtime": "workspace:*",
         "@profer/project-core": "workspace:*",
@@ -344,7 +344,7 @@
     },
     "packages/shared": {
       "name": "@profer/shared",
-      "version": "0.1.63",
+      "version": "0.1.64",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
       },

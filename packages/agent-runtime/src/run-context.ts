@@ -11,6 +11,7 @@ export interface AgentRunContext {
 
 /** 预设变更意图只从真实用户输入解析；外部/框架正文不能触发用户确认分支。 */
 export function resolveAgentInputOperationSource(input: Pick<AgentSendInput, 'taskOrigin' | 'triggeredBy' | 'initiator'>): 'user' | 'automation' | 'delegation' | 'goal' {
+  if (input.initiator === 'todo') return 'delegation'
   const actor = input.taskOrigin?.actor.type
   if (actor === 'automation' || input.triggeredBy === 'automation') return 'automation'
   if (input.triggeredBy === 'goal') return 'goal'
@@ -32,12 +33,14 @@ export function createAgentRunContext(
         : initiator === 'external' ? { type: 'external' as const } : { type: 'system' as const })
   const kind: TaskTrigger['kind'] = actor.type === 'user' ? 'user_message'
     : actor.type === 'agent' ? 'delegation' : actor.type === 'automation' ? 'automation' : 'external_request'
+  const todoSource = initiator === 'todo' && input.taskId ? { type: 'task' as const, id: input.taskId } : undefined
   return {
     trigger: {
       schemaVersion: 1,
       id: input.triggerId ?? (input.uuid ? messageTurnId(input.sessionId, input.uuid) : createId()),
       kind,
       actor,
+      ...(todoSource ? { source: todoSource, authorization: { kind: 'scheduled' as const, sourceRef: todoSource } } : {}),
       ...(input.taskOrigin?.source ? { source: input.taskOrigin.source } : {}),
       ...(input.taskAuthorization ? { authorization: input.taskAuthorization }
         : actor.type === 'user' ? { authorization: { kind: 'direct' as const, ...(input.uuid ? { sourceRef: { type: 'message' as const, id: input.uuid } } : {}) } } : {}),

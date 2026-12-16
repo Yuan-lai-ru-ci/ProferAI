@@ -2181,6 +2181,7 @@ export class AgentOrchestrator {
               channelId,
               modelId,
               agentRuntime,
+              todoExecution: input.initiator === 'todo',
               workspaceId,
               workspaceSlug,
               agentCwd,

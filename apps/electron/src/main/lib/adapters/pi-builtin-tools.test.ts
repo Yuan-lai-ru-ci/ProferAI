@@ -3,6 +3,15 @@ import type { PiBuiltinToolsContext } from './pi-builtin-tools'
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 // memory-archive 使用 node:sqlite，Pi bridge 测试只验证注册契约，避免 Bun 测试运行器加载原生 Node 模块。
+const getPlanningTodo = mock(async (_ctx: unknown, id: string) => ({ id, title: 'Linked Todo', notes: 'latest notes' }))
+mock.module('../planning-agent-operations', () => ({
+  getPlanningTodo,
+  createPlanningCalendarEvent: async () => ({}), createPlanningTodo: async () => ({}),
+  deletePlanningCalendarEvent: async () => true, getPlanningCalendarEvent: async () => ({}),
+  listPlanningCalendarEvents: async () => [], listPlanningTodos: async () => [],
+  updatePlanningCalendarEvent: async () => ({}), updatePlanningTodo: async () => ({}),
+}))
+
 mock.module('../memory-archive-search', () => ({
   createMemoryArchiveSearcher: () => ({
     search: (query: string, topK: number) => [{ relativePath: 'memory.md', content: `hit:${query}`, startIndex: 0, endIndex: query.length, score: 0, matchedTokens: [query] }].slice(0, topK),
@@ -89,7 +98,7 @@ describe('Pi Profer in-process tool bridges', () => {
   test('Given actual Pi SDK and a paired host context When runtime preparation assembles builtin tools Then policy filtering and SDK definitions survive', async () => {
     const sdk = await import('@earendil-works/pi-coding-agent')
     const context: PiBuiltinToolsContext = {
-      sessionId: 'prepared-sdk-probe', channelId: 'fixture', agentRuntime: 'pi',
+      sessionId: 'prepared-sdk-probe', channelId: 'fixture', agentRuntime: 'pi', todoExecution: true,
       disabledToolGroups: ['task-graph', 'memory', 'collaboration', 'automation', 'browser', 'clipboard', 'computer', 'preview', 'image', 'web', 'ppt-materials', 'mcp'],
       allowedPresetOperations: [],
     }
@@ -103,7 +112,7 @@ describe('Pi Profer in-process tool bridges', () => {
     const prepared = await port.prepare({ sessionId: context.sessionId, runtime: 'pi', prompt: 'fixture', toolAssemblyContext: { sdk, context } }, new AbortController().signal)
     expect(invoked).toBe(true)
     expect(prepared.collaborationAvailable).toBe(false)
-    expect(prepared.tools?.map(tool => (tool as CapturedTool).name)).toEqual(['mcp__agent-presets__preset_list'])
+    expect(prepared.tools?.map(tool => (tool as CapturedTool).name)).toEqual(['mcp__planning__get_todo', 'mcp__agent-presets__preset_list'])
     expect((prepared.tools?.[0] as CapturedTool).execute).toEqual(expect.any(Function))
   })
 
@@ -256,6 +265,22 @@ describe('Pi Profer in-process tool bridges', () => {
     const search = tools.find((tool) => tool.name === 'mcp__memory-archive__search_memory')
     const result = await search?.execute?.('call-1', { query: 'Pi', topK: 1 }) as { details?: { hits?: Array<{ file: string; content: string }> } }
     expect(result.details?.hits?.[0]).toMatchObject({ file: 'memory.md', content: 'hit:Pi' })
+  })
+
+  test('原生 Todo 执行只注册工作区限定的只读 get_todo，不启用整个 Automation 工具组', async () => {
+    const { sdk, tools } = createPiSdkStub()
+    const built = await buildPiBuiltinTools(sdk, {
+      sessionId: 'todo-execution-test', workspaceId: 'workspace-a', channelId: 'fixture',
+      agentRuntime: 'pi', initiator: 'todo', todoExecution: true,
+      disabledToolGroups: ['automation', 'memory', 'task-graph', 'collaboration', 'browser', 'clipboard', 'computer', 'preview', 'image', 'web', 'ppt-materials', 'mcp'],
+    } as PiBuiltinToolsContext)
+    expect(built.tools.map(tool => tool.name)).toContain('mcp__planning__get_todo')
+    expect(built.tools.map(tool => tool.name)).not.toContain('mcp__planning__create_todo')
+    expect(built.tools.map(tool => tool.name)).not.toContain('mcp__automation__create_automation')
+    const read = built.tools.find(tool => tool.name === 'mcp__planning__get_todo')!
+    const result = await (read as unknown as CapturedTool).execute!('read', { id: 'linked-todo' }) as { details?: { todo?: { title?: string } } }
+    expect(getPlanningTodo).toHaveBeenCalledWith({ sessionId: 'todo-execution-test', workspaceId: 'workspace-a' }, 'linked-todo')
+    expect(result.details?.todo?.title).toBe('Linked Todo')
   })
 
   test('Given Pi runtime When building planning tools Then it exposes Todo and local calendar tools', () => {

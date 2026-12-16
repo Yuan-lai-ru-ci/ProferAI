@@ -8,7 +8,7 @@
 import { localCoreOwnsBusinessData } from './core-business-ownership'
 import { getCurrentCoreTargetId } from './core-target-service'
 import { app, BrowserWindow, Notification } from 'electron'
-import { claimDuePlanningReminders } from './planning-manager'
+import { claimDuePlanningReminders, checkDesktopTodoExecutions, stopDesktopTodoExecutions } from './planning-manager'
 import { getSettings } from './settings-service'
 import { broadcastPlanningChanged, broadcastPlanningRemindersDue } from './planning-events'
 import type { ActivePlanningReminder } from '@profer/shared'
@@ -58,12 +58,19 @@ function checkDueReminders(): void {
 
 export function startPlanningReminderScheduler(): void {
   if (timer) return
-  checkDueReminders()
-  timer = setInterval(checkDueReminders, POLL_INTERVAL_MS)
+  const poll = (): void => {
+    checkDueReminders()
+    try { checkDesktopTodoExecutions() } catch (error) {
+      console.error('[任务/日程] 启动 Todo 执行调度失败:', error)
+    }
+  }
+  poll()
+  timer = setInterval(poll, POLL_INTERVAL_MS)
 }
 
 export function stopPlanningReminderScheduler(): void {
   if (!timer) return
+  stopDesktopTodoExecutions()
   clearInterval(timer)
   timer = null
 }

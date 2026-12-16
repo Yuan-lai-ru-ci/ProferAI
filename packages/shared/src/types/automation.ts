@@ -114,6 +114,8 @@ export interface Automation {
   modelPolicy?: 'fixed' | 'workspace'
   childModelPolicy?: ChildModelPolicy
   linkedTodoId?: string
+  /** 日程关联的自动执行；用于生命周期同步。 */
+  linkedCalendarEventId?: string
   /** 工作区 ID（可选，决定子会话 cwd） */
   workspaceId?: string
   /** 权限模式（无人值守运行时的工具审批策略，默认 bypassPermissions） */
@@ -232,6 +234,7 @@ export interface CreateAutomationInput {
   modelPolicy?: 'fixed' | 'workspace'
   childModelPolicy?: ChildModelPolicy
   linkedTodoId?: string
+  linkedCalendarEventId?: string
   workspaceId?: string
   permissionMode?: AutomationPermissionMode
   /** 运行子会话绑定的 Agent 预设 ID；不传则跟随工作区默认预设 */
@@ -273,6 +276,7 @@ export interface UpdateAutomationInput {
   modelPolicy?: 'fixed' | 'workspace'
   childModelPolicy?: ChildModelPolicy | null
   linkedTodoId?: string
+  linkedCalendarEventId?: string | null
   /** 工作区（用户可在创建后调整子会话归属的工作区） */
   workspaceId?: string
   permissionMode?: AutomationPermissionMode

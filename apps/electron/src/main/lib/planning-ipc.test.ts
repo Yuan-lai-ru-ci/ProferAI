@@ -9,7 +9,7 @@ const ipc = readFileSync(resolve(import.meta.dir, '..', 'ipc.ts'), 'utf8')
 describe('Planning IPC 注册（结构检查）', () => {
   test('覆盖任务、日程、分组、标签和提醒通道', () => {
     for (const key of [
-      'OPEN_WINDOW', 'LIST_TODOS', 'CREATE_TODO', 'START_TODO_AGENT', 'UPDATE_TODO', 'DELETE_TODO',
+      'OPEN_WINDOW', 'OPEN_TODO_SESSION', 'LIST_TODOS', 'CREATE_TODO', 'START_TODO_AGENT', 'UPDATE_TODO', 'DELETE_TODO',
       'LIST_CALENDAR_EVENTS', 'CREATE_CALENDAR_EVENT', 'UPDATE_CALENDAR_EVENT', 'DELETE_CALENDAR_EVENT',
       'LIST_GROUPS', 'CREATE_GROUP', 'UPDATE_GROUP', 'DELETE_GROUP', 'LIST_TAGS', 'CREATE_TAG', 'UPDATE_TAG', 'DELETE_TAG',
       'LIST_ACTIVE_REMINDERS', 'ACKNOWLEDGE_REMINDER', 'SNOOZE_REMINDER',
@@ -17,6 +17,12 @@ describe('Planning IPC 注册（结构检查）', () => {
       expect(source).toContain(`PLANNING_IPC_CHANNELS.${key}`)
       expect(PLANNING_IPC_CHANNELS[key]).toBeDefined()
     }
+  })
+  test('独立窗口回看核实会话归属，仅导航，不重复提交消息', () => {
+    const open = source.slice(source.indexOf('ipcMain.handle(PLANNING_IPC_CHANNELS.OPEN_TODO_SESSION'), source.indexOf('handle(PLANNING_IPC_CHANNELS.OPEN_WINDOW'))
+    expect(open).toContain('todo.sessionLinks.some')
+    expect(open).toContain('TRAY_IPC_CHANNELS.OPEN_AGENT_SESSION')
+    expect(open).not.toContain('TODO_AGENT_SESSION_READY')
   })
   test('Todo Agent 跨窗口转交和变更广播', () => {
     expect(source).toContain('feishuBridgeManager.ensureSessionMirror(session)')

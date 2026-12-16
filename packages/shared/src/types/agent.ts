@@ -817,7 +817,7 @@ export type AgentExternalRunSource = 'feishu' | 'dingtalk' | 'wechat' | 'bridge'
  * - `'delegation'`：委派子会话 / 父会话自动续跑（按会话 `delegationDepth` 判定是否产生未读）。
  * - 其余来源完成时照常产生未读，但**不清**既有未读。
  */
-export type AgentRunInitiator = 'user' | 'automation' | 'external' | 'goal' | 'delegation'
+export type AgentRunInitiator = 'user' | 'todo' | 'automation' | 'external' | 'goal' | 'delegation'
 
 /**
  * 解析一次 run 的发起者；在 run 启动处解析一次，run 内不变。
@@ -1834,6 +1834,8 @@ export type AgentGoalContinuation =
  * Agent 发送消息的输入参数
  */
 export interface AgentSendInput extends TurnResourcePolicy {
+  /** 旧桌面入口指定的业务 run 身份；供 Planning 预写记录与运行账本对账。 */
+  runId?: string
   /** 宿主入口核实的来源；Renderer/外部 payload 不可直接提供受信身份。 */
   taskOrigin?: TaskOrigin
   /** 启动依据只作追溯，不改变既有权限与能力门禁。 */

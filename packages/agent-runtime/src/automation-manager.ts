@@ -57,6 +57,7 @@ export interface AutomationManagerPorts {
   now?(): number
   presetReferenceForAutomation(workspaceId: string | undefined, presetId: string): PresetReference
   validatePresetReference?(workspaceId: string | undefined, reference: PresetReference): void
+  assertNoTodoReservation?(link: Pick<Automation, 'linkedTodoId' | 'linkedCalendarEventId'>): void
   assertValidBoundAutomation(automation: Pick<Automation, 'boundSessionId' | 'workspaceId' | 'channelId' | 'modelId' | 'agentRuntime' | 'presetId' | 'modelPolicy' | 'linkedTodoId'>): void
 }
 /** 桌面与Core共用定义、排队和原子结算规则；路径、校验、事务由所属宿主注入。 */
@@ -163,7 +164,10 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     validatePolicies(input)
     const requestedActive = input.active ?? true
     const active = requestedActive && isAutomationRunnable(input)
-    if (active) checkUnique(index, input.linkedTodoId)
+    if (active) {
+      checkUnique(index, input.linkedTodoId)
+      ports.assertNoTodoReservation?.(input)
+    }
 
     // 归一化多值字段（兼容旧调用传入单值）
     const timeOfDay = normalizeTimeOfDay(input.timeOfDay)
@@ -189,6 +193,7 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
       modelPolicy: input.modelPolicy,
       childModelPolicy: input.childModelPolicy,
       linkedTodoId: input.linkedTodoId,
+      linkedCalendarEventId: input.linkedCalendarEventId,
       workspaceId: input.workspaceId,
       permissionMode: input.permissionMode ?? AUTOMATION_DEFAULT_PERMISSION_MODE,
       presetId: input.presetReference?.presetId ?? (input.presetId?.trim() || undefined),
@@ -232,6 +237,7 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     const nextRoute = {
       modelPolicy: input.modelPolicy ?? target.modelPolicy,
       linkedTodoId: input.linkedTodoId ?? target.linkedTodoId,
+      linkedCalendarEventId: input.linkedCalendarEventId !== undefined ? (input.linkedCalendarEventId || undefined) : target.linkedCalendarEventId,
       workspaceId: input.workspaceId !== undefined ? (input.workspaceId || undefined) : target.workspaceId,
       channelId: input.channelId ?? target.channelId,
       modelId: input.modelId ?? target.modelId,
@@ -240,6 +246,8 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
       presetReference: input.presetReference ?? (input.presetId !== undefined ? undefined : target.presetReference),
       boundSessionId: input.boundSessionId !== undefined ? (input.boundSessionId.trim() || undefined) : target.boundSessionId,
     }
+    if ((input.active ?? target.active) && (!target.active || nextRoute.linkedTodoId !== target.linkedTodoId
+      || nextRoute.linkedCalendarEventId !== target.linkedCalendarEventId)) ports.assertNoTodoReservation?.(nextRoute)
     const routeChanged = nextRoute.modelPolicy !== target.modelPolicy || nextRoute.linkedTodoId !== target.linkedTodoId
       || (input.sessionMode !== undefined && input.sessionMode !== target.sessionMode)
       || (input.childModelPolicy !== undefined && JSON.stringify(input.childModelPolicy ?? undefined) !== JSON.stringify(target.childModelPolicy))
@@ -260,6 +268,7 @@ export function createAutomationManager(ports: AutomationManagerPorts) {
     }
     target.modelPolicy = nextRoute.modelPolicy
     target.linkedTodoId = nextRoute.linkedTodoId
+    target.linkedCalendarEventId = nextRoute.linkedCalendarEventId
     if (input.childModelPolicy !== undefined) target.childModelPolicy = input.childModelPolicy ?? undefined
     if (input.name !== undefined) target.name = input.name
     if (input.prompt !== undefined) target.prompt = input.prompt

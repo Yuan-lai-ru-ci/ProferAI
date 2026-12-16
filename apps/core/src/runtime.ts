@@ -1,4 +1,6 @@
-import { resolveExecutionPreferences } from '@profer/shared'
+import { createTodoScheduler } from '@profer/agent-runtime'
+import { prepareTodoSession, resolveTodoTarget } from './planning-operations'
+import { resolveExecutionPreferences, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 import { createCoreDomainOperations } from './domain-operations'
 import { corePerfMetrics } from './perf-metrics'
 import { PiExecutorAdapter } from './pi-executor-host'
@@ -97,6 +99,7 @@ import { getEffectiveDisabledToolNames, isEffectiveAgentPresetToolDisabled, reso
 import { loadPiAutomationToolDefinitions } from '@profer/agent-provider-pi/automation-tools'
 import { injectAutomationMcpServer } from '@profer/agent-provider-claude/automation-tools'
 import type { AutomationToolOperations } from '@profer/agent-runtime/automation-tool-operations'
+import { LegacyTodoLinks } from '@profer/agent-runtime'
 import { CoreAutomationService } from './automation-service'
 import { CoreDelegationService } from './delegation-service'
 import { CoreDelegationStore } from './delegation-store'
@@ -142,6 +145,7 @@ export interface CoreAgentRuntime {
   deletions: CoreSessionDeletionService
   delegations: CoreDelegationService
   automations: CoreAutomationService
+  legacyTodoLinks: LegacyTodoLinks
   goals: CoreGoalService
   exitPlan: AgentExitPlanService
   respondExitPlan(response: import('@profer/shared').ExitPlanModeResponse & { sessionId: string }): Promise<boolean>
@@ -151,6 +155,7 @@ export interface CoreAgentRuntime {
   updateSessionMeta(sessionId: string, patch: Partial<Pick<AgentSessionMeta, 'channelId' | 'modelId' | 'presetId' | 'presetReference' | 'permissionMode' | 'agentRuntime' | 'codexFastMode' | 'openAIThinkingLevel' | 'agentEffort' | 'title'>>, expectedRevision?: number): Promise<AgentSessionMeta>
   applySessionUiAction(sessionId: string, action: AgentSessionUiAction, expectedRevision?: number): Promise<AgentSessionMeta>
   listPendingPermissions(sessionId: string): import('@profer/shared').PermissionRequest[]
+  todoScheduler: ReturnType<typeof createTodoScheduler>
   planning: PlanningStore
   sessions: CoreSessionStore
   workspaces: CoreWorkspaceStore
@@ -843,12 +848,32 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     },
   }
   const credentials = config.mockAgent ? createMockCredentialPort() : createCredentialPort(channels, account)
-  const planning = createPlanningStore({
+  let todoScheduler: CoreAgentRuntime['todoScheduler'] | undefined
+  const planning: PlanningStore = createPlanningStore({
     databasePath: () => join(config.configDir, 'planning.db'), openDatabase: openCorePlanningDatabase,
     onTodoExecutionClosed: id => {
       for (const task of automations.list()) {
-        if (task.linkedTodoId === id && task.active) automations.update({ id: task.id, active: false })
+        if ((task.linkedTodoId === id || task.linkedCalendarEventId && planning.getCalendarEvent(task.linkedCalendarEventId)?.todoId === id) && task.active) automations.update({ id: task.id, active: false })
       }
+    },
+    resolveTodoExecutionTarget: (todo, requested) => {
+      const target = resolveTodoTarget(runtime, todo, requested)
+      const workspace = workspaces.list().find(item => item.id === todo.workspaceId)!
+      if (workspaceOperations.active(workspace.id)) throw new Error('工作区正在删除')
+      const session = target.targetSessionId ? sessions.getMeta(target.targetSessionId) : undefined
+      const resources = resolveCorePreset(config, session ?? {
+        id: todo.id, title: todo.title, workspaceId: workspace.id, presetId: target.presetId,
+        createdAt: todo.createdAt, updatedAt: todo.updatedAt,
+      }, workspace)
+      return { ...target, presetId: resources.preset.id }
+    },
+    onTodoExecutionChanged: () => {
+      todoScheduler?.refresh()
+      publish({ type: 'planning', sessionId: '', payload: { type: 'changed', resources: ['todos', 'calendar_events'] } })
+    },
+    onCalendarEventDeleted: event => {
+      const task = event.autoExecuteAutomationId ? automations.list().find(item => item.id === event.autoExecuteAutomationId) : undefined
+      if (task && (task.runCount ?? 0) === 0 && !task.pendingTriggers?.some(trigger => trigger.status === 'running' || trigger.status === 'interrupted') && task.active) automations.update({ id: task.id, active: false })
     },
   })
   const createPlanningOperations = (approve?: (toolName: string, input: Record<string, unknown>) => Promise<void>, providerGatesWrites = false) => createPlanningAgentOperations(planning, {
@@ -974,9 +999,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
               return { behavior: 'allow', updatedInput: toolInput }
             } catch (error) { return { behavior: 'deny', message: String(error) } }
           }
-          if (toolName === 'ExitPlanMode') return exitPlan.handleExitPlanMode(input.sessionId, toolInput, signal,
-            request => publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'exit_plan_mode_request', request } } }),
-            { runId: input.runId, lifecycle: input.runLifecycle })
+          if (toolName === 'ExitPlanMode') {
+            const result = await exitPlan.handleExitPlanMode(input.sessionId, toolInput, signal,
+              request => publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'exit_plan_mode_request', request } } }),
+              { runId: input.runId, lifecycle: input.runLifecycle })
+            return result
+          }
           if (toolName === 'AskUserQuestion') return askUser.handleAskUserQuestion(input.sessionId, toolInput,
             signal,
             request => publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'ask_user_request', request } } }),
@@ -1342,7 +1370,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   }
   // Electron 仍有自己的执行链；单独保存 Core 台账，避免两个进程并发覆写/对账同一文件。
   const runLedger = new AgentRunLedger(createFileRunLedgerPort(join(config.configDir, 'core-agent-runs.json')))
-  runLedger.reconcileInterrupted()
+  const interruptedRunIds = new Set(runLedger.reconcileInterrupted().map(run => run.id))
   const evidenceDrains = new Map<string, Promise<void>>()
   const withEvidenceFinalizer = (adapter: AgentRuntimeAdapter): AgentRuntimeAdapter => ({
     ...adapter,
@@ -1694,6 +1722,64 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     return handoffService.handoff(sessionId)
   }
   const profileAccess = createCoreProfileAccess(config.configDir)
+  const recoverTodo = (execution: TodoExecution): TodoExecutionResult | undefined => {
+    const run = execution.runId && runLedger.get(execution.runId)
+    if (!run || run.triggerId !== execution.id || run.taskId !== `todo:${execution.todoId}` || run.sessionRef !== execution.sessionId
+      || run.finishedAt === undefined || !['completed', 'failed', 'stopped'].includes(run.status)) return undefined
+    const status = interruptedRunIds.has(run.id) || run.status === 'stopped' ? 'interrupted' : run.status === 'completed' ? 'succeeded' : 'failed'
+    return { status, finishedAt: run.finishedAt, error: run.failureReason }
+  }
+  todoScheduler = createTodoScheduler({
+    store: planning,
+    ownsPlanning: () => !closing,
+    recover: recoverTodo,
+    prepare(todo, execution) {
+      assertAcceptingRuns()
+      if (workspaceOperations.active(execution.workspaceId) || todo.workspaceId !== execution.workspaceId) throw new Error('工作区已不可用')
+      const target = resolveTodoTarget(runtime, todo, execution.target)
+      return prepareTodoSession(runtime, todo, { ...target, workspaceId: execution.workspaceId, todoId: todo.id, expectedUpdatedAt: todo.updatedAt }).id
+    },
+    async dispatch(todo, execution, prompt) {
+      const { sessionId, runId } = execution
+      const session = sessions.getMeta(sessionId)
+      if (!session || session.workspaceId !== execution.workspaceId) throw new Error('目标会话已不可用')
+      const taskId = `todo:${todo.id}`
+      let assistantText = ''
+      const context = createAgentRunContext({ sessionId, initiator: 'todo', taskId, triggerId: execution.id }, randomUUID)
+      const pendingRequests = new Set<string>()
+      const unsubscribe = runtime.subscribe(event => {
+        if (event.type !== 'runtime' || event.sessionId !== sessionId) return
+        const payload = event.payload as { kind?: string; event?: { type?: string; request?: { runId?: string; requestId?: string }; requestId?: string } }
+        if (payload.kind !== 'profer_event' || !payload.event) return
+        const current = payload.event
+        const requestId = current.request?.requestId ?? current.requestId
+        const requestRunId = current.request?.runId
+        if (current.type === 'permission_request' || current.type === 'ask_user_request' || current.type === 'exit_plan_mode_request') {
+          if (!requestId || (requestRunId !== undefined && requestRunId !== runId)) return
+          pendingRequests.add(requestId)
+          planning.setTodoExecutionWaiting(execution.id, true)
+        } else if ((current.type === 'permission_resolved' || current.type === 'ask_user_resolved' || current.type === 'exit_plan_mode_resolved')
+          && requestId && pendingRequests.delete(requestId)) {
+          planning.setTodoExecutionWaiting(execution.id, pendingRequests.size > 0)
+        }
+      })
+      try {
+        const handle = coordinator.run({ ...runtime.createQuery(session, prompt, { context }), runId, taskId, initiator: 'todo' }, {
+          onEvent() {},
+          onMessage(message) {
+            if (message.type !== 'assistant') return
+            const content = (message as { message?: { content?: unknown } }).message?.content
+            if (Array.isArray(content)) assistantText = content.filter((block): block is { type: 'text'; text: string } => !!block && typeof block === 'object' && (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string').map(block => block.text).join('')
+          },
+        })
+        await handle.promise
+      } catch (error) {
+        return recoverTodo(execution) ?? { status: 'interrupted', finishedAt: Date.now(), error: String(error) }
+      } finally { unsubscribe() }
+      const summary = assistantText.trim().slice(-500).trim()
+      return { ...(summary ? { summary } : {}), ...(recoverTodo(execution) ?? { status: 'interrupted' as const, finishedAt: Date.now(), error: '无法确认执行结果，未自动重试' }) }
+    },
+  })
   const runtime: CoreAgentRuntime = {
     getWorkPolicy(session) {
       const run = presetRuns.get(session.id)
@@ -1716,6 +1802,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     deletions,
     delegations,
     automations,
+    legacyTodoLinks: new LegacyTodoLinks(),
     goals,
     exitPlan,
     respondExitPlan,
@@ -1741,6 +1828,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     respondToPermission: (sessionId, requestId, behavior, alwaysAllow, runId) => permissions.respond(sessionId, requestId, behavior, alwaysAllow, runId),
     listPendingPermissions: sessionId => permissions.listPending(sessionId),
     planning,
+    todoScheduler,
     sessions,
     workspaces,
     resourceOperation: body => executeCoreResourceOperation({ config, workspaces, sessions, automations, mcpManager, presetBindings }, body),
@@ -2046,7 +2134,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       shutdownPromise ??= (async () => { account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; await Promise.all([...browserSessions.values()].map(tools => tools.host.dispose())); await mcpManager.dispose(); runtime.dispose() })()
       return shutdownPromise
     },
-    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); claude.dispose(); pi.dispose() },
+    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; runtime.todoScheduler.dispose(); desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); claude.dispose(); pi.dispose() },
   }
   // 恢复必须在所有busy依赖初始化后、任何调度器绑定前进行。
   nativePorts.recover()
@@ -2068,6 +2156,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   automations.setNotificationPort(createCoreAutomationNotificationHost({ configDir: config.configDir, readMessages: id => sessions.readMessages(id) }))
   automations.bindRuntime(runtime)
   deletions.bindRuntime(runtime)
+  runtime.todoScheduler.start()
   return runtime
 }
 

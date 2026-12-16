@@ -78,3 +78,14 @@ describe('日程冒烟测试 · 已完成 todo 仍显示在日历（本次改动
     expect(found).toEqual(['a1', 'a2'])
   })
 })
+
+test('单日安排跨日裁剪，截止保持零时长，日程来源不重复投影', () => {
+  const startAt = WEEK_START - 3600000
+  const endAt = WEEK_START + 3600000
+  const dueAt = endAt + 3600000
+  const fixed = makeTodo({ id: 'fixed', title: '写作', dueAt, arrangement: { startAt, endAt, remind: false } })
+  const linked = makeTodo({ id: 'linked', title: '会议', arrangement: { startAt, endAt, remind: false, eventId: 'meeting' } })
+  const day = buildWeekView(WEEK_START, [], [fixed, linked], [], 1)
+  expect(day.days).toHaveLength(1)
+  expect(day.dayItems.get(WEEK_START)?.timedSegments.map(s => [s.startAt, s.endAt])).toEqual([[WEEK_START, endAt], [dueAt, dueAt]])
+})

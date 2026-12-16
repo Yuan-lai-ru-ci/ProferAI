@@ -61,3 +61,15 @@ describe('planning-agent-operations', () => {
     expect(events.filter((event) => Array.isArray(event) && event[0] === 'agent')).toHaveLength(3)
   })
 })
+
+
+test('普通规划工具不能夹带到点执行授权', async () => {
+  const ctx = { sessionId: 'session-local', workspaceId: 'personal-ws' }
+  const execution = { startAt: Date.now() + 30_000 }
+  await expect(updatePlanningTodo(ctx, { id: localTodo.id, runNow: true, expectedUpdatedAt: 10 })).rejects.toThrow('规划中心')
+  await expect(createPlanningCalendarEvent(ctx, { title: '会议', startAt: execution.startAt, todoPlan: { remind: false } })).rejects.toThrow('规划中心')
+  await expect(createPlanningTodo(ctx, { title: '任务', execution })).rejects.toThrow('规划中心')
+  await expect(updatePlanningTodo(ctx, { id: localTodo.id, execution, expectedUpdatedAt: 10 })).rejects.toThrow('规划中心')
+  await expect(createPlanningCalendarEvent(ctx, { title: '日程', startAt: execution.startAt, autoExecuteTodo: true })).rejects.toThrow('规划中心')
+  await expect(updatePlanningCalendarEvent(ctx, { id: localCalendarEvent.id, autoExecuteTodo: true, expectedUpdatedAt: 10 })).rejects.toThrow('规划中心')
+})

@@ -1882,6 +1882,7 @@ export interface ElectronAPI {
   openPlanningWindow: () => Promise<void>
   listTodos: (input?: TodoListQuery & { workspaceId?: string }) => Promise<Todo[]>
   createTodo: (input: CreateTodoInput) => Promise<Todo>
+  openTodoSession: (todoId: string, sessionId: string) => Promise<void>
   startTodoAgent: (input: StartTodoAgentInput) => Promise<StartTodoAgentResult>
   updateTodo: (input: UpdateTodoInput) => Promise<Todo | undefined>
   deleteTodo: (id: string, workspaceId?: string) => Promise<boolean>
@@ -4321,6 +4322,7 @@ const electronAPI: ElectronAPI = {
   openPlanningWindow: () => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.OPEN_WINDOW),
   listTodos: (input?: TodoListQuery & { workspaceId?: string }) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.LIST_TODOS, input),
   createTodo: (input: CreateTodoInput) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.CREATE_TODO, input),
+  openTodoSession: (todoId, sessionId) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.OPEN_TODO_SESSION, todoId, sessionId),
   startTodoAgent: (input: StartTodoAgentInput) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.START_TODO_AGENT, input),
   updateTodo: (input: UpdateTodoInput) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.UPDATE_TODO, input),
   deleteTodo: (id: string, workspaceId?: string) => ipcRenderer.invoke(PLANNING_IPC_CHANNELS.DELETE_TODO, id, workspaceId),

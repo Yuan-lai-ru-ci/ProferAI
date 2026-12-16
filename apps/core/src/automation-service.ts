@@ -51,6 +51,7 @@ export class CoreAutomationService {
     this.runtime = runtime
     // 重启后无法判断宿主是否已经发送，不能自动重试。
     const outboxIndex = this.store.read()
+    runtime.legacyTodoLinks.replace(outboxIndex)
     let recoveredNotification = false
     for (const entry of outboxIndex.notificationOutbox ?? []) if (entry.status === 'sending') { entry.status = 'uncertain'; entry.error = 'Core重启，通知投递结果无法确认'; recoveredNotification = true }
     if (recoveredNotification) this.store.write(outboxIndex)
@@ -168,7 +169,9 @@ export class CoreAutomationService {
     if (current.workspaceId && this.deletingWorkspaces.has(current.workspaceId)) throw new Error('工作区正在删除，不能修改Automation')
     const defined = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as UpdateAutomationInput
     input = this.normalizePresetInput(defined, defined.workspaceId ?? current.workspaceId)
-    const next = { ...current, ...input, childModelPolicy: input.childModelPolicy === null ? undefined : input.childModelPolicy ?? current.childModelPolicy }
+    const next = { ...current, ...input,
+      linkedCalendarEventId: input.linkedCalendarEventId === null ? undefined : input.linkedCalendarEventId ?? current.linkedCalendarEventId,
+      childModelPolicy: input.childModelPolicy === null ? undefined : input.childModelPolicy ?? current.childModelPolicy }
     if (next.workspaceId && this.deletingWorkspaces.has(next.workspaceId)) throw new Error('目标工作区正在删除，不能迁入Automation')
     if (input.presetId !== undefined && input.presetReference === undefined) next.presetReference = undefined
     // 失效路径或渠道不能妨碍用户暂停；配置修复/启用仍须完整校验。
@@ -224,7 +227,7 @@ export class CoreAutomationService {
       }
       automation = this.effectiveRoute(automation)
       assertAutomationTarget(automation, trigger)
-      checkAutomationTodo(automation, id => runtime.planning.getTodo(id))
+      this.checkLinkedTodo(automation)
       this.validateRoute(automation)
       const target = trigger.lockedSessionId ?? automation.boundSessionId
       const last = automation.lastSessionId ? runtime.sessions.getMeta(automation.lastSessionId) : undefined
@@ -359,6 +362,15 @@ export class CoreAutomationService {
       || (expected.preset.version ?? '1.0.0') !== (actual.preset.version ?? '1.0.0')) throw new Error('绑定会话预设作用域或版本不匹配')
     if (automation.modelId && session?.modelId !== automation.modelId) throw new Error('Automation模型与会话不匹配')
   }
+  private checkLinkedTodo(input: Pick<CreateAutomationInput, 'linkedTodoId' | 'linkedCalendarEventId' | 'workspaceId'>): void {
+    const planning = this.runtime?.planning
+    checkAutomationTodo(input, id => planning?.getTodo(id))
+    const eventTodoId = input.linkedCalendarEventId && planning?.getCalendarEvent(input.linkedCalendarEventId)?.todoId
+    for (const todoId of [input.linkedTodoId, eventTodoId]) {
+      const status = todoId && planning?.getTodo(todoId)?.execution?.status
+      if (status === 'pending' || status === 'running') throw new Error('关联待办已有执行安排，请先取消或等待结束')
+    }
+  }
   private validateInput(input: CreateAutomationInput): void {
     if (typeof input.name !== 'string' || !input.name.trim() || typeof input.prompt !== 'string' || !input.prompt.trim()) throw new Error('Automation名称和任务内容不能为空')
     if (input.active !== undefined && typeof input.active !== 'boolean') throw new Error('Automation active必须是boolean')
@@ -382,13 +394,14 @@ export class CoreAutomationService {
     if (input.scheduleType === 'interval' && (!Number.isFinite(input.intervalMinutes) || input.intervalMinutes < 1)) throw new Error('Automation间隔无效')
     if (input.scheduleType === 'once' && (!input.scheduledAt || !Number.isFinite(input.scheduledAt) || input.scheduledAt < 1)) throw new Error('Automation一次性触发时间无效')
     if (input.timeZone) new Intl.DateTimeFormat('en', { timeZone: input.timeZone }).format()
-    if (input.linkedTodoId && input.active !== false) checkAutomationTodo(input, id => this.runtime?.planning.getTodo(id))
+    if (input.active !== false) this.checkLinkedTodo(input)
     this.validateRoute(this.effectiveRoute(input))
     if (input.boundSessionId) this.validateSession(input, this.runtime?.sessions.getMeta(input.boundSessionId))
   }
   private commit(index: CoreAutomationIndex): void {
     const next = this.runtime ? markAutomationMirrors(index, this.runtime.workspaces.list()) : index
     try { this.store.write(next) } catch (error) { this.failure = error; throw error }
+    this.runtime?.legacyTodoLinks.replace(next)
   }
   projectMirrorStatuses(): CoreAutomationMirrorState[] { return structuredClone(this.store.read().projectMirrors ?? []) }
   /** 工作区绑定或重定位后由宿主调用。 */

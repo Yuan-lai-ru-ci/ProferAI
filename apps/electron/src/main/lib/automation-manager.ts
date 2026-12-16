@@ -1,3 +1,4 @@
+import { legacyTodoLinks } from './planning-legacy-links'
 export { computeNextRunAt } from '@profer/agent-runtime/automation-schedule'
 import { computeNextRunAt } from '@profer/agent-runtime/automation-schedule'
 /**
@@ -254,6 +255,7 @@ function readIndex(): AutomationsIndex {
       console.warn('[定时任务] 项目任务对账后写回全局索引失败:', error)
     }
   }
+  legacyTodoLinks.replace(index)
   return index
 }
 
@@ -262,6 +264,7 @@ function writeIndex(index: AutomationsIndex): void {
   try {
     cachedIndex = index
     writeJsonFileAtomic(getAutomationsPath(), index)
+    legacyTodoLinks.replace(index)
     mirrorProjectAutomations(index)
   } catch (error) {
     cachedIndex = null // 写入失败时丢弃缓存，下次重新从磁盘读取
@@ -273,6 +276,15 @@ function writeIndex(index: AutomationsIndex): void {
 import { createAutomationManager, migrateLegacyAutomationFields } from '@profer/agent-runtime/automation-manager'
 export const { listAutomations, getAutomation, applyMaxRunsUpdate, createAutomation, updateAutomation, deleteAutomation, pauseAutomationsForWorkspace, getAutomationTrigger, listAutomationTriggers, enqueueAutomationTrigger, transitionAutomationTriggerRecord, linkAutomationTriggerRun, settleAutomationTrigger, getPendingAutomationTrigger, cancelQueuedAutomationTriggers, unblockAutomationTriggers, removeAutomationTriggers, appendRun, setNextRunAt, setLastSessionId } = createAutomationManager({
   readIndex, writeIndex, presetReferenceForAutomation, assertValidBoundAutomation,
+  assertNoTodoReservation({ linkedTodoId, linkedCalendarEventId }) {
+    if (!linkedTodoId && !linkedCalendarEventId) return
+    const planning = require('./planning-manager') as typeof import('./planning-manager')
+    const eventTodoId = linkedCalendarEventId && planning.getCalendarEvent(linkedCalendarEventId)?.todoId
+    for (const id of [linkedTodoId, eventTodoId]) {
+      const status = id && planning.getTodo(id)?.execution?.status
+      if (status === 'pending' || status === 'running') throw new Error('关联待办已有执行安排，请先取消或等待结束')
+    }
+  },
   validatePresetReference: (workspaceId, reference) => {
     const { getAgentWorkspace } = require('./agent-workspace-manager') as typeof import('./agent-workspace-manager')
     resolvePresetReference(reference, workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined)

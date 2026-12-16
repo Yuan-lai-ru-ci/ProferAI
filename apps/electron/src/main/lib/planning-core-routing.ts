@@ -57,10 +57,24 @@ export async function routePlanningToCore(channel: string, args: unknown[]): Pro
     const record = { ...input } as Record<string, unknown>
     if (operation === 'startTodoAgent' && (record.targetSessionId || record.childModelPolicy || record.presetId || record.agentRuntime === 'claude')
       && !target.capabilities?.includes('task.execution.v1')) throw new Error('当前 Core 尚不支持所选执行配置，请更新 Core')
-    if (record.targetSessionId !== undefined) {
-      const owner = typeof record.targetSessionId === 'string' ? parseCoreSessionId(record.targetSessionId) : null
+    const todoWrite = operation === 'createTodo' || operation === 'updateTodo'
+    const calendarWrite = operation === 'createCalendarEvent' || operation === 'updateCalendarEvent'
+    if (((todoWrite && (record.execution !== undefined || record.arrangement !== undefined || record.runNow !== undefined)) || (calendarWrite && (record.autoExecuteTodo === true || record.todoPlan !== undefined)))
+      && !target.capabilities.includes('planning.todo-execution.v1')) throw new Error('当前 Core 尚不支持 Todo 自动执行，请更新 Core')
+    const unwrapTarget = (id: unknown): string => {
+      if (typeof id !== 'string' || !id.trim()) throw new Error('Todo 目标会话无效')
+      const owner = parseCoreSessionId(id)
       if (local ? owner !== null : !owner || owner.coreId !== coreId) throw new Error('Todo 目标不属于当前 Core')
-      if (owner) record.targetSessionId = owner.sessionId
+      return owner?.sessionId ?? id
+    }
+    if (record.targetSessionId !== undefined) record.targetSessionId = unwrapTarget(record.targetSessionId)
+    const execution = record.execution as Todo['execution'] | null | undefined
+    if (todoWrite && execution?.target?.targetSessionId !== undefined) {
+      record.execution = { ...execution, target: { ...execution.target, targetSessionId: unwrapTarget(execution.target.targetSessionId) } }
+    }
+    const plan = record.todoPlan as import('@profer/shared').CalendarTodoPlan | undefined
+    if (calendarWrite && plan?.target?.targetSessionId !== undefined) {
+      record.todoPlan = { ...plan, target: { ...plan.target, targetSessionId: unwrapTarget(plan.target.targetSessionId) } }
     }
     if (record.sessionId !== undefined) {
       const owner = typeof record.sessionId === 'string' ? parseCoreSessionId(record.sessionId) : null
@@ -74,7 +88,20 @@ export async function routePlanningToCore(channel: string, args: unknown[]): Pro
   if (!operation.startsWith('list')) broadcastPlanningChanged()
   if (local) return { result: result ?? undefined }
   if (!coreId) throw new Error('当前 Core 未连接')
-  const namespace = (todo: Todo): Todo => ({ ...todo, ...(todo.lastExecutionSessionId ? { lastExecutionSessionId: namespaceCoreSessionId(todo.lastExecutionSessionId, coreId) } : {}), sessionLinks: todo.sessionLinks.map(link => ({ ...link, sessionId: namespaceCoreSessionId(link.sessionId, coreId) })) })
+  const namespaceExecution = (execution: NonNullable<Todo['execution']>) => ({
+    ...execution,
+    ...(execution.sessionId && { sessionId: namespaceCoreSessionId(execution.sessionId, coreId) }),
+    ...(execution.target.targetSessionId && { target: {
+      ...execution.target, targetSessionId: namespaceCoreSessionId(execution.target.targetSessionId, coreId),
+    } }),
+  })
+  const namespace = (todo: Todo): Todo => ({
+    ...todo,
+    ...(todo.lastExecutionSessionId ? { lastExecutionSessionId: namespaceCoreSessionId(todo.lastExecutionSessionId, coreId) } : {}),
+    sessionLinks: todo.sessionLinks.map(link => ({ ...link, sessionId: namespaceCoreSessionId(link.sessionId, coreId) })),
+    ...(todo.execution && { execution: namespaceExecution(todo.execution) }),
+    ...(todo.lastExecution && { lastExecution: namespaceExecution(todo.lastExecution) }),
+  })
   if (operation === 'startTodoAgent') {
     const started = result as StartTodoAgentResult
     return { result: { todo: namespace(started.todo), session: { ...started.session, id: namespaceCoreSessionId(started.session.id, coreId) } } }

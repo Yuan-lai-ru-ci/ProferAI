@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'profer-planning-owner-'))
@@ -17,6 +17,8 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true })
 })
 test('Core attached 时 Agent/直接存储入口拒绝，提醒轮询不再领取业务提醒', () => {
+  manager.checkDesktopTodoExecutions()
+  expect(existsSync(join(root, 'planning.db'))).toBe(false)
   expect(() => manager.listTodos()).toThrow('CORE_PLANNING_OWNED')
   expect(() => manager.createTodo({ title: 'must not persist' })).toThrow('CORE_PLANNING_OWNED')
   expect(manager.claimDuePlanningReminders()).toEqual([])

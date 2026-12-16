@@ -151,6 +151,7 @@ export function checkAutomationTodo(task: Pick<Automation, 'linkedTodoId' | 'wor
   if (!task.linkedTodoId) return
   const todo = get(task.linkedTodoId)
   if (!todo || !task.workspaceId || todo.workspaceId !== task.workspaceId || todo.status !== 'open') throw new Error('关联待办不存在、已完成或不属于当前工作区')
+  if (todo.execution?.status === 'pending' || todo.execution?.status === 'running') throw new Error('关联待办已有执行安排，请先取消或等待结束')
 }
 
 export function automationSessionReason(task: Automation, session: AgentSessionMeta | undefined, now: number, ratio: (id: string) => number | undefined): string {

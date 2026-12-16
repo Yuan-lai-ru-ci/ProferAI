@@ -1,3 +1,4 @@
+import { TRAY_IPC_CHANNELS } from '../../types'
 import { BrowserWindow, ipcMain } from 'electron'
 import {
   assertTodoTarget, isExecutionModelRoute,
@@ -115,6 +116,20 @@ export function registerPlanningIpc(): void {
     })
   }
 
+  // 独立窗口只允许导航到当前数据源中已有的关联会话，绝不触发首条消息。
+  ipcMain.handle(PLANNING_IPC_CHANNELS.OPEN_TODO_SESSION, async (_, todoId: string, sessionId: string) => {
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('会话不可用')
+    const routed = await routePlanningToCore(PLANNING_IPC_CHANNELS.LIST_TODOS, [])
+    const todo = routed ? (routed.result as Todo[]).find(item => item.id === todoId) : getTodo(todoId)
+    if (!todo || !todo.sessionLinks.some(link => link.sessionId === sessionId)) throw new Error('关联会话已不可用')
+    const main = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && new URL(win.webContents.getURL()).searchParams.get('window') === null)
+    if (!main) throw new Error('请先打开主窗口')
+    if (main.isMinimized()) main.restore()
+    main.show()
+    main.focus()
+    main.webContents.send(TRAY_IPC_CHANNELS.OPEN_AGENT_SESSION, { sessionId, title: todo.title })
+  })
+
   handle(PLANNING_IPC_CHANNELS.OPEN_WINDOW, async (): Promise<void> => {
     const { showPlanningWindow } = await import('./planning-window')
     showPlanningWindow()
@@ -131,7 +146,7 @@ export function registerPlanningIpc(): void {
     if (input.sessionId !== undefined && (typeof input.sessionId !== 'string' || !input.sessionId.trim())) throw new Error('Todo sessionId 非法')
     if (input.workspaceId && !getAgentWorkspace(input.workspaceId)) throw new Error('所选项目已不可用，请重新选择')
     const todo = createTodo(input)
-    broadcastPlanningChanged(['todos', 'reminders'])
+    broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     return todo
   })
 
@@ -169,7 +184,7 @@ export function registerPlanningIpc(): void {
     )
     if (!target && input.childModelPolicy) updateAgentSessionMeta(session.id, { childModelPolicy: input.childModelPolicy })
     const todo = recordTodoExecution(assigned, session.id)
-    broadcastPlanningChanged(['todos', 'reminders'])
+    broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     if (!target) feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
       console.error('[飞书 Session 镜像] Todo 启动会话建群失败:', error)
     })
@@ -205,7 +220,7 @@ export function registerPlanningIpc(): void {
       throw new Error('所选项目已不可用，请重新选择')
     }
     const todo = updateTodo(input)
-    if (todo) broadcastPlanningChanged(['todos', 'reminders'])
+    if (todo) broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     return todo
   })
 
@@ -224,7 +239,7 @@ export function registerPlanningIpc(): void {
     if (!input || !isPlanningTitle(input.title) || !isPlanningTimestamp(input.startAt)) throw new Error('日程标题和 startAt 必填')
     if (input.endAt !== undefined && (!isPlanningTimestamp(input.endAt) || input.endAt < input.startAt)) throw new Error('日程 endAt 非法')
     const event = createCalendarEvent(input)
-    broadcastPlanningChanged(['calendar_events', 'reminders'])
+    broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     return event
   })
 
@@ -235,14 +250,14 @@ export function registerPlanningIpc(): void {
     if (input.endAt !== undefined && input.endAt !== null && !isPlanningTimestamp(input.endAt)) throw new Error('日程 endAt 非法')
     if (input.expectedUpdatedAt !== undefined && !isPlanningTimestamp(input.expectedUpdatedAt)) throw new Error('日程 expectedUpdatedAt 非法')
     const event = updateCalendarEvent(input)
-    if (event) broadcastPlanningChanged(['calendar_events', 'reminders'])
+    if (event) broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     return event
   })
 
   handle(PLANNING_IPC_CHANNELS.DELETE_CALENDAR_EVENT, async (_, id: string, workspaceId?: string): Promise<boolean> => {
     if (!id || typeof id !== 'string') throw new Error('日程 id 必填')
     const deleted = deleteCalendarEvent(id)
-    if (deleted) broadcastPlanningChanged(['calendar_events', 'reminders'])
+    if (deleted) broadcastPlanningChanged(['todos', 'calendar_events', 'reminders'])
     return deleted
   })
 

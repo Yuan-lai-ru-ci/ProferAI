@@ -4,6 +4,7 @@ let localAttached = false
 mock.module('./core-local-bridge', () => ({ getLocalCoreClient: () => localAttached ? client : null }))
 let selected = 'local'
 let connected = true
+let native = false
 let supported = true
 let generation = 1
 let beforeReply: (() => void) | undefined
@@ -11,7 +12,8 @@ const calls: Array<{ operation: string; args: unknown[] }> = []
 const client = { planningOperation: async (operation: string, args: unknown[]) => {
   calls.push({ operation, args })
   beforeReply?.()
-  if (operation === 'listTodos') return [{ id: 'todo', sessionLinks: [{ sessionId: 'session', firstTouchedAt: 1, lastTouchedAt: 1 }] }]
+  if (operation === 'createTodo' || operation === 'updateTodo') return { id: 'todo', sessionLinks: [] }
+  if (operation === 'listTodos') return [{ id: 'todo', execution: { sessionId: 'result', target: { targetSessionId: 'bound' } }, sessionLinks: [{ sessionId: 'session', firstTouchedAt: 1, lastTouchedAt: 1 }] }]
   return true
 } }
 mock.module('./planning-events', () => ({ broadcastPlanningChanged: () => undefined }))
@@ -19,7 +21,7 @@ mock.module('./core-target-service', () => ({
   getCurrentCoreTargetId: () => selected,
   getActiveCoreClient: () => connected ? client : null,
   currentCoreId: () => connected ? 'owner' : undefined,
-  listCoreTargets: () => ({ generation, targets: [{ id: selected, capabilities: supported ? ['planning'] : [] }] }),
+  listCoreTargets: () => ({ generation, targets: [{ id: selected, capabilities: supported ? ['planning', ...(native ? ['planning.todo-execution.v1'] : [])] : [] }] }),
   namespaceCoreSessionId: (session: string, owner: string) => `core:${owner}:${session}`,
   parseCoreSessionId: (value: string) => { const match = /^core:([^:]+):(.+)$/.exec(value); return match ? { coreId: match[1], sessionId: match[2] } : null },
 }))
@@ -80,3 +82,25 @@ describe('Planning IPC Core ownership', () => {
     try { await expect(routePlanningToCore(C.LIST_TODOS, [])).rejects.toThrow('未连接') }
     finally { connected = true }
  })
+
+test('旧 Core 允许普通编辑，拒绝预约和日程授权；远端预约双向转换会话 ID', async () => {
+  selected = 'remote'
+  const input = { execution: { startAt: 42, target: { targetSessionId: 'core:owner:bound' } } }
+  await routePlanningToCore(C.UPDATE_CALENDAR_EVENT, [{ autoExecuteTodo: false }])
+  await routePlanningToCore(C.UPDATE_TODO, [{ title: 'x' }])
+  await expect(routePlanningToCore(C.UPDATE_TODO, [input])).rejects.toThrow('自动执行')
+  await expect(routePlanningToCore(C.UPDATE_TODO, [{ execution: null }])).rejects.toThrow('自动执行')
+  await expect(routePlanningToCore(C.CREATE_CALENDAR_EVENT, [{ autoExecuteTodo: true }])).rejects.toThrow('自动执行')
+  const todoPlan = { remind: true, target: input.execution.target }
+  await expect(routePlanningToCore(C.UPDATE_TODO, [{ arrangement: null }])).rejects.toThrow('自动执行')
+  await expect(routePlanningToCore(C.CREATE_CALENDAR_EVENT, [{ todoPlan }])).rejects.toThrow('自动执行')
+  native = true
+  await routePlanningToCore(C.CREATE_CALENDAR_EVENT, [{ todoPlan }])
+  expect(calls.at(-1)?.args).toEqual([{ todoPlan: { remind: true, target: { targetSessionId: 'bound' } } }])
+  await routePlanningToCore(C.CREATE_TODO, [input])
+  expect(calls.at(-1)?.args).toEqual([{ execution: { startAt: 42, target: { targetSessionId: 'bound' } } }])
+  expect(input.execution.target.targetSessionId).toBe('core:owner:bound')
+  await expect(routePlanningToCore(C.CREATE_TODO, [{ execution: { target: { targetSessionId: 'core:other:x' } } }])).rejects.toThrow('不属于')
+  expect((await routePlanningToCore(C.LIST_TODOS, []))?.result).toMatchObject([{ execution: { sessionId: 'core:owner:result', target: { targetSessionId: 'core:owner:bound' } } }])
+  native = false
+})

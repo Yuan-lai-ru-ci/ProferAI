@@ -1,3 +1,4 @@
+import { executeCorePlanningOperation } from './planning-operations'
 import { writeGlobalExecutionPreferences } from '@profer/session-store'
 import { expect, test } from 'bun:test'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
@@ -23,6 +24,110 @@ function definition(runtime: CoreAgentRuntime) {
   const workspace = runtime.workspaces.createManaged('automation fixture')
   return { name: 'offline automation', prompt: 'return fixture text only', scheduleType: 'interval' as const, intervalMinutes: 10, agentRuntime: 'pi' as const, channelId: 'fixture', modelId: 'claude-sonnet-4-5', workspaceId: workspace.id }
 }
+
+const todoModel = { channelId: 'fixture', modelId: 'claude-sonnet-4-5' }
+
+test('日程授权只预约 Todo，改期后原时刻不运行，关闭和完成均取消', async () => fixture(async runtime => {
+  const workspace = runtime.workspaces.createManaged('calendar fixture')
+  runtime.workspaces.update(workspace.id, { executionPreferences: { todoModel, todoSession: 'fresh' } })
+  const todo = runtime.planning.createTodo({ title: 'Ship the feature', workspaceId: workspace.id, reminders: [] })
+  const startAt = Date.now()
+  const input = { title: 'Feature work', startAt, workspaceId: workspace.id, todoId: todo.id }
+  const event = runtime.planning.createCalendarEvent(input)
+  expect(event.autoExecuteAutomationId).toBeUndefined()
+  const pending = () => runtime.planning.listTodoExecutions('pending')
+  expect(pending()).toHaveLength(0)
+  const authorized = runtime.planning.updateCalendarEvent({ id: event.id, autoExecuteTodo: true,
+    todoPlan: { expectedUpdatedAt: runtime.planning.getTodo(todo.id)!.updatedAt, remind: false, target: todoModel } })
+  expect(authorized?.autoExecuteAutomationId).toBeUndefined()
+  expect(pending()[0]).toMatchObject({ eventId: event.id, todoId: todo.id, startAt, target: todoModel })
+  const movedAt = startAt + 90 * 60_000
+  runtime.planning.updateCalendarEvent({ id: event.id, startAt: movedAt,
+    todoPlan: { expectedUpdatedAt: runtime.planning.getTodo(todo.id)!.updatedAt, remind: false, target: todoModel } })
+  runtime.todoScheduler.tick()
+  expect(pending()[0]?.startAt).toBe(movedAt)
+  runtime.planning.updateCalendarEvent({ id: event.id, autoExecuteTodo: false,
+    todoPlan: { expectedUpdatedAt: runtime.planning.getTodo(todo.id)!.updatedAt, remind: false } })
+  expect(pending()).toHaveLength(0)
+  runtime.planning.createCalendarEvent({ title: 'Second event', startAt, workspaceId: workspace.id, todoId: todo.id, autoExecuteTodo: true,
+    todoPlan: { expectedUpdatedAt: runtime.planning.getTodo(todo.id)!.updatedAt, remind: false, target: todoModel } })
+  runtime.planning.updateTodo({ id: todo.id, status: 'completed' })
+  runtime.todoScheduler.tick()
+  expect(pending()).toHaveLength(0)
+  expect(runtime.listRuns()).toHaveLength(0)
+  expect(runtime.automations.list()).toHaveLength(0)
+}))
+
+test('无窗口到点只发一轮最新 Todo，真实 mockAgent 回答与账本终态关联，不代勾完成', async () => fixture(async runtime => {
+  const { workspaceId } = definition(runtime)
+  const todo = runtime.planning.createTodo({ title: 'Ship', workspaceId, execution: { startAt: Date.now(), target: todoModel } })
+  runtime.planning.updateTodo({ id: todo.id, notes: 'latest-snapshot' })
+  for (let i = 0; i < 4; i++) runtime.todoScheduler.tick()
+  await waitFor(() => runtime.planning.getTodo(todo.id)?.execution?.status === 'succeeded')
+  const latest = runtime.planning.getTodo(todo.id)!
+  const execution = latest.execution!
+  expect(latest.status).toBe('open')
+  expect(execution.finishedAt).toBeNumber()
+  expect(runtime.listRuns()).toHaveLength(1)
+  expect(runtime.listRuns()[0]).toMatchObject({ id: execution.runId, triggerId: execution.id, taskId: `todo:${todo.id}`, sessionRef: execution.sessionId, status: 'completed' })
+  const messages = runtime.sessions.readMessages(execution.sessionId!)
+  expect(messages.filter(m => m.type === 'user')).toHaveLength(1)
+  expect(JSON.stringify(messages.find(m => m.type === 'user'))).toContain('latest-snapshot')
+  expect(JSON.stringify(messages.filter(m => m.type === 'assistant'))).toContain('latest-snapshot')
+  expect(runtime.automations.list()).toHaveLength(0)
+}))
+
+test('手动提前处理消费本次预约，Core 不代 Renderer 发信', async () => fixture(async runtime => {
+  const { workspaceId } = definition(runtime)
+  const todo = runtime.planning.createTodo({ title: 'Early', workspaceId, execution: { startAt: Date.now(), target: todoModel } })
+  executeCorePlanningOperation(runtime, { operation: 'startTodoAgent', args: [{ todoId: todo.id, workspaceId, expectedUpdatedAt: todo.updatedAt, ...todoModel }] })
+  runtime.todoScheduler.tick()
+  expect(runtime.planning.listTodoExecutions('pending')).toHaveLength(0)
+  expect(runtime.listRuns()).toHaveLength(0)
+  expect(runtime.sessions.list()).toHaveLength(1)
+}))
+
+test('原生提前执行按版本消费，旧时间不能再次派发，打开结果不产生新消息', async () => fixture(async runtime => {
+  const { workspaceId } = definition(runtime)
+  const startAt = Date.now() + 60_000
+  const todo = runtime.planning.createTodo({ title: '提前执行', workspaceId, execution: { startAt, target: todoModel } })
+  const input = { id: todo.id, expectedUpdatedAt: todo.updatedAt, runNow: true, execution: { startAt: Date.now(), target: todoModel } }
+  executeCorePlanningOperation(runtime, { operation: 'updateTodo', args: [input] })
+  expect(() => executeCorePlanningOperation(runtime, { operation: 'updateTodo', args: [input] })).toThrow()
+  await waitFor(() => runtime.planning.getTodo(todo.id)?.execution?.status === 'succeeded')
+  const saved = runtime.planning.getTodo(todo.id)!
+  expect(saved.arrangement?.startAt).toBe(startAt)
+  expect(runtime.planning.claimTodoExecution(todo.execution!.id, startAt, 'old')).toBeUndefined()
+  expect(saved.sessionLinks.map(link => link.sessionId)).toContain(saved.execution!.sessionId!)
+  expect(runtime.sessions.readMessages(saved.execution!.sessionId!).filter(message => message.type === 'user')).toHaveLength(1)
+  expect(runtime.listRuns()).toHaveLength(1)
+}))
+
+test('既有 Automation 与原生预约双向互斥，完成 Todo 仍关闭旧关联', async () => fixture(async runtime => {
+  const config = definition(runtime)
+  const todo = runtime.planning.createTodo({ title: 'Legacy', workspaceId: config.workspaceId })
+  const legacy = runtime.automations.create({ ...config, linkedTodoId: todo.id })
+  const execution = { startAt: Date.now() + 60_000, target: todoModel }
+  expect(() => runtime.planning.updateTodo({ id: todo.id, execution })).toThrow('定时任务')
+  runtime.automations.update({ id: legacy.id, active: false })
+  runtime.planning.updateTodo({ id: todo.id, execution })
+  expect(() => runtime.automations.update({ id: legacy.id, active: true })).toThrow('执行安排')
+  runtime.planning.updateTodo({ id: todo.id, execution: null })
+  runtime.automations.update({ id: legacy.id, active: true })
+  runtime.planning.updateTodo({ id: todo.id, status: 'completed' })
+  expect(runtime.automations.list()[0]?.active).toBe(false)
+}))
+
+test('绑定会话在到点前归档则阻塞，不另建会话或改权限', async () => fixture(async runtime => {
+  const { workspaceId } = definition(runtime)
+  const session = runtime.sessions.create({ title: 'bound', workspaceId, ...todoModel, runtime: 'pi', permissionMode: 'plan' })
+  const todo = runtime.planning.createTodo({ title: 'Bound', workspaceId, execution: { startAt: Date.now(), target: { ...todoModel, targetSessionId: session.id } } })
+  runtime.sessions.updateMeta(session.id, { archived: true })
+  runtime.todoScheduler.tick()
+  expect(runtime.planning.getTodo(todo.id)?.execution?.status).toBe('blocked')
+  expect(runtime.sessions.getMeta(session.id)?.permissionMode).toBe('plan')
+  expect(runtime.listRuns()).toHaveLength(0)
+}))
 
 test('Core Automation到期执行、重复tick去重、真实Run原子结算与自动停用', async () => fixture(async (runtime, root) => {
   const task = runtime.automations.create({ ...definition(runtime), maxRuns: 1 })
@@ -103,6 +208,48 @@ test('Core Automation重启：已完成Run补结算一次；派发窗口无Run�
     expect(runtime.automations.list()[0]?.runCount).toBe(1)
     expect(runtime.automations.manager.listAutomationTriggers()).toHaveLength(2)
   } finally { await runtime.shutdown(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('日程按真实计时器唤醒 Pi SDK，读取最新 Todo 且不创建 Automation', async () => {
+  const prototype = ModelRuntime.prototype as unknown as Record<string, unknown>
+  const original = { stream: prototype.stream, streamSimple: prototype.streamSimple }
+  try {
+    await fixture(async runtime => {
+      const { workspaceId } = definition(runtime)
+      runtime.workspaces.update(workspaceId, { executionPreferences: { todoModel } })
+      const todo = runtime.planning.createTodo({ title: '材料汇总', workspaceId })
+      const transport = createScriptedTransport([{ textChunks: ['offline todo done'] }])
+      prototype.stream = transport.streamSimple
+      prototype.streamSimple = transport.streamSimple
+      expect(runtime.automations.list()).toHaveLength(0)
+      expect(runtime.automations.manager.listAutomationTriggers()).toHaveLength(0)
+      const startAt = Date.now() + 120
+      const event = runtime.planning.createCalendarEvent({ title: '评审前准备', startAt, todoId: todo.id, workspaceId,
+        todoPlan: { expectedUpdatedAt: todo.updatedAt, remind: false, target: todoModel } })
+      const movedAt = startAt + 450
+      runtime.planning.updateCalendarEvent({ id: event.id, expectedUpdatedAt: event.updatedAt, startAt: movedAt })
+      expect(runtime.planning.listTodoExecutions('pending')[0]?.startAt).toBe(movedAt)
+      await waitFor(() => Date.now() > startAt + 30)
+      expect(transport.calls).toHaveLength(0)
+      expect(runtime.listRuns()).toHaveLength(0)
+      runtime.planning.updateTodo({ id: todo.id, notes: 'latest-before-timer' })
+      // 不手调 tick：验证事务提交会主动重设计时器，且无窗口也能派发。
+      await waitFor(() => runtime.planning.getTodo(todo.id)?.execution?.finishedAt !== undefined)
+      const result = runtime.planning.getTodo(todo.id)!
+      expect(result.execution).toMatchObject({ status: 'succeeded', eventId: event.id, summary: 'offline todo done', waitingForUser: false })
+      expect(result.lastExecution).toMatchObject({ status: 'succeeded', summary: 'offline todo done', waitingForUser: false })
+      expect(result.status).toBe('open')
+      expect(result.sessionLinks.map(link => link.sessionId)).toContain(result.execution!.sessionId!)
+      expect(transport.calls).toHaveLength(1)
+      expect(runtime.listRuns()[0]?.id).toBe(result.execution?.runId)
+      expect(transport.calls[0]?.userTexts.join(' ')).toContain('latest-before-timer')
+      expect(transport.calls[0]?.toolNames).toContain('mcp__planning__get_todo')
+      expect(runtime.listRuns()).toHaveLength(1)
+      expect(runtime.automations.list()).toHaveLength(0)
+      expect(runtime.automations.manager.listAutomationTriggers()).toHaveLength(0)
+      expect(JSON.stringify(runtime.sessions.readMessages(result.execution!.sessionId!))).toContain('offline todo done')
+    }, false)
+  } finally { Object.assign(prototype, original) }
 })
 
 test('Core Automation真实Pi SDK离线transport执行且共享Run落终态', async () => {

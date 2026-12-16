@@ -200,7 +200,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
             'agent.work-contract.v1',
             'agent.turn-user-mcp.v1',
             'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
-            'planning', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
+            'planning', 'planning.todo-execution.v1', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
           // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
           // 账号凭据、渠道写入与用户画像不在此列（画像由领域操作单独管控）。
           ...(runtime ? ['resources.manage', CORE_RESOURCE_OPERATIONS_CAPABILITY, ...CORE_RESOURCE_OPERATIONS.map(coreResourceOperationCapability)] : []),
