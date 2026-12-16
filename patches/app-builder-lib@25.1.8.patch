@@ -1,0 +1,13 @@
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+index f5470bf52e923dc47266cea4684c76ef78ced451..6880ffda1dfa4453f85d9045a0af780252a6dfbd 100644
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -72,3 +72,7 @@
+ !macro x64_app_files
+-  File /oname=$PLUGINSDIR\app-64.${COMPRESSION_METHOD} "${APP_64}"
++  !ifdef PROFER_SHARED_X64_PAYLOAD
++    Call ProferWriteEmbeddedX64Payload
++  !else
++    File /oname=$PLUGINSDIR\app-64.${COMPRESSION_METHOD} "${APP_64}"
++  !endif
+ !macroend

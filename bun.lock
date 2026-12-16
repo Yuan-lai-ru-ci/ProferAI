@@ -41,7 +41,7 @@
     },
     "apps/core": {
       "name": "@profer/core-daemon",
-      "version": "0.1.29",
+      "version": "0.1.30",
       "bin": {
         "profer-core": "./src/index.ts",
       },
@@ -67,7 +67,7 @@
     },
     "apps/electron": {
       "name": "@profer/electron",
-      "version": "0.17.45",
+      "version": "0.17.46",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.316",
         "@anthropic-ai/sdk": "^0.93.0",
@@ -232,7 +232,7 @@
     },
     "packages/agent-provider-pi": {
       "name": "@profer/agent-provider-pi",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.29.0",
         "@profer/agent-runtime": "workspace:*",
@@ -252,7 +252,7 @@
     },
     "packages/agent-runtime": {
       "name": "@profer/agent-runtime",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
         "@profer/session-core": "workspace:*",
@@ -329,7 +329,7 @@
     },
     "packages/session-store": {
       "name": "@profer/session-store",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "dependencies": {
         "@profer/agent-runtime": "workspace:*",
         "@profer/project-core": "workspace:*",
@@ -344,7 +344,7 @@
     },
     "packages/shared": {
       "name": "@profer/shared",
-      "version": "0.1.62",
+      "version": "0.1.63",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
       },
@@ -413,6 +413,7 @@
   "patchedDependencies": {
     "@earendil-works/pi-ai@0.86.1": "patches/@earendil-works%2Fpi-ai@0.86.1.patch",
     "@earendil-works/pi-coding-agent@0.86.1": "patches/@earendil-works%2Fpi-coding-agent@0.86.1.patch",
+    "app-builder-lib@25.1.8": "patches/app-builder-lib@25.1.8.patch",
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch",
   },
   "overrides": {
