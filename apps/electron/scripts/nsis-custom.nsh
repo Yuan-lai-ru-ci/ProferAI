@@ -4,7 +4,7 @@
 !ifndef MUI_HEADERIMAGE
   !define MUI_HEADERIMAGE
   !define MUI_HEADERIMAGE_RIGHT
-  !define MUI_HEADERIMAGE_BITMAP "${PROJECT_DIR}/resources/installer/windows-header.bmp"
+  !define MUI_HEADERIMAGE_BITMAP "${PROJECT_DIR}\resources\installer\windows-header.bmp"
 !endif
 
 !ifndef BUILD_UNINSTALLER
@@ -61,7 +61,7 @@
         Quit
       ${EndIf}
       InitPluginsDir
-      File /oname=$PLUGINSDIR\dawn.bmp "${PROJECT_DIR}/resources/installer/windows-dawn.bmp"
+      File /oname=$PLUGINSDIR\dawn.bmp "${PROJECT_DIR}\resources\installer\windows-dawn.bmp"
       ${NSD_CreateBitmap} 0 0 100% 67% ""
       Pop $0
       ${NSD_SetStretchedImage} $0 "$PLUGINSDIR\dawn.bmp" $dawnBitmap
