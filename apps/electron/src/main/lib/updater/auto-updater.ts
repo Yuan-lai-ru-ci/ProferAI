@@ -5,8 +5,10 @@
  * 开发版：只检查最新 Release，并引导手动下载，不尝试覆盖源码目录。
  */
 
+import { getNativeUpdater } from './native-updater'
 import { autoUpdater } from 'electron-updater'
-import { BrowserWindow, app } from 'electron'
+import { type BrowserWindow, app } from 'electron'
+import { getIsQuitting, setQuitting } from '../app-lifecycle'
 import type { UpdateStatus } from './updater-types'
 import { UPDATER_IPC_CHANNELS } from './updater-types'
 import { runWithUpdateSourceFallback } from './update-fallback'
@@ -79,8 +81,9 @@ let quietStatusUpdates = false
 /** 更新状态并推送给渲染进程 */
 function setStatus(status: UpdateStatus): void {
   if (enforceManualUpdatePolicy()) return
+  if (currentStatus.status === 'error' && currentStatus.restartRequired) return
   if (!canReplaceUpdateStatus(currentStatus, status)) {
-    console.log(`[更新] 保留已下载状态，忽略迟到的 ${status.status} 事件`)
+    console.log(`[更新] 保留 ${currentStatus.status} 状态，忽略迟到的 ${status.status} 事件`)
     return
   }
   currentStatus = status
@@ -128,7 +131,7 @@ function lateEventIgnored(event: string): boolean {
  */
 function startBackgroundDownload(version: string, sources: readonly UpdateSource[], usedSource: UpdateSource): void {
   if (enforceManualUpdatePolicy()) return
-  if (currentStatus.status === 'downloading' || currentStatus.status === 'downloaded') {
+  if (currentStatus.status === 'downloading' || currentStatus.status === 'downloaded' || currentStatus.status === 'installing') {
     console.log('[更新] 已在下载中或已下载完成，跳过重复下载')
     return
   }
@@ -184,7 +187,7 @@ async function runDownloadWithFallback(version: string, candidates: readonly Upd
       await downloadOnce()
       return
     } catch (error) {
-      if (currentStatus.status === 'downloaded') return
+      if (currentStatus.status === 'downloaded' || currentStatus.status === 'installing') return
       failures.push(`${source.label}: ${errorMessage(error)}`)
       console.warn(`[更新] ${source.label} 下载失败，尝试下一个源:`, errorMessage(error))
       logLifecycle('update.download-failed', { source: source.id, error: errorMessage(error) })
@@ -479,6 +482,10 @@ function hasLiveInFlight(): boolean {
 /** 手动触发检查更新 */
 export async function checkForUpdates(): Promise<void> {
   if (enforceManualUpdatePolicy()) return
+  if (currentStatus.status === 'error' && currentStatus.restartRequired) {
+    win?.webContents?.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, currentStatus)
+    return
+  }
   // 开发版不能把安装包覆盖到源码目录，但可以检查最新 Release，方便开发期间及时获知
   // 新版本；真正安装仍由用户打开发布页下载正式安装包完成。
   if (!app.isPackaged) {
@@ -494,7 +501,7 @@ export async function checkForUpdates(): Promise<void> {
   }
 
   // 已在下载中或已下载完成，不重复检查
-  if (currentStatus.status === 'downloading' || currentStatus.status === 'downloaded') {
+  if (currentStatus.status === 'downloading' || currentStatus.status === 'downloaded' || currentStatus.status === 'installing') {
     console.log('[更新] 跳过检查：已在下载中或已下载完成')
     return
   }
@@ -507,18 +514,9 @@ export async function checkForUpdates(): Promise<void> {
   return trackInFlight(runUpdateCheck())
 }
 
-/**
- * 安装器接管后，主进程迟迟不退出时强制结束的预算。
- *
- * electron-updater 的 `quitAndInstall()` 是「先拉起安装器，再 app.quit()」：
- * - macOS：Squirrel 的 ShipIt 要等旧进程退出才替换 /Applications；
- * - Windows：NSIS 已经在 `doInstall()` 里启动，会一直等旧进程释放被占用的 exe。
- * 退出清理一旦被拖住（远控/FRP 队列挂起），用户看到的就是「点了重启没反应」
- * 「装完还是旧版本」。这里兼底硬退出：安装器已经接管，进程继续活着只会阻碍安装。
- */
-export const QUIT_AND_INSTALL_FORCE_EXIT_MS = timingFromEnv('PROFER_UPDATE_FORCE_EXIT_MS', 12_000)
-
-let installForceExitTimer: ReturnType<typeof setTimeout> | null = null
+// MacUpdater 在禁用退出自动安装时，直到用户点击才让 Squirrel 读取本地更新包。
+const MAC_PREPARE_TIMEOUT_MS = 120_000
+let stopWatchingInstall: ((rollback: boolean) => void) | undefined
 
 /**
  * 仅测试使用：重置模块级更新状态。
@@ -537,44 +535,83 @@ export function __resetUpdaterStateForTest(): void {
   downloadAttempt = 0
   lastDownloadProgressAt = 0
   quietStatusUpdates = false
-  cancelInstallForceExit()
+  stopWatchingInstall?.(true)
 }
 
-function cancelInstallForceExit(): void {
-  if (!installForceExitTimer) return
-  clearTimeout(installForceExitTimer)
-  installForceExitTimer = null
+function failInstall(error: unknown): void {
+  if (currentStatus.status !== 'installing') return
+  // Squirrel 不能取消准备，事件也不带请求 ID。失败后仅允许在新进程重试，
+  // 否则上次的就绪事件可能被当成新版本，导致未经确认的重启。
+  const restartRequired = !!stopWatchingInstall
+  stopWatchingInstall?.(true)
+  const message = errorMessage(error) + (restartRequired ? '。请重启 Profer 后重新检查更新。' : '')
+  logLifecycle('update.install-error', { message })
+  setStatus({ status: 'error', error: `准备安装更新失败：${message}`, restartRequired })
+}
+
+/** macOS 原生更新先关闭窗口，后发 app.before-quit；普通退出仍走 index.ts 的清理流程。 */
+function watchMacInstall(native: Electron.AutoUpdater): void {
+  let markedQuitting = false
+  const timer = setTimeout(() => {
+    failInstall(new Error('系统更新器准备超时'))
+  }, MAC_PREPARE_TIMEOUT_MS)
+  const beforeQuit = (): void => {
+    clearTimeout(timer)
+    if (!getIsQuitting()) {
+      markedQuitting = true
+      setQuitting()
+    }
+  }
+  const ready = (): void => {
+    // 6.8.9 构造时注册的原生监听器已先置位 squirrelDownloadedUpdate。
+    // 此刻才调用，避免 MacUpdater 自己挂上不可撤销的自动退出监听器。
+    if (currentStatus.status !== 'installing' || enforceManualUpdatePolicy()) return
+    try {
+      native.once('before-quit-for-update', beforeQuit)
+      autoUpdater.quitAndInstall()
+    } catch (error) {
+      failInstall(error)
+    }
+  }
+  stopWatchingInstall = (rollback) => {
+    native.removeListener('update-downloaded', ready)
+    clearTimeout(timer)
+    native.removeListener('before-quit-for-update', beforeQuit)
+    if (rollback && markedQuitting) setQuitting(false)
+    stopWatchingInstall = undefined
+  }
+  native.once('update-downloaded', ready)
+  native.checkForUpdates()
 }
 
 /** 退出并安装已下载的更新 */
 export function quitAndInstall(): void {
-  if (enforceManualUpdatePolicy()) return
-  // 移除所有窗口的 close 监听器，避免 preventDefault 阻止退出
-  for (const w of BrowserWindow.getAllWindows()) {
-    w.removeAllListeners('close')
-  }
-
-  // 延迟调用确保 IPC 响应已发送回渲染进程
+  if (enforceManualUpdatePolicy() || !app.isPackaged || currentStatus.status !== 'downloaded') return
+  const installing = { status: 'installing' as const, version: currentStatus.version }
+  setStatus(installing)
+  // 先回复 IPC；同一轮重复点击和迟到的下载事件不能重新发起安装。
   setImmediate(() => {
-    if (enforceManualUpdatePolicy()) return
-    const version = (currentStatus as { version?: string }).version
-    logLifecycle('update.install-start', { version })
-    // Windows 更新包使用带进度页的 NSIS assisted installer；静默模式会把安装过程完全隐藏，
-    // 用户只看到旧窗口关闭。显示安装进度，并由安装器完成页启动新版。
-    autoUpdater.quitAndInstall(false, false)
-    cancelInstallForceExit()
-    installForceExitTimer = setTimeout(() => {
-      installForceExitTimer = null
-      console.error(`[更新] ${QUIT_AND_INSTALL_FORCE_EXIT_MS}ms 内未退出，强制退出以完成安装`)
-      logLifecycle('update.install-force-exit', { version, timeoutMs: QUIT_AND_INSTALL_FORCE_EXIT_MS })
-      app.exit(0)
-    }, QUIT_AND_INSTALL_FORCE_EXIT_MS)
-    ;(installForceExitTimer as unknown as { unref?: () => void }).unref?.()
+    if (currentStatus !== installing || enforceManualUpdatePolicy()) return
+    try {
+      logLifecycle('update.install-start', { version: installing.version })
+      if (process.platform === 'win32') {
+        // BaseUpdater 非静默时忽略第二个参数，必须单独关闭 --force-run，由 NSIS 完成页处理。
+        autoUpdater.autoRunAppAfterInstall = false
+        autoUpdater.quitAndInstall(false, false)
+      } else if (process.platform === 'darwin') {
+        watchMacInstall(getNativeUpdater())
+      } else {
+        autoUpdater.quitAndInstall()
+      }
+    } catch (error) {
+      failInstall(error)
+    }
   })
 }
 
 /** 清理更新器资源（定时器等） */
 export function cleanupUpdater(): void {
+  stopWatchingInstall?.(false)
   if (checkInterval) {
     clearInterval(checkInterval)
     checkInterval = null
@@ -683,8 +720,7 @@ function setupPackagedAutoUpdater(): void {
   })
 
   autoUpdater.on('error', (err) => {
-    // 安装器根本没拉起来时不能留着强制退出定时器：否则会把正常运行的进程杀掉。
-    cancelInstallForceExit()
+    if (currentStatus.status === 'installing') return failInstall(err)
     if (lateEventIgnored('error')) return
     console.error('[更新] 更新出错:', err)
     logLifecycle('update.error', { message: err.message })

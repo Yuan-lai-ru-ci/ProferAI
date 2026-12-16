@@ -1,15 +1,16 @@
 /**
  * UpdateDialog - 自动更新弹窗
  *
- * 三阶段 UI：
+ * 更新流程：
  * 1. 发现新版本 → 显示版本信息和 release notes
  * 2. 下载中 → 显示进度条
- * 3. 下载完成 → 提供「立即重启」按钮
+ * 3. 下载完成 → 确认重启后显示准备状态，允许关闭
  */
 
 import * as React from 'react'
-import { useAtomValue } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { RotateCw } from 'lucide-react'
+import { toast } from 'sonner'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -22,15 +23,25 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from '@profer/ui/primitives/alert-dialog'
-import { updateStatusAtom } from '@/atoms/updater'
+import { UpdatePreparation } from './UpdatePreparation'
+import { installUpdateAtom, updateStatusAtom } from '@/atoms/updater'
 
 export function UpdateDialog(): React.ReactElement | null {
   const updateStatus = useAtomValue(updateStatusAtom)
+  const installUpdate = useSetAtom(installUpdateAtom)
   const [open, setOpen] = React.useState(false)
   const [notes, setNotes] = React.useState<string | null>(null)
   const [dialogVersion, setDialogVersion] = React.useState<string | null>(null)
   const shownVersionRef = React.useRef<string | null>(null)
   const postponedDownloadedVersionRef = React.useRef<string | null>(null)
+
+  const previousStatus = React.useRef(updateStatus.status)
+  React.useEffect(() => {
+    if (!open && previousStatus.current === 'installing' && updateStatus.status === 'error') {
+      toast.error(updateStatus.restartRequired ? '更新失败' : '更新失败，请在「设置 → 关于」中重新检查更新', { description: updateStatus.error })
+    }
+    previousStatus.current = updateStatus.status
+  }, [open, updateStatus.status, updateStatus.error, updateStatus.restartRequired])
 
   // 从本地内置 CHANGELOG 获取指定版本的更新内容
   const fetchNotes = React.useCallback((version: string) => {
@@ -69,6 +80,7 @@ export function UpdateDialog(): React.ReactElement | null {
     // 下载完成时如果弹窗已关闭，首次提醒用户；用户点过「稍后重启」后不再循环弹出。
     if (
       updateStatus.status === 'downloaded' &&
+      !updateStatus.manualUrl &&
       updateStatus.version &&
       !open &&
       postponedDownloadedVersionRef.current !== updateStatus.version
@@ -80,7 +92,7 @@ export function UpdateDialog(): React.ReactElement | null {
       }
       setOpen(true)
     }
-  }, [updateStatus.status, updateStatus.version, open, dialogVersion, fetchNotes])
+  }, [updateStatus.status, updateStatus.version, updateStatus.manualUrl, open, dialogVersion, fetchNotes])
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && updateStatus.status === 'downloaded' && dialogVersion) {
@@ -89,19 +101,38 @@ export function UpdateDialog(): React.ReactElement | null {
     setOpen(nextOpen)
   }
 
-  const handleQuitAndInstall = (): void => {
-    window.electronAPI.updater?.quitAndInstall()
-  }
-
   const formatBytes = (bytes: number): string => {
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   }
 
-  if (!dialogVersion) return null
+  if (!dialogVersion || updateStatus.manualUrl) return null
 
   const isDownloading = updateStatus.status === 'downloading'
   const isDownloaded = updateStatus.status === 'downloaded'
+
+  if (updateStatus.status === 'installing' || updateStatus.status === 'error') {
+    const failed = updateStatus.status === 'error'
+    return (
+      <AlertDialog open={open} onOpenChange={handleOpenChange}>
+        <AlertDialogContent className="max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{failed ? '更新失败' : `Profer v${updateStatus.version}`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {failed ? (
+                <span role="alert" className="break-words text-destructive">
+                  {updateStatus.error}{!updateStatus.restartRequired && ' 请在「设置 → 关于」中重新检查更新。'}
+                </span>
+              ) : <UpdatePreparation />}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{failed ? '关闭' : '后台继续'}</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    )
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
@@ -148,7 +179,10 @@ export function UpdateDialog(): React.ReactElement | null {
           {isDownloaded ? (
             <>
               <AlertDialogCancel>稍后重启</AlertDialogCancel>
-              <AlertDialogAction onClick={handleQuitAndInstall}>
+              <AlertDialogAction onClick={(event) => {
+                event.preventDefault()
+                void installUpdate()
+              }}>
                 <RotateCw className="h-4 w-4 mr-1.5" />
                 立即重启更新
               </AlertDialogAction>

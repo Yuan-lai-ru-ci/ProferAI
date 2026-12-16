@@ -23,16 +23,9 @@ declare module '*.mp3' {
   export default src
 }
 
-/** 更新状态（与 updater-types.ts 保持一致） */
-interface UpdateStatus {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'disabled' | 'error'
-  version?: string
-  releaseNotes?: string
-  progress?: { percent: number; transferred: number; total: number; bytesPerSecond: number }
-  error?: string
-}
+type UpdateStatus = import('./atoms/updater').UpdateStatus
 
-/** 更新 API（仅版本检测，不自动下载/安装） */
+/** 更新 API */
 interface UpdaterAPI {
   checkForUpdates: () => Promise<void>
   getStatus: () => Promise<UpdateStatus>

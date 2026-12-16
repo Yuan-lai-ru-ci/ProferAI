@@ -179,19 +179,21 @@ mac:
       arch:
         - arm64
 
-# DMG 布局
-# 保持简单的应用 + Applications 链接，避免本地无签名验证引入额外主题资源依赖。
+# 日出背景的箭头中心在 (320, 290)，图标和名称由 Finder 绘制。
+# dmg-builder 自动将同名 @2x.png 与标准图合并为 Retina TIFF。
 dmg:
+  background: resources/installer/dmg-dawn.png
+  iconSize: 88
   contents:
-    - x: 130
-      y: 220
-    - x: 410
-      y: 220
+    - x: 165
+      y: 290
+    - x: 475
+      y: 290
       type: link
       path: /Applications
   window:
-    width: 540
-    height: 380
+    width: 640
+    height: 420
 
 # Linux CLI 与 macOS 同名，但仍按平台精确复制，避免未来 Linux 构建回归。
 linux:
@@ -242,8 +244,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  # 注入 NSIS 自定义段：安装前关闭仍在运行的 Profer（含 --quit 优雅退出
-  # 与 /F 兜底），安装完成后刷新 Windows Shell 图标缓存。
+  # 安装前请求仍在运行的 Profer 正常退出；安装完成后刷新 Windows Shell 图标缓存。
   # 覆盖安装到同一路径时，避免任务栏/桌面快捷方式仍显示旧（electron 默认）图标。
   include: scripts/nsis-custom.nsh
 

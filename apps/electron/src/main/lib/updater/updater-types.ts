@@ -12,8 +12,9 @@ export type UpdateStatus =
   | { status: 'available'; version: string; releaseNotes?: string; manualUrl?: string }
   | { status: 'downloading'; version: string; progress: DownloadProgress }
   | { status: 'downloaded'; version: string }
+  | { status: 'installing'; version: string }
   | { status: 'not-available' }
-  | { status: 'error'; error: string }
+  | { status: 'error'; error: string; restartRequired?: boolean }
 
 /** 下载进度 */
 export interface DownloadProgress {

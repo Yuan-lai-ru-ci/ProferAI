@@ -1600,22 +1600,8 @@ export interface ElectronAPI {
   /** 更新 API */
   updater?: {
     checkForUpdates: () => Promise<void>
-    getStatus: () => Promise<{
-      status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'disabled' | 'error'
-      version?: string
-      releaseNotes?: string
-      manualUrl?: string
-      progress?: { percent: number; transferred: number; total: number; bytesPerSecond: number }
-      error?: string
-    }>
-    onStatusChanged: (callback: (status: {
-      status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'disabled' | 'error'
-      version?: string
-      releaseNotes?: string
-      manualUrl?: string
-      progress?: { percent: number; transferred: number; total: number; bytesPerSecond: number }
-      error?: string
-    }) => void) => () => void
+    getStatus: () => Promise<import('../main/lib/updater/updater-types').UpdateStatus>
+    onStatusChanged: (callback: (status: import('../main/lib/updater/updater-types').UpdateStatus) => void) => () => void
     quitAndInstall: () => Promise<void>
     /** 版本更新日志（内置本地 CHANGELOG） */
     getChangelog: () => Promise<ChangelogEntry[]>

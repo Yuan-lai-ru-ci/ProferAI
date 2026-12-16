@@ -17,17 +17,36 @@ export interface DownloadProgress {
 
 /** 更新状态 */
 export interface UpdateStatus {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'disabled' | 'error'
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'not-available' | 'disabled' | 'error'
   version?: string
   releaseNotes?: string
   /** 开发版只能手动下载正式安装包时使用。 */
   manualUrl?: string
   progress?: DownloadProgress
   error?: string
+  restartRequired?: boolean
 }
 
 /** 更新状态 atom */
 export const updateStatusAtom = atom<UpdateStatus>({ status: 'idle' })
+
+/** 两个入口共享同步门禁，IPC 返回并不代表原生安装程序已完成接管。 */
+export const installUpdateAtom = atom(null, async (get, set) => {
+  const current = get(updateStatusAtom)
+  if (current.status !== 'downloaded' || !current.version || current.manualUrl) return
+  const version = current.version
+  set(updateStatusAtom, { status: 'installing', version })
+  try {
+    const updater = window.electronAPI.updater
+    if (!updater) throw new Error('当前构建不支持应用内安装')
+    await updater.quitAndInstall()
+  } catch (cause) {
+    const latest = get(updateStatusAtom)
+    if (latest.status === 'installing' && latest.version === version) {
+      set(updateStatusAtom, { status: 'error', error: cause instanceof Error ? cause.message : String(cause) })
+    }
+  }
+})
 
 /** 是否有可用更新（包含已下载完成） */
 export const hasUpdateAtom = atom((get) => {

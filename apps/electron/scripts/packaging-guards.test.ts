@@ -67,7 +67,10 @@ test('Windows 安装器只在旧进程存在时等待，并对进程探测失败
   const nsis = readFileSync(join(import.meta.dir, 'nsis-custom.nsh'), 'utf8')
   expect(nsis).toContain('tasklist exit code $0')
   expect(nsis).not.toContain('Sleep 2000')
-  expect(nsis).toContain('${If} $R9 < 12')
+  expect(nsis).toContain('${If} $5 >= 12000')
+  expect(nsis).toContain('MB_RETRYCANCEL')
+  expect(nsis).toContain('/SD IDCANCEL IDRETRY profer_wait_')
+  expect(nsis).not.toMatch(/taskkill|ExecShell "runas"/i)
   expect(nsis).toContain('--quit')
 })
 
@@ -204,13 +207,27 @@ describe('平台打包入口配置', () => {
     // 窗口图标用改名后的副本，安装器不再改写旧版注册表引用的路径。
     expect(commonResources).toContain('from: resources/icon.ico\n    to: app-icon.ico')
 
-    // 安装前必须先关掉还在托盘里的 Profer，并且有 /F 与提权兜底。
+    // 安装前必须先关掉还在托盘里的 Profer，超时不能强制终止。
     expect(config).toContain('include: scripts/nsis-custom.nsh')
     const nsisInclude = readFileSync(join(appDir, 'scripts', 'nsis-custom.nsh'), 'utf8')
     expect(nsisInclude).toContain('!macro customCheckAppRunning')
     expect(nsisInclude).toContain('--quit')
-    expect(nsisInclude).toContain('taskkill.exe" /F /T /IM ${APP_EXECUTABLE_FILENAME}')
-    expect(nsisInclude).toContain('ExecShell "runas"')
+    expect(nsisInclude).toContain('!macro customUnInit')
+  })
+
+  test('Windows 初装只选一次位置与快捷方式，更新直接展示安装进度并启动新版', () => {
+    const nsis = readFileSync(join(import.meta.dir, 'nsis-custom.nsh'), 'utf8')
+    expect(nsis).toContain('!undef allowToChangeInstallationDirectory')
+    expect(nsis).toContain('Page custom DawnShow DawnLeave')
+    expect(nsis).toMatch(/Function DawnShow\s+\$\{If\} \$\{isUpdated\}\s+\$\{OrIf\} [^\n]+\s+Abort/)
+    expect(nsis).toContain('windows-dawn.bmp')
+    expect(nsis).toContain('nsDialogs::SelectFolderDialog')
+    expect(nsis).toContain('NSD_GetState')
+    expect(nsis).toContain('!define /redef isNoDesktopShortcut')
+    expect(nsis).toContain('MUI_PAGE_CUSTOMFUNCTION_SHOW DawnProgress')
+    expect(nsis).toContain('MUI_PAGE_CUSTOMFUNCTION_PRE DawnFinish')
+    expect(nsis).toMatch(/Function DawnFinish\s+\$\{If\} \$\{isUpdated\}\s+HideWindow\s+Call DawnStart\s+Abort/)
+    expect(nsis).toContain('StrCpy $1 "--updated"')
   })
 
   test('Given Windows 发布脚本 When 启动构建 Then 宿主门禁总是最先执行', () => {

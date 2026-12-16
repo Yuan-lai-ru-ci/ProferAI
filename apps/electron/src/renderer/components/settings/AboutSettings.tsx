@@ -28,7 +28,8 @@ import {
   SelectValue,
 } from '@profer/ui/primitives/select'
 import { Alert, AlertDescription } from '@profer/ui/primitives/alert'
-import { updateStatusAtom, updaterAvailableAtom, checkForUpdates } from '@/atoms/updater'
+import { UpdatePreparation } from './UpdatePreparation'
+import { installUpdateAtom, updateStatusAtom, updaterAvailableAtom, checkForUpdates } from '@/atoms/updater'
 import {
   environmentCheckResultAtom,
   hasEnvironmentIssuesAtom,
@@ -68,8 +69,8 @@ function UpdateCard(): React.ReactElement | null {
   const [checkError, setCheckError] = React.useState<string | null>(null)
   const checkingRef = React.useRef(false)
   const [restartOpen, setRestartOpen] = React.useState(false)
-  const [restarting, setRestarting] = React.useState(false)
-  const restartRef = React.useRef(false)
+  const installUpdate = useSetAtom(installUpdateAtom)
+  const canInstall = status.status === 'downloaded' && !!status.version && !status.manualUrl
 
   const handleCheck = async (): Promise<void> => {
     if (checkingRef.current) return
@@ -93,19 +94,6 @@ function UpdateCard(): React.ReactElement | null {
       checkingRef.current = false
       setChecking(false)
     }
-  }
-
-  const handleQuitAndInstall = async (): Promise<void> => {
-    if (restartRef.current) return
-    restartRef.current = true
-    setRestarting(true)
-    setCheckError(null)
-    try {
-      if (!window.electronAPI.updater) throw new Error('当前构建不支持应用内安装')
-      await window.electronAPI.updater.quitAndInstall()
-      setRestartOpen(false)
-    } catch (cause) { setCheckError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { restartRef.current = false; setRestarting(false) }
   }
 
   const handleOpenManualUpdate = (): void => {
@@ -160,7 +148,7 @@ function UpdateCard(): React.ReactElement | null {
           <StatusText status={status.status} version={status.version} error={status.error} manual={!!status.manualUrl} />
 
           {/* 操作按钮 */}
-          {status.manualUrl && status.status === 'available' ? (
+          {status.status === 'installing' || status.restartRequired ? null : status.manualUrl && status.status === 'available' ? (
             <button
               onClick={handleOpenManualUpdate}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
@@ -168,7 +156,7 @@ function UpdateCard(): React.ReactElement | null {
               <ExternalLink className="h-3.5 w-3.5" />
               打开下载页
             </button>
-          ) : status.status === 'downloaded' ? (
+          ) : canInstall ? (
             <button
               onClick={() => setRestartOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
@@ -192,7 +180,7 @@ function UpdateCard(): React.ReactElement | null {
           )}
         </div>
       </SettingsRow>
-      {checkError && <div role="alert" className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs text-destructive"><AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />检查更新失败：{checkError}<Button size="sm" variant="outline" onClick={() => void handleCheck()}>重试</Button></div>}
+      {checkError && status.status !== 'installing' && <div role="alert" className="flex flex-wrap items-center gap-2 px-4 pb-3 text-xs text-destructive"><AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />检查更新失败：{checkError}<Button size="sm" variant="outline" onClick={() => void handleCheck()}>重试</Button></div>}
 
       {/* Release Notes（新版本可用时显示） */}
       {status.status === 'available' && hasReleaseNotes && (
@@ -227,11 +215,17 @@ function UpdateCard(): React.ReactElement | null {
           )}
         </div>
       )}
-      <AlertDialog open={restartOpen} onOpenChange={(open) => { if (!restartRef.current) setRestartOpen(open) }}>
+      <AlertDialog open={restartOpen && canInstall} onOpenChange={setRestartOpen}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>重启并安装更新？</AlertDialogTitle><AlertDialogDescription>应用将关闭并安装已下载的版本。请先完成或保存正在进行的工作。</AlertDialogDescription></AlertDialogHeader>
-          {checkError && <p role="alert" className="text-sm text-destructive">{checkError}</p>}
-          <AlertDialogFooter><AlertDialogCancel disabled={restarting}>取消</AlertDialogCancel><AlertDialogAction disabled={restarting} onClick={(event) => { event.preventDefault(); void handleQuitAndInstall() }}>{restarting ? '正在重启…' : '重启并安装'}</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              setRestartOpen(false)
+              setCheckError(null)
+              void installUpdate()
+            }}>重启并安装</AlertDialogAction>
+          </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </SettingsCard>
@@ -264,6 +258,8 @@ function StatusText({ status, version, error, manual }: {
           正在下载 v{version}
         </span>
       )
+    case 'installing':
+      return <UpdatePreparation />
     case 'downloaded':
       return (
         <span className="text-xs text-primary flex items-center gap-1">
@@ -282,7 +278,7 @@ function StatusText({ status, version, error, manual }: {
       return (
         <span role="alert" className="text-xs text-destructive flex items-center gap-1" title={error}>
           <AlertCircle className="h-3 w-3" />
-          {error ? `检查失败：${error}` : '检查失败，可重试'}
+          {error ? `更新失败：${error}` : '更新失败，可重试'}
         </span>
       )
     default:

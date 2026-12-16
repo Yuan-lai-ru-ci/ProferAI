@@ -5,5 +5,7 @@ import type { UpdateStatus } from './updater-types'
  * 否则用户会看见“检查失败”而失去“立即重启更新”入口。
  */
 export function canReplaceUpdateStatus(current: UpdateStatus, next: UpdateStatus): boolean {
+  if (current.status === 'installing') return next.status === 'error'
+  if (next.status === 'installing') return current.status === 'downloaded' && current.version === next.version
   return current.status !== 'downloaded' || next.status === 'downloaded'
 }

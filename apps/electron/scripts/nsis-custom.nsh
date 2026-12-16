@@ -1,21 +1,129 @@
-; ============================================================================
-; Profer NSIS 自定义段
-;
-; 1) customCheckAppRunning / customUnInit：安装、卸载前把仍在运行的 Profer 关干净。
-;    Profer 在 Windows 上点击关闭只隐藏到托盘（src/main/index.ts），
-;    NSIS 默认只做「taskkill 不带 /F → 等 2s」，拿不到退出信号就走到
-;    “Profer 无法关闭”，用户只能手动结束进程，甚至去删安装目录里的文件。
-;    这里改为：先发 --quit 让应用走正常退出清理（会话落盘、远控/持久化收尾），
-;    再 /F /T 强杀（含子进程），仍失败时用 UAC 提权再杀一次（应用以管理员
-;    身份运行时非提权 taskkill 必然 Access denied），最后才提示用户手动处理。
-;
-; 2) customInstall：刷新 Windows Shell 图标缓存，覆盖安装后立刻显示新图标。
-;
-; 只用 NSIS 内置命令 + nsExec + LogicLib；任何一步失败都不会让安装停在
-; 没有提示的状态。
-; ============================================================================
-
 !include "LogicLib.nsh"
+
+; assistedInstaller.nsh 仍负责安装范围、原生文件进度、卸载与静默安装。
+!ifndef MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE_RIGHT
+  !define MUI_HEADERIMAGE_BITMAP "${PROJECT_DIR}/resources/installer/windows-header.bmp"
+!endif
+
+!ifndef BUILD_UNINSTALLER
+  ; 用单页替代目录页。只在初装时选父目录，始终追加独立的应用子目录。
+  !ifdef allowToChangeInstallationDirectory
+    !undef allowToChangeInstallationDirectory
+  !endif
+  Var dawnPath
+  Var dawnDesktop
+  Var dawnBitmap
+  Var dawnSkipLink
+
+  ; 保留 builder 的命令行开关，不创建再删除用户已有的同名快捷方式。
+  !define /redef isNoDesktopShortcut `$dawnSkipLink == "true"`
+
+  !macro customInstallMode
+    ; 明确指定范围仍交给模板；并存两种安装时保留选择，避免更新错误副本。
+    ${IfNot} ${isForAllUsers}
+    ${AndIfNot} ${isForCurrentUser}
+      ${If} $perMachineInstallationFolder == ""
+        StrCpy $isForceCurrentInstall "1"
+      ${ElseIf} $perUserInstallationFolder == ""
+        StrCpy $isForceMachineInstall "1"
+      ${EndIf}
+    ${EndIf}
+  !macroend
+
+  !macro customPageAfterChangeDir
+    Page custom DawnShow DawnLeave
+
+    Function DawnBrowse
+      Pop $0
+      nsDialogs::SelectFolderDialog "选择安装位置" "$INSTDIR"
+      Pop $0
+      ${If} $0 != "error"
+        ${GetFileName} "$0" $1
+        ${If} $1 != "${APP_FILENAME}"
+          GetFullPathName $0 "$0\${APP_FILENAME}"
+        ${EndIf}
+        StrCpy $INSTDIR $0
+        ${NSD_SetText} $dawnPath "$INSTDIR"
+      ${EndIf}
+    FunctionEnd
+
+    Function DawnShow
+      ${If} ${isUpdated}
+      ${OrIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        Abort
+      ${EndIf}
+      !insertmacro MUI_HEADER_TEXT "安装 ${PRODUCT_NAME}" "版本 ${VERSION}"
+      nsDialogs::Create 1018
+      Pop $0
+      ${If} $0 == error
+        Quit
+      ${EndIf}
+      InitPluginsDir
+      File /oname=$PLUGINSDIR\dawn.bmp "${PROJECT_DIR}/resources/installer/windows-dawn.bmp"
+      ${NSD_CreateBitmap} 0 0 100% 67% ""
+      Pop $0
+      ${NSD_SetStretchedImage} $0 "$PLUGINSDIR\dawn.bmp" $dawnBitmap
+      ${NSD_CreateLabel} 0 73% 16% 12u "安装位置"
+      Pop $0
+      ${NSD_CreateText} 17% 71% 65% 13u "$INSTDIR"
+      Pop $dawnPath
+      SendMessage $dawnPath ${EM_SETREADONLY} 1 0
+      ${NSD_CreateButton} 84% 70% 16% 15u "更改…"
+      Pop $0
+      ${NSD_OnClick} $0 DawnBrowse
+      ${NSD_CreateCheckbox} 0 87% 100% 12u "创建桌面快捷方式"
+      Pop $dawnDesktop
+      ${If} ${isNoDesktopShortcut}
+        EnableWindow $dawnDesktop 0
+      ${Else}
+        ${NSD_Check} $dawnDesktop
+      ${EndIf}
+      GetDlgItem $0 $HWNDPARENT 1
+      ${NSD_SetText} $0 "立即安装"
+      nsDialogs::Show
+      ${NSD_FreeImage} $dawnBitmap
+    FunctionEnd
+
+    Function DawnLeave
+      ${NSD_GetState} $dawnDesktop $0
+      ${If} $0 == ${BST_UNCHECKED}
+        StrCpy $dawnSkipLink "true"
+      ${EndIf}
+    FunctionEnd
+
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW DawnProgress
+    Function DawnProgress
+      ${If} ${isUpdated}
+        !insertmacro MUI_HEADER_TEXT "正在更新 ${PRODUCT_NAME}" "更新至 ${VERSION} 后将自动启动。"
+      ${Else}
+        !insertmacro MUI_HEADER_TEXT "正在安装 ${PRODUCT_NAME}" "版本 ${VERSION}"
+      ${EndIf}
+    FunctionEnd
+  !macroend
+
+  !macro customFinishPage
+    Function DawnStart
+      StrCpy $1 ""
+      ${If} ${isUpdated}
+        StrCpy $1 "--updated"
+      ${EndIf}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    FunctionEnd
+    Function DawnFinish
+      ${If} ${isUpdated}
+        HideWindow
+        Call DawnStart
+        Abort
+      ${EndIf}
+    FunctionEnd
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE DawnFinish
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_FUNCTION DawnStart
+    !insertmacro MUI_PAGE_FINISH
+  !macroend
+!endif
 
 ; 探测 ${APP_EXECUTABLE_FILENAME} 是否有进程在跑，结果写入 $R8（"1"/"0"）。
 ; nsExec 返回命令退出码与输出；tasklist 查询失败时以非零退出码失败关闭。
@@ -36,88 +144,66 @@
   ${EndIf}
 !macroend
 
-; 关闭仍在运行的 Profer。_tag 给标签加后缀：同一个脚本里可能插入多次
-; （安装段 / 卸载初始化），而 NSIS 标签不能重名。
-!macro PROFER_STOP_APP _tag
-  StrCpy $R7 "0"
-
-  profer_close_check_${_tag}:
-    !insertmacro PROFER_DETECT_APP_RUNNING
-    ${If} $R8 == "0"
-      Goto profer_close_done_${_tag}
-    ${EndIf}
-
-    ; 第 1 步：请求应用自己退出。--quit 走第二实例通道，主进程正常退出清理
-    ; （会话落盘 + 远控/持久化收尾）。给足 12s，和主进程 quitAndInstall 的
-    ; 强制退出预算一致，不要在写盘中途 /F。
-    ; 0.16.22 及更早版本不识别该参数，最多只会把主窗口叫出来一次，随后由下一步兜底。
-    ${If} $R7 == "0"
-      DetailPrint `Closing running "${PRODUCT_NAME}"...`
-      ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-        Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit'
+; 仅安装进度页已有显示区域；卸载与 UAC 初始化阶段不向不存在的控件写入。
+!macro PROFER_PROGRESS _tag _message
+  !if "${_tag}" == "check"
+    !ifndef BUILD_UNINSTALLER
+      ${IfNot} ${Silent}
+        SetDetailsPrint textonly
+        DetailPrint "${_message}"
+        SetDetailsPrint none
       ${EndIf}
-      StrCpy $R9 "0"
-      profer_quit_wait_${_tag}:
-        Sleep 1000
+    !endif
+  !endif
+!macroend
+
+; 正常退出只能请求一次。应用内更新已由主进程主动退出，避免二次拉起。
+!macro PROFER_STOP_APP _tag
+  !insertmacro PROFER_DETECT_APP_RUNNING
+  ${If} $R8 == "1"
+    ${IfNot} ${isUpdated}
+    ${AndIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit'
+    ${EndIf}
+    !insertmacro PROFER_PROGRESS ${_tag} "正在等待旧版 ${PRODUCT_NAME} 退出…"
+    profer_wait_${_tag}:
+      System::Call 'kernel32::GetTickCount() i.r4'
+      ${Do}
+        Sleep 250
         !insertmacro PROFER_DETECT_APP_RUNNING
         ${If} $R8 == "0"
-          Goto profer_close_done_${_tag}
+          ${ExitDo}
         ${EndIf}
-        IntOp $R9 $R9 + 1
-        ${If} $R9 < 12
-          Goto profer_quit_wait_${_tag}
+        System::Call 'kernel32::GetTickCount() i.r5'
+        IntOp $5 $5 - $4
+        ${If} $5 >= 12000
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+            "${PRODUCT_NAME} 仍在运行。请保存工作并从系统托盘退出，然后重试。" \
+            /SD IDCANCEL IDRETRY profer_wait_${_tag}
+          SetErrorLevel 1
+          Abort
         ${EndIf}
-      StrCpy $R7 "1"
-      Goto profer_close_check_${_tag}
-    ${EndIf}
-
-    ; 第 2 步：强制结束（/T 连子进程一起），再等句柄释放。
-    ${If} $R7 == "1"
-      DetailPrint `Stopping "${PRODUCT_NAME}"...`
-      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM ${APP_EXECUTABLE_FILENAME}'
-      Pop $0
-      Pop $1
-      Sleep 3000
-      StrCpy $R7 "2"
-      Goto profer_close_check_${_tag}
-    ${EndIf}
-
-    ; 第 3 步：提权再杀一次。应用以管理员权限运行时，非提权 taskkill 会 Access denied。
-    ; 静默安装（应用内更新）不弹 UAC：宁可让安装失败，也不能在无人值守时卡住。
-    ${If} $R7 == "2"
-      ${IfNot} ${Silent}
-        ExecShell "runas" "$SYSDIR\taskkill.exe" "/F /T /IM ${APP_EXECUTABLE_FILENAME}" SW_HIDE
-        Sleep 3000
-      ${EndIf}
-      StrCpy $R7 "3"
-      Goto profer_close_check_${_tag}
-    ${EndIf}
-
-    ; 仍有进程：给出可执行的指引，而不是让用户去删文件。
-    ${If} ${Silent}
-      DetailPrint `${PRODUCT_NAME} 仍在运行，安装无法继续。`
-      Abort
-    ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
-      "${PRODUCT_NAME} 仍在运行，安装无法继续。$\r$\n$\r$\n请在任务管理器中结束所有 ${APP_EXECUTABLE_FILENAME} 进程（若它以管理员权限运行，结束它也需要管理员权限），然后点击“重试”。" \
-      IDRETRY profer_close_retry_${_tag}
-    Abort
-
-    profer_close_retry_${_tag}:
-      StrCpy $R7 "1"
-      Goto profer_close_check_${_tag}
-
-  profer_close_done_${_tag}:
+      ${Loop}
+    !insertmacro PROFER_PROGRESS ${_tag} "正在安装 ${PRODUCT_NAME} ${VERSION}…"
+  ${EndIf}
 !macroend
 
 !macro customCheckAppRunning
   !insertmacro PROFER_STOP_APP check
 !macroend
 
-; assisted 卸载在非静默模式下不会走 CHECK_APP_RUNNING；不先关掉进程就删不干净
-; 安装目录，用户下次还得再卸一遍。这里在 un.onInit 里补上同样的关闭逻辑。
+; 模板跳过 UAC 内层实例的 CHECK_APP_RUNNING；在写入前补上检查。
+!macro customInit
+  ${StdUtils.TestParameter} $dawnSkipLink "no-desktop-shortcut"
+  ${If} ${UAC_IsInnerInstance}
+    !insertmacro PROFER_STOP_APP elevated
+  ${EndIf}
+!macroend
+
 !macro customUnInit
-  !insertmacro PROFER_STOP_APP uninit
+  ${IfNot} ${Silent}
+    !insertmacro PROFER_STOP_APP uninit
+  ${EndIf}
 !macroend
 
 !macro customInstall
