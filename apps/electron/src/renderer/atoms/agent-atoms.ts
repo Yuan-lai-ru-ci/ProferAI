@@ -1302,7 +1302,6 @@ export const currentAgentTurnSuggestionAtom = atom<string | null>((get) => {
 
 export type AgentSessionTaskPanelMode = 'closed' | 'open' | 'history'
 export const agentSessionTaskPanelModeAtomFamily = atomFamily((_sessionId: string) => atom<AgentSessionTaskPanelMode>('closed'))
-export const reviewedBackgroundTaskFailuresAtomFamily = atomFamily((_sessionId: string) => atom<string[]>([]))
 
 /**
  * 后台任务数据结构

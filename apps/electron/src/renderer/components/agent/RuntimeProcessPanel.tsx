@@ -1,8 +1,8 @@
 import * as React from 'react'
 import { useAtom, useAtomValue, useStore } from 'jotai'
-import { Check, ChevronDown, ChevronUp, CircleAlert, ExternalLink, Loader2, RefreshCw, Square, Terminal } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, ExternalLink, History, Loader2, RefreshCw, Square, Terminal } from 'lucide-react'
 import type { BackgroundCommandSnapshot, SessionProcessInfo, SDKBackgroundTaskSummary } from '@profer/shared'
-import { sdkBackgroundTasksAtomFamily, agentSessionTaskPanelModeAtomFamily, reviewedBackgroundTaskFailuresAtomFamily } from '@/atoms/agent-atoms'
+import { sdkBackgroundTasksAtomFamily, agentSessionTaskPanelModeAtomFamily } from '@/atoms/agent-atoms'
 import { ScrollRegion } from '../ai-elements/scroll-region'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -43,28 +43,28 @@ export function serviceUrl(proc: SessionProcessInfoWithSdkTask, remote: boolean)
 
 interface TaskRailProps {
   count: number
-  failedCount: number
   open: boolean
   onToggle: () => void
   children: React.ReactNode
   latest?: BackgroundCommandSnapshot['status']
 }
 
-export function TaskRail({ count, failedCount, open, onToggle, children, latest }: TaskRailProps) {
+export function TaskRail({ count, open, onToggle, children, latest }: TaskRailProps) {
   const regionId = React.useId()
   const Chevron = open ? ChevronDown : ChevronUp
-  const finished = latest === 'stopped' ? '后台命令已停止' : '后台命令已完成'
+  const { Icon, label, iconClass } = count > 0
+    ? { Icon: Loader2, label: `${count} 个任务运行中`, iconClass: 'animate-spin' }
+    : latest === 'completed'
+      ? { Icon: Check, label: '后台命令已完成', iconClass: 'text-success' }
+      : latest === 'stopped'
+        ? { Icon: Square, label: '后台命令已停止', iconClass: '' }
+        : { Icon: History, label: '后台任务历史', iconClass: '' }
   return (
     <section aria-label="后台任务与服务" className="service-rail relative min-w-0 rounded-t-[24px] border-x-[0.5px] border-t-[0.5px] border-border bg-muted/25 pb-5">
       <button type="button" aria-expanded={open} aria-controls={open ? regionId : undefined} onClick={onToggle}
         className="flex h-9 w-full items-center gap-2 rounded-t-[24px] px-4 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus/30">
-        {count > 0 ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
-          : failedCount ? <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-            : latest === 'stopped' ? <Square className="size-3.5 shrink-0" /> : <Check className="size-3.5 shrink-0 text-success" />}
-        <span className="flex min-w-0 flex-1 items-center gap-2" aria-live="polite">
-          {count > 0 ? <span className="truncate">{count} 个任务运行中</span> : !failedCount && <span className="truncate">{finished}</span>}
-          {failedCount > 0 && <span className="shrink-0 text-destructive">{failedCount} 项失败</span>}
-        </span>
+        <Icon className={`size-3.5 shrink-0 ${iconClass}`} />
+        <span className="min-w-0 flex-1 truncate text-left" aria-live="polite">{label}</span>
         <Chevron className="size-3.5 shrink-0" />
       </button>
       {open && <ScrollRegion id={regionId} role="region" aria-label="任务和服务列表"
@@ -91,9 +91,7 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
   const sdkTasks = useAtomValue(sdkBackgroundTasksAtomFamily(sessionId))
   const extra = extraSdkTasks(sdkTasks, activeIds)
   const [registeredCount, setRegisteredCount] = React.useState(0)
-  const [reviewed, setReviewed] = useAtom(reviewedBackgroundTaskFailuresAtomFamily(sessionId))
   const latest = finished[0]
-  const failures = finished.filter(t => t.status === 'failed' && !reviewed.includes(t.taskId))
   const count = sdkTaskServiceCount(sdkTasks, registeredCount, activeIds)
 
   // 折叠时只读归属登记数，完整列表在展开后获取。
@@ -113,12 +111,12 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
     return () => { version++; off() }
   }, [sessionId])
 
-  const noticeUntil = latest && latest.status !== 'failed' ? (latest.endedAt ?? latest.startedAt) + COMPLETION_NOTICE_MS : 0
+  const noticeUntil = latest ? (latest.endedAt ?? latest.startedAt) + COMPLETION_NOTICE_MS : 0
   const previousCount = React.useRef(0)
   React.useEffect(() => {
     const wasRunning = previousCount.current > 0
     previousCount.current = count
-    if (count || failures.length) {
+    if (count) {
       if (mode === 'history') setMode('closed')
       return
     }
@@ -128,18 +126,13 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
     if (remaining <= 0) { setMode('history'); return }
     const timer = window.setTimeout(() => setMode('history'), remaining)
     return () => window.clearTimeout(timer)
-  }, [count, failures.length, mode, latest, noticeUntil, open, viewingOutput, setMode])
+  }, [count, mode, latest, noticeUntil, open, viewingOutput, setMode])
 
   // 恢复旧会话时首帧就隐藏过期提示，不等 effect 再收起输入区。
-  if (!count && !failures.length && (!latest || mode === 'history' || (!open && noticeUntil <= Date.now()))) return null
-  const toggle = () => {
-    if (open && failures.length) {
-      setReviewed(previous => [...previous, ...failures.map(t => t.taskId)].slice(-64))
-    }
-    setMode(open ? (count ? 'closed' : 'history') : 'open')
-  }
+  if (!count && (!latest || mode === 'history' || (!open && noticeUntil <= Date.now()))) return null
+  const toggle = () => setMode(open ? (count ? 'closed' : 'history') : 'open')
   return (
-    <TaskRail count={count} failedCount={failures.length} open={open} onToggle={toggle} latest={latest?.status}>
+    <TaskRail count={count} open={open} onToggle={toggle} latest={latest?.status}>
       {children}
       {extra.length > 0 && <div className="px-1.5 py-1 text-[11px] text-muted-foreground">其他后台任务</div>}
       {extra.map(task => <div key={task.id} className="flex items-center gap-2 px-1.5 py-2">
