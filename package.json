@@ -9,6 +9,7 @@
     "apps/*"
   ],
   "scripts": {
+    "bake:onboarding": "node apps/electron/scripts/bake-onboarding.cjs",
     "dev": "bun run --filter='@profer/electron' dev",
     "electron:dev": "bun run --filter='@profer/electron' dev",
     "electron:build": "bun run --filter='@profer/electron' build",

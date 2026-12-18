@@ -59,6 +59,10 @@ export default defineConfig(({ mode }) => ({
       // 构建期必须给出替身，否则 @napi-rs/canvas 会把浏览器构建打挂。详见 stub 文件注释。
       '@napi-rs/canvas': resolve(__dirname, 'src/renderer/lib/node-canvas-stub.ts'),
       canvas: resolve(__dirname, 'src/renderer/lib/node-canvas-stub.ts'),
+      // 设计母版只随显式预览模式编译；普通开发、OSS 和商业版都用预渲染分层。
+      ...(mode === 'onboarding-live' ? {
+        '@/components/onboarding/refraction/materials': resolve(__dirname, 'src/renderer/components/onboarding/refraction/materials.live.tsx'),
+      } : {}),
       '@/types': resolve(__dirname, 'src/types'),
       '@': resolve(__dirname, 'src/renderer'),
     },

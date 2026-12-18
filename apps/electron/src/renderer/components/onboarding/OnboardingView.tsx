@@ -1,276 +1,209 @@
-/**
- * OnboardingView — 首次启动的全屏设置流程。
- *
- * 步骤：
- *  1. welcome：一句话说明 Profer 是什么，两个出口（看看功能 / 直接开始）
- *  2. featureTour：4 页功能说明（FeatureTour）
- *  3. environment：Windows 环境检测（其他平台自动跳过）
- *  4. migration：从其他设备 / 同事导入配置
- *
- * 视觉（v2 重写）：
- *  - 用产品自身的 token（bg-content-area / border / muted-foreground），不再有独立的
- *    暖纸 + 颗粒 + 洗层。旧版那套配色与主界面不是同一个产品，进入主界面会突兀。
- *  - 版面收敛到 max-w-3xl 的单列：首次引导不是落地页，不需要 1440px 大栅格和
- *    巨型标题；一屏之内把「这是什么、下一步做什么」说清即可。
- *  - 去掉全屏装饰层与 backdrop-blur：多层全屏渐变叠加在低端 GPU 上会持续合成，
- *    是开屏阶段掉帧的来源之一。
- */
-
-import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
-import { useAtomValue, useSetAtom } from 'jotai'
-import { ArrowRight, ChevronRight, HardDriveDownload, Users, X } from 'lucide-react'
-import { Button } from '@profer/ui/primitives/button'
-import { EnvironmentCheckPanel } from '@/components/environment/EnvironmentCheckPanel'
+/** 首次启动与设置中的「重新播放」共用同一界面。重播不会完成首启、导入数据或新建会话。 */
+import * as React from 'react'
+import { useAtom, useAtomValue } from 'jotai'
+import { ArrowRight, CirclePlay, Download, HardDriveDownload, Moon, Sun, Users, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { detectIsMac, detectIsWindows } from '@profer/ui'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@profer/ui/primitives/dialog'
 import { isShellEnvironmentOkAtom } from '@/atoms/environment'
-import { detectIsWindows } from '@profer/ui'
 import { migrationImportDialogOpenAtom } from '@/atoms/migration-atoms'
+import { resolvedThemeAtom } from '@/atoms/theme'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
+import { MacTrafficLights } from '@/components/app-shell/MacTrafficLights'
+import { FullScreenView } from '@/components/app-shell/FullScreenView'
+import { WindowControlsTemplateProvider } from '@/components/WindowControlsTemplate'
+import { EnvironmentCheckPanel } from '@/components/environment/EnvironmentCheckPanel'
+import { useWindowDrag } from '@/hooks/useWindowDrag'
 import { FeatureTour } from './FeatureTour'
-import proferLogo from '@/assets/models/profer.png'
+import { Example } from './refraction/Example'
+import { Mark } from './refraction/Stationery'
+import { ButtonGlass, SheetGlass } from '@/components/onboarding/refraction/materials'
+import morning from './refraction/morning.webp'
+import evening from './refraction/evening.webp'
+import './refraction/welcome.css'
 
-type OnboardingStep = 'welcome' | 'featureTour' | 'environment' | 'migration'
+export type OnboardingStep = 'welcome' | 'featureTour' | 'environment' | 'migration'
 
 interface OnboardingViewProps {
-  onComplete: (openTutorial?: boolean) => void
-  /** 供主界面测试入口复用首次引导页；默认从欢迎页开始。 */
+  onComplete: (openTutorial?: boolean, draft?: string) => void | Promise<void>
+  /** 当前主题的背景可展示后再通知主窗口；加载失败仍可使用纯色首屏。 */
+  onReady?: () => void
   initialStep?: OnboardingStep
-  /** 测试重放完成时不写入用户的首次 onboarding 状态。 */
   persistCompletion?: boolean
 }
 
 export function OnboardingView({
   onComplete,
+  onReady,
   initialStep = 'welcome',
   persistCompletion = true,
-}: OnboardingViewProps) {
-  const [step, setStep] = useState<OnboardingStep>(initialStep)
-  const isWindows = useMemo(() => detectIsWindows(), [])
+}: OnboardingViewProps): React.ReactElement {
+  useWindowDrag()
+  const isWindows = React.useMemo(detectIsWindows, [])
+  const isMac = React.useMemo(detectIsMac, [])
+  const [step, setStep] = React.useState<OnboardingStep>(
+    initialStep === 'environment' && !isWindows ? 'migration' : initialStep,
+  )
   const shellOk = useAtomValue(isShellEnvironmentOkAtom)
-  const setMigrationImportDialogOpen = useSetAtom(migrationImportDialogOpenAtom)
-
-  const handleFinish = async () => {
-    if (persistCompletion) {
-      await window.electronAPI.updateSettings({ onboardingCompleted: true })
+  const [importing, setImporting] = useAtom(migrationImportDialogOpenAtom)
+  const appTheme = useAtomValue(resolvedThemeAtom)
+  // 晨昏切换只预览本页，不覆盖已选皮肤或「跟随系统」。
+  const [preview, setPreview] = React.useState<'light' | 'dark'>()
+  const theme = preview ?? appTheme
+  const dark = theme === 'dark'
+  const scene = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    const image = scene.current?.querySelectorAll('img')[dark ? 1 : 0]
+    if (!onReady || !image || image.complete) {
+      onReady?.()
+      return
     }
-    onComplete()
+    image.addEventListener('load', onReady)
+    image.addEventListener('error', onReady)
+    return () => {
+      image.removeEventListener('load', onReady)
+      image.removeEventListener('error', onReady)
+    }
+  }, [dark, onReady])
+  const [finishing, setFinishing] = React.useState(false)
+  const pending = React.useRef(false)
+  const trigger = React.useRef<HTMLButtonElement | null>(null)
+  const showPanel = step !== 'welcome' && !importing
+
+  async function finish(draft?: string) {
+    if (pending.current) return
+    pending.current = true
+    setFinishing(true)
+    try {
+      if (persistCompletion) {
+        await window.electronAPI.updateSettings({ onboardingCompleted: true })
+        toast.dismiss('onboarding-save-error')
+      }
+      if (persistCompletion && draft) await onComplete(false, draft)
+      else await onComplete()
+    } catch (error) {
+      console.error('[首次引导] 无法完成设置', error)
+      toast.error('未能完成首次设置，请重试', { id: 'onboarding-save-error', position: 'bottom-center' })
+    } finally {
+      pending.current = false
+      setFinishing(false)
+    }
   }
 
-  const handleNextFromWelcome = () => setStep('featureTour')
-
-  const handleNextFromFeatureTour = () => {
-    setStep(isWindows ? 'environment' : 'migration')
+  function openPanel(next: OnboardingStep, button: HTMLButtonElement) {
+    trigger.current = button
+    setStep(next)
   }
-
-  const handleOpenMigration = () => {
-    setMigrationImportDialogOpen(true)
-  }
-
-  if (step === 'featureTour') {
-    return (
-      <FeatureTour
-        finishLabel={isWindows ? '下一步：环境检测' : '下一步：导入数据'}
-        onNext={handleNextFromFeatureTour}
-        onSkip={handleNextFromFeatureTour}
-      />
-    )
-  }
-
-  const totalSteps = isWindows ? 3 : 2
-  const stepIndex = step === 'welcome' ? 0 : step === 'environment' ? 1 : totalSteps - 1
-  const stepLabel = step === 'welcome' ? '欢迎' : step === 'environment' ? '环境检查' : '导入数据'
+  const afterTour = () => setStep(isWindows ? 'environment' : 'migration')
+  const start = () => void finish()
+  const finishLabel = persistCompletion ? '开始使用' : '结束重播'
 
   return (
-    <OnboardingStage
-      stepIndex={stepIndex}
-      totalSteps={totalSteps}
-      stepLabel={stepLabel}
-      onSkip={() => void handleFinish()}
-    >
-      {step === 'welcome' && (
-        <div className="w-full max-w-xl rounded-2xl border border-surface-border bg-card p-8 text-card-foreground shadow-sm sm:p-10">
-          <div className="flex items-center gap-3">
-            <img src={proferLogo} alt="" className="size-10" />
-            <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-foreground">欢迎使用 Profer</h1>
+    <WindowControlsTemplateProvider>
+      <FullScreenView region="onboarding" controlsId="onboarding" className="rf-frame h-screen">
+        {isMac && <MacTrafficLights />}
+        <ScrollRegion className="min-h-0 flex-1 overflow-y-auto">
+          <div className="rf-welcome rf-scope" data-theme={theme} aria-busy={finishing}>
+            <div ref={scene} className="scene" aria-hidden="true">
+              <img src={morning} alt="" draggable={false} />
+              <img className="moonlight" src={evening} alt="" draggable={false} />
+            </div>
+            <header className="topbar">
+              <div className="brand"><Mark />Profer</div>
+              <nav aria-label="首次使用" className="titlebar-no-drag">
+                <button type="button" className="restore" disabled={finishing}
+                  onClick={event => openPanel('migration', event.currentTarget)}>
+                  <Download aria-hidden />导入配置
+                </button>
+                <button type="button" className="appearance" aria-label={dark ? '切换到浅色' : '切换到深色'}
+                  onClick={() => setPreview(dark ? 'light' : 'dark')}>
+                  {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
+                </button>
+              </nav>
+            </header>
+            <main className="body">
+              <section className="copy">
+                <h1>欢迎使用 <span>Profer<i /></span></h1>
+                <p>从一句话或一份文件开始。<br />让 AI 帮你整理待办、起草邮件、写周报。</p>
+                <div className="actions">
+                  <button type="button" data-glass-host="" className="primary" disabled={finishing} onClick={start}>
+                    <ButtonGlass />
+                    <span>{persistCompletion ? '直接开始' : '结束重播'}</span><ArrowRight aria-hidden />
+                  </button>
+                  <button type="button" className="tour-link" disabled={finishing}
+                    onClick={event => openPanel('featureTour', event.currentTarget)}>
+                    <CirclePlay aria-hidden />看看能做什么
+                  </button>
+                </div>
+              </section>
+              <Example dark={dark} paused={finishing || step !== 'welcome' || importing}
+                onAdopt={persistCompletion ? finish : undefined} />
+            </main>
           </div>
-          <p className="mt-5 text-sm leading-relaxed text-muted-foreground">
-            从一个问题或一份文件开始。比如，发来一份会议记录，让 Profer 整理出会议决定、负责人和截止日期。
-          </p>
+        </ScrollRegion>
 
-          <div className="mt-6 flex items-center gap-2">
-            <Button size="sm" className="h-9 gap-1.5 px-3.5 text-[13px]" onClick={handleNextFromWelcome}>
-              看看能做什么
-              <ArrowRight className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-9 px-3 text-[13px] text-foreground"
-              onClick={() => void handleFinish()}
-            >
-              直接开始
-            </Button>
-          </div>
-
-          <dl className="mt-8 grid grid-cols-3 gap-4 border-t border-border pt-5">
-            {[
-              { term: 'Agent', desc: '分步骤处理任务' },
-              { term: 'Chat', desc: '提问、翻译与改写' },
-              { term: '工作区', desc: '按项目管理资料' },
-            ].map((item) => (
-              <div key={item.term}>
-                <dt className="text-[13px] font-semibold text-foreground">{item.term}</dt>
-                <dd className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{item.desc}</dd>
+        <Dialog open={showPanel} onOpenChange={open => { if (!open && !importing) setStep('welcome') }}>
+          <DialogContent hideClose className="rf-scope rf-dialog" data-theme={theme} data-step={step}
+            onCloseAutoFocus={event => {
+              event.preventDefault()
+              if (!importing) trigger.current?.focus({ preventScroll: true })
+            }}>
+            <div className="sheet" data-glass-host="">
+              <SheetGlass dark={dark} />
+              <div className="dialog-top">
+                <div className="brand"><Mark />{step === 'featureTour' ? '功能导览' : step === 'environment' ? '运行环境' : '首次设置'}</div>
+                <DialogClose className="dismiss" aria-label="回到欢迎页"><X aria-hidden /></DialogClose>
               </div>
-            ))}
-          </dl>
-        </div>
-      )}
-
-      {step === 'environment' && isWindows && (
-        <div className="w-full max-w-2xl">
-          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">先检查运行环境</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-            Profer 在 Windows 上需要 Git Bash 或 WSL 才能执行命令。检测不通过也可以先用 Chat。
-          </p>
-
-          <div className="mt-5 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm">
-            <EnvironmentCheckPanel autoDetectOnMount />
-          </div>
-
-          <div className="mt-5 flex justify-end">
-            <Button size="sm" className="h-9 gap-1.5 px-3.5 text-[13px]" onClick={() => setStep('migration')}>
-              {shellOk ? '下一步：导入数据' : '跳过环境检测'}
-              <ArrowRight className="size-3.5" />
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {step === 'migration' && (
-        <div className="w-full max-w-xl rounded-xl border border-border bg-card p-8 text-card-foreground shadow-sm">
-          <h2 className="text-[22px] font-semibold tracking-[-0.02em]">要导入已有的配置吗？</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-            已经在别处用过 Profer，或者同事有一份配好的环境？导入后会话、Skills、模型渠道和偏好设置都能接着用。
-          </p>
-
-          <div className="mt-5 space-y-2">
-            <MigrationOption
-              icon={<HardDriveDownload className="size-4" aria-hidden="true" />}
-              title="从我的其他设备迁移"
-              hint="导入原设备导出的 .profer-backup"
-              onClick={handleOpenMigration}
-            />
-            <MigrationOption
-              icon={<Users className="size-4" aria-hidden="true" />}
-              title="导入同事的配置"
-              hint="使用对方导出的 .profer-share 文件"
-              onClick={handleOpenMigration}
-            />
-          </div>
-
-          <div className="mt-6 flex items-center gap-2 border-t border-border pt-5">
-            <Button size="sm" className="h-9 gap-1.5 px-3.5 text-[13px]" onClick={() => void handleFinish()}>
-              开始使用
-              <ArrowRight className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-9 px-3 text-[13px] text-foreground"
-              onClick={() => void handleFinish()}
-            >
-              先空着
-            </Button>
-          </div>
-        </div>
-      )}
-    </OnboardingStage>
-  )
-}
-
-/**
- * 欢迎 / 环境 / 迁移共用的舞台：单列居中，顶栏只有品牌、进度与跳过。
- *
- * 用产品自身的 surface token，深浅色跟随主题；不再有独立的纸张视觉。
- */
-function OnboardingStage({
-  stepIndex,
-  totalSteps,
-  stepLabel,
-  onSkip,
-  children,
-}: {
-  stepIndex: number
-  totalSteps: number
-  stepLabel: string
-  onSkip: () => void
-  children: ReactNode
-}): ReactElement {
-  return (
-    <div className="flex h-screen w-screen flex-col bg-content-area text-foreground">
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-6">
-        <div className="flex items-center gap-2.5">
-          <span className="text-[12px] font-semibold tracking-tight">Profer</span>
-          <span className="text-[11px] text-muted-foreground">{stepLabel}</span>
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
-          onClick={onSkip}
-        >
-          跳过设置
-          <X className="size-3" />
-        </Button>
-      </header>
-
-      <div className="mx-auto flex w-24 shrink-0 items-center gap-1.5 pt-5" aria-hidden="true">
-        {Array.from({ length: totalSteps }, (_, index) => (
-          <span
-            key={index}
-            className={
-              index < stepIndex
-                ? 'h-1 flex-1 rounded-full bg-primary/60'
-                : index === stepIndex
-                  ? 'h-1 flex-1 rounded-full bg-primary'
-                  : 'h-1 flex-1 rounded-full bg-surface-border'
-            }
-          />
-        ))}
-      </div>
-
-      <main className="flex min-h-0 flex-1 items-center justify-center px-6 py-6">{children}</main>
-    </div>
-  )
-}
-
-function MigrationOption({
-  icon,
-  title,
-  hint,
-  onClick,
-}: {
-  icon: ReactNode
-  title: string
-  hint: string
-  onClick: () => void
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group flex w-full items-center gap-3 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:border-border/80 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium">{title}</span>
-        <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{hint}</span>
-      </span>
-      <ChevronRight
-        className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-        aria-hidden="true"
-      />
-    </button>
+              {step === 'featureTour' && (
+                <FeatureTour compact finishLabel={isWindows ? '检查环境' : '继续设置'} onNext={afterTour} onSkip={afterTour} />
+              )}
+              {step === 'environment' && (
+                <>
+                  <div className="sr-only">
+                    <DialogTitle>先检查运行环境</DialogTitle>
+                    <DialogDescription>没有 Git Bash 或 WSL 也可以先用 Chat。</DialogDescription>
+                  </div>
+                  <ScrollRegion className="environment-body min-h-0 overflow-y-auto rounded-xl bg-card p-4 text-card-foreground">
+                    <EnvironmentCheckPanel autoDetectOnMount={persistCompletion} />
+                  </ScrollRegion>
+                  <div className="sheet-actions">
+                    <button type="button" className="muted-link" disabled={finishing} onClick={start}>
+                      {persistCompletion ? '先用 Chat' : '结束重播'}
+                    </button>
+                    <button type="button" className="primary" onClick={() => setStep('migration')}>
+                      {shellOk ? '下一步：导入数据' : '跳过环境检测'}<ArrowRight aria-hidden />
+                    </button>
+                  </div>
+                </>
+              )}
+              {step === 'migration' && (
+                <>
+                  <div className="chapter">
+                    <DialogTitle className="sheet-title">{persistCompletion ? '要导入已有配置吗？' : '配置导入方式'}</DialogTitle>
+                    <DialogDescription className="sheet-text">
+                      {persistCompletion ? '也可以直接开始，之后随时从设置中导入。' : '重播时仅供预览。要导入配置，请前往设置。'}
+                    </DialogDescription>
+                    <div className="file-actions">
+                      <button type="button" disabled={!persistCompletion || finishing} onClick={() => setImporting(true)}>
+                        <HardDriveDownload aria-hidden /><span>从我的其他设备迁移<small>.profer-backup</small></span><ArrowRight aria-hidden />
+                      </button>
+                      <button type="button" disabled={!persistCompletion || finishing} onClick={() => setImporting(true)}>
+                        <Users aria-hidden /><span>导入同事的配置<small>.profer-share</small></span><ArrowRight aria-hidden />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sheet-actions">
+                    <DialogClose className="muted-link">返回欢迎页</DialogClose>
+                    <button type="button" className="primary" disabled={finishing} onClick={start}>
+                      {finishLabel}<ArrowRight aria-hidden />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      </FullScreenView>
+    </WindowControlsTemplateProvider>
   )
 }

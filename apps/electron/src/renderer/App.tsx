@@ -1,20 +1,17 @@
 import * as React from 'react'
 import { useAtom, useStore } from 'jotai'
+import { toast } from 'sonner'
 import { AppShell } from './components/app-shell/AppShell'
 import { PlanningReminderRail } from './components/planning/PlanningReminderRail'
 import { TutorialBanner } from './components/tutorial/TutorialBanner'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
-import { conversationsAtom, currentConversationIdAtom } from './atoms/chat-atoms'
-import { appModeAtom } from './atoms/app-mode'
-import { activeViewAtom } from './atoms/active-view'
-import { currentAgentSessionIdAtom } from './atoms/agent-atoms'
 import { environmentCheckDialogOpenAtom } from './atoms/environment'
-import { tabsAtom, activeTabIdAtom, openTab, TUTORIAL_TAB_ID } from './atoms/tab-atoms'
-import { replayIntroEnvironmentTestAtom, replayIntroOpenAtom } from './atoms/intro-atoms'
-import { IntroWaterRipple } from './components/onboarding/IntroWaterRipple'
+import { replayIntroOpenAtom } from './atoms/intro-atoms'
+import { WelcomeHandoff } from './components/onboarding/IntroWaterRipple'
 import { CoachTourOverlay } from './components/onboarding/coach-tour/CoachTourOverlay'
 import { coachTourOpenAtom } from './atoms/coach-tour-atoms'
 import { CURRENT_COACH_TOUR_VERSION } from './components/onboarding/coach-tour/coach-tour-steps'
+import { applyOnboardingCompletion, shouldScheduleCoachTour } from './components/onboarding/onboarding-completion'
 import type { AppShellContextType } from './contexts/AppShellContext'
 
 /** 懒加载非首屏组件——减少首次渲染的 JS 解析量 */
@@ -22,6 +19,11 @@ const OnboardingView = React.lazy(() => import('./components/onboarding/Onboardi
 const EnvironmentCheckDialog = React.lazy(() => import('./components/environment/EnvironmentCheckDialog').then(m => ({ default: m.EnvironmentCheckDialog })))
 const MigrationImportDialog = React.lazy(() => import('./components/migration/MigrationImportDialog').then(m => ({ default: m.MigrationImportDialog })))
 const SettingsDialog = React.lazy(() => import('./components/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
+
+const onboardingChat = {
+  createWelcomeConversation: () => window.electronAPI.createWelcomeConversation(),
+  createConversation: () => window.electronAPI.createConversation(),
+}
 
 export default function App(): React.ReactElement {
   // [FLASH-DEBUG] 监控 App 组件重渲染（如果看到频繁日志，说明根组件被频繁重渲染）
@@ -34,7 +36,7 @@ export default function App(): React.ReactElement {
   const store = useStore()
   const [isLoading, setIsLoading] = React.useState(true)
   const [showOnboarding, setShowOnboarding] = React.useState(false)
-  const [showOnboardingEnvironmentTest, setShowOnboardingEnvironmentTest] = useAtom(replayIntroEnvironmentTestAtom)
+  const [replay, setReplay] = useAtom(replayIntroOpenAtom)
   /** 本次启动刚走完首次引导：主界面已有界面蒙层引导在播，不再叠教程横幅 */
   const [justFinishedOnboarding, setJustFinishedOnboarding] = React.useState(false)
 
@@ -62,16 +64,17 @@ export default function App(): React.ReactElement {
     initialize()
   }, [])
 
-  // 等主界面首帧真正画出来后再允许主进程撤掉原生启动页。
-  // effect 在 commit 后、浏览器 paint 前执行，直接回报会让主窗口先露出空白壳（白闪），
-  // 所以连等两帧：rAF#1 早于首帧 paint，rAF#2 时主界面已经上屏。
+  // 首启包是懒加载的；只等设置返回会在 Suspense 仍为空时就撤掉启动画面。
+  const [welcomeReady, setWelcomeReady] = React.useState(false)
+  const markWelcomeReady = React.useCallback(() => setWelcomeReady(true), [])
+  const canPresent = !isLoading && ((!showOnboarding && !replay) || welcomeReady)
+  const rendererPresented = React.useRef(false)
   React.useEffect(() => {
-    if (isLoading) return
+    if (!canPresent || rendererPresented.current) return
     let cancelled = false
-    let sent = false
     const signal = (): void => {
-      if (cancelled || sent) return
-      sent = true
+      if (cancelled || rendererPresented.current) return
+      rendererPresented.current = true
       window.electronAPI.notifyRendererReady()
     }
     requestAnimationFrame(() => requestAnimationFrame(signal))
@@ -81,50 +84,26 @@ export default function App(): React.ReactElement {
       cancelled = true
       window.clearTimeout(fallback)
     }
-  }, [isLoading])
+  }, [canPresent])
 
-  // 完成 onboarding 回调：创建欢迎对话，可选打开教程 Tab
-  const handleOnboardingComplete = async (openTutorial?: boolean) => {
-    setShowOnboarding(false)
+  // 先确定欢迎会话及草稿，再挂载主壳。避免主壳的空标签恢复流程抢先打开另一会话。
+  const handleOnboardingComplete = async (openTutorial?: boolean, draft?: string) => {
+    const input = { persistCompletion: true, openTutorial, draft }
+    const result = await applyOnboardingCompletion({ store, ...onboardingChat }, input)
     setJustFinishedOnboarding(true)
+    setShowOnboarding(false)
 
-    if (openTutorial) {
-      const tabs = store.get(tabsAtom)
-      const result = openTab(tabs, { type: 'tutorial', sessionId: TUTORIAL_TAB_ID, title: 'Profer 使用教程' })
-      store.set(tabsAtom, result.tabs)
-      store.set(activeTabIdAtom, result.activeTabId)
-      return
+    if (result.status === 'failed' && draft) {
+      toast.error('未能打开对话，可复制示例后在 Chat 中重试', {
+        action: {
+          label: '复制示例',
+          onClick: () => void navigator.clipboard.writeText(draft).catch(() => toast.error('无法访问剪贴板')),
+        },
+      })
     }
-
-    try {
-      const meta = await window.electronAPI.createWelcomeConversation()
-      if (meta) {
-        const conversations = store.get(conversationsAtom)
-        store.set(conversationsAtom, [meta, ...conversations])
-
-        const tabs = store.get(tabsAtom)
-        const result = openTab(tabs, {
-          type: 'chat',
-          sessionId: meta.id,
-          title: meta.title,
-        })
-        store.set(tabsAtom, result.tabs)
-        store.set(activeTabIdAtom, result.activeTabId)
-
-        // 只开 Tab 不同步 appMode，会留下「当前是 Agent 模式、激活的却是 Chat 会话」的撕裂态：
-        // 左侧栏仍渲染 Agent 会话列表，欢迎对话又出现在 Agent 的 Tab 里，用户无法判断自己在哪种模式。
-        // 走 openSession 的语义，把模式与当前会话一起切到 Chat。
-        store.set(appModeAtom, 'chat')
-        store.set(activeViewAtom, 'conversations')
-        store.set(currentConversationIdAtom, meta.id)
-        store.set(currentAgentSessionIdAtom, null)
-
-        // Onboarding 接力：进入主界面后自动播放一次界面蒙层引导。
-        // 等首帧渲染稳定再启动，保证锚点（输入区/侧栏入口）已挂载。
-        window.setTimeout(() => store.set(coachTourOpenAtom, true), 600)
-      }
-    } catch (error) {
-      console.error('[App] 创建欢迎对话失败:', error)
+    if (shouldScheduleCoachTour(input, result)) {
+      // 等首帧渲染稳定再启动，保证锚点（输入区/侧栏入口）已挂载。
+      window.setTimeout(() => store.set(coachTourOpenAtom, true), 600)
     }
   }
 
@@ -140,31 +119,25 @@ export default function App(): React.ReactElement {
     )
   }
 
-  // 主界面开屏测试结束后，复用首次 onboarding 的完整环境配置页；不写持久化状态。
-  if (showOnboardingEnvironmentTest) {
+  // 重播时卡片与首屏并行加载，字标退场前不卸载遮罩，也不执行首次完成逻辑。
+  if (replay || showOnboarding) {
+    const endReplay = (): void => {
+      setWelcomeReady(false)
+      setReplay(false)
+    }
     return (
       <TooltipProvider delayDuration={200}>
-        <React.Suspense fallback={null}>
-          <OnboardingView
-            initialStep="welcome"
-            persistCompletion={false}
-            onComplete={() => setShowOnboardingEnvironmentTest(false)}
-          />
-        </React.Suspense>
-      </TooltipProvider>
-    )
-  }
-
-  // 显示首次 onboarding 界面
-  if (showOnboarding) {
-    return (
-      <TooltipProvider delayDuration={200}>
-        <React.Suspense fallback={null}>
-          <OnboardingView onComplete={handleOnboardingComplete} />
-        </React.Suspense>
-        <React.Suspense fallback={null}>
-          <MigrationImportDialog />
-        </React.Suspense>
+        <WelcomeHandoff replay={replay} ready={welcomeReady}>
+          <React.Suspense fallback={null}>
+            <OnboardingView persistCompletion={!replay} onReady={markWelcomeReady}
+              onComplete={replay ? endReplay : handleOnboardingComplete} />
+          </React.Suspense>
+        </WelcomeHandoff>
+        {!replay && (
+          <React.Suspense fallback={null}>
+            <MigrationImportDialog />
+          </React.Suspense>
+        )}
       </TooltipProvider>
     )
   }
@@ -181,42 +154,14 @@ export default function App(): React.ReactElement {
         <SettingsDialog />
       </React.Suspense>
       <TutorialBanner skip={justFinishedOnboarding} />
-      <GlobalEnvironmentCheckDialog />
+      <React.Suspense fallback={null}>
+        <GlobalEnvironmentCheckDialog />
+      </React.Suspense>
       <React.Suspense fallback={null}>
         <MigrationImportDialog />
       </React.Suspense>
-      <IntroReplayOverlay />
       <CoachTourOverlay />
     </TooltipProvider>
-  )
-}
-
-/**
- * 全屏开屏动画重播遮罩：
- * 主界面顶栏点按钮 → replayIntroOpenAtom=true → 渲染 IntroWaterRipple
- * 动画结束（或点按跳过）后重置 atom，回到主界面。
- * 不改动 onboardingCompleted，纯重播/测试用途。
- */
-function IntroReplayOverlay(): React.ReactElement | null {
-  const [open, setOpen] = useAtom(replayIntroOpenAtom)
-  const [, setShowOnboardingEnvironmentTest] = useAtom(replayIntroEnvironmentTestAtom)
-  if (!open) return null
-  return (
-    <div
-      className="fixed inset-0 z-[9999]"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Profer 开屏动画"
-      data-profer-intro-overlay
-    >
-      <IntroWaterRipple
-        onDone={() => {
-          setOpen(false)
-          // 复用首次安装时的完整环境配置页，不触碰 onboardingCompleted。
-          setShowOnboardingEnvironmentTest(true)
-        }}
-      />
-    </div>
   )
 }
 

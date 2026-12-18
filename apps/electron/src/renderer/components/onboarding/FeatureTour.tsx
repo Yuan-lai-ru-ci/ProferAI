@@ -1,19 +1,14 @@
 /**
  * FeatureTour — 首次启动的产品导览。
  *
- * 设计原则（v2 重写）：
- *  - **讲能做什么，不讲态度**。旧版每页一个巨型标题（「先问清楚，再动手。」）占掉
- *    半屏，用户看完仍不知道点哪里。现在每页是一句功能说明 + 三条具体能力 +
- *    一张真实界面缩略，标题层级降下来，版面留给「长什么样」。
- *  - **与主界面同一套 token**。不再用暖纸 + 颗粒 + 洗层那套独立视觉：它的配色和
- *    产品实际界面不是同一个东西，进入主界面会有明显的「换了个软件」的断裂感。
- *  - **4 页封顶**。首次进入时用户最大的诉求是开始干活，不是上培训课。
- *  - 不自动翻页：节奏交给用户；←/→/Esc 与底部按钮都能操作。
+ * 共用四页内容与切换逻辑。首次引导在折光浮层里使用紧凑视图；独立展示保留界面缩略。
  */
 
 import * as React from 'react'
-import { ArrowRight, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, FileChartColumn, FilePenLine, Mail, X } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
+import { DialogDescription, DialogTitle } from '@profer/ui/primitives/dialog'
+import { GlassSegments } from './refraction/GlassSegments'
 import { cn } from '@/lib/utils'
 import { AgentMock, ChatMock, PlanningMock, WorkspaceMock } from './tour-mocks'
 
@@ -26,6 +21,8 @@ interface TourSlide {
   bullets: string[]
   /** 一句可以直接照着说的话，降低「不知道从哪问起」的门槛 */
   example: string
+  /** 只展示样例，不读写用户文件或创建任务。 */
+  preview: React.ReactElement
   Mock: () => React.ReactElement
 }
 
@@ -33,37 +30,72 @@ const FEATURE_TOUR_SLIDES: TourSlide[] = [
   {
     key: 'agent',
     kicker: 'Agent',
-    title: '说清目标，它把事做完',
-    summary: '拆步骤、读文件、跑命令，做完回来汇报。你只需要说清要什么结果。',
+    title: '从一份表格到一份报告',
+    summary: '把表格交给 Agent。它可以分析数据，再把写好的报告保存到你的工作区。',
     bullets: ['多步任务自动推进', '改了哪些文件可以直接对照', '结果落到工作区，不只在聊天里'],
-    example: '分析 @销售.xlsx，找出下滑原因，写成报告',
+    example: '根据 @销售数据.xlsx 写一页月报，标出销量降幅最大的地区。',
+    preview: (
+      <>
+        <strong><FileChartColumn />区域月报.md</strong>
+        <p>华东销量环比下滑 18%，降幅最大。</p>
+        {([['华东', 18], ['华南', 9], ['华北', 4]] as const).map(([area, drop]) => (
+          <div className="guide-sales" key={area}>
+            {area}<span><i style={{ width: `${drop * 5}%` }} /></span>−{drop}%
+          </div>
+        ))}
+      </>
+    ),
     Mock: AgentMock,
   },
   {
     key: 'chat',
     kicker: 'Chat',
-    title: '不需要工作区的轻问答',
-    summary: '翻译、改写、查资料、想方案。打开就能问，不用先建项目。',
+    title: '有个问题，直接问',
+    summary: '翻译、改写、查资料、想方案。打开就能问，不用先建工作区。',
     bullets: ['不绑定工作区', '适合一次性的问答', '和 Agent 会话各自独立'],
-    example: '把这段话改成给客户看的正式邮件',
+    example: '把“周三前给我答复，好安排发货”改成一封语气委婉的客户邮件。',
+    preview: (
+      <>
+        <strong><Mail />确认发货时间</strong>
+        <p>陈先生，您好！</p>
+        <p>为了及时安排发货，您方便在本周三前确认收货时间吗？</p>
+        <p>感谢您的配合！</p>
+      </>
+    ),
     Mock: ChatMock,
   },
   {
     key: 'workspace',
     kicker: '工作区',
-    title: '你的文件就是上下文',
+    title: '让回答用上你的资料',
     summary: '用 @ 把文件、文件夹带进对话；每个工作区有自己的记忆和技能。',
     bullets: ['@ 引用文件与目录', '工作区之间互不干扰', '改动可直接对照'],
-    example: '按这份模板重写 @季度总结.md',
+    example: '参考 @验收记录.md，把季度总结里的「进展顺利」写得更具体。',
+    preview: (
+      <>
+        <strong><FilePenLine />季度总结.md</strong>
+        <p><del>样品验收进展顺利。</del></p>
+        <p><ins>首批 30 件样品已全部通过验收，较计划提前了两天。</ins></p>
+        <small>参考资料　验收记录.md</small>
+      </>
+    ),
     Mock: WorkspaceMock,
   },
   {
     key: 'planning',
     kicker: '规划',
-    title: '重复的事交给定时任务',
-    summary: 'Todo 记要做的、日程排时间、定时任务到点自动跑，结果写回会话。',
+    title: '让重复的工作按时完成',
+    summary: '在规划里设置定时任务，Profer 会按时执行，把结果发到会话里。',
     bullets: ['三个入口各自独立', '到点自动执行', '跑完推送提醒'],
-    example: '每周一早九点整理上周进展并提醒我',
+    example: '每周一早上 9 点，整理上周的项目进展，列出本周需要跟进的事。',
+    preview: (
+      <>
+        <strong><CalendarClock />项目周报</strong>
+        <div className="guide-week" aria-hidden>{Array.from('一二三四五六日', day => <span key={day}>{day}</span>)}</div>
+        <p>每周一　09:00</p>
+        <small>自动整理进展和待办，发到会话里</small>
+      </>
+    ),
     Mock: PlanningMock,
   },
 ]
@@ -72,9 +104,10 @@ interface FeatureTourProps {
   onNext: () => void
   onSkip: () => void
   finishLabel: string
+  compact?: boolean
 }
 
-export function FeatureTour({ onNext, onSkip, finishLabel }: FeatureTourProps): React.ReactElement {
+export function FeatureTour({ onNext, onSkip, finishLabel, compact = false }: FeatureTourProps): React.ReactElement {
   const [activeIndex, setActiveIndex] = React.useState(0)
   const isLast = activeIndex === FEATURE_TOUR_SLIDES.length - 1
   const slide = FEATURE_TOUR_SLIDES[activeIndex]!
@@ -93,6 +126,7 @@ export function FeatureTour({ onNext, onSkip, finishLabel }: FeatureTourProps): 
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing) return
       // 焦点在控件上时，Enter/Space 交给控件自身，避免抢掉原生激活
       const target = event.target as HTMLElement | null
       const onControl = Boolean(target?.closest('button, [role="tab"], a, input, textarea, select'))
@@ -105,14 +139,40 @@ export function FeatureTour({ onNext, onSkip, finishLabel }: FeatureTourProps): 
       } else if ((event.key === 'Enter' || event.key === ' ') && !onControl) {
         event.preventDefault()
         next()
-      } else if (event.key === 'Escape') {
+      } else if (!compact && event.key === 'Escape') {
         event.preventDefault()
         onSkip()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [activeIndex, goTo, next, onSkip])
+  }, [activeIndex, goTo, next, onSkip, compact])
+
+  if (compact) {
+    return (
+      <>
+        <GlassSegments className="guide-tabs" label="功能导览" value={slide.key}
+          options={FEATURE_TOUR_SLIDES.map(item => ({ value: item.key, label: item.kicker }))}
+          onChange={key => goTo(FEATURE_TOUR_SLIDES.findIndex(item => item.key === key))} />
+        <div className="chapter" key={slide.key} aria-live="polite">
+          <div>
+            <DialogTitle className="sheet-title">{slide.title}</DialogTitle>
+            <DialogDescription className="sheet-text">{slide.summary}</DialogDescription>
+            <blockquote className="example-quote">{slide.example}</blockquote>
+          </div>
+          <figure className="guide-scene" aria-label="效果示例">
+            <div className="guide-paper">{slide.preview}</div>
+          </figure>
+        </div>
+        <div className="sheet-actions">
+          <button type="button" className="muted-link" onClick={onSkip}>跳过导览</button>
+          <button type="button" className="primary" onClick={next}>
+            {isLast ? finishLabel : '下一项'}<ArrowRight aria-hidden />
+          </button>
+        </div>
+      </>
+    )
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col bg-content-area text-foreground" aria-label="Profer 功能导览">

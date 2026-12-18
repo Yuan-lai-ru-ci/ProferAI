@@ -1,67 +1,88 @@
-/**
- * dev-only 视觉预览：首次引导（OnboardingView）与功能导览（FeatureTour）。
- *
- * 仅在 vite dev 下访问 /onboarding-preview.html，不参与打包入口。
- * 与 profile-preview 同一套路：内存 mock 注入 electronAPI，不读真实用户数据。
- *
- * 参数：
- *   ?step=welcome | featureTour | environment | migration
- *   ?skin=slate-light（默认，用 globals.css 的 theme-* 表复现真实配色）
- *   ?theme=light | dark —— 只在没有 skin 时生效
+/** 首次引导的渲染预览：/onboarding-preview.html?step=welcome&theme=dark&replay=1 。
+ * 不进入正式构建。仅使用内存里的桥接对象，避免写入首启状态或打开系统文件选择器。
  */
-
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { getDefaultStore } from 'jotai'
-import { Toaster } from '@profer/ui'
+import type { RuntimeStatus } from '@profer/shared'
+import { Toaster, detectIsMac, detectIsWindows } from '@profer/ui'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
 import { OnboardingView } from '@/components/onboarding/OnboardingView'
+import { MigrationImportDialog } from '@/components/migration/MigrationImportDialog'
 import { runtimeStatusAtom } from '@/atoms/environment'
+import { themeModeAtom } from '@/atoms/theme'
 import '../styles/globals.css'
 
-type Step = 'welcome' | 'featureTour' | 'environment' | 'migration'
-
 const params = new URLSearchParams(location.search)
-const startStep = (params.get('step') ?? 'welcome') as Step
+const step = params.get('step')
+const startStep = step === 'featureTour' || step === 'environment' || step === 'migration' ? step : 'welcome'
 const themeMode = params.get('theme') === 'dark' ? 'dark' : 'light'
-const skinId = params.get('skin') ?? 'slate-light'
+const replay = params.get('replay') === '1'
+const skinId = params.get('skin') ?? `slate-${themeMode}`
+const platform = detectIsWindows() ? 'win32' : detectIsMac() ? 'darwin' : 'linux'
 
-if (themeMode === 'dark') document.documentElement.classList.add('dark')
-document.documentElement.setAttribute('data-platform', 'darwin')
-
-// 用 globals.css 里现成的 theme-* token 表复现真实配色（slate-light 等）。
-// 默认白底会让「灰底分区」这类判断完全失真；也不去读 ~/.profer/skin-cache，
-// 避免预览页依赖 vite 的 fs 白名单。
+document.documentElement.classList.toggle('dark', themeMode === 'dark')
+document.documentElement.setAttribute('data-platform', platform)
 document.documentElement.classList.add(`theme-${skinId}`)
 
-const delay = <T,>(value: T, ms = 80): Promise<T> => new Promise((resolve) => setTimeout(() => resolve(value), ms))
-
-const runtimeStatus = {
-  node: { available: true, version: '22.11.0' },
-  bun: { available: true, version: '1.4.2' },
-  git: { available: true, version: '2.54.0' },
+const runtimeStatus: RuntimeStatus = {
+  node: { available: true, version: '22.11.0', path: null, error: null },
+  bun: { available: true, version: '1.4.2', path: null, error: null, source: 'bundled' },
+  git: { available: true, version: '2.54.0', path: null, error: null },
+  shell: platform !== 'win32' ? undefined : {
+    gitBash: { available: false, version: null, path: null, error: null },
+    wsl: { available: false, distros: [], defaultDistro: null, version: null, error: null },
+    recommended: null,
+  },
   envLoaded: true,
   initializedAt: Date.now(),
 }
 
+const unsubscribe = () => () => undefined
 const mock = {
-  getSettings: () => delay({ onboardingCompleted: false, themeMode }),
-  updateSettings: () => delay(undefined),
-  listCalendarEvents: () => delay([]),
-  createCalendarEvent: () => delay({}),
-  reinitRuntime: () => delay(runtimeStatus, 240),
-  getRuntimeStatus: () => delay(runtimeStatus, 120),
-  fetchInstallerManifest: () => delay({ installers: [] }, 160),
+  getSettings: async () => ({ onboardingCompleted: false, themeMode }),
+  updateSettings: async () => undefined,
+  reinitRuntime: async () => runtimeStatus,
+  getRuntimeStatus: async () => runtimeStatus,
+  fetchInstallerManifest: async () => ({ installers: [] }),
+  getPlatformInfo: () => ({ platform, arch: 'x64' }),
+  onInstallerProgress: unsubscribe,
+  windowIsMaximized: async () => false,
+  onWindowMaximizeChanged: unsubscribe,
+  onWindowResize: unsubscribe,
+  windowMinimize: () => undefined,
+  windowMaximize: () => undefined,
+  windowClose: () => undefined,
+  onMigrationOpenImportFile: unsubscribe,
+  migrationOpenFileDialog: async () => null,
 }
-
 Object.assign(window, { electronAPI: mock })
+getDefaultStore().set(themeModeAtom, themeMode)
+getDefaultStore().set(runtimeStatusAtom, runtimeStatus)
 
-getDefaultStore().set(runtimeStatusAtom, runtimeStatus as never)
+function Preview() {
+  const [draft, setDraft] = React.useState<string>()
+  if (draft !== undefined) {
+    return (
+      <main className="mx-auto flex h-full max-w-2xl flex-col justify-center gap-4 p-8">
+        <h1>{replay ? '重播结束' : '引导完成'}</h1>
+        <textarea aria-label="带入的草稿" className="h-48 rounded-xl bg-card p-4" defaultValue={draft} />
+        <button type="button" onClick={() => setDraft(undefined)}>返回预览</button>
+      </main>
+    )
+  }
+  return (
+    <>
+      <OnboardingView initialStep={startStep} persistCompletion={!replay} onComplete={(_, text) => setDraft(text ?? '')} />
+      {!replay && <MigrationImportDialog />}
+    </>
+  )
+}
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <TooltipProvider>
-      <OnboardingView initialStep={startStep} persistCompletion={false} onComplete={() => undefined} />
+      <Preview />
       <Toaster theme={themeMode} position="top-right" offset={16} />
     </TooltipProvider>
   </React.StrictMode>,
