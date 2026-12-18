@@ -1933,6 +1933,31 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   display: none;
 }
 
+/* 过程行在消息内，计时行在消息后。只让相邻的末步和计时共用右栏；
+   展开过程、追加正文或没有末步时，缩略图回到普通行内布局。 */
+@supports (anchor-scope: --agent-step) {
+  .agent-message-column:has(> .agent-running-with-images) {
+    position: relative;
+    anchor-scope: --agent-step, --agent-timer;
+    --agent-image-column: 5.25rem;
+  }
+  [data-message-role="assistant"]:has(+ .agent-running-with-images) [data-tail-activity] .streaming-current-step {
+    anchor-name: --agent-step;
+    padding-right: var(--agent-image-column);
+  }
+  [data-message-role="assistant"]:has([data-tail-activity]) + .agent-running-with-images {
+    anchor-name: --agent-timer;
+    padding-right: calc(var(--agent-image-column) + 0.625rem);
+  }
+  [data-message-role="assistant"]:has([data-tail-activity]) + .agent-running-with-images .agent-image-stack {
+    position: absolute;
+    top: anchor(--agent-step top);
+    bottom: anchor(--agent-timer bottom);
+    right: anchor(--agent-timer right);
+    margin-block: auto;
+  }
+}
+
 .conversation-viewport {
   scrollbar-gutter: stable;
 }

@@ -53,6 +53,7 @@ import { getAgentMessageIdentity } from '@/lib/agent-message-identity'
 import { isTaskSourceInput, projectTaskInputTimeline } from '@/lib/task-input-timeline'
 import { deriveAgentRuntimeDisplay } from '@/domains/agent-runtime/agent-runtime-display-policy'
 import { AgentRuntimeStatus } from './AgentRuntimeStatus'
+import { useLiveToolImagePreview } from './LiveToolImagePreview'
 import { ContentBlock } from './ContentBlock'
 import { parseThinkTagsFromText } from './thinking-tag-parser'
 import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
@@ -544,7 +545,7 @@ export function DurationBadge({ durationMs, usage }: { durationMs: number; usage
 }
 
 /** Agent 运行指示器 — Shimmer Spinner + 无括号的运行时间 */
-function AgentRunningIndicator({ startedAt }: { startedAt?: number }): React.ReactElement {
+function AgentRunningIndicator({ startedAt, trailing }: { startedAt?: number; trailing?: React.ReactNode }): React.ReactElement {
   const [elapsed, setElapsed] = React.useState(0)
 
   React.useEffect(() => {
@@ -564,8 +565,9 @@ function AgentRunningIndicator({ startedAt }: { startedAt?: number }): React.Rea
 
   return (
     <div className="flex items-center gap-2 min-h-[28px]">
-      <Spinner size="sm" className="text-primary/75" />
-      <span className="text-[13px] font-light text-muted-foreground/75 tabular-nums">Agent Running {formatTime(elapsed)}</span>
+      <Spinner size="sm" className="text-primary/75 shrink-0" />
+      <span className="text-[13px] font-light text-muted-foreground/75 tabular-nums min-w-0 truncate">Agent Running {formatTime(elapsed)}</span>
+      {trailing}
     </div>
   )
 }
@@ -1016,6 +1018,10 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     [sessionPath, attachedDirs],
   )
 
+  const preview = useLiveToolImagePreview(
+    sessionId, startedAt, showAgentRunningIndicator ? liveMessages : undefined, hidden,
+  )
+
   return (
     <FileAccessSessionProvider sessionId={sessionId}>
     <BasePathsProvider basePaths={resolvedBasePaths}>
@@ -1031,7 +1037,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
       {/* mask-fade-bottom + pb-8：视口底边是直角裁切线，正好压在输入卡片的 24px 圆角缺口上，
           不渐隐就会把内容一刀切在圆角处（看起来像圆角穿帮）。底部内边距必须 ≥ 渐隐高度，
           否则滚到底时最后一行会落在渐隐区里发虚。 */}
-      <ConversationContent className="px-2 pb-8" scrollClassName="mask-fade-bottom" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
+      <ConversationContent className="agent-message-column px-2 pb-8" scrollClassName="mask-fade-bottom" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
         {onLoadEarlierHistory && hasContent && (
           <div className="flex justify-center py-3">
             <ConversationHistoryButton
@@ -1141,9 +1147,9 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             {/* 历史还在加载时（切回大会话）allGroups 为空，不能据此认为“本轮没有内容”，
                 先只画不带头像的运行行，避免加载完成后同一轮再画一次头像。 */}
             {(hasLiveAssistantContent || messagesLoaded === false) && !suppressAgentRunning && (showAgentRunningIndicator || retrying) && (
-              <div className="pl-2.5 min-h-[28px]">
+              <div className={cn('pl-2.5 min-h-[28px]', preview.entry && 'agent-running-with-images')}>
                 {retrying && <RetryingNotice retrying={retrying} />}
-                {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} />}
+                {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} trailing={preview.entry} />}
               </div>
             )}
 
@@ -1180,10 +1186,10 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
                           />
                         ))}
                       </div>
-                      {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} />}
+                      {showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} trailing={preview.entry} />}
                     </>
                   ) : (
-                    showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} />
+                    showAgentRunningIndicator && <AgentRunningIndicator startedAt={startedAt} trailing={preview.entry} />
                   )}
                 </MessageContent>
               </Message>
@@ -1210,6 +1216,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     </Conversation>
       <AgentHistorySelectionLayer sessionId={sessionId} rootRef={historySelectionRootRef} explorationEnabled={explorationEnabled && agentRuntime === 'pi'} />
     </div>
+    {preview.lightbox}
     </BasePathsProvider>
     </FileAccessSessionProvider>
   )

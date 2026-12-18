@@ -275,7 +275,7 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
   return (
     <div className="space-y-1.5">
       {liveStatusVisible ? (
-        <div data-scroll-anchor={scrollAnchorId}>
+        <div data-scroll-anchor={scrollAnchorId} data-tail-activity={isMessageTail && !shouldRenderContent && currentActivity ? true : undefined}>
           <StreamingActivityStatus
             completedSteps={completedSteps}
             elapsedSeconds={elapsedSeconds}

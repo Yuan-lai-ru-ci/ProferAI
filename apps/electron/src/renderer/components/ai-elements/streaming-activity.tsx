@@ -56,7 +56,7 @@ export function StreamingActivityStatus({
       {current && (
         <>
           <div className="my-1.5 border-t border-border/60" />
-          <div className="flex items-center gap-2 py-0.5 text-[14px] text-muted-foreground">
+          <div className="streaming-current-step flex items-center gap-2 py-0.5 text-[14px] text-muted-foreground">
             <current.icon className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">{current.label}</span>
           </div>
