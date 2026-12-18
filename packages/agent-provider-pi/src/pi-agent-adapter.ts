@@ -2061,20 +2061,22 @@ function backgroundControls(port: BackgroundTaskPort, sessionId: string): ToolDe
   }
   return [
     {
-      name: 'ListBackgroundTasks', label: '后台命令', description: '列出当前会话的后台命令及退出状态。',
+      name: 'ListBackgroundTasks', label: '后台命令', description: '按需查找当前会话的后台命令及退出状态，不用于启动后确认或轮询。',
       parameters: Type.Object({}),
       async execute() { return createJsonToolResult(list()) },
     },
     {
-      name: 'TaskOutput', label: '后台输出', description: '查看后台命令当前输出与状态；block=true 时最多等待 30 秒。命令结束时 Profer 会自动把结果送回本会话并唤醒你，通常无需轮询或阻塞等待。',
-      parameters: Type.Object({ taskId, block: Type.Optional(Type.Boolean()), timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })) }),
-      async execute(_, { taskId, block, timeoutMs }) {
+      name: 'TaskOutput', label: '后台输出', description: '仅在用户要求看进度、排障或需要中间日志时读取即时快照。不要在启动后立即查询或轮询；命令完成后会自动唤醒。',
+      parameters: Type.Object({ taskId }),
+      async execute(_, { taskId }) {
         lookup(taskId)
-        const result = await port.getOutput(sessionId, taskId, {
-          block: block === true, timeoutMs: Math.min(30000, Math.max(1, timeoutMs ?? 30000)),
-        })
+        const result = await port.getOutput(sessionId, taskId, { block: false })
         const { exitCode } = lookup(taskId)
-        return createJsonToolResult({ ...result, taskId, exitCode, output: result.output.slice(-16000), truncated: result.output.length > 16000 || result.output.startsWith('[前文已截断]') })
+        return createJsonToolResult({
+          ...result, taskId, exitCode, output: result.output.slice(-16000),
+          truncated: result.output.length > 16000 || result.output.startsWith('[前文已截断]'),
+          nextStep: result.isComplete ? undefined : '任务仍在运行，不要轮询。继续独立工作，或结束本轮。',
+        })
       },
     },
     {
@@ -2150,7 +2152,11 @@ export function buildBuiltinToolDefinitions(
         })
         await launch.execute(id, params, signal, undefined, ctx)
         if (!receipt) throw new Error('后台命令未返回启动回执')
-        return createJsonToolResult(receipt)
+        if (receipt.status !== 'running') return createJsonToolResult(receipt)
+        const nextStep = '不要立即查询、轮询或用 sleep 等待。继续不依赖结果的工作；没有就结束本轮。'
+        return createJsonToolResult({
+          ...receipt, nextStep: backgroundTasks.waitForCommand ? `${nextStep}命令完成后会自动唤醒。` : nextStep,
+        })
       },
     }
     bashTools.push(...backgroundControls(backgroundTasks, sessionId))

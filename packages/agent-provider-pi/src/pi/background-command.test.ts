@@ -13,7 +13,7 @@ const host: BackgroundTaskPort = {
   },
   listCommands: () => [snapshot],
   async getOutput(session, id, options) {
-    expect([session, id, options]).toEqual(['s', 'a', { block: true, timeoutMs: 30000 }])
+    expect([session, id, options]).toEqual(['s', 'a', { block: false }])
     return { output: 'x'.repeat(50000), isComplete: false }
   },
   async stop() {},
@@ -35,8 +35,12 @@ test.skipIf(process.platform === 'win32')('SDK 后台启动只返回回执，读
   expect(bash.description).toContain('run_in_background')
   const call = (tool: sdk.ToolDefinition, input: object) => tool.execute('call', input, undefined, undefined, undefined!)
   const args = { command: snapshot.command, timeout: 2, run_in_background: true }
-  expect((await call(bash, args)).details).toMatchObject(snapshot)
-  const output = await call(group.find(t => t.name === 'TaskOutput')!, { taskId: 'a', block: true })
+  const receipt = await call(bash, args)
+  expect(receipt.details).toMatchObject(snapshot)
+  expect(JSON.stringify(receipt.content)).toContain('不要立即查询')
+  // 即使旧上下文仍带等待参数，模型也只能读即时快照。
+  const output = await call(group.find(t => t.name === 'TaskOutput')!, { taskId: 'a', block: true, timeoutMs: 30000 })
+  expect(JSON.stringify(output.content)).toContain('不要轮询')
   expect(JSON.stringify(output).length).toBeLessThan(40000)
   for (const tool of tools(host, 'posix', true).filter(t => [...names, 'bash'].includes(t.name))) {
     await expect(call(tool, args)).rejects.toThrow('blocked')
@@ -58,6 +62,20 @@ test('模型能直接看到“后台命令结束后自动唤醒、无需轮询�
   expect(schema).toContain('自动唤醒')
   const taskOutput = group.find(t => t.name === 'TaskOutput')!
   expect(taskOutput.description).toContain('自动')
+  expect(taskOutput.parameters).toHaveProperty('properties', { taskId: expect.anything() })
+  expect(bash.description).toContain('结束本轮')
+})
+
+test.skipIf(process.platform === 'win32')('支持自动唤醒时，启动回执引导结束本轮而不等待', async () => {
+  const bash = tools({ ...host,
+    async waitForCommand() { throw Error('不应在启动时等待') },
+    async startCommand() { return snapshot },
+  }).find(t => t.name === 'bash')!
+  const task = JSON.stringify((await bash.execute('call', {
+    command: snapshot.command, run_in_background: true,
+  }, undefined, undefined, undefined!)).content)
+  expect(task).toContain('结束本轮')
+  expect(task).toContain('自动唤醒')
 })
 
 test('后台结果提示陈述真实终态、截断超长输出，并明确“启动成功不等于成功”', () => {

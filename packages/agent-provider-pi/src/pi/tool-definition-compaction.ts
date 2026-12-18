@@ -186,7 +186,7 @@ function compactParameters(value: unknown, toolName: string, path: string[] = []
 export function compactPiToolDefinition<T extends ToolDefinition>(tool: T, options: CompactPiToolOptions = {}): T {
   if (!isKnownProferTool(tool.name, options)) return tool
   const description = tool.name === 'bash' && (tool.parameters as { properties?: Record<string, unknown> }).properties?.run_in_background
-    ? `${COMPACT_DESCRIPTIONS.bash} 耗时构建、测试可设 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动把真实退出码与输出送回本会话并唤醒你继续，无需轮询或等待（不要用 sleep / TaskOutput 阻塞盯守）。启动回执不是结果，拿到终态前不要宣称通过。`
+    ? `${COMPACT_DESCRIPTIONS.bash} 耗时构建、测试可设 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动把真实退出码与输出送回本会话并唤醒你继续。启动后继续独立工作，无事可做就结束本轮；无需轮询，不要立即查询输出或用 sleep 等待。启动回执不是结果，拿到终态前不要宣称通过。`
     : COMPACT_DESCRIPTIONS[tool.name]
     ?? COMPACT_BROWSER_DESCRIPTIONS[tool.name]
     ?? compactMcpDescription(tool.name)
