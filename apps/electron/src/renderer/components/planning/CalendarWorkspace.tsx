@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { PLANNING_CONFLICT_ERROR, AUTOMATION_OCCURRENCE_SAMPLES_PER_DAY, getAutomationOccurrencesByDay } from '@profer/shared'
 import type { Automation, CalendarEvent, PlanningGroup, PlanningTag, Todo } from '@profer/shared'
 import { cn } from '@/lib/utils'
+import { startVisibleInterval } from '@/lib/visible-interval'
 import { automationsAtom } from '@/atoms/automation-atoms'
 import { calendarEventsAtom, calendarPlanningGroupsAtom, planningCalendarCreateRequestAtom, planningTagsAtom, todosAtom } from '@/atoms/planning-atoms'
 import { Button } from '@profer/ui/primitives/button'
@@ -848,8 +849,8 @@ function WeekCalendar({ dayCount, weekStart, events, todos, automations, draftPr
   const scrollSettleFrameRef = React.useRef<number | undefined>()
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => setCurrentTime(Date.now()), 60_000)
-    return () => window.clearInterval(timer)
+    // 日历“现在”指示线是纯展示：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setCurrentTime(Date.now()), 60_000)
   }, [])
 
   const now = currentTime
