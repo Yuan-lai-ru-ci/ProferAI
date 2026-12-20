@@ -84,7 +84,13 @@ export function turnDelegationIds(parentSessionId: string, messages: readonly SD
       const block = record(value)
       if (block?.type !== 'tool_result' || block.is_error || !calls.has(block.tool_use_id as string)) continue
       for (const data of resultDelegations(block.content)) {
-        const id = executionIdForParent(data, rawParent)
+        if (data.sourceSessionId != null && data.sourceSessionId !== rawParent) continue
+        const id = data.placement === 'child' && data.relation === 'subtask'
+          && (data.sourceSessionId ?? data.parentSessionId) === rawParent
+          && typeof data.delegationId === 'string' && data.delegationId
+          && typeof data.childSessionId === 'string' && data.childSessionId !== rawParent
+          ? data.childSessionId
+          : executionIdForParent(data, rawParent)
         if (id && !id.startsWith('core:')) ids.add(prefix + id)
       }
     }

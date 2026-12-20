@@ -41,3 +41,13 @@ test('轮末汇总仅归属发起派工的回合，同一子会话只读取一�
   expect(turnDelegationIds('core:remote:parent', [call('mcp__collaboration__delegate_agent'), result])).toEqual(['core:remote:child'])
   expect(turnDelegationIds('other', [call('mcp__collaboration__delegate_agent'), result])).toEqual([])
 })
+
+
+test('child 明确归属当前来源且为 subtask 才汇总，不改变 current 面板', () => {
+  const call = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'delegate', name: 'mcp__collaboration__delegate_agent', input: {} }] } } as SDKMessage
+  const child = { delegationId: 'd', placement: 'child', relation: 'subtask', sourceSessionId: 'parent', childSessionId: 'child' }
+  const messages = [call, toolResult({ delegations: [child, { ...child, relation: 'independent', childSessionId: 'other' }, { ...child, childSessionId: 'core:wrong:child' }] })]
+  expect(turnDelegationIds('core:r:parent', messages)).toEqual(['core:r:child'])
+  expect(turnDelegationIds('wrong', messages)).toEqual([])
+  expect(currentDelegationExecutions('parent', [], messages)).toEqual([])
+})
