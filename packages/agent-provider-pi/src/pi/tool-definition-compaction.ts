@@ -6,7 +6,7 @@ import { TASK_GRAPH_TOOL_CREATE, normalizeTaskGraphShortName } from '@profer/sha
  * 工具执行代码与权限策略不在这里改变；只压缩模型侧的说明元数据。
  */
 const COMPACT_DESCRIPTIONS: Record<string, string> = {
-  CompactContext: '先保存交接或检查点；当前回合结束后压缩并自动继续。',
+  CompactContext: '仅上下文接近窗口上限或用户要求时；先保存交接或检查点，当前回合结束后压缩并自动继续。',
   read: '读取授权目录内文件；offset 从 1 开始按行分页，limit 是行数，文本可能截断。',
   bash: '在当前工作目录执行受控 shell 命令；timeout 单位为秒。',
   edit: '按唯一 oldText/newText 精确替换授权文件内容；匹配必须唯一且不可重叠。',
@@ -39,7 +39,7 @@ const COMPACT_DESCRIPTIONS: Record<string, string> = {
 const PRESERVED_PARAMETER_DESCRIPTIONS: Record<string, Record<string, string>> = {
   read: { path: 'Path to the file to read (relative or absolute)' },
   write: { path: 'Path to the file to write (relative or absolute)', content: 'Content to write to the file' },
-  bash: { command: 'Shell command to execute', run_in_background: '后台运行：立即返回 taskId；结束后自动唤醒本会话并回注退出码与输出' },
+  bash: { command: 'Shell command to execute', persistent: '常驻服务，不等待、不唤醒、不占运行态', run_in_background: '后台运行：立即返回 taskId；等待预算内结束自动唤醒，超预算仅通知' },
   BrowserNavigate: { url: 'A complete public HTTP/HTTPS URL.' },
   BrowserPreviewOpen: { path: 'Absolute or current-workspace-relative path to an HTML file or directory with index.html.' },
   BrowserExecuteJavaScript: { script: 'JavaScript expression or async expression to run in the current page.' },
@@ -186,7 +186,7 @@ function compactParameters(value: unknown, toolName: string, path: string[] = []
 export function compactPiToolDefinition<T extends ToolDefinition>(tool: T, options: CompactPiToolOptions = {}): T {
   if (!isKnownProferTool(tool.name, options)) return tool
   const description = tool.name === 'bash' && (tool.parameters as { properties?: Record<string, unknown> }).properties?.run_in_background
-    ? `${COMPACT_DESCRIPTIONS.bash} 耗时构建、测试可设 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动把真实退出码与输出送回本会话并唤醒你继续。启动后继续独立工作，无事可做就结束本轮；无需轮询，不要立即查询输出或用 sleep 等待。启动回执不是结果，拿到终态前不要宣称通过。`
+    ? `${COMPACT_DESCRIPTIONS.bash} 耗时构建、测试可设 run_in_background=true 在后台运行：立即返回 taskId，dev server/watch 必须加 persistent=true（常驻服务不等待、不唤醒、不占运行态）。普通任务超预算仅通知，预算内结束后 Profer 会自动把真实退出码与输出送回本会话并唤醒你继续。启动后继续独立工作，无事可做就结束本轮；无需轮询，不要立即查询输出或用 sleep 等待。启动回执不是结果，拿到终态前不要宣称通过。`
     : COMPACT_DESCRIPTIONS[tool.name]
     ?? COMPACT_BROWSER_DESCRIPTIONS[tool.name]
     ?? compactMcpDescription(tool.name)

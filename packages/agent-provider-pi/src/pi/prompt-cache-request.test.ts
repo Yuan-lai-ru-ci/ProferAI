@@ -178,8 +178,9 @@ describe('Pi 缓存修复的真实请求集成', () => {
         { type: 'response.output_item.done', output_index: 0, item: {
           type: 'function_call', id: 'fc-compact', call_id: 'call-compact', name: 'CompactContext', arguments: '{}',
         } },
+        // 模型主动压缩只在真实占用达到门槛时才放行；这里用足够高的占用模拟接近窗口上限。
         { type: 'response.completed', response: { id: 'resp-compact', status: 'completed', usage: {
-          input_tokens: 100, output_tokens: 10, total_tokens: 110, input_tokens_details: { cached_tokens: 0 },
+          input_tokens: 2_000_000, output_tokens: 10, total_tokens: 2_000_010, input_tokens_details: { cached_tokens: 0 },
         } } },
       ] : textEvents(requests.length)
       return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {

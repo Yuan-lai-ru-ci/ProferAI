@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { PI_REAL_USAGE_COMPACTION_RATIO, shouldCompactByRealUsage } from '../pi-agent-adapter'
+import { PI_MODEL_COMPACTION_MIN_USAGE_RATIO, PI_REAL_USAGE_COMPACTION_RATIO, shouldAllowModelInitiatedCompaction, shouldCompactByRealUsage } from '../pi-agent-adapter'
 
 const WINDOW = 200_000
 
@@ -66,5 +66,46 @@ describe('shouldCompactByRealUsage', () => {
     // 到 80% 才压。
     expect(shouldCompactByRealUsage([assistant(600_000, 200_000)], oneMillion)).toBe(true)
     expect(shouldCompactByRealUsage([assistant(600_000, 199_999)], oneMillion)).toBe(false)
+  })
+})
+
+describe('shouldAllowModelInitiatedCompaction', () => {
+  const WINDOW = 1_000_000
+
+  test('模型在低占用时调用 CompactContext 被拒绝（真实日志里的 52K–394K 场景）', () => {
+    expect(shouldAllowModelInitiatedCompaction([assistant(52_285)], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([assistant(394_072)], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([assistant(200_000, 399_999)], WINDOW)).toBe(false)
+  })
+
+  test('真实占用达到门槛后放行', () => {
+    const exactly = WINDOW * PI_MODEL_COMPACTION_MIN_USAGE_RATIO
+    expect(shouldAllowModelInitiatedCompaction([assistant(exactly)], WINDOW)).toBe(true)
+    expect(shouldAllowModelInitiatedCompaction([assistant(exactly - 1)], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([assistant(300_000, 400_000)], WINDOW)).toBe(true)
+  })
+
+  test('只认最后一条有 usage 的 assistant 消息', () => {
+    expect(shouldAllowModelInitiatedCompaction([
+      assistant(900_000),
+      { role: 'user' },
+      assistant(10_000),
+    ], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([
+      assistant(10_000),
+      assistant(700_000),
+    ], WINDOW)).toBe(true)
+  })
+
+  test('没有 usage 时拒绝；窗口未知时保持既有行为放行', () => {
+    expect(shouldAllowModelInitiatedCompaction([{ role: 'user' }], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([{ role: 'assistant' }], WINDOW)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([assistant(1_000)], undefined)).toBe(true)
+    expect(shouldAllowModelInitiatedCompaction([assistant(1_000)], 0)).toBe(true)
+  })
+
+  test('200K 窗口按同一门槛 120K，不因窗口较小而误放行低占用调用', () => {
+    expect(shouldAllowModelInitiatedCompaction([assistant(100_000, 19_999)], 200_000)).toBe(false)
+    expect(shouldAllowModelInitiatedCompaction([assistant(100_000, 20_000)], 200_000)).toBe(true)
   })
 })

@@ -1097,6 +1097,39 @@ export function shouldCompactByRealUsage(
   return false
 }
 
+/**
+ * 模型主动调用 CompactContext 的最低真实占用比例。
+ *
+ * 自动压缩阈值是 80%；模型主动压缩的意义是在接近上限前先持久化交接。但工具对模型
+ * 无条件暴露时，实测模型会在 5%–16% 占用时误调用，上下文被过早摘要。只有真实占用
+ * 达到本门槛才允许模型主动压缩；自动压缩与用户显式 /compact 不受此限制。
+ */
+export const PI_MODEL_COMPACTION_MIN_USAGE_RATIO = 0.6
+
+/** 最后一条带 usage 的 assistant 消息的真实占用（input + cacheRead）；没有则 undefined。 */
+export function lastAssistantContextTokens(
+  messages: ReadonlyArray<{ role?: string; usage?: { input?: number; cacheRead?: number } }>,
+): number | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message?.role !== 'assistant' || !message.usage) continue
+    return (message.usage.input ?? 0) + (message.usage.cacheRead ?? 0)
+  }
+  return undefined
+}
+
+export function shouldAllowModelInitiatedCompaction(
+  messages: ReadonlyArray<{ role?: string; usage?: { input?: number; cacheRead?: number } }>,
+  contextWindow: number | undefined,
+  ratio: number = PI_MODEL_COMPACTION_MIN_USAGE_RATIO,
+): boolean {
+  // 窗口未知时保持既有行为：无法判断是否接近上限，交由其它守卫处理。
+  if (!contextWindow || contextWindow <= 0) return true
+  const used = lastAssistantContextTokens(messages)
+  if (used === undefined) return false
+  return used >= contextWindow * ratio
+}
+
 export function shouldDeferPiOverflowTerminalError(
   message: AssistantMessage | undefined,
   contextWindow: number | undefined,
@@ -1222,7 +1255,7 @@ function createTerminatingJsonToolResult(payload: unknown): AgentToolResult<unkn
   } as AgentToolResult<unknown>
 }
 
-function installCurrentSessionCompactionHooks(session: AgentSession): void {
+function installCurrentSessionCompactionHooks(session: AgentSession, contextWindow?: number): void {
   const previousBeforeToolCall = session.agent.beforeToolCall
   session.agent.beforeToolCall = async (context, signal) => {
     const previousResult = await previousBeforeToolCall?.(context, signal)
@@ -1239,13 +1272,19 @@ function installCurrentSessionCompactionHooks(session: AgentSession): void {
     }
 
     if (context.toolCall.name !== 'CompactContext') return previousResult
-    if (canRunCurrentSessionCompaction(toolNames)) return previousResult
-
-    // Pi 只在整批工具都是终止型时才 honor terminate。拒绝混合批次可防止在压缩前
-    // 继续更多工具工作或再来一轮模型 turn。
+    if (!canRunCurrentSessionCompaction(toolNames)) {
+      // Pi 只在整批工具都是终止型时才 honor terminate。拒绝混合批次可防止在压缩前
+      // 继续更多工具工作或再来一轮模型 turn。
+      return {
+        block: true,
+        reason: 'CompactContext 必须单独调用。请先完成当前工具批次，在下一回合仅调用 CompactContext。',
+      }
+    }
+    if (shouldAllowModelInitiatedCompaction(session.agent.state.messages, contextWindow)) return previousResult
+    const used = lastAssistantContextTokens(session.agent.state.messages)
     return {
       block: true,
-      reason: 'CompactContext 必须单独调用。请先完成当前工具批次，在下一回合仅调用 CompactContext。',
+      reason: `当前上下文占用${used !== undefined && contextWindow && contextWindow > 0 ? `约 ${Math.round((used / contextWindow) * 100)}%` : '较低'}，尚未接近窗口上限（需达到约 ${Math.round(PI_MODEL_COMPACTION_MIN_USAGE_RATIO * 100)}%），无需压缩；请直接继续原任务，不要重复调用 CompactContext。`,
     }
   }
 }
@@ -1262,8 +1301,8 @@ export function buildCurrentSessionCompactionTool(
   const definition = sdk.defineTool({
     name: 'CompactContext',
     label: '压缩当前会话上下文',
-    description: 'Compact only the current Pi Agent session after this turn finishes. Before calling, persist a durable handoff or checkpoint to the session workbench or project files as appropriate. Profer will compact the current session, then automatically continue the original task from the compacted context.',
-    promptSnippet: 'CompactContext: after persisting a durable handoff/checkpoint, compact the current session context. Profer will automatically continue the original task after compaction.',
+    description: 'Compact only the current Pi Agent session after this turn finishes. Only call when the context is near the window limit (about 60% or more) or the user explicitly asks to compact; do not call early. Before calling, persist a durable handoff or checkpoint to the session workbench or project files as appropriate. Profer will compact the current session, then automatically continue the original task from the compacted context.',
+    promptSnippet: 'CompactContext: only when context is near the window limit or the user asks; after persisting a durable handoff/checkpoint, compact the current session context. Profer will automatically continue the original task after compaction.',
     parameters: Type.Object({}),
     async execute() {
       requestCompaction()
@@ -2633,7 +2672,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         }
       }
       installRuntimeGuardHooks(session, runtimeGuard)
-      installCurrentSessionCompactionHooks(session)
+      installCurrentSessionCompactionHooks(session, model.contextWindow ?? DEFAULT_CONTEXT_WINDOW)
       active.session = session
       resolveActiveReady(active, session)
 
