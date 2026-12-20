@@ -5,7 +5,10 @@ mock.module('./core-business-ownership', () => ({ localCoreOwnsBusinessData: () 
 mock.module('./core-target-service', () => ({ getCurrentCoreTargetId: () => target }))
 mock.module('./config-paths', () => ({ getPlanningDatabasePath: () => { throw new Error('不应访问数据库') } }))
 mock.module('./planning-todo-execution', () => ({ desktopTodoExecution: {} }))
+// 只替换调度器；session-store 仍需使用运行账本等真实导出。
+const runtime = await import('@profer/agent-runtime')
 mock.module('@profer/agent-runtime', () => ({
+  ...runtime,
   createTodoScheduler: ({ ownsPlanning }: { ownsPlanning: () => boolean }) => ({
     start: () => calls.push('start'), tick: () => calls.push(`tick:${ownsPlanning()}`),
     refresh: () => calls.push(`refresh:${ownsPlanning()}`), dispose: () => calls.push('dispose'),

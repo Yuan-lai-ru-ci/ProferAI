@@ -2589,6 +2589,23 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         persist: this.ports.toolResultPersist,
         sessionId: session.sessionId,
       })
+      // 收尾提示只属于下一次自然模型请求。prepareNextTurnWithContext 会把消息写入
+      // Pi 会话历史，复用会话时会误导下一项任务，所以只追加到本次请求的副本。
+      const takeWrapUp = input.takeTodoWrapUp
+      if (takeWrapUp) {
+        const transform = session.agent.transformContext
+        session.agent.transformContext = async (messages, signal) => {
+          const context = transform ? await transform(messages, signal) : messages
+          if (signal?.aborted) return context
+          try {
+            const reminder = await takeWrapUp()
+            if (reminder && !signal?.aborted) return [...context, { role: 'system', content: reminder, timestamp: Date.now() }]
+          } catch (error) {
+            console.warn('[Pi] 读取 Todo 收尾提示失败，继续原任务', error)
+          }
+          return context
+        }
+      }
       if (piAi && input.codexFastMode && input.provider === 'openai-codex' && isCodexFastModeSupportedModel(input.model)) {
         // Pi 的通用 streamSimple 会丢弃 provider 专属 serviceTier；这里直接走
         // provider stream，确保 request body 与 usage.cost 都使用 priority tier。

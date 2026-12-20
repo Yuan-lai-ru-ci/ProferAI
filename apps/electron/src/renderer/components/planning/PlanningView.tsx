@@ -3,6 +3,8 @@ import { EmptyState } from '@profer/ui/primitives/empty-state'
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { TodoExecution } from './TodoExecution'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
+import { TodoCreateAdvanced, TodoCreateAdvancedToggle, emptyAdvancedDraft, advancedTodoIssue } from './TodoCreateAdvanced'
 import { executionLabel } from './TodoSchedule'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { CalendarDays, Check, ChevronRight, Flag, ListTodo, Plus, Trash2 } from 'lucide-react'
@@ -218,7 +220,7 @@ export function PlanningView({ standalone = false }: { standalone?: boolean } = 
               if (!list.todos.some(todo => todo.id === id)) setScope('inbox')
               setSelectedTodoId(id)
               setTab('todos')
-            }} toolbarTarget={calendarToolbarTarget} toolbarStart={tabNav} />}
+            }} toolbarTarget={calendarToolbarTarget} />}
             {tab === 'automations' && <AutomationsListView embedded scope={workspaceFilter} />}
             {tab === 'goals' && <GoalOverviewList />}
           </div>
@@ -295,6 +297,9 @@ function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
   const [quickPriority, setQuickPriority] = React.useState<Todo['priority']>('medium')
   const [quickGroupId, setQuickGroupId] = React.useState<string>('__none__')
   const [quickDueAt, setQuickDueAt] = React.useState<number | undefined>(endOfToday)
+  const [advanced, setAdvanced] = React.useState(false)
+  const [draft, setDraft] = React.useState(() => emptyAdvancedDraft(scope))
+  const { notes, tagIds, project, start, until, plan } = draft
 
   const [isCreatingTodo, setIsCreatingTodo] = React.useState(false)
   const creatingTodoRef = React.useRef(false)
@@ -392,8 +397,10 @@ function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
     setQuickPriority('medium')
     setQuickGroupId(view.startsWith('group:') ? view.slice('group:'.length) : '__none__')
     setQuickDueAt(endOfToday())
+    setAdvanced(false)
+    setDraft(emptyAdvancedDraft(scope))
     setCreateOpen(true)
-  }, [view])
+  }, [view, scope])
   const handledTodoCreateRequest = React.useRef(todoCreateRequest)
   React.useEffect(() => {
     if (todoCreateRequest === handledTodoCreateRequest.current) return
@@ -401,33 +408,43 @@ function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
     openCreateDialog()
   }, [openCreateDialog, todoCreateRequest])
 
+  const advancedEdited = !!(notes.trim() || tagIds.length || start || project !== emptyAdvancedDraft(scope).project)
+  const advancedIssue = advancedTodoIssue(draft, quickDueAt)
+
   const createTodo = async (): Promise<void> => {
     const title = quickTitle.trim()
     if (!title || creatingTodoRef.current) return
+    // 高级字段有冲突时展开并提示，不提交。
+    if (advancedTodoIssue(draft, quickDueAt)) {
+      setAdvanced(true)
+      return
+    }
     creatingTodoRef.current = true
     setIsCreatingTodo(true)
     const dueAt = quickDueAt
     try {
       const todo = await window.electronAPI.createTodo({
         title,
-        workspaceId: scope === 'all' || scope === 'inbox' ? undefined : scope,
+        workspaceId: project || undefined,
         priority: quickPriority,
         groupId: quickGroupId === '__none__' ? undefined : quickGroupId,
         dueAt,
         assigneeId: undefined,
+        notes: notes.trim() || undefined,
+        tagIds: tagIds.length ? tagIds : undefined,
+        arrangement: start ? { startAt: start, endAt: until, remind: plan.remind } : undefined,
+        execution: plan.agent && start ? { startAt: start, target: plan.target } : undefined,
         // 数据层会以计划完成时间创建默认提醒。
       })
       setTodos((items) => [todo, ...items])
       // 不自动打开详情；同时切换到新任务实际所属的视图，确保创建后立即可见。
       setSelectedId(null)
-      setView(quickGroupId === '__none__' ? (dueAt ? 'today' : 'all') : `group:${quickGroupId}`)
-      setQuickTitle('')
-      setQuickPriority('medium')
-      setQuickDueAt(endOfToday())
+      if (scope !== 'all' && (todo.workspaceId ?? 'inbox') !== scope) onScopeChange('all')
+      setView(quickGroupId === '__none__' ? (dueAt && dueAt <= todayEnd ? 'today' : 'all') : `group:${quickGroupId}`)
       setCreateOpen(false)
     } catch (error) {
       console.error('[任务/日程] 创建 Todo 失败:', error)
-      toast.error('创建 Todo 失败')
+      toast.error(error instanceof Error ? error.message : '创建 Todo 失败')
     } finally {
       creatingTodoRef.current = false
       setIsCreatingTodo(false)
@@ -620,27 +637,34 @@ function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
           <div className="min-h-0 flex-1 overflow-y-auto">{visibleTodos.length ? visibleTodos.map((todo) => <TodoListItem key={todo.id} todo={todo} selected={selectedId === todo.id} todayEnd={todayEnd} onSelect={() => setSelectedId(todo.id)} onToggle={() => void completeTodo(todo)} onDelete={() => setTodoPendingDeletion(todo)} />) : <TodoEmptyState onCreate={openCreateDialog} />}</div>
         </div>
 
-        {selected && <PlanningFloatingInspector label="Todo 详情" onClose={() => setSelectedId(null)}><div className="space-y-7 p-5">
+        {selected && <PlanningFloatingInspector label="Todo 详情" onClose={() => setSelectedId(null)}><div className="space-y-4 p-5">
           {todoConflict && <div className="flex items-center justify-between gap-3 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"><span>此 Todo 已在其他窗口更新，请重新加载后再编辑。</span><Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0 text-xs" onClick={reloadTodoDetail}>重新加载</Button></div>}
-          <div className="pr-12"><label className="sr-only" htmlFor="todo-title">任务标题</label><Input id="todo-title" value={detailTitle} onChange={(event) => { detailTitleRef.current = event.target.value; setDetailTitle(event.target.value) }} onBlur={() => { if (!todoConflict && detailTitle.trim() && detailTitle.trim() !== selected.title) void updateTodo(selected.id, { title: detailTitle.trim(), expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'title') }} disabled={todoConflict} className="h-auto border-0 bg-transparent px-0 text-lg font-semibold shadow-none focus-visible:ring-0" /></div><div><label className="mb-2 block text-xs font-medium text-muted-foreground">描述</label><Textarea value={detailNotes} onChange={(event) => { detailNotesRef.current = event.target.value; setDetailNotes(event.target.value) }} onBlur={() => { if (!todoConflict && detailNotes !== (selected.notes ?? '')) void updateTodo(selected.id, { notes: detailNotes, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'notes') }} placeholder="添加描述…" disabled={todoConflict} className="min-h-64 resize-y overflow-y-auto scrollbar-thin border-0 bg-surface-sunken/45 shadow-none focus-visible:ring-2" /></div><DetailSection title="时间"><DetailField label="计划完成时间"><TodoDatePicker value={selected.dueAt} onChange={(dueAt) => void updateTodo(selected.id, { dueAt: dueAt ?? null, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className="h-8 w-full justify-start bg-muted/45 text-xs text-foreground hover:bg-muted" /></DetailField></DetailSection><DetailSection title="组织"><DetailField label="优先级"><Select value={selected.priority} onValueChange={(value) => void updateTodo(selected.id, { priority: value as Todo['priority'], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-0 bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="high">高优先级</SelectItem><SelectItem value="medium">中优先级</SelectItem><SelectItem value="low">低优先级</SelectItem></SelectContent></Select></DetailField><DetailField label="Todo 分组"><Select value={selected.groupId ?? '__none__'} onValueChange={(value) => void updateTodo(selected.id, { groupId: value === '__none__' ? null : value, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-0 bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select></DetailField><DetailField label="标签"><div className="flex flex-wrap gap-1">{tags.length ? tags.map((tag) => <button key={tag.id} type="button" onClick={() => void updateTodo(selected.id, { tagIds: selected.tags.some((item) => item.id === tag.id) ? selected.tags.filter((item) => item.id !== tag.id).map((item) => item.id) : [...selected.tags.map((item) => item.id), tag.id], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className={cn('rounded-md px-2 py-1 text-xs transition-colors', selected.tags.some((item) => item.id === tag.id) ? 'bg-primary text-primary-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-muted')}>#{tag.name}</button>) : <span className="text-xs text-muted-foreground">暂无标签</span>}</div></DetailField></DetailSection><DetailSection title="项目与 Agent"><DetailField label="执行项目"><Popover open={projectPickerOpen} onOpenChange={setProjectPickerOpen}><PopoverTrigger asChild><button type="button" disabled={startingTodoId === selected.id || assigningTodoId === selected.id || agentWorkspaces.length === 0} className="flex h-9 w-full items-center gap-2 rounded-md bg-muted/45 px-2 text-left text-xs transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60"><span className="min-w-0 flex-1 truncate">{selected.workspaceId ? agentWorkspaces.find((workspace) => workspace.id === selected.workspaceId)?.name ?? '关联项目已不可用' : agentWorkspaces.length ? '选择项目' : '暂无可用项目'}</span><ChevronRight size={14} className="shrink-0 text-muted-foreground" /></button></PopoverTrigger><PopoverContent align="start" className="w-72 overflow-hidden p-1"><p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">选择 Todo 的执行项目</p><div className="max-h-60 overflow-y-auto">{agentWorkspaces.map((workspace) => { const isCurrent = selected.workspaceId === workspace.id; const isAssigning = assigningTodoId === selected.id; return <button key={workspace.id} type="button" disabled={isAssigning} onClick={() => void assignTodoWorkspace(selected, workspace.id)} className={cn('flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60', isCurrent && 'bg-primary/10')}><span className="min-w-0 flex-1 truncate">{workspace.name}</span><span className={cn('shrink-0 text-xs', isCurrent ? 'text-primary' : 'text-muted-foreground')}>{isAssigning ? '选择中…' : isCurrent ? '当前项目' : '选择'}</span></button> })}</div></PopoverContent></Popover></DetailField>
+          <div className="pr-12"><label className="sr-only" htmlFor="todo-title">任务标题</label><Input id="todo-title" value={detailTitle} onChange={(event) => { detailTitleRef.current = event.target.value; setDetailTitle(event.target.value) }} onBlur={() => { if (!todoConflict && detailTitle.trim() && detailTitle.trim() !== selected.title) void updateTodo(selected.id, { title: detailTitle.trim(), expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'title') }} disabled={todoConflict} className="h-10 border-surface-border-strong bg-transparent px-2.5 text-lg font-semibold shadow-none" /></div><div><label className="mb-2 block text-xs font-medium text-muted-foreground">描述</label><Textarea value={detailNotes} onChange={(event) => { detailNotesRef.current = event.target.value; setDetailNotes(event.target.value) }} onBlur={() => { if (!todoConflict && detailNotes !== (selected.notes ?? '')) void updateTodo(selected.id, { notes: detailNotes, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt }, 'notes') }} placeholder="添加描述…" disabled={todoConflict} className="max-h-[210px] min-h-[92px] resize-y overflow-y-auto [field-sizing:content] border-surface-border-strong bg-surface-sunken/45 shadow-none focus-visible:ring-2" /></div><DetailSection title="时间"><DetailField label="计划完成时间"><TodoDatePicker value={selected.dueAt} onChange={(dueAt) => void updateTodo(selected.id, { dueAt: dueAt ?? null, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className="h-8 w-full justify-start rounded-md border border-surface-border-strong bg-muted/45 text-xs text-foreground hover:bg-muted" /></DetailField></DetailSection><DetailSection title="组织"><DetailField label="优先级"><Select value={selected.priority} onValueChange={(value) => void updateTodo(selected.id, { priority: value as Todo['priority'], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-surface-border-strong bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="high">高优先级</SelectItem><SelectItem value="medium">中优先级</SelectItem><SelectItem value="low">低优先级</SelectItem></SelectContent></Select></DetailField><DetailField label="Todo 分组"><Select value={selected.groupId ?? '__none__'} onValueChange={(value) => void updateTodo(selected.id, { groupId: value === '__none__' ? null : value, expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}><SelectTrigger className="h-8 border-surface-border-strong bg-muted/45 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select></DetailField><DetailField label="标签"><div className="flex flex-wrap gap-1">{tags.length ? tags.map((tag) => <button key={tag.id} type="button" onClick={() => void updateTodo(selected.id, { tagIds: selected.tags.some((item) => item.id === tag.id) ? selected.tags.filter((item) => item.id !== tag.id).map((item) => item.id) : [...selected.tags.map((item) => item.id), tag.id], expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })} className={cn('rounded-md px-2 py-1 text-xs transition-colors', selected.tags.some((item) => item.id === tag.id) ? 'bg-primary text-primary-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-muted')}>#{tag.name}</button>) : <span className="text-xs text-muted-foreground">暂无标签</span>}</div></DetailField></DetailSection><DetailSection title="项目与 Agent"><DetailField label="执行项目"><Popover open={projectPickerOpen} onOpenChange={setProjectPickerOpen}><PopoverTrigger asChild><button type="button" disabled={startingTodoId === selected.id || assigningTodoId === selected.id || agentWorkspaces.length === 0} className="flex h-9 w-full items-center gap-2 rounded-md border border-surface-border-strong bg-muted/45 px-2 text-left text-xs transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60"><span className="min-w-0 flex-1 truncate">{selected.workspaceId ? agentWorkspaces.find((workspace) => workspace.id === selected.workspaceId)?.name ?? '关联项目已不可用' : agentWorkspaces.length ? '选择项目' : '暂无可用项目'}</span><ChevronRight size={14} className="shrink-0 text-muted-foreground" /></button></PopoverTrigger><PopoverContent align="start" className="w-72 overflow-hidden p-1"><p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">选择 Todo 的执行项目</p><div className="max-h-60 overflow-y-auto">{agentWorkspaces.map((workspace) => { const isCurrent = selected.workspaceId === workspace.id; const isAssigning = assigningTodoId === selected.id; return <button key={workspace.id} type="button" disabled={isAssigning} onClick={() => void assignTodoWorkspace(selected, workspace.id)} className={cn('flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-muted disabled:cursor-wait disabled:opacity-60', isCurrent && 'bg-primary/10')}><span className="min-w-0 flex-1 truncate">{workspace.name}</span><span className={cn('shrink-0 text-xs', isCurrent ? 'text-primary' : 'text-muted-foreground')}>{isAssigning ? '选择中…' : isCurrent ? '当前项目' : '选择'}</span></button> })}</div></PopoverContent></Popover></DetailField>
             <TodoExecution workspace={agentWorkspaces.find(w => w.id === selected.workspaceId)} todo={selected} onStart={startTodoInWorkspace}
               onOpen={openLinkedSession} onSchedule={patchSelected}
               disabled={todoConflict || startingTodoId === selected.id || assigningTodoId === selected.id} />
             <DetailField label="关联会话">{selected.sessionLinks.length ? <div className="space-y-1">{selected.sessionLinks.map((link) => { const session = agentSessions.find((item) => item.id === link.sessionId); return <button key={link.sessionId} type="button" onClick={() => void openLinkedSession(link.sessionId)} className="flex w-full items-center justify-between gap-2 rounded-md bg-muted/45 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted"><span className="min-w-0 flex-1 truncate">{session?.title ?? '打开关联会话'}</span><time className="shrink-0 tabular-nums text-[11px] text-muted-foreground">{new Date(link.lastTouchedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</time></button> })}</div> : <span className="text-xs text-muted-foreground">尚未由 Agent Session 操作</span>}</DetailField></DetailSection><div className="flex items-center justify-between border-t border-border/60 pt-4"><Button size="sm" variant="ghost" onClick={() => void updateTodo(selected.id, { status: selected.status === 'completed' ? 'open' : 'completed', expectedUpdatedAt: todoBaseUpdatedAtRef.current ?? selected.updatedAt })}>{selected.status === 'completed' ? '恢复任务' : '标记完成'}</Button><Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setTodoPendingDeletion(selected)}><Trash2 size={14} />删除</Button></div></div></PlanningFloatingInspector>}
       </div>
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="top-[34%] max-w-xl gap-0 p-3" hideClose>
+        <DialogContent className={cn('max-w-xl gap-0 p-3', !advanced && 'top-[34%]')} hideClose>
           <DialogTitle className="sr-only">添加 Todo</DialogTitle>
-          <form onSubmit={(event) => { event.preventDefault(); void createTodo() }} className="overflow-hidden rounded-none border border-surface-border/60 bg-surface-raised focus-within:ring-1 focus-within:ring-focus/40">
-            <label className="sr-only" htmlFor="create-todo-title">任务内容</label>
-            <Textarea id="create-todo-title" autoFocus value={quickTitle} onChange={(event) => setQuickTitle(event.target.value)} onKeyDown={(event) => { if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return; event.preventDefault(); void createTodo() }} placeholder="输入任务内容，Enter 创建，Shift+Enter 换行" className="min-h-28 resize-y rounded-none border-0 bg-transparent px-3 py-3 text-lg shadow-none focus-visible:ring-0" />
-            <div className="flex flex-wrap items-center gap-x-1 gap-y-1 border-t border-surface-border/60 bg-surface-sunken/30 px-1.5 py-1.5">
-              <TodoDatePicker value={quickDueAt} onChange={setQuickDueAt} className="h-9 max-w-52" />
-              <Select value={quickPriority} onValueChange={(value) => setQuickPriority(value as Todo['priority'])}><SelectTrigger className={cn('h-9 w-auto gap-1.5 border-0 bg-transparent px-2 text-sm shadow-none hover:bg-muted/70', quickPriority === 'high' && 'text-rose-600 dark:text-rose-400')}><Flag size={18} /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="high">高优先级</SelectItem><SelectItem value="medium">中优先级</SelectItem><SelectItem value="low">低优先级</SelectItem></SelectContent></Select>
-              <Select value={quickGroupId} onValueChange={setQuickGroupId}><SelectTrigger className="h-9 w-auto max-w-52 gap-1.5 border-0 bg-transparent px-2 text-sm shadow-none hover:bg-muted/70"><ListTodo size={18} /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select>
-              <Button type="submit" size="sm" disabled={!quickTitle.trim() || isCreatingTodo} className="ml-auto h-9 px-4">{isCreatingTodo ? '添加中…' : '添加'}</Button>
-            </div>
-          </form>
+          <ScrollRegion className="max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-lg border border-surface-border-strong bg-surface-raised focus-within:ring-1 focus-within:ring-focus/40">
+            <form onSubmit={event => { event.preventDefault(); void createTodo() }}>
+              <label className="sr-only" htmlFor="create-todo-title">任务内容</label>
+              <Textarea id="create-todo-title" autoFocus value={quickTitle} onChange={(event) => setQuickTitle(event.target.value)} onKeyDown={(event) => { if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return; event.preventDefault(); void createTodo() }} placeholder="输入任务内容，Enter 创建，Shift+Enter 换行" className="min-h-[100px] resize-y rounded-none border-0 bg-transparent px-3 py-3 text-lg shadow-none focus-visible:ring-0" />
+              <div className="flex flex-wrap items-center gap-2 border-t border-surface-border bg-surface-sunken/30 p-2">
+                <TodoDatePicker value={quickDueAt} onChange={setQuickDueAt} className="h-9 max-w-36 rounded-md border border-surface-border-strong" />
+                <Select value={quickPriority} onValueChange={(value) => setQuickPriority(value as Todo['priority'])}><SelectTrigger className={cn('h-9 w-auto gap-1.5 border-surface-border-strong bg-transparent px-2 text-sm shadow-none hover:bg-muted/70', quickPriority === 'high' && 'text-rose-600 dark:text-rose-400')}><Flag size={18} /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="high">高优先级</SelectItem><SelectItem value="medium">中优先级</SelectItem><SelectItem value="low">低优先级</SelectItem></SelectContent></Select>
+                <Select value={quickGroupId} onValueChange={setQuickGroupId}><SelectTrigger className="h-9 w-auto max-w-32 gap-1.5 border-surface-border-strong bg-transparent px-2 text-sm shadow-none hover:bg-muted/70"><ListTodo size={18} /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">不分组</SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>)}</SelectContent></Select>
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <TodoCreateAdvancedToggle advanced={advanced} edited={advancedEdited} onToggleAdvanced={setAdvanced} />
+                  <Button type="submit" size="sm" disabled={!quickTitle.trim() || isCreatingTodo || !!advancedIssue} className="h-9 px-4">{isCreatingTodo ? '添加中…' : '添加'}</Button>
+                </div>
+              </div>
+              <TodoCreateAdvanced advanced={advanced} tags={tags} agentWorkspaces={agentWorkspaces} draft={draft}
+                patch={changes => setDraft(current => ({ ...current, ...changes }))} dueAt={quickDueAt} issue={advancedIssue} disabled={isCreatingTodo} />
+            </form>
+          </ScrollRegion>
         </DialogContent>
       </Dialog>
       <AlertDialog open={todoPendingDeletion !== null} onOpenChange={(open) => { if (!open) setTodoPendingDeletion(null) }}>
@@ -662,7 +686,7 @@ function DetailField({ label, children }: { label: string; children: React.React
 }
 
 function DetailSection({ title, children }: { title: string; children: React.ReactNode }): React.ReactElement {
-  return <section className="space-y-4"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>{children}</section>
+  return <section className="space-y-3 border-t pt-3"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>{children}</section>
 }
 
 function TodoListItem({
@@ -688,12 +712,12 @@ function TodoListItem({
       tabIndex={0}
       onClick={onSelect}
       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect() } }}
-      className={cn('group flex min-h-[72px] w-full items-center gap-3 border-b border-border/40 px-5 py-2.5 text-left transition-colors focus:outline-none', selected ? 'bg-primary/8 shadow-[inset_3px_0_0_hsl(var(--primary))]' : 'hover:bg-muted/40 focus-visible:bg-muted/40')}
+      className={cn('group flex min-h-[62px] w-full items-center gap-3 border-b border-surface-border px-5 py-[9px] text-left transition-colors focus:outline-none', selected ? 'bg-primary/8 shadow-[inset_3px_0_0_hsl(var(--primary))]' : 'hover:bg-muted/40 focus-visible:bg-muted/40')}
     >
-      <button type="button" aria-label={`${todo.status === 'completed' ? '恢复' : '完成'} ${todo.title}`} onClick={(event) => { event.stopPropagation(); onToggle() }} className={cn('mt-0.5 flex size-5 shrink-0 self-start items-center justify-center rounded-sm border transition-colors', todo.status === 'completed' ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-transparent hover:border-primary hover:bg-primary hover:text-primary-foreground')}><Check size={12} /></button>
+      <button type="button" aria-label={`${todo.status === 'completed' ? '恢复' : '完成'} ${todo.title}`} onClick={(event) => { event.stopPropagation(); onToggle() }} className={cn('mt-0.5 flex size-5 shrink-0 self-start items-center justify-center rounded-sm border transition-colors', todo.status === 'completed' ? 'border-primary bg-primary text-primary-foreground' : 'border-surface-border-strong text-transparent hover:border-primary hover:bg-primary hover:text-primary-foreground')}><Check size={12} /></button>
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-sm font-medium', todo.status === 'completed' && 'text-muted-foreground line-through')}>{todo.title}</span>
-        <span className="mt-2 flex flex-wrap items-center gap-1.5">
+        <span className="mt-[5px] flex flex-wrap items-center gap-x-1.5 gap-y-1">
           {todo.arrangement && todo.execution?.status !== 'pending' && <TodoMetaBadge tone={new Date(todo.arrangement.startAt).toDateString() === new Date(todayEnd).toDateString() ? 'today' : 'neutral'}>{dateTimeLabel(todo.arrangement.startAt, '开始')}</TodoMetaBadge>}
           {todo.dueAt !== undefined && <TodoMetaBadge tone={todo.dueAt < Date.now() && todo.status === 'open' ? 'overdue' : todo.dueAt <= todayEnd ? 'today' : 'neutral'}>{todo.dueAt < Date.now() && todo.status === 'open' && '已逾期 · '}{dateTimeLabel(todo.dueAt, '截止')}</TodoMetaBadge>}
           <TodoMetaBadge tone={todo.priority === 'high' ? 'high' : todo.priority === 'low' ? 'low' : 'medium'}>{priorityLabel}</TodoMetaBadge>
@@ -722,5 +746,5 @@ function TodoMetaBadge({
         : tone === 'medium' ? 'bg-warning/10 text-warning-foreground'
           : tone === 'low' ? 'bg-slate-500/10 text-slate-600 dark:text-slate-300'
             : 'bg-muted/70 text-muted-foreground'
-  return <span className={cn('inline-flex min-h-5 max-w-full items-center break-words rounded-md px-1.5 text-[11px] leading-none transition-colors', toneClass)}>{children}</span>
+  return <span className={cn('inline-flex min-h-[21px] max-w-full items-center break-words rounded-md px-1.5 text-xs leading-none transition-colors', toneClass)}>{children}</span>
 }

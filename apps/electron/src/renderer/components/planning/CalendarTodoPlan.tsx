@@ -6,9 +6,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@profer/ui/primitives/textarea'
 import { TodoDatePicker } from '@profer/ui/primitives/todo-date-picker'
 import { agentWorkspacesAtom } from '@/atoms/agent-atoms'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { getVisibleAgentWorkspaces } from '@/lib/product-feature-flags'
-import { TodoPlanControls } from './TodoExecution'
+import { TodoPlanControls, useTodoPlans } from './TodoExecution'
 
 type Choice = { agent: boolean; remind: boolean; target?: TodoExecutionTarget }
 export interface CalendarPlanDraft {
@@ -20,14 +19,8 @@ export interface CalendarPlanDraft {
   title: string
   notes: string
   startAt: number
+  endAt?: number
   autoExecuteTodo: boolean
-}
-
-export function useCalendarPlans(): boolean {
-  const core = useAtomValue(coreTargetsAtom)
-  const target = core.targets.find(item => item.id === core.currentId)
-  return (target?.kind === 'local' && (target.executionOwner === 'legacy' || !target.capabilities?.includes('planning')))
-    || !!target?.capabilities?.includes('planning.todo-execution.v1')
 }
 
 export function calendarPlan(draft: CalendarPlanDraft, todo?: Todo): CalendarTodoPlan | undefined {
@@ -50,7 +43,7 @@ export function CalendarLink({ draft, patch, todos, scope = 'all', saving }: {
   scope?: string
   saving?: boolean
 }) {
-  const native = useCalendarPlans()
+  const native = useTodoPlans()
   const projects = getVisibleAgentWorkspaces(useAtomValue(agentWorkspacesAtom))
   const todo = todos.find(item => item.id === draft.todoId)
   const linked = !!draft.eventId && todo?.arrangement?.eventId === draft.eventId
@@ -65,15 +58,15 @@ export function CalendarLink({ draft, patch, todos, scope = 'all', saving }: {
   return <fieldset disabled={saving} className="min-w-0 space-y-3 text-sm">
     {native && !draft.allDay && <div className="space-y-2">
       <span className="font-medium">安排待办</span>
-      <div className="flex gap-1 rounded-lg bg-muted/50 p-1">
+      <div className="flex divide-x divide-surface-border rounded-lg border border-surface-border bg-surface-sunken/30">
         {(['link', 'existing', 'new'] as const).map(item => item === 'new' && draft.eventId ? null : <button key={item} type="button" aria-pressed={mode === item}
-          className="flex-1 rounded-md py-1 text-xs aria-pressed:bg-background aria-pressed:shadow-sm"
+          className="flex-1 px-1 py-2 text-xs first:rounded-l-lg last:rounded-r-lg hover:bg-muted/70 aria-pressed:bg-primary/10 aria-pressed:font-medium aria-pressed:text-primary"
           onClick={() => {
             if (item === mode) return
             if (item === 'link') patch(reset)
             else if (item === 'new') patch({ ...reset, plan: initial, newTodo: { workspaceId: projects.find(p => p.id === scope)?.id } })
             else patch({ ...reset, todoId: todo?.id ?? '__none__', plan: initial })
-          }}>{item === 'link' ? (linked ? '解除关联' : '仅日程 / 关联') : item === 'existing' ? '现有' : '新建'}</button>)}
+          }}>{item === 'link' ? (linked ? '解除关联' : '仅日程 / 关联') : item === 'existing' ? '安排已有待办' : '同时新建待办'}</button>)}
       </div>
     </div>}
     {mode === 'new' ? <>
@@ -94,7 +87,7 @@ export function CalendarLink({ draft, patch, todos, scope = 'all', saving }: {
     </label>}
     {planning && (draft.newTodo || todo) && <>
       {todo?.arrangement && !linked && <p className="text-xs text-muted-foreground">保存后将替换该待办原有安排。</p>}
-      <TodoPlanControls todo={todo} workspace={workspace} startAt={draft.startAt} dueAt={draft.newTodo?.dueAt ?? todo?.dueAt}
+      <TodoPlanControls todo={todo} workspace={workspace} startAt={draft.startAt} endAt={draft.endAt} dueAt={draft.newTodo?.dueAt ?? todo?.dueAt}
         disabled={!!saving || todo?.status === 'completed' || todo?.execution?.status === 'running'} value={value} onChange={plan => {
           // 模型加载时控件会暂时清空目标，不能把水合当作主动授权。
           if (!draft.plan && plan.agent && execution && (!plan.target || plan.target === execution.target) && plan.remind === value.remind) return

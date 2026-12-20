@@ -3,6 +3,7 @@ import { test, expect } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createStore, Provider } from 'jotai'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
+import { agentWorkspacesAtom } from '@/atoms/agent-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { CalendarLink, calendarPlan, type CalendarPlanDraft } from './CalendarTodoPlan'
 import { MonthCalendar } from './CalendarWorkspace'
@@ -36,6 +37,15 @@ test('本机新建可选自己处理和 Agent，旧 Core 仅保留普通关联',
   store.set(coreTargetsAtom, { currentId: 'local', generation: 1, targets: [{ id: 'local', name: '旧版本', kind: 'local', status: 'connected', capabilities: ['planning'] }] })
   expect(render()).not.toContain('安排待办')
   expect(render()).toContain('关联 Todo')
+})
+
+test('日程预留结束早于任务截止时，Agent 只预告一次更早的收尾时刻', () => {
+  const store = createStore()
+  store.set(agentWorkspacesAtom, [{ id: 'w', slug: 'project', name: '项目', createdAt: 1, updatedAt: 1 }])
+  const planned = { ...draft, endAt: startAt + 30 * 60_000, plan: { agent: true, remind: false, target: { channelId: 'test' } } }
+  const html = renderToStaticMarkup(<Provider store={store}><CalendarLink draft={planned} todos={[{ ...todo, workspaceId: 'w' }]} patch={() => {}} /></Provider>)
+  expect(html).toContain('14:30')
+  expect(html.match(/提醒收尾/g)).toHaveLength(1)
 })
 
 test('执行被领取后版本变化，未保存的授权不能重放', () => {

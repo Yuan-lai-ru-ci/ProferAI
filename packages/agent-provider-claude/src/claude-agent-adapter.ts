@@ -1232,6 +1232,24 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
               return { continue: true }
             }],
           }],
+          // 只在主任务工具批次结束时附加上下文，不用 Stop 钩子唤起下一轮。
+          ...(options.takeTodoWrapUp && { PostToolBatch: [{
+            hooks: [async (input: unknown) => {
+              const event = input as import('@anthropic-ai/claude-agent-sdk').PostToolBatchHookInput
+              if (event.agent_id) return { continue: true }
+              try {
+                const wrapUp = await options.takeTodoWrapUp?.()
+                if (!wrapUp) return { continue: true }
+                return {
+                  continue: true,
+                  hookSpecificOutput: { hookEventName: 'PostToolBatch' as const, additionalContext: wrapUp },
+                }
+              } catch (error) {
+                console.warn('[Claude 适配器] 收尾建议获取失败（忽略）:', error)
+                return { continue: true }
+              }
+            }],
+          }] }),
         },
 
         // 自定义 spawn：记录 PID 以供 abort/dispose 做 force-kill 兜底（Issue #357）

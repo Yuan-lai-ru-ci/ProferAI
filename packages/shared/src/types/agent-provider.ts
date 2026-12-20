@@ -79,6 +79,8 @@ export interface AgentQueryInput {
   model?: string
   /** 要使用的 Agent runtime；持久化缺省值由调用方归一化为 Claude。 */
   agentRuntime?: AgentRuntime
+  /** 宿主提供，仅当前 Todo 运行可在自然推理边界取用一次。 */
+  takeTodoWrapUp?: () => Promise<string | undefined>
   /** Goal runtime 是否与普通 Agent transcript / session 隔离。 */
   isolatedRuntimeSession?: boolean
   /** Goal runtime 要恢复的 SDK/Pi session ID。 */

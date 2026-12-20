@@ -15,6 +15,41 @@ test('未分配工作区仍可设置提醒，默认自行处理', () => {
   expect(html).not.toContain('执行设置')
 })
 
+test('交给 Agent 且有关联工作区时，按结束/截止较早者预告收尾', () => {
+  const workspace = { id: 'w1', name: '项目 A', slug: 'project-a', createdAt: 1, updatedAt: 1 }
+  const startAt = new Date(2030, 5, 5, 14).getTime() // 14:00
+  const endAt = new Date(2030, 5, 5, 15).getTime() // 15:00
+  const dueAt = new Date(2030, 5, 5, 17).getTime() // 17:00
+  const html = renderToStaticMarkup(<TodoPlanControls
+    workspace={workspace}
+    startAt={startAt}
+    endAt={endAt}
+    dueAt={dueAt}
+    disabled={false}
+    value={{ agent: true, remind: false }}
+    onChange={() => {}}
+  />)
+  expect(html).toContain('自动开始')
+  expect(html).toContain('提醒收尾，不强制停止')
+  // 结束 15:00 早于截止 17:00，预告取结束时间。
+  expect(html).toContain('预留时段结束')
+})
+
+test('未传结束时间时预告截止原因', () => {
+  const workspace = { id: 'w1', name: '项目 A', slug: 'project-a', createdAt: 1, updatedAt: 1 }
+  const startAt = new Date(2030, 5, 5, 14).getTime()
+  const dueAt = new Date(2030, 5, 5, 17).getTime()
+  const html = renderToStaticMarkup(<TodoPlanControls
+    workspace={workspace}
+    startAt={startAt}
+    dueAt={dueAt}
+    disabled={false}
+    value={{ agent: true, remind: false }}
+    onChange={() => {}}
+  />)
+  expect(html).toContain('任务截止')
+})
+
 test('本机支持手动安排，旧 Core 提示升级，声明原生能力后开放安排', () => {
   const store = createStore()
   const render = () => renderToStaticMarkup(<Provider store={store}><TodoExecution todo={todo} disabled={false} onSchedule={async () => true} onStart={async () => {}} /></Provider>)

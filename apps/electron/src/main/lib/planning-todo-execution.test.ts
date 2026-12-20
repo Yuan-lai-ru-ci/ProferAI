@@ -8,6 +8,8 @@ const completed = { id: 'planned', triggerId: 'e', taskId: 'todo:t', sessionRef:
 let ledger: typeof completed | undefined
 import { legacyTodoLinks } from './planning-legacy-links'
 let busy = false
+const takeTodoWrapUp = async () => '仅原任务可读取'
+let forwarded: typeof takeTodoWrapUp | undefined
 const sent: AgentSendInput[] = []
 const waitingStates: Array<{ id: string; waiting: boolean }> = []
 mock.module('./agent-workspace-manager', () => ({ getAgentWorkspace: () => ({ id: 'w', slug: 'work' }) }))
@@ -19,7 +21,8 @@ const testBus = new AgentEventBus()
 mock.module('./agent-service', () => ({
   agentEventBus: testBus,
   isAgentSessionActive: () => busy, findAgentRunForTrigger: () => ledger,
-  runAgentRuntimeHeadless: async (input: AgentSendInput, callbacks: { onComplete(messages?: { role: string; content: string }[], fields?: { runId?: string }): void }) => {
+  runAgentRuntimeHeadless: async (input: AgentSendInput, callbacks: { takeTodoWrapUp?: typeof takeTodoWrapUp; onComplete(messages?: { role: string; content: string }[], fields?: { runId?: string }): void }) => {
+    forwarded = callbacks.takeTodoWrapUp
     sent.push(input)
     callbacks.onComplete([{ role: 'assistant', content: '这是任务摘要' }], { runId: input.runId })
     testBus.emit('s', { kind: 'profer_event', event: { type: 'ask_user_request', request: { sessionId: 's', requestId: 'ask', questions: [], toolInput: {} } } })
@@ -47,7 +50,9 @@ test('继承 Todo 偏好；旧关联、会话忙或已失效的预设阻止执�
 })
 
 test('直接发送且不提权，Promise 正常返回不等于成功；已有账本不重放', async () => {
-  expect((await host.dispatch(todo, execution, '执行'))).toMatchObject({ status: 'interrupted', summary: '这是任务摘要' })
+  expect((await host.dispatch(todo, execution, '执行', takeTodoWrapUp))).toMatchObject({ status: 'interrupted', summary: '这是任务摘要' })
+  expect(forwarded).toBe(takeTodoWrapUp)
+  expect(sent[0]).not.toHaveProperty('takeTodoWrapUp')
   expect(waitingStates.at(-1)).toEqual({ id: 'e', waiting: true })
   expect(sent[0]).toMatchObject({ initiator: 'todo', taskId: 'todo:t', triggerId: 'e', runId: 'planned', userMessage: '执行', sessionId: 's' })
   expect(sent[0]?.permissionModeOverride).toBeUndefined()
@@ -62,6 +67,6 @@ test('直接发送且不提权，Promise 正常返回不等于成功；已有账
   ledger = { ...completed, id: 'other' }
   expect(host.recover(execution)).toBeUndefined()
   ledger = completed
-  expect(await host.dispatch(todo, execution, '执行')).toMatchObject({ status: 'succeeded', finishedAt: 50, summary: 'ledger 摘要' })
+  expect(await host.dispatch(todo, execution, '执行', takeTodoWrapUp)).toMatchObject({ status: 'succeeded', finishedAt: 50, summary: 'ledger 摘要' })
   expect(sent).toHaveLength(1)
 })

@@ -1,4 +1,6 @@
-import { CalendarLink, calendarPlan, useCalendarPlans, type CalendarPlanDraft } from './CalendarTodoPlan'
+import { useTodoPlans } from './TodoExecution'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
+import { CalendarLink, calendarPlan, type CalendarPlanDraft } from './CalendarTodoPlan'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
@@ -194,7 +196,7 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
   const visibleEvents = events.filter(event => !event.todoId || visible(owners.get(event.todoId) ?? event.workspaceId))
   const selected = visibleEvents.find((event) => event.id === selectedId)
   const selectedTodo = todos.find((todo) => todo.id === selectedTodoId)
-  const native = useCalendarPlans()
+  const native = useTodoPlans()
   /** 日程中显示的 todo（含已完成）；已完成项以灰色展示，故不再按状态过滤。 */
   const scheduleTodos = todos.filter(todo => visible(todo.workspaceId))
   const activeAutomations = automations.filter((automation) => automation.active && visible(automation.workspaceId))
@@ -478,7 +480,7 @@ export function CalendarWorkspace({ embedded = false, toolbarStart, toolbarEnd, 
   </div>
 
   return (
-    <section ref={calendarRef} className={cn('relative flex h-full min-h-[560px] flex-col overflow-hidden bg-card', embedded ? 'rounded-b-2xl' : 'rounded-2xl border border-border/50 shadow-[0_10px_30px_rgb(0_0_0_/_0.035)')}>
+    <section ref={calendarRef} className={cn('relative flex h-full min-h-0 flex-col overflow-hidden bg-card', embedded ? 'rounded-b-2xl' : 'rounded-2xl border border-border/50 shadow-[0_10px_30px_rgb(0_0_0_/_0.035)')}>
       {toolbarTarget ? createPortal(calendarToolbar, toolbarTarget) : calendarToolbar}
       <div className="relative grid min-h-0 flex-1 grid-cols-1">
         <div ref={calendarBodyRef} className="min-h-0 overflow-hidden">
@@ -568,7 +570,7 @@ function TodoCalendarMarker({ todo, kind = 'due', onSelect, className }: { kind?
   const label = plan ? (plan.endAt ? `${formatTime(plan.startAt)}–${formatTime(plan.endAt)}` : `开始 ${formatTime(plan.startAt)}`)
     : todo.dueAt && !isTodoDateOnly(todo.dueAt) ? `截止 ${formatTime(todo.dueAt)}` : '截止'
   const completed = todo.status === 'completed'
-  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px] shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-amber-500/15 text-amber-800 dark:text-amber-200', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{label} · {todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
+  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 rounded border border-current/25 px-1.5 py-0.5 text-left text-xs shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-amber-500/15 text-amber-800 dark:text-amber-200', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{label} · {todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
 }
 
 function TodoPreviewContent({ todo }: { todo: Todo }): React.ReactElement {
@@ -770,13 +772,13 @@ export function buildWeekView(weekStart: number, events: CalendarEvent[], todos:
 }
 
 function WeekHeaderPanel({ week, today, active }: { week: WeekView; today: number; active: boolean }): React.ReactElement {
-  return <div aria-hidden={!active} className="grid w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start">{week.days.map((day) => <div key={day} className={cn('min-w-0 border-r border-border/60 px-2 py-2 text-center text-xs font-medium', startOfDay(day) === today && 'bg-primary/8 text-primary')}><span className="block">{new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(day)}</span><span className="mt-0.5 inline-flex size-6 items-center justify-center rounded-full tabular-nums">{new Date(day).getDate()}</span></div>)}</div>
+  return <div aria-hidden={!active} className="grid w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start">{week.days.map((day) => <div key={day} className={cn('min-w-0 border-r border-surface-border px-2 py-2 text-center text-xs font-medium', startOfDay(day) === today && 'bg-primary/8 text-primary')}><span className="block">{new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(day)}</span><span className="mt-0.5 inline-flex size-6 items-center justify-center rounded-full tabular-nums">{new Date(day).getDate()}</span></div>)}</div>
 }
 
 function WeekAllDayPanel({ week, active, onSelectEvent, onSelectTodo }: { week: WeekView; active: boolean; onSelectEvent: (id: string) => void; onSelectTodo: (id: string) => void }): React.ReactElement {
   return <div aria-hidden={!active} className={cn('grid w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start', !active && 'pointer-events-none')}>{week.days.map((day) => {
     const items = week.dayItems.get(day)!
-    return <div key={day} className="min-h-12 min-w-0 border-r border-border/60 p-1.5">{items.allDayEvents.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="mb-1 flex w-full min-w-0 items-center gap-1 px-1.5 py-1 text-left text-[11px] shadow-sm" />)}{items.allDayTodos.map((todo) => <div key={todo.id} className="mb-1"><TodoCalendarMarker todo={todo} onSelect={() => onSelectTodo(todo.id)} /></div>)}</div>
+    return <div key={day} className="min-h-12 min-w-0 border-r border-surface-border p-1.5">{items.allDayEvents.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="mb-1 flex w-full min-w-0 items-center gap-1 px-1.5 py-1 text-left text-[11px] shadow-sm" />)}{items.allDayTodos.map((todo) => <div key={todo.id} className="mb-1"><TodoCalendarMarker todo={todo} onSelect={() => onSelectTodo(todo.id)} /></div>)}</div>
   })}</div>
 }
 
@@ -802,8 +804,8 @@ function WeekTimePanel({ week, hours, hourHeight, today, currentMinute, dragSele
   return <div aria-hidden={!interactive} className={cn('grid h-full w-1/3 min-w-0 shrink-0 grid-flow-col auto-cols-fr snap-start', !interactive && 'pointer-events-none')}>{week.days.map((day) => {
     const segments = week.dayItems.get(day)!.timedSegments
     const selection = interactive ? (dragSelection?.day === day ? dragSelection : previewSelection?.day === day ? previewSelection : undefined) : undefined
-    return <div key={day} onPointerDown={interactive ? (event) => onPointerDown(event, day) : undefined} onPointerMove={interactive ? (event) => onPointerMove(event, day) : undefined} onPointerUp={interactive ? (event) => onPointerUp(event, day) : undefined} onPointerCancel={interactive ? (event) => onPointerCancel(event, day) : undefined} className={cn('relative min-w-0 border-r border-border/60', interactive && 'cursor-crosshair select-none')}>
-      {hours.map((hour) => <div key={hour} className="absolute left-0 right-0 border-t-[0.5px] border-border/40" style={{ top: `${hour * hourHeight}px` }} />)}
+    return <div key={day} onPointerDown={interactive ? (event) => onPointerDown(event, day) : undefined} onPointerMove={interactive ? (event) => onPointerMove(event, day) : undefined} onPointerUp={interactive ? (event) => onPointerUp(event, day) : undefined} onPointerCancel={interactive ? (event) => onPointerCancel(event, day) : undefined} className={cn('relative min-w-0 border-r border-surface-border', interactive && 'cursor-crosshair select-none')}>
+      {hours.map((hour) => <div key={hour} className="absolute left-0 right-0 border-t border-surface-border" style={{ top: `${hour * hourHeight}px` }} />)}
       {segments.map((segment) => {
         const top = minuteOffset(segment.startAt, day) / 60 * hourHeight
         const height = Math.max(18, (minuteOffset(segment.endAt, day) - minuteOffset(segment.startAt, day)) / 60 * hourHeight)
@@ -811,7 +813,7 @@ function WeekTimePanel({ week, hours, hourHeight, today, currentMinute, dragSele
         const style = { top: `${top}px`, height: `${height}px`, left: `calc(${segment.lane * laneWidth}% + 2px)`, width: `calc(${laneWidth}% - 4px)` }
         if (segment.item.kind === 'event') {
           const event = segment.item.event
-          return <CalendarEventMarker key={`event-${event.id}`} event={event} onSelect={() => onSelectEvent(event.id)} className="absolute z-10 overflow-hidden border-l-2 border-primary-foreground/50 px-1.5 py-1 text-left text-[11px] shadow-sm" style={style}><span className="block truncate font-medium">{event.title}</span>{height >= 28 && <span className="block truncate text-primary-foreground/75">{formatTime(segment.startAt)}–{formatTime(segment.endAt)}</span>}</CalendarEventMarker>
+          return <CalendarEventMarker key={`event-${event.id}`} event={event} onSelect={() => onSelectEvent(event.id)} className="absolute z-10 overflow-hidden rounded border border-primary-foreground/30 border-l-2 px-1.5 py-0.5 text-left text-xs leading-4 shadow-sm" style={style}><span className="block truncate font-medium">{event.title}</span>{height >= 38 && <span className="block truncate text-primary-foreground/75">{formatTime(segment.startAt)}–{formatTime(segment.endAt)}</span>}</CalendarEventMarker>
         }
         if (segment.item.kind === 'todo') return <div key={`todo-${segment.item.mark}-${segment.item.id}`} className="absolute z-20" style={style}><TodoCalendarMarker kind={segment.item.mark} todo={segment.item.todo} onSelect={() => onSelectTodo(segment.item.id)} className="h-full" /></div>
         return <AutomationCalendarMarker key={`automation-${segment.item.id}`} automation={segment.item.automation} occurrenceCount={segment.item.count} iconClassName="mt-0.5" className="absolute z-20 flex items-start gap-1 overflow-hidden bg-violet-500/20 px-1 py-0.5 text-[10px] text-violet-900 shadow-sm dark:text-violet-100" style={style} />
@@ -1017,16 +1019,16 @@ function WeekCalendar({ dayCount, weekStart, events, todos, automations, draftPr
   return (
     <div className="relative flex h-full min-h-0 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 border-b border-border/60">
-          <div className="w-14 shrink-0 border-r border-border/60" />
+        <div className="flex shrink-0 border-b border-surface-border">
+          <div className="w-14 shrink-0 border-r border-surface-border" />
           <div ref={headerScrollRef} onScroll={handleHorizontalScroll} className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-none" style={horizontalScrollStyle}>
             <div className="flex w-[300%]">
               {weekViews.map((week, index) => <WeekHeaderPanel key={week.weekStart} week={week} today={today} active={index === 1} />)}
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 border-b border-border/60">
-          <div className="w-14 shrink-0 border-r border-border/60 px-2 py-2 text-right text-[11px] text-muted-foreground">全天</div>
+        <div className="flex shrink-0 border-b border-surface-border">
+          <div className="w-14 shrink-0 border-r border-surface-border px-2 py-2 text-right text-[11px] text-muted-foreground">全天</div>
           <div ref={allDayScrollRef} onScroll={handleHorizontalScroll} className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-none" style={horizontalScrollStyle}>
             <div className="flex w-[300%]">
               {weekViews.map((week, index) => <WeekAllDayPanel key={week.weekStart} week={week} active={index === 1} onSelectEvent={onSelectEvent} onSelectTodo={onSelectTodo} />)}
@@ -1035,8 +1037,8 @@ function WeekCalendar({ dayCount, weekStart, events, todos, automations, draftPr
         </div>
         <div ref={timeScrollRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
           <div className="flex min-w-0" style={{ height: `${totalHeight}px` }}>
-            <div className="relative w-14 shrink-0 border-r border-border/60">
-              {hours.map((hour) => <div key={hour} className="absolute left-0 right-0 border-t-[0.5px] border-border/40 pr-2 text-right text-[11px] text-muted-foreground" style={{ top: `${hour * hourHeight}px` }}><span className="relative -top-2.5 tabular-nums">{String(hour).padStart(2, '0')}:00</span></div>)}
+            <div className="relative w-14 shrink-0 border-r border-surface-border">
+              {hours.map((hour) => <div key={hour} className="absolute left-0 right-0 border-t border-surface-border pr-2 text-right text-[11px] text-muted-foreground" style={{ top: `${hour * hourHeight}px` }}><span className="relative -top-2.5 bg-card px-0.5 tabular-nums">{String(hour).padStart(2, '0')}:00</span></div>)}
             </div>
             <div ref={bodyScrollRef} onScroll={handleHorizontalScroll} className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-none" style={horizontalScrollStyle}>
               <div className="flex h-full w-[300%]">
@@ -1208,20 +1210,26 @@ function CalendarQuickCreatePopover({ todos, scope, open, anchor, draft, setDraf
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild><span aria-hidden="true" className="pointer-events-none absolute size-px" style={anchorStyle} /></PopoverAnchor>
-      <PopoverContent side={anchor ? 'right' : 'bottom'} align={anchor ? 'start' : 'center'} sideOffset={12} className="max-h-[var(--radix-popover-content-available-height)] w-[min(380px,95vw)] overflow-y-auto rounded-2xl border-border/60 p-3 shadow-xl">
-        <form onSubmit={(event) => { event.preventDefault(); onSave() }} className="space-y-3">
-          <div className="flex items-start gap-2 rounded-xl bg-muted/45 p-2">
-            <label className="min-w-0 flex-1"><span className="sr-only">日程标题</span><Input autoFocus value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="新建日程" className="h-10 border-0 bg-transparent px-1 text-lg font-semibold shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0" /></label>
-            <div className="flex shrink-0 items-center gap-1">
-              <Select value={draft.groupId} onValueChange={(value) => update('groupId', value)}><SelectTrigger aria-label="选择日程分组" className="h-10 w-32 border-0 bg-background/70 px-2 shadow-none hover:bg-background"><span className="flex min-w-0 items-center gap-1.5"><span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: groupColor }} /><SelectValue /></span></SelectTrigger><SelectContent><SelectItem value="__none__"><span className="flex items-center gap-2"><span className="size-2 rounded-full bg-primary" />未分组</span></SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}><span className="flex items-center gap-2"><span className="size-2 rounded-full" style={{ backgroundColor: calendarGroupColor(group) }} />{group.name}</span></SelectItem>)}</SelectContent></Select>
-              <Button type="button" variant="ghost" size="icon" className="size-10" aria-label="新建日程分组" title="新建日程分组" onClick={() => setCreatingGroup(true)}><Plus size={16} /></Button>
+      <PopoverContent side={anchor ? 'right' : 'bottom'} align={anchor ? 'start' : 'center'} sideOffset={12} className="w-[min(426px,95vw)] rounded-2xl border-surface-border p-0 shadow-xl">
+        <ScrollRegion className="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-4">
+          <form onSubmit={(event) => { event.preventDefault(); onSave() }} className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="min-w-40 flex-1"><span className="sr-only">日程标题</span><Input autoFocus value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="新建日程" className="h-10 border-surface-border-strong bg-transparent px-3 text-base font-semibold shadow-none" /></label>
+              <div className="flex shrink-0 items-center gap-1">
+                <Select value={draft.groupId} onValueChange={(value) => update('groupId', value)}><SelectTrigger aria-label="选择日程分组" className="h-10 w-28 border-surface-border-strong bg-background/70 px-2 shadow-none hover:bg-background"><span className="flex min-w-0 items-center gap-1.5"><span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: groupColor }} /><SelectValue /></span></SelectTrigger><SelectContent><SelectItem value="__none__"><span className="flex items-center gap-2"><span className="size-2 rounded-full bg-primary" />未分组</span></SelectItem>{groups.map((group) => <SelectItem key={group.id} value={group.id}><span className="flex items-center gap-2"><span className="size-2 rounded-full" style={{ backgroundColor: calendarGroupColor(group) }} />{group.name}</span></SelectItem>)}</SelectContent></Select>
+                <Button type="button" variant="ghost" size="icon" className="size-10" aria-label="新建日程分组" title="新建日程分组" onClick={() => setCreatingGroup(true)}><Plus size={16} /></Button>
+              </div>
             </div>
-          </div>
-          {creatingGroup && <div className="flex items-center gap-2 rounded-xl bg-muted/35 p-2"><Input autoFocus value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void createGroup() }; if (event.key === 'Escape') { setCreatingGroup(false); setNewGroupName('') } }} placeholder="日程分组名称" className="h-9 border-0 bg-background px-2 text-sm shadow-none" /><Button type="button" size="sm" className="h-9" disabled={!newGroupName.trim() || savingGroup} onClick={() => void createGroup()}>{savingGroup ? '添加中…' : '添加'}</Button></div>}
-          <div className="space-y-2 rounded-xl bg-muted/35 p-3"><div className="flex items-center justify-between"><span className="text-xs font-medium text-muted-foreground">时间</span><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft.allDay} onChange={(event) => setAllDay(event.target.checked)} className="size-3.5 accent-primary" />全天</label></div><div className="grid grid-cols-2 gap-2"><label className="grid gap-1"><span className="text-[11px] text-muted-foreground">开始</span><TodoDatePicker value={draft.startAt} onChange={(value) => { if (value !== undefined) setStart(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择开始日期时间" className="h-9 w-full justify-start rounded-lg border-0 bg-background px-2 text-xs text-foreground hover:bg-background" /></label><label className="grid gap-1"><span className="text-[11px] text-muted-foreground">结束</span><TodoDatePicker value={draft.allDay ? Math.max(draft.startAt, previousDayStart(draft.endAt)) : draft.endAt} onChange={(value) => { if (value !== undefined) setEnd(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择结束日期时间" className="h-9 w-full justify-start rounded-lg border-0 bg-background px-2 text-xs text-foreground hover:bg-background" /></label></div></div>
-          <CalendarLink draft={draft} patch={fields => setDraft(current => ({ ...current, ...fields }))} todos={todos} scope={scope} saving={saving} />
-          <div className="flex items-center justify-between gap-3 px-1 pt-0.5"><span className="text-[11px] text-muted-foreground">{draft.plan ? '结束时间仅表示预留时段' : '更多信息可在创建后补充'}</span><div className="flex items-center gap-1"><Button type="button" variant="ghost" size="sm" className="h-9 px-2" onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" size="sm" className="h-9 px-3" disabled={saving || !draft.title.trim()}>{saving ? '创建中…' : '创建'}</Button></div></div>
-        </form>
+            {creatingGroup && <div className="flex items-center gap-2 rounded-xl bg-muted/35 p-2"><Input autoFocus value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void createGroup() }; if (event.key === 'Escape') { setCreatingGroup(false); setNewGroupName('') } }} placeholder="日程分组名称" className="h-9 border-0 bg-background px-2 text-sm shadow-none" /><Button type="button" size="sm" className="h-9" disabled={!newGroupName.trim() || savingGroup} onClick={() => void createGroup()}>{savingGroup ? '添加中…' : '添加'}</Button></div>}
+            <div className="space-y-2 rounded-xl bg-muted/35 p-3"><div className="flex items-center justify-between"><span className="text-xs font-medium text-muted-foreground">时间</span><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" checked={draft.allDay} onChange={(event) => setAllDay(event.target.checked)} className="size-3.5 accent-primary" />全天</label></div><div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2"><label className="grid gap-1"><span className="text-xs text-muted-foreground">开始</span><TodoDatePicker value={draft.startAt} onChange={(value) => { if (value !== undefined) setStart(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择开始日期时间" className="h-9 w-full justify-start rounded-lg border border-surface-border-strong bg-background px-2 text-xs text-foreground hover:bg-background" /></label><label className="grid gap-1"><span className="text-xs text-muted-foreground">结束</span><TodoDatePicker value={draft.allDay ? Math.max(draft.startAt, previousDayStart(draft.endAt)) : draft.endAt} onChange={(value) => { if (value !== undefined) setEnd(value) }} dateOnly={draft.allDay} allowClear={false} timeRequired={!draft.allDay} label="选择结束日期时间" className="h-9 w-full justify-start rounded-lg border border-surface-border-strong bg-background px-2 text-xs text-foreground hover:bg-background" /></label></div></div>
+            <CalendarLink draft={draft} patch={fields => setDraft(current => ({ ...current, ...fields }))} todos={todos} scope={scope} saving={saving} />
+            {!draft.newTodo && <details className="text-sm">
+              <summary className="cursor-pointer text-muted-foreground">备注{draft.notes.trim() ? ' · 已填写' : ''}</summary>
+              <Textarea aria-label="日程备注" className="mt-2 min-h-16 resize-y" rows={2} placeholder="补充日程说明…" value={draft.notes} onChange={event => update('notes', event.target.value)} />
+            </details>}
+            <div className="flex items-center justify-between gap-3 border-t border-surface-border pt-3"><span className="text-xs text-muted-foreground">{draft.plan ? '预留时段与任务截止分开设置' : '更多信息可在创建后补充'}</span><div className="flex items-center gap-1"><Button type="button" variant="ghost" size="sm" className="h-9 px-2" onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" size="sm" className="h-9 px-3" disabled={saving || !draft.title.trim()}>{saving ? '创建中…' : '创建'}</Button></div></div>
+          </form>
+        </ScrollRegion>
       </PopoverContent>
     </Popover>
   )

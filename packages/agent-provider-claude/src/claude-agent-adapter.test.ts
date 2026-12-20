@@ -871,3 +871,89 @@ describe('Claude provider：错误映射与平台 helper', () => {
     }
   })
 })
+
+describe('Claude provider：一次性收尾建议（takeTodoWrapUp）', () => {
+  function postToolBatchHook(harness: Harness): (input: { agent_id?: string }) => Promise<unknown> {
+    const hooks = harness.double.state.options?.hooks as { PostToolBatch?: { hooks: ((event: unknown) => Promise<unknown>)[] }[] } | undefined
+    const hook = hooks?.PostToolBatch?.[0]?.hooks[0]
+    if (!hook) throw new Error('PostToolBatch 钩子未注册')
+    return hook
+  }
+
+  test('Given takeTodoWrapUp 主线程返回提示 When PostToolBatch Then additionalContext 注入且不打断', async () => {
+    const harness = createHarness()
+    try {
+      let calls = 0
+      const wrapUp = async () => { calls += 1; return '建议收尾' }
+      const stream = harness.adapter.query(baseInput('wrap-up', { takeTodoWrapUp: wrapUp }))[Symbol.asyncIterator]()
+      const pending = stream.next()
+      await waitUntil(() => harness.double.state.options !== undefined)
+      const hook = postToolBatchHook(harness)
+      const result = await hook({}) as { continue: boolean; hookSpecificOutput?: { hookEventName: string; additionalContext?: string } }
+      expect(result.continue).toBe(true)
+      expect(result.hookSpecificOutput?.hookEventName).toBe('PostToolBatch')
+      expect(result.hookSpecificOutput?.additionalContext).toBe('建议收尾')
+      expect(calls).toBe(1)
+      harness.double.push({ type: 'result', subtype: 'success', session_id: 'wrap-up', terminal_reason: 'completed' })
+      await pending
+    } finally { harness.dispose() }
+  })
+
+  test('Given takeTodoWrapUp 返回 undefined When PostToolBatch Then 不注入且 continue', async () => {
+    const harness = createHarness()
+    try {
+      const stream = harness.adapter.query(baseInput('wrap-up-none', { takeTodoWrapUp: async () => undefined }))[Symbol.asyncIterator]()
+      const pending = stream.next()
+      await waitUntil(() => harness.double.state.options !== undefined)
+      const result = await postToolBatchHook(harness)({}) as { continue: boolean; hookSpecificOutput?: unknown }
+      expect(result.continue).toBe(true)
+      expect(result.hookSpecificOutput).toBeUndefined()
+      harness.double.push({ type: 'result', subtype: 'success', session_id: 'wrap-up-none', terminal_reason: 'completed' })
+      await pending
+    } finally { harness.dispose() }
+  })
+
+  test('Given 子代理触发的 PostToolBatch When 主钩子 Then 不注入（避开子代理）', async () => {
+    const harness = createHarness()
+    try {
+      let calls = 0
+      const stream = harness.adapter.query(baseInput('wrap-up-sub', { takeTodoWrapUp: async () => { calls += 1; return 'x' } }))[Symbol.asyncIterator]()
+      const pending = stream.next()
+      await waitUntil(() => harness.double.state.options !== undefined)
+      const result = await postToolBatchHook(harness)({ agent_id: 'sub-1' }) as { continue: boolean; hookSpecificOutput?: unknown }
+      expect(result.continue).toBe(true)
+      expect(result.hookSpecificOutput).toBeUndefined()
+      expect(calls).toBe(0)
+      harness.double.push({ type: 'result', subtype: 'success', session_id: 'wrap-up-sub', terminal_reason: 'completed' })
+      await pending
+    } finally { harness.dispose() }
+  })
+
+  test('Given takeTodoWrapUp 抛错 When PostToolBatch Then 吞掉错误不影响原任务', async () => {
+    const harness = createHarness()
+    try {
+      const stream = harness.adapter.query(baseInput('wrap-up-err', {
+        takeTodoWrapUp: async () => { throw new Error('boom') },
+      }))[Symbol.asyncIterator]()
+      const pending = stream.next()
+      await waitUntil(() => harness.double.state.options !== undefined)
+      const result = await postToolBatchHook(harness)({}) as { continue: boolean; hookSpecificOutput?: unknown }
+      expect(result.continue).toBe(true)
+      expect(result.hookSpecificOutput).toBeUndefined()
+      harness.double.push({ type: 'result', subtype: 'success', session_id: 'wrap-up-err', terminal_reason: 'completed' })
+      await pending
+    } finally { harness.dispose() }
+  })
+
+  test('Given 未提供 takeTodoWrapUp When 查询 Then 不注册 PostToolBatch 钩子', async () => {
+    const harness = createHarness()
+    try {
+      const stream = harness.adapter.query(baseInput('no-wrap-up'))[Symbol.asyncIterator]()
+      const pending = stream.next()
+      await waitUntil(() => harness.double.state.options !== undefined)
+      expect(harness.double.state.options?.hooks).not.toHaveProperty('PostToolBatch')
+      harness.double.push({ type: 'result', subtype: 'success', session_id: 'no-wrap-up', terminal_reason: 'completed' })
+      await pending
+    } finally { harness.dispose() }
+  })
+})

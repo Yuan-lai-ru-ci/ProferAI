@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import type { Todo, TodoExecution, TodoExecutionResult } from '@profer/shared'
+import { resolveTodoWrapUp, type Todo, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 import { createTodoScheduler } from './todo-scheduler'
 import { createAgentRunContext, resolveAgentInputOperationSource } from './run-context'
 
-function fixture() {
+function fixture(onTake?: (take: () => Promise<string | undefined>) => Promise<void>) {
   let now = 1_000
   let owns = true
   let busy = false
@@ -12,6 +12,7 @@ function fixture() {
   const todo: Todo = { id: 'item', workspaceId: 'ws', status: 'open', title: '初稿', priority: 'medium', createdAt: 1, updatedAt: 1, tags: [], reminders: [], sessionLinks: [] }
   const sent: string[] = []
   const store = {
+    getTodo(id: string) { return todo.id === id ? { ...todo, execution: { ...plan } } : undefined },
     listTodoExecutions(status: 'pending' | 'running') { reads++; return plan.status === status ? [{ ...plan }] : [] },
     claimTodoExecution(id: string, at: number, runId: string) {
       if (id !== plan.id || plan.startAt > at || plan.status !== 'pending') return
@@ -23,17 +24,79 @@ function fixture() {
   }
   const scheduler = createTodoScheduler({ store, ownsPlanning: () => owns, now: () => now,
     prepare() { if (busy) throw new Error('会话占用'); return 'session' },
-    async dispatch(_, run, prompt) {
+    async dispatch(_, run, prompt, takeTodoWrapUp) {
       expect(run.runId).toBeTruthy()
       expect(plan.runId).toBe(run.runId)
       expect(plan.sessionId).toBe(run.sessionId)
       sent.push(prompt)
+      if (onTake) await onTake(takeTodoWrapUp)
       return { status: 'succeeded', finishedAt: now }
     },
     recover: () => undefined,
   })
   return { scheduler, plan, todo, sent, reads: () => reads, time: (n: number) => { now = n }, release: () => { owns = false }, busy: () => { busy = true } }
 }
+
+test('收尾时间仅取本次开始之后的有效时段结束或任务截止，取早且合并同刻', () => {
+  expect(resolveTodoWrapUp(1000)).toBeUndefined()
+  expect(resolveTodoWrapUp(1000, 800, 1000)).toBeUndefined()
+  expect(resolveTodoWrapUp(1000, 2000, 3000)).toEqual({ at: 2000, reason: 'end' })
+  expect(resolveTodoWrapUp(1000, 3000, 2000)).toEqual({ at: 2000, reason: 'due' })
+  expect(resolveTodoWrapUp(1000, 2000, 2000)).toEqual({ at: 2000, reason: 'due' })
+  expect(resolveTodoWrapUp(1000, undefined, 2000)?.at).toBe(2000)
+  expect(resolveTodoWrapUp(1000, 2000, 900)?.at).toBe(2000)
+})
+
+test('原运行取最新截止，等待期间不消费；并发取用只提示一次，不自动完成或另起运行', async () => {
+  let take!: () => Promise<string | undefined>
+  let finish!: () => void
+  const f = fixture(callback => { take = callback; return new Promise<void>(resolve => { finish = resolve }) })
+  f.todo.arrangement = { startAt: 2000, endAt: 5000, remind: false }
+  f.todo.dueAt = 3000
+  f.time(2000); f.scheduler.start()
+  try {
+    expect(f.sent[0]).toContain('建议收尾')
+    expect(await take()).toBeUndefined()
+    f.todo.dueAt = 6000
+    f.time(3000)
+    expect(await take()).toBeUndefined()
+    f.plan.waitingForUser = true
+    f.time(5000)
+    expect(await take()).toBeUndefined()
+    f.plan.waitingForUser = false
+    const messages = (await Promise.all([take(), take()])).filter(Boolean)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toContain('预留时段')
+    expect(messages[0]).not.toContain(f.todo.title)
+    expect(f.todo.status).toBe('open')
+    expect(f.plan.status).toBe('running')
+    f.scheduler.tick()
+    expect(f.sent).toHaveLength(1)
+  } finally { finish(); f.scheduler.dispose() }
+})
+
+test('截止提前、清除、会话复用、所有权切换和终态均不会将旧提醒投给新任务', async () => {
+  for (const change of ['earlier', 'cleared', 'run', 'session', 'closed', 'release', 'settle', 'dispose']) {
+    let take!: () => Promise<string | undefined>
+    let finish!: () => void
+    const f = fixture(callback => { take = callback; return new Promise<void>(resolve => { finish = resolve }) })
+    f.todo.dueAt = 8000
+    f.time(2000); f.scheduler.start()
+    try {
+      f.time(change === 'earlier' ? 4000 : 9000)
+      if (change === 'earlier') f.todo.dueAt = 4000
+      if (change === 'cleared') f.todo.dueAt = undefined
+      if (change === 'run') f.plan.runId = 'other'
+      if (change === 'session') f.plan.sessionId = 'other'
+      if (change === 'closed') f.todo.status = 'completed'
+      if (change === 'release') f.release()
+      if (change === 'settle') { finish(); await Promise.resolve(); await Promise.resolve() }
+      if (change === 'dispose') f.scheduler.dispose()
+      if (change === 'earlier') expect(await take()).toContain('任务截止')
+      else expect(await take()).toBeUndefined()
+    } finally { finish(); f.scheduler.dispose() }
+  }
+})
 
 test('旧时刻无派发；新时刻读取最新内容且仅派发一次，重复刷新不重放', async () => {
   const f = fixture()

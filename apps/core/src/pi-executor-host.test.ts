@@ -66,6 +66,22 @@ function handle(message) {
     finish()
     return
   }
+  if (mode === 'wrapup') {
+    // 宿主把 takeTodoWrapUp 归为 request hook（bridges.requests），子进程经 executor.hook 取回它的返回值。
+    if (!(message.params.bridges.requests || []).includes('takeTodoWrapUp')) {
+      send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'fixture', wrapUp: 'MISSING_REQUEST_HOOK' } } })
+      finish()
+      return
+    }
+    if ((message.params.bridges.events || []).includes('takeTodoWrapUp')) {
+      send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'fixture', wrapUp: 'WRONGLY_EVENT' } } })
+      finish()
+      return
+    }
+    request('executor.hook', { hook: 'takeTodoWrapUp', payload: [] })
+      .then(result => { send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'fixture', wrapUp: result } } }); finish() })
+    return
+  }
   if (mode === 'crash') { setTimeout(() => process.exit(3), 20); return }
   if (mode === 'hang' || mode === 'mode-update') return
   finish()
@@ -235,5 +251,15 @@ test('stop 会取消正在执行的宿主工具信号', async () => {
   adapter.abort(sessionInput.sessionId)
   await consuming
   expect(toolSignal?.aborted).toBe(true)
+  adapter.dispose()
+})
+
+test('takeTodoWrapUp 作为 request hook 回宿主取值（非 fire-and-forget 事件）', async () => {
+  const adapter = createAdapter(stubFallback('unused'))
+  let calls = 0
+  const takeTodoWrapUp = async () => { calls += 1; return '建议收尾' }
+  const messages = await collect(adapter.query(input('wrapup', { takeTodoWrapUp })))
+  expect((messages[0] as { wrapUp?: unknown }).wrapUp).toEqual({ ok: true, value: '建议收尾' })
+  expect(calls).toBe(1)
   adapter.dispose()
 })

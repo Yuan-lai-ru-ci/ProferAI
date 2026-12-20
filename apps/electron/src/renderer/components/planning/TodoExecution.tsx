@@ -4,7 +4,7 @@ import { Bot, Clock } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@profer/ui/primitives/select'
-import { DEFAULT_AGENT_RUNTIME, type AgentPreset, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo, type TodoExecutionTarget } from '@profer/shared'
+import { DEFAULT_AGENT_RUNTIME, resolveTodoWrapUp, type AgentPreset, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo, type TodoExecutionTarget } from '@profer/shared'
 import { agentChannelIdAtom, agentModelIdAtom, agentRuntimeAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
 import { automationFormAtom, automationsAtom, automationToDraft } from '@/atoms/automation-atoms'
 import { ModelRecovery } from '@/components/agent-skills/ModelRecovery'
@@ -14,7 +14,7 @@ import { selectableAgentPresets } from '@/components/agent/preset-selector-utils
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { listAgentPresets } from '@/domains/automation/automation-api'
 import { formatTodoDueDate } from '@profer/ui/primitives/todo-date-picker'
-import { TodoSchedule, immediatePatch, type SchedulePatch, type PlanValue } from './TodoSchedule'
+import { TodoSchedule, formatExecutionTime, immediatePatch, type SchedulePatch, type PlanValue } from './TodoSchedule'
 import { cn } from '@/lib/utils'
 
 interface Props {
@@ -24,6 +24,13 @@ interface Props {
   onOpen?: (sessionId: string) => void
   onSchedule: (patch: SchedulePatch) => Promise<boolean>
   onStart: (input: StartTodoAgentInput) => Promise<void>
+}
+
+export function useTodoPlans(): boolean {
+  const core = useAtomValue(coreTargetsAtom)
+  const current = core.targets.find(t => t.id === core.currentId)
+  return (current?.kind === 'local' && (current.executionOwner === 'legacy' || !current.capabilities?.includes('planning')))
+    || !!current?.capabilities?.includes('planning.todo-execution.v1')
 }
 
 export function TodoExecution(props: Props) {
@@ -36,10 +43,7 @@ function TodoControls({ todo, workspace, disabled, onStart, onSchedule, onOpen }
   const automations = useAtomValue(automationsAtom)
   const setForm = useSetAtom(automationFormAtom)
   const linked = automations.find(a => a.workspaceId === workspace?.id && a.linkedTodoId === todo.id && a.active)
-  const core = useAtomValue(coreTargetsAtom)
-  const current = core.targets.find(t => t.id === core.currentId)
-  const native = (current?.kind === 'local' && (current.executionOwner === 'legacy' || !current.capabilities?.includes('planning')))
-    || !!current?.capabilities?.includes('planning.todo-execution.v1')
+  const native = useTodoPlans()
   const [target, setTarget] = React.useState<TodoExecutionTarget>()
   const inactive = disabled || saving || todo.status !== 'open' || todo.execution?.status === 'running'
   const pending = todo.execution?.status === 'pending'
@@ -64,7 +68,7 @@ function TodoControls({ todo, workspace, disabled, onStart, onSchedule, onOpen }
     </Button>}
     {!native && <p className="text-xs text-muted-foreground">更新 Core 后可安排开始时间和自动执行。</p>}
     <TodoSchedule todo={todo} native={native && !linked} disabled={inactive} onSave={save} onOpen={onOpen}
-      controls={(value, onChange, startAt) => <TodoPlanControls {...{ todo, workspace, value, onChange, startAt }} dueAt={todo.dueAt} disabled={inactive} />}>
+      controls={(value, onChange, startAt, endAt) => <TodoPlanControls {...{ todo, workspace, value, onChange, startAt, endAt }} dueAt={todo.dueAt} disabled={inactive} />}>
     {workspace && todo.status === 'open' && todo.execution?.status !== 'running' && <>
       <TargetControls todo={todo} workspace={workspace} disabled={inactive} onTarget={setTarget} />
       <div className="flex justify-end"><Button type="button" size="sm" onClick={start} disabled={inactive || !target}>
@@ -79,25 +83,31 @@ interface PlanProps {
   todo?: Todo
   workspace?: AgentWorkspace
   startAt?: number
+  /** 本次预留结束时间；仅用于收尾预告，旧调用方可不传。 */
+  endAt?: number
   dueAt?: number
   disabled: boolean
   value: PlanValue
   onChange: (value: PlanValue) => void
 }
 
-export function TodoPlanControls({ todo, workspace, startAt, dueAt, disabled, value, onChange }: PlanProps) {
+export function TodoPlanControls({ todo, workspace, startAt, endAt, dueAt, disabled, value, onChange }: PlanProps) {
   const core = useAtomValue(coreTargetsAtom)
   const { agent, remind, target } = value
   const key = JSON.stringify([core.currentId, core.generation, workspace?.id, todo?.id, todo?.execution?.id])
+  const wrapUp = startAt ? resolveTodoWrapUp(startAt, endAt, dueAt) : undefined
   return <fieldset disabled={disabled} className="min-w-0 space-y-2 text-xs">
-    <div className="flex flex-wrap items-center gap-2">
-      <label className="flex items-center gap-1"><input type="checkbox" checked={remind} onChange={e => onChange({ ...value, remind: e.target.checked })} />开始时提醒</label>
-      <label className="flex items-center gap-1"><input type="checkbox" checked={agent} disabled={!workspace && !agent} onChange={e => onChange({ remind, agent: e.target.checked })} />交给 Agent</label>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+      <label className="flex cursor-pointer items-center gap-1.5"><input type="checkbox" className="size-4 accent-primary" checked={remind} onChange={e => onChange({ ...value, remind: e.target.checked })} />开始时提醒</label>
+      <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4 accent-primary" checked={agent} disabled={!workspace && !agent} onChange={e => onChange({ remind, agent: e.target.checked })} />交给 Agent</label>
     </div>
     {!workspace && <p className="text-muted-foreground">选择工作区后可交给 Agent，也可以自己处理。</p>}
     {agent && workspace && <>
       <p className="break-words">{startAt ? `${formatTodoDueDate(startAt)} 自动开始` : '请选择开始时间'} · {workspace.name} · {target?.targetSessionId ? '继续指定会话' : '新建会话'}{dueAt && ` · ${formatTodoDueDate(dueAt)} 截止`}</p>
       {startAt && startAt <= Date.now() ? <p role="alert">请选择未来的开始时间</p> : null}
+      {wrapUp && <p className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 leading-relaxed text-primary">
+        {formatExecutionTime(wrapUp.at)} {wrapUp.reason === 'end' ? '预留时段结束' : '任务截止'}，提醒收尾，不强制停止
+      </p>}
       <TargetControls key={key} todo={todo} workspace={workspace} disabled={disabled} onTarget={next => {
         if (JSON.stringify(next) !== JSON.stringify(target)) onChange({ ...value, target: next })
       }} />
@@ -164,7 +174,7 @@ function TargetControls({ todo, workspace, disabled, onTarget }: {
     <details open={unavailable || !!error || (!checking && !choice)} className="min-w-0">
       <summary className="cursor-pointer break-words text-muted-foreground">执行设置 · {locked ? target?.title || '选择会话' : '新建会话'} · {route?.modelId || '选择模型'}</summary>
       <div className="space-y-3">
-    {error && <div role="alert">{error} <Button size="sm" onClick={() => void retry()}>重新加载</Button></div>}
+    {error && <div role="alert">{error} <Button type="button" size="sm" onClick={() => void retry()}>重新加载</Button></div>}
     <div className="flex rounded-lg bg-muted p-1">
       {(['fresh', 'last', 'bind'] as const).map(key => <button type="button" key={key} disabled={key === 'last' && !todo?.lastExecutionSessionId}
         aria-pressed={key === mode} onClick={() => setMode(key)} className={cn('flex-1 rounded-md py-1.5 text-xs disabled:opacity-40', key === mode && 'bg-background font-medium shadow-sm')}>

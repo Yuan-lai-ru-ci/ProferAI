@@ -73,6 +73,8 @@ export interface AgentRuntimeQuery {
   /** 业务 Run 身份，与 ownershipToken、Provider 会话或进程身份无关。 */
   runId?: string
   taskId?: string
+  /** 仅在宿主内传递给当前 Todo 运行；不进入用户输入或 IPC。 */
+  takeTodoWrapUp?: () => Promise<string | undefined>
   goalRunId?: string
   goalIteration?: number
   onGoalResult?: (result: import('@profer/shared').AgentGoalIterationResult) => void

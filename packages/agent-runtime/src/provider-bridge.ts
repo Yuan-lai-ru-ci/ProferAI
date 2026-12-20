@@ -19,6 +19,7 @@ export interface AgentRuntimeProviderAdapterOptions {
 }
 
 function toProviderInput(input: AgentRuntimeQuery): AgentQueryInput & { prepared?: AgentRuntimeQuery['prepared'] } {
+  const takeTodoWrapUp = input.initiator === 'todo' ? input.takeTodoWrapUp : undefined
   const providerInput = input.providerInput
   const extra = providerInput && typeof providerInput === 'object' ? providerInput as Readonly<Record<string, unknown>> : undefined
   return {
@@ -31,6 +32,9 @@ function toProviderInput(input: AgentRuntimeQuery): AgentQueryInput & { prepared
     // 直接覆盖会把变体丢掉；仅在准备阶段没有指定模型时才回落到会话模型。
     ...(input.modelId && typeof extra?.model !== 'string' ? { model: input.modelId } : {}),
     agentRuntime: input.runtime,
+    ...(takeTodoWrapUp ? {
+      takeTodoWrapUp: async () => input.abortSignal?.aborted ? undefined : takeTodoWrapUp(),
+    } : {}),
     ...(input.isolatedRuntimeSession !== undefined ? { isolatedRuntimeSession: input.isolatedRuntimeSession } : {}),
     ...(input.runtimeSessionId ? { runtimeSessionId: input.runtimeSessionId } : {}),
     ...(input.cwd ? { cwd: input.cwd } : {}),

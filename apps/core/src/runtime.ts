@@ -1739,7 +1739,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const target = resolveTodoTarget(runtime, todo, execution.target)
       return prepareTodoSession(runtime, todo, { ...target, workspaceId: execution.workspaceId, todoId: todo.id, expectedUpdatedAt: todo.updatedAt }).id
     },
-    async dispatch(todo, execution, prompt) {
+    async dispatch(todo, execution, prompt, takeTodoWrapUp) {
       const { sessionId, runId } = execution
       const session = sessions.getMeta(sessionId)
       if (!session || session.workspaceId !== execution.workspaceId) throw new Error('目标会话已不可用')
@@ -1764,7 +1764,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         }
       })
       try {
-        const handle = coordinator.run({ ...runtime.createQuery(session, prompt, { context }), runId, taskId, initiator: 'todo' }, {
+        const handle = coordinator.run({ ...runtime.createQuery(session, prompt, { context }), runId, taskId, initiator: 'todo', takeTodoWrapUp }, {
           onEvent() {},
           onMessage(message) {
             if (message.type !== 'assistant') return

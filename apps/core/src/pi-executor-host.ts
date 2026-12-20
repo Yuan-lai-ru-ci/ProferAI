@@ -26,7 +26,7 @@ import { AsyncFrameQueue, FrameWriteQueue, pumpFrames } from './frame-channel'
 type ProviderInput = PiAgentQueryOptions
 
 /** 以请求帧回宿主、等待结果的回调名。 */
-const REQUEST_HOOKS = ['onRewindTurn', 'onFileMutation', 'onCodexOAuthCredentialsRefreshed', 'onXaiOAuthCredentialsRefreshed'] as const
+const REQUEST_HOOKS = ['onRewindTurn', 'onFileMutation', 'onCodexOAuthCredentialsRefreshed', 'onXaiOAuthCredentialsRefreshed', 'takeTodoWrapUp'] as const
 /** 由专用帧或描述符处理、不能按普通事件转发的字段。 */
 const SPECIAL_KEYS = new Set<string>([
   'prepared', 'customTools', 'goalReport', 'abortSignal', 'getPermissionMode', 'canUseTool', 'preparePromptForTools',

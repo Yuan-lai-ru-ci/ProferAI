@@ -68,6 +68,30 @@ describe('Core-owned Planning protocol', () => {
     } finally { await first.close(); await second.close() }
   })
 
+  test('高级添加一次保存标签、安排、两种提醒与执行目标，目标无效时不留下半条 Todo', async () => {
+    const f = await fixture()
+    try {
+      const workspaceId = f.runtime.workspaces.createManaged('planning').id
+      f.runtime.createChannel({ id: 'todo', name: 'fixture', provider: 'openai', apiKey: 'fixture', models: [{ id: 'model', name: 'model', enabled: true }] })
+      const tag = f.runtime.planning.createPlanningTag({ name: '回归' })
+      const startAt = Date.now() + 3_600_000
+      const arrangement = { startAt, endAt: startAt + 600_000, remind: true }
+      const target = { channelId: 'todo', modelId: 'model', agentRuntime: 'pi' }
+      const draft = { title: '评审', workspaceId, notes: '保留说明', tagIds: [tag.id], dueAt: startAt + 800_000, arrangement }
+      const invalid = await f.call('createTodo', [{ ...draft, execution: { startAt, target: { ...target, modelId: 'missing' } } }])
+      expect(invalid.status).toBe(400)
+      expect(f.runtime.planning.listTodos()).toHaveLength(0)
+      const created = await f.call('createTodo', [{ ...draft, execution: { startAt, target } }])
+      expect(created.status).toBe(200)
+      const [saved] = f.runtime.planning.listTodos()
+      expect(saved).toMatchObject({ title: draft.title, notes: draft.notes, workspaceId, arrangement, execution: { status: 'pending', startAt, target } })
+      expect(saved?.tags.map(t => t.id)).toEqual([tag.id])
+      expect(saved?.reminders.map(r => r.triggerAt).sort()).toEqual([startAt, draft.dueAt])
+      expect(f.runtime.planning.listTodoExecutions('pending')).toHaveLength(1)
+      expect(f.runtime.sessions.list()).toHaveLength(0)
+    } finally { await f.close() }
+  })
+
   test('validates allowlist, input shape, groups and reminder arguments', async () => {
     const f = await fixture()
     try {

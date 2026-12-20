@@ -98,6 +98,13 @@ export interface TodoExecution {
   finishedAt?: number
 }
 
+/** 只在本次执行开始之后提醒；用户重试时，不沿用已经过期的时间预算。 */
+export function resolveTodoWrapUp(startAt: number, endAt?: number, dueAt?: number): { at: number; reason: 'end' | 'due' } | undefined {
+  const end = endAt !== undefined && endAt > startAt ? endAt : undefined
+  if (dueAt !== undefined && dueAt > startAt && (end === undefined || dueAt <= end)) return { at: dueAt, reason: 'due' }
+  return end === undefined ? undefined : { at: end, reason: 'end' }
+}
+
 /** 有日程来源时，时间和版本均从关联日程投影。 */
 export interface TodoArrangement {
   startAt: number

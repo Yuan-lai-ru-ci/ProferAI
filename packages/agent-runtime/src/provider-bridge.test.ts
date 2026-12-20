@@ -71,6 +71,25 @@ describe('runtime provider bridge', () => {
   })
 
   for (const runtime of ['claude', 'pi'] as const) {
+    test(`${runtime}: 只将软截止回调注入 Todo 原运行，中断后不再读取`, async () => {
+      const controller = new AbortController()
+      let taken = 0
+      const takeTodoWrapUp = async () => { taken++; return '建议收尾' }
+      const calls: AgentQueryInput[] = []
+      const adapter = createAgentRuntimeProviderAdapter(runtime, provider(input => {
+        calls.push(input)
+        return (async function* () { yield message })()
+      }, () => {}))
+      const request = { sessionId: 'same-session', runtime, prompt: '原目标', takeTodoWrapUp, abortSignal: controller.signal }
+      await adapter.stream!({ ...request, initiator: 'todo' })[Symbol.asyncIterator]().next()
+      expect(await calls[0]?.takeTodoWrapUp?.()).toBe('建议收尾')
+      controller.abort()
+      expect(await calls[0]?.takeTodoWrapUp?.()).toBeUndefined()
+      await adapter.stream!({ ...request, initiator: 'user', abortSignal: undefined })[Symbol.asyncIterator]().next()
+      expect(calls[1]?.takeTodoWrapUp).toBeUndefined()
+      expect(taken).toBe(1)
+    })
+
     test(`${runtime}: late cleanup of attempt A preserves attempt B for stop`, async () => {
       const releases: Array<() => void> = []
       const aborted: string[] = []

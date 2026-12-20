@@ -115,6 +115,58 @@ describe('Pi 缓存修复的真实请求集成', () => {
     }
   }, 15_000)
 
+  test('Todo 提醒只进入工具完成后的自然推理请求，恢复同一会话不携带旧提醒', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'profer-todo-wrap-up-'))
+    const requests: RequestBody[] = []
+    const reminder = '规划中心自动提醒：本次预留时段已结束'
+    let toolFinished = false
+    let sessionId: string | undefined
+    const fixtureFetch = (async (_url: unknown, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)))
+      const events = requests.length === 1 ? [
+        { type: 'response.output_item.done', output_index: 0, item: {
+          type: 'function_call', id: 'fc-1', call_id: 'call-1', name: 'fixture_check', arguments: '{}',
+        } },
+        ...textEvents(1).slice(1),
+      ] : textEvents(requests.length)
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }) as typeof fetch
+    const originalStream = ModelRuntime.prototype.streamSimple
+    const spy = spyOn(ModelRuntime.prototype, 'streamSimple').mockImplementation(function (this: ModelRuntime, model, context, options) {
+      return originalStream.call(this, model, context, { ...options, fetch: fixtureFetch })
+    })
+    const adapter = new PiAgentAdapter()
+    try {
+      const tool = defineTool({
+        name: 'fixture_check', label: '验证', description: '模拟跨过预留结束时间', parameters: Type.Object({}),
+        async execute() { toolFinished = true; return { content: [{ type: 'text', text: '检查完成' }], details: {} } },
+      })
+      for (const prompt of ['完成检查', '普通对话']) {
+        const messages: SDKMessage[] = []
+        for await (const message of adapter.query({
+          sessionId: 'todo-fixture', provider: 'openai-responses', model: 'gpt-5.1', prompt,
+          apiKey: 'fixture-key', baseUrl: 'https://todo-fixture.invalid/v1', systemPrompt: '稳定执行规则。',
+          cwd: root, piAgentDir: join(root, 'agent'), piSessionDir: join(root, 'sessions'),
+          customTools: [tool], permissionMode: 'auto', canUseTool: async () => ({ behavior: 'allow' }), runtimeEnv: { env: {} },
+          onSessionId: id => { sessionId = id },
+          ...(sessionId ? { resumeSessionId: sessionId } : { takeTodoWrapUp: async () => toolFinished ? reminder : undefined }),
+        })) messages.push(message)
+        expect(messages.some(m => m.type === 'result')).toBe(true)
+      }
+      expect(requests).toHaveLength(3)
+      expect(JSON.stringify(requests[0])).not.toContain(reminder)
+      expect(JSON.stringify(requests[1])).toContain(reminder)
+      expect(JSON.stringify(requests[2])).not.toContain(reminder)
+      expect(JSON.stringify(requests[2])).toContain('检查完成')
+    } finally {
+      adapter.dispose()
+      spy.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 15_000)
+
   test('Given query taskPrompt When CompactContext completes Then the real continuation request retains guidance', async () => {
     const root = mkdtempSync(join(tmpdir(), 'profer-cache-compaction-guidance-'))
     const requests: RequestBody[] = []

@@ -78,7 +78,7 @@ export const desktopTodoExecution: Pick<TodoSchedulerOptions, 'prepare' | 'dispa
     if (target.childModelPolicy) updateAgentSessionMeta(session.id, { childModelPolicy: target.childModelPolicy })
     return session.id
   },
-  async dispatch(todo, execution, prompt) {
+  async dispatch(todo, execution, prompt, takeTodoWrapUp) {
     let error: string | undefined
     let summary: string | undefined
     const requests = new Set<string>()
@@ -106,6 +106,7 @@ export const desktopTodoExecution: Pick<TodoSchedulerOptions, 'prepare' | 'dispa
           initiator: 'todo', taskId: `todo:${todo.id}`, triggerId: execution.id,
           taskOrigin: { actor: { type: 'system', id: 'todo' } }, messageAuthor: { type: 'system', id: 'todo' },
         }, {
+          takeTodoWrapUp,
           onError: reason => { error = reason },
           onComplete(messages: AgentMessage[] | undefined, fields?: HeadlessAgentCompletionOptions) {
             if (fields?.runId !== execution.runId) return

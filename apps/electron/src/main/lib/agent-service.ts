@@ -1077,7 +1077,7 @@ export async function runAgent(
  */
 export async function runAgentRuntimeHeadless(
   input: AgentSendInput,
-  callbacks: HeadlessAgentRunCallbacks,
+  callbacks: HeadlessAgentRunCallbacks & Pick<AgentRuntimeQuery, 'takeTodoWrapUp'>,
 ): Promise<void> {
   input = normalizeHeadlessSendInput(input, callbacks.source)
   if (isIndependentLocalCore() || isLocalCorePiInput(input)) {
@@ -1145,7 +1145,9 @@ export async function runAgentRuntimeHeadless(
       initiator,
       resolveRunContext: sendInput => buildRuntimeHeadlessRunContext(sendInput),
       execution: { ownership: runOwnership, isRunning: sessionId => runtimeCoordinator.isRunning(sessionId) },
-      run: (query, cbs) => runtimeCoordinator.run(query, cbs),
+      run: (query, cbs) => runtimeCoordinator.run(callbacks.takeTodoWrapUp && query.initiator === 'todo' && query.runId === input.runId
+        ? { ...query, takeTodoWrapUp: callbacks.takeTodoWrapUp }
+        : query, cbs),
       onIdle: sessionId => eventBus.emit(sessionId, { kind: 'profer_event', event: { type: 'run_idle', sessionId } }),
       sessions: agentRuntimeHost.sessions,
       messages: getAgentSessionMessages,

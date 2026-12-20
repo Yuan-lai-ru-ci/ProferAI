@@ -1,6 +1,7 @@
-import { buildTodoAgentPrompt, type Todo, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
+import { buildTodoAgentPrompt, resolveTodoWrapUp, type Todo, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 
 interface ExecutionStore {
+  getTodo(id: string): Todo | undefined
   listTodoExecutions(status: 'pending' | 'running'): TodoExecution[]
   claimTodoExecution(id: string, now: number, runId: string): Todo | undefined
   bindTodoExecution(id: string, sessionId: string): void
@@ -10,7 +11,7 @@ interface ExecutionStore {
 export interface TodoSchedulerOptions {
   store: ExecutionStore
   prepare(todo: Todo, execution: TodoExecution): string
-  dispatch(todo: Todo, execution: TodoExecution & { sessionId: string; runId: string }, prompt: string): Promise<TodoExecutionResult>
+  dispatch(todo: Todo, execution: TodoExecution & { sessionId: string; runId: string }, prompt: string, takeTodoWrapUp: () => Promise<string | undefined>): Promise<TodoExecutionResult>
   recover(execution: TodoExecution): TodoExecutionResult | undefined
   ownsPlanning?(): boolean
   now?(): number
@@ -19,6 +20,7 @@ export interface TodoSchedulerOptions {
 // 一分钟内视为正常调度延迟；休眠、离线导致的积压不能静默批量执行。
 const GRACE_MS = 60_000
 const RETRY_MS = 15_000
+const formatTime = (at: number) => new Date(at).toLocaleString('zh-CN', { hour12: false })
 
 /** 宿主各自提供会话、运行与账本；唯一的领取权来自 Planning 事务，而非内存计时器。 */
 export function createTodoScheduler(options: TodoSchedulerOptions) {
@@ -85,8 +87,27 @@ export function createTodoScheduler(options: TodoSchedulerOptions) {
     }
     active.add(plan.id)
     try {
-      const prompt = buildTodoAgentPrompt(todo.id, execution.target.agentRuntime ?? 'pi', todo)
-      void dispatch(todo, { ...execution, sessionId, runId }, prompt).then(
+      let prompt = buildTodoAgentPrompt(todo.id, execution.target.agentRuntime ?? 'pi', todo)
+      const budget = resolveTodoWrapUp(at, todo.arrangement?.endAt, todo.dueAt)
+      if (budget) prompt += `\n本次建议收尾时间为 ${formatTime(budget.at)}，以最新安排为准。到点不强制停止。`
+
+      // 每次执行独占一个闭包，Provider 重试共用。只在原轮自然继续时检查，不发消息或启动计时任务。
+      let taken = false
+      const takeTodoWrapUp = async (): Promise<string | undefined> => {
+        if (taken || !active.has(plan.id) || !owns()) return
+        const current = store.getTodo(todo.id)
+        const run = current?.execution
+        if (!current || current.status !== 'open' || current.workspaceId !== execution.workspaceId
+          || !run || run.id !== execution.id || run.runId !== runId || run.sessionId !== sessionId
+          || run.status !== 'running' || run.waitingForUser) return
+        const latest = resolveTodoWrapUp(at, current.arrangement?.endAt, current.dueAt)
+        if (!latest || now() < latest.at) return
+        // 同步读取并领取，避免同批工具完成时重复注入。系统上下文不拼接任务正文。
+        taken = true
+        const reason = latest.reason === 'due' ? '任务截止时间已到' : '本次预留时段已结束'
+        return `规划中心自动提醒：${reason}（${formatTime(latest.at)}）。建议完成手头必要的检查后收尾，说明已完成和未完成的事项。如仍需继续，请简述原因。这是时间提醒，不是强制停止指令。`
+      }
+      void dispatch(todo, { ...execution, sessionId, runId }, prompt, takeTodoWrapUp).then(
         result => settle(plan.id, result),
         error => settle(plan.id, interrupted(error)),
       )
