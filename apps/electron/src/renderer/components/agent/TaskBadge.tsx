@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Terminal, GitBranch, Square, FileOutput } from 'lucide-react'
 import type { BackgroundTask } from '@/atoms/agent-atoms'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 export interface TaskBadgeProps {
   task: BackgroundTask
@@ -55,14 +56,12 @@ export function TaskBadge({ task, onClick, onStop, onOutput }: TaskBadgeProps): 
   )
 
   React.useEffect(() => {
-    // 仅 Shell 任务使用本地计时器
+    // 仅 Shell 任务使用本地计时器；它是展示型耗时，页面隐藏时暂停刷新，恢复可见后重新计时。
     if (task.type !== 'shell') return
 
-    const interval = setInterval(() => {
+    return startVisibleInterval(() => {
       setLocalElapsed(Math.floor((Date.now() - task.startTime) / 1000))
     }, 1000)
-
-    return () => clearInterval(interval)
   }, [task.type, task.startTime])
 
   const displayElapsed = task.type === 'shell' ? localElapsed : task.elapsedSeconds

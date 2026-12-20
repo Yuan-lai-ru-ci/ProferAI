@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@profer/ui/primitives/alert-dialog'
 import type { CoreConnectionState, CoreInvitationResult } from '@/types/core-connection'
 import { SettingsRow, SettingsSection, SettingsToggle } from './primitives'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 export type CoreConnectionAction =
   | { kind: 'share'; enabled: boolean }
@@ -162,8 +163,8 @@ export function CoreConnectionView({ state, busy, error, message, feedbackScope 
   const [tunnelUrl, setTunnelUrl] = React.useState('')
   const [now, setNow] = React.useState(Date.now)
   React.useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    // 邀请/授权到期文案是纯展示倒计时：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setNow(Date.now()), 1000)
   }, [])
   const manageable = state?.manageable === true
   const sharing = state?.sharing === true

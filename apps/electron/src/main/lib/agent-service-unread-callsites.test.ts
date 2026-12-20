@@ -154,7 +154,9 @@ describe('runtime coordinator run-start projection', () => {
     expect(runtimeBody).toContain("eventBus.emit(input.sessionId, { kind: 'run_error', error })")
     expect(runtimeBody).toContain("currentWc.send(AGENT_IPC_CHANNELS.STREAM_ERROR, { sessionId: input.sessionId, error })")
     expect(runtimeBody).toContain("eventBus.emit(input.sessionId, { kind: 'run_complete', completion })")
-    expect(runtimeBody).toContain("currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)")
+    // P1-4：发往 renderer 的专用 IPC 载荷已脱敏（renderer 不读 messages），
+    // 但字段存在性仍由同一句 promise 保证。
+    expect(runtimeBody).toContain("currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))")
     expect(runtimeBody).toContain('resultErrors: fields.resultErrors ?? (runtimeError ? [runtimeError] : undefined)')
     expect(runtimeBody).toContain('initiator,')
   })

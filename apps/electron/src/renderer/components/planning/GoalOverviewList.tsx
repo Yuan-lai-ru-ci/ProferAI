@@ -25,6 +25,7 @@ import { agentSessionsAtom, agentWorkspacesAtom } from '@/atoms/agent-atoms'
 import { cn } from '@/lib/utils'
 import { getGoalElapsed, getGoalStatusLabel, isGoalRunning, needsGoalAttention } from '@/domains/goal/goal-display-policy'
 import { formatTokens } from '@/lib/format-tokens'
+import { startVisibleInterval } from '@/lib/visible-interval'
 import { useOpenSession } from '@/hooks/useOpenSession'
 
 const STATUS_TONE: Record<AgentGoalState['status'], string> = {
@@ -196,8 +197,8 @@ export function GoalOverviewList(): React.ReactElement {
   }, [liveSignature])
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
-    return () => window.clearInterval(timer)
+    // 纯展示时钟（相对时间、自动继续倒计时）：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setNow(Date.now()), 1_000)
   }, [])
 
   const run = async (key: string, action: () => Promise<unknown>, success: string): Promise<void> => {

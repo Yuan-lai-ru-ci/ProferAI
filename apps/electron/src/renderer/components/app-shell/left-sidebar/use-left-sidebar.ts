@@ -75,6 +75,7 @@ import { agentGoalsAtom, goalStatusBySessionAtom } from '@/atoms/goal-atoms'
 import { coreTargetsAtom } from '@/atoms/core-target-atoms'
 import { coreTargetReady, isCoreSwitchError } from '@/lib/core-readiness'
 import { summarizeGoalRailCounts } from '@/domains/goal/goal-display-policy'
+import { startVisibleInterval } from '@/lib/visible-interval'
 import { previewFileMapAtom, previewFilesByTabAtom } from '@/atoms/preview-atoms'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 // 只从 preview-cache 取清缓存入口：直接 import DiffTabContent 会把整棵预览子树拖进入口 chunk
@@ -485,8 +486,8 @@ export function useLeftSidebar() {
   const setSearchDialogOpen = useSetAtom(searchDialogOpenAtom)
 
   React.useEffect(() => {
-    const id = window.setInterval(() => setRelativeTimeNow(Date.now()), 60_000)
-    return () => window.clearInterval(id)
+    // 会话列表相对时间（“刚刚 / N 分钟前”）是纯展示：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setRelativeTimeNow(Date.now()), 60_000)
   }, [])
 
   // 当 activeTabId 变化时，自动滚动侧边栏使选中项可见

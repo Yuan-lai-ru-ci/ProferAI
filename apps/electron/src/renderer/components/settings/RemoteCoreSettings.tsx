@@ -10,6 +10,7 @@ import { SettingsSection } from './primitives'
 import { coreTargetsAtom, coreTargetTransient } from '@/atoms/core-target-atoms'
 import { CoreConnectionSettings, authorizationExpiryLabel } from './CoreConnectionSettings'
 import { saveVerifiedConnection, validateCoreUrl } from './remote-core-connection'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 type Editor =
   | { kind: 'core' }
@@ -38,8 +39,8 @@ export function RemoteCoreSettings(): React.ReactElement {
   React.useEffect(() => { if (editor) formStart.current?.focus() }, [editor])
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
-    return () => window.clearInterval(timer)
+    // 重连倒计时等纯展示时间：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setNow(Date.now()), 1_000)
   }, [])
 
   React.useEffect(() => () => pendingConfirmation.current?.resolve(false), [])

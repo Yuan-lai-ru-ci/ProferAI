@@ -12,6 +12,7 @@ import { Input } from '@profer/ui/primitives/input'
 import { Button } from '@profer/ui/primitives/button'
 import { Label } from '@profer/ui/primitives/label'
 import { authStatusAtom } from '@/atoms/identity-atoms'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 interface LoginDialogProps {
   open: boolean
@@ -57,8 +58,8 @@ export function LoginDialog({ open, onOpenChange }: LoginDialogProps): React.Rea
 
   React.useEffect(() => {
     if (resendRemaining <= 0) return
-    const timer = window.setInterval(() => setResendRemaining((value) => Math.max(0, value - 1)), 1000)
-    return () => window.clearInterval(timer)
+    // 重发验证码倒计时只是展示文案：页面隐藏时暂停，恢复可见后重新计时。
+    return startVisibleInterval(() => setResendRemaining((value) => Math.max(0, value - 1)), 1000)
   }, [resendRemaining])
 
   const resetOtp = (): void => {

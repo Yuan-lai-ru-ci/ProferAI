@@ -66,6 +66,7 @@ import {
   initializeHandoffSuggestTurnCount,
 } from './atoms/session-handoff'
 import { planUnreadSeedOnInit } from './lib/agent-unread-gate'
+import { installReactProfile, exposeProfileStore } from './lib/react-profile'
 import { updateStatusAtom, initializeUpdater } from './atoms/updater'
 import { automationsAtom } from './atoms/automation-atoms'
 import {
@@ -234,6 +235,11 @@ function AgentSettingsInitializer(): null {
   const bumpCapabilities = useSetAtom(workspaceCapabilitiesVersionAtom)
   const bumpFiles = useSetAtom(workspaceFilesVersionAtom)
   const store = useStore()
+  // 仅在 opt-in 开启时挂载全局 store 引用（P1-1 React Profiler 实测用，默认关闭）。
+  // 用 effect 而非模块初始化时 getDefaultStore()：确保拿到的是主窗口的唯一 store。
+  useEffect(() => {
+    exposeProfileStore(store)
+  }, [store])
 
   // 读取当前工作区信息（用于能力变化 diff）
   const currentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
@@ -1267,6 +1273,8 @@ if (isQuickTaskWindow) {
   })
 } else {
   // ===== 主窗口：完整渲染 =====
+  // opt-in：CDP 在应用脚本之前设置 __proferReactProfileEnabled；未设置时为空操作。
+  installReactProfile()
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ThemeInitializer />

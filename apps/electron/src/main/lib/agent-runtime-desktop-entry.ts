@@ -48,6 +48,7 @@ import type { RuntimeEntryRunContext, RuntimeEntryTitleNaming } from './agent-ru
 import { runRuntimeHeadlessEntry } from './agent-runtime-entry'
 import { logLifecycle } from './lifecycle-diagnostics'
 import type { RuntimeTerminalFields } from './agent-runtime-terminal-projection'
+import { stripCompletionMessagesForIpc } from './agent-stream-complete-ipc'
 
 /** 请求方 webContents 的最小形态（避免把 Electron 类型带进可测试模块）。 */
 export interface DesktopRuntimeSender {
@@ -186,7 +187,9 @@ export async function runDesktopRuntimeAgent(
       host.sender.send(AGENT_IPC_CHANNELS.STREAM_ERROR, { sessionId, error })
     }
   }
-  /** 终态广播（未读已在此之前落盘）：`run_complete` + 专用 `STREAM_COMPLETE`。 */
+  /** 终态广播（未读已在此之前落盘）：`run_complete` + 专用 `STREAM_COMPLETE`。
+   * `run_complete` 保留进程内完整 payload（turn-suggestion 读 messages）；
+   * 发往 renderer 的专用 IPC 剥掉 renderer 不读的全量 `messages`（P1-4）。 */
   const broadcastComplete = (
     messages: AgentMessage[] | undefined,
     fields: RuntimeTerminalFields,
@@ -194,7 +197,7 @@ export async function runDesktopRuntimeAgent(
     const completion = buildDesktopCompletion(sessionId, initiator, messages, fields)
     host.emit(sessionId, { kind: 'run_complete', completion })
     if (!host.sender.isDestroyed()) {
-      host.sender.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+      host.sender.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
     }
   }
   const deliverCompletionUnread = (fields: RuntimeTerminalFields, started: boolean): void => {

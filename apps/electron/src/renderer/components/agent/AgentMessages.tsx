@@ -60,6 +60,7 @@ import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
 import type { AgentEventUsage, RetryAttempt, SDKMessage, AgentImageGenerationCard, AgentRuntime, AgentNavigationIndexEntry, AgentNavigationIndexPayload } from '@profer/shared'
 import { isGoalIterationMessage, shouldShowAgentThinking, OPENAI_UPSTREAM_BUSY_MESSAGE, isOpenAIUpstreamBusyText } from '@profer/shared'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
+import { REACT_PROFILE_ID, REACT_PROFILE_ENABLED, recordReactProfileCommit } from '@/lib/react-profile'
 import { AgentImageGenerationCardView } from './AgentImageGenerationCard'
 import { getPendingImageGenerationCards, mergeAgentImageGenerationTimeline } from './agent-image-generation-timeline'
 import { buildNavigationItems } from './navigation-items'
@@ -1022,7 +1023,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     sessionId, startedAt, showAgentRunningIndicator ? liveMessages : undefined, hidden,
   )
 
-  return (
+  const conversationTree = (
     <FileAccessSessionProvider sessionId={sessionId}>
     <BasePathsProvider basePaths={resolvedBasePaths}>
     <div ref={historySelectionRootRef} className={cn('relative flex min-h-0 flex-1 flex-col', hidden && 'hidden')}>
@@ -1219,5 +1220,18 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
     {preview.lightbox}
     </BasePathsProvider>
     </FileAccessSessionProvider>
+  )
+
+  // opt-in React Profiler：未启用时直接返回原 JSX（不引入额外节点）；启用时只包一层 Profiler。
+  if (!REACT_PROFILE_ENABLED) return conversationTree
+  return (
+    <React.Profiler
+      id={REACT_PROFILE_ID}
+      onRender={(id, phase, actualDuration, baseDuration, startTime, commitTime) => {
+        recordReactProfileCommit(id, phase, actualDuration, baseDuration, startTime, commitTime)
+      }}
+    >
+      {conversationTree}
+    </React.Profiler>
   )
 }

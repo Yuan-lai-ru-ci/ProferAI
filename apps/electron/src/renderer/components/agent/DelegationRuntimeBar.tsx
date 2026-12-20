@@ -2,6 +2,7 @@ import * as React from 'react'
 import { GitBranch } from 'lucide-react'
 import { Spinner } from '@profer/ui/primitives/spinner'
 import { cn } from '@/lib/utils'
+import { startVisibleInterval } from '@/lib/visible-interval'
 import {
   formatDelegationElapsed,
   type DelegationRuntimeDisplay,
@@ -13,8 +14,8 @@ function DelegationElapsed({ startedAt, className }: { startedAt: number; classN
 
   React.useEffect(() => {
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    // 纯展示计时：页面隐藏时暂停，恢复可见后重新计时，不补跑。
+    return startVisibleInterval(() => setNow(Date.now()), 1000)
   }, [startedAt])
 
   return (

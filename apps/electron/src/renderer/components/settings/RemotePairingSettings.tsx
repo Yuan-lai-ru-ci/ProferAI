@@ -5,6 +5,7 @@ import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { Button } from '@profer/ui/primitives/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@profer/ui/primitives/alert-dialog'
 import { pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 type PairingQr = { dataUrl: string; expiresAt: number }
 type Binding = { id: string; name: string; createdAt: number }
@@ -108,8 +109,9 @@ export function RemotePairingSettings({ refreshKey = '', large = false }: { refr
   React.useEffect(() => {
     if (!qr) return
     const update = () => setRemaining(pairingSecondsRemaining(qr.expiresAt))
-    update(); const timer = window.setInterval(update, 1000)
-    return () => window.clearInterval(timer)
+    update();
+    // 二维码到期倒计时是纯展示时间：页面隐藏时暂停，恢复可见后重新计时；每次 tick 按绝对 expiresAt 算剩余秒数，不会累积漂移。
+    return startVisibleInterval(update, 1000)
   }, [qr])
   const revoke = async (): Promise<void> => {
     if (!pendingRevoke || operation.current) return

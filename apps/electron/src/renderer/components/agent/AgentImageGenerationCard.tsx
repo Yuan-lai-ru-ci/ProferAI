@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Loader2 } from 'lucide-react'
 import type { AgentImageGenerationCard } from '@profer/shared'
 import { cn } from '@/lib/utils'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 /** This is transient status UI; succeeded/failed records are deliberately not rendered. */
 export function imageGenerationStatusLabel(status: AgentImageGenerationCard['status']): string {
@@ -19,8 +20,8 @@ export function AgentImageGenerationCardView({ card }: { card: AgentImageGenerat
   const pending = card.status === 'requesting' || card.status === 'saving'
   React.useEffect(() => {
     if (!pending) return
-    const timer = window.setInterval(() => setNow(Date.now()), 250)
-    return () => window.clearInterval(timer)
+    // 仅用于刷新已耗时文案：页面隐藏时暂停，恢复可见后重新计时，不补跑。
+    return startVisibleInterval(() => setNow(Date.now()), 250)
   }, [pending])
   if (!pending) return null
 

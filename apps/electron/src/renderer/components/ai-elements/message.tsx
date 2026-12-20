@@ -1101,7 +1101,13 @@ export const MessageResponse = React.memo(
     const [tableFormats, setTableFormats] = React.useState<Map<string, 'markdown' | 'tsv'>>(new Map())
 
     const exitSelection = React.useCallback(() => {
-      setSelection({ selectedIds: new Set(), selecting: false })
+      // 流式输出每个 delta 都会更新 processed 并触发下方重置 effect；空选态时保持原引用，
+      // 避免每次新对象 setState 带来一次整树重渲染（React Profiler 实测的第二次重提交）。
+      setSelection((current) => (
+        current.selectedIds.size === 0 && !current.selecting
+          ? current
+          : { selectedIds: new Set(), selecting: false }
+      ))
       setSelectionAnchorId(null)
       setRangeEstablished(false)
     }, [])

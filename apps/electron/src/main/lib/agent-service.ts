@@ -43,6 +43,7 @@ import type { AgentRuntime, AgentRuntimeCallbacks, AgentRuntimeQuery, AgentRunOu
 import { AgentRuntimeCoordinator, createAgentRunOwnershipRegistry, createAgentRunRejectionError, createAgentRuntimeProviderAdapter, peekAgentRunClaimFailure } from '@profer/agent-runtime'
 import { fileWriteChips } from './agent-file-write-chips'
 import { createDesktopRunLedger } from './agent-run-ledger-host'
+import { stripCompletionMessagesForIpc } from './agent-stream-complete-ipc'
 import { getConfigDir } from './config-paths'
 import { normalizeHeadlessSendInput } from './agent-input-origin'
 import { queueRuntimeUserMessage } from './agent-runtime-queue'
@@ -450,14 +451,14 @@ export function restoreActiveAgentStreams(
       if (webContents.isDestroyed()) break
       webContents.send(AGENT_IPC_CHANNELS.STREAM_EVENT, { sessionId, payload } as AgentStreamEvent)
       // 终态也走 backlog，但 renderer 仍有独立完成/错误 IPC 兼容入口；刷新恢复时补发它。
+      // 补发走脱敏副本：renderer 不读 messages，回放不再为此全量读盘（P1-4）。
       if (payload.kind === 'run_complete') {
-        webContents.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, payload.completion)
+        webContents.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(payload.completion))
       } else if (payload.kind === 'run_error') {
         webContents.send(AGENT_IPC_CHANNELS.STREAM_ERROR, { sessionId, error: payload.error })
       } else if (payload.kind === 'profer_event' && payload.event.type === 'run_completed') {
         webContents.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, {
           sessionId,
-          messages: getAgentSessionMessages(sessionId),
           stoppedByUser: payload.event.stoppedByUser,
           resultSubtype: payload.event.resultSubtype,
           resultErrors: payload.event.resultErrors,
@@ -832,7 +833,7 @@ async function runAgentThroughLocalCore(input: AgentSendInput, webContents?: Web
       }
       try { input.onRunOutcome?.(completion.outcomeStatus === 'completed' ? { status: 'completed' } : completion.outcomeStatus === 'stopped' ? { status: 'stopped', stopReason: completion.stopReason } : { status: 'failed', error: completion.resultErrors?.join('\n') || observedError || 'Core执行失败' }) } catch (error) { console.warn('[Core] 运行结果观察者异常：', error) }
       emitSessionStreamEvent(input.sessionId, { kind: 'run_complete', completion })
-      const wc = target(); if (wc && !wc.isDestroyed()) wc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+      const wc = target(); if (wc && !wc.isDestroyed()) wc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
     } finally { finish() }
   })
 
@@ -981,7 +982,7 @@ export async function runAgent(
         })
         eventBus.emit(input.sessionId, { kind: 'run_complete', completion })
         const wc = sessionWebContents.get(input.sessionId)
-        if (wc && !wc.isDestroyed()) wc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+        if (wc && !wc.isDestroyed()) wc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
       },
       onTitleUpdated: (title) => {
         eventBus.emit(input.sessionId, {
@@ -1045,7 +1046,7 @@ export async function runAgent(
     const currentWc = sessionWebContents.get(input.sessionId)
     if (currentWc && !currentWc.isDestroyed()) {
       currentWc.send(AGENT_IPC_CHANNELS.STREAM_ERROR, { sessionId: input.sessionId, error: errorMessage })
-      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
     }
   } finally {
     // 仅在 orchestrator 已完成此会话时清理映射
@@ -1135,7 +1136,7 @@ export async function runAgentRuntimeHeadless(
     eventBus.emit(input.sessionId, { kind: 'run_complete', completion })
     const currentWc = sessionWebContents.get(input.sessionId)
     if (currentWc && !currentWc.isDestroyed()) {
-      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
     }
   }
   try {
@@ -1381,7 +1382,7 @@ export async function runAgentHeadless(
             eventBus.emit(runInput.sessionId, { kind: 'run_complete', completion })
             const currentWc = sessionWebContents.get(runInput.sessionId)
             if (currentWc && !currentWc.isDestroyed()) {
-              currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, completion)
+              currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(completion))
             }
           },
         })
@@ -1454,7 +1455,7 @@ export async function runAgentHeadless(
     const currentWc = sessionWebContents.get(runInput.sessionId)
     if (currentWc && !currentWc.isDestroyed()) {
       currentWc.send(AGENT_IPC_CHANNELS.STREAM_ERROR, { sessionId: runInput.sessionId, error: errorMessage })
-      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, terminal)
+      currentWc.send(AGENT_IPC_CHANNELS.STREAM_COMPLETE, stripCompletionMessagesForIpc(terminal))
     }
   } finally {
     if (!isAgentExecutionActive(runInput.sessionId)) {

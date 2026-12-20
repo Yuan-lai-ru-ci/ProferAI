@@ -16,6 +16,7 @@ import { allPendingAskUserRequestsAtom, allPendingPermissionRequestsAtom } from 
 import { cn } from '@/lib/utils'
 import { getGoalElapsed, formatGoalBudget, formatGoalElapsed, getGoalStatusLabel, isGoalRunning } from '@/domains/goal/goal-display-policy'
 import { formatTokens } from '@/lib/format-tokens'
+import { startVisibleInterval } from '@/lib/visible-interval'
 
 type Props = { sessionId: string }
 
@@ -39,8 +40,9 @@ function useNow(enabled: boolean): number {
   React.useEffect(() => {
     if (!enabled) return
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    // 纯展示时钟：页面隐藏时暂停，恢复可见后重新计时，不补跑。
+    const stop = startVisibleInterval(() => setNow(Date.now()), 1000)
+    return stop
   }, [enabled])
   return now
 }

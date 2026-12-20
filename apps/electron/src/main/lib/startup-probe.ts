@@ -28,13 +28,44 @@ export type StartupStage =
   | typeof STARTUP_STAGE_DESKTOP_RUNTIME_READY
   | typeof STARTUP_STAGE_BOOTSTRAP_FAILED
 
-/** 追加一条探针记录；任何失败都静默（观测手段不能影响启动）。 */
-export function writeStartupProbe(stage: StartupStage, detail: Record<string, unknown> = {}): void {
+export interface StartupProbeOptions {
+  /** 可注入时钟（单测用）；默认 Date.now。 */
+  now?: () => number
+  /** 可注入写入器（单测用）；默认 appendFileSync。 */
+  append?: (file: string, line: string) => void
+}
+
+/** 上一次成功写入探针的时刻（毫秒）；只在启用探针的进程内有意义。 */
+let lastProbeWrittenAtMs: number | null = null
+
+/**
+ * 追加一条探针记录；任何失败都静默（观测手段不能影响启动）。
+ *
+ * 除 at（ISO 时间戳）外附带 elapsedMs = 距上一次探针写入的毫秒差
+ * （首条记录为 null）：startup-smoke 用它把「事件循环延迟」从阶段耗时里剥离出来，
+ * 只看阶段之间的真实增量；缺失或坏值时读方会退回 at 差值 / 墙钟。
+ */
+export function writeStartupProbe(
+  stage: StartupStage,
+  detail: Record<string, unknown> = {},
+  options: StartupProbeOptions = {},
+): void {
   const file = process.env[STARTUP_PROBE_ENV]
   if (!file) return
   try {
-    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), stage, pid: process.pid, ...detail })}\n`, 'utf8')
+    const now = options.now ?? (() => Date.now())
+    const nowMs = now()
+    const elapsedMs = lastProbeWrittenAtMs === null ? null : Math.max(0, nowMs - lastProbeWrittenAtMs)
+    const line = `${JSON.stringify({ at: new Date(nowMs).toISOString(), stage, pid: process.pid, elapsedMs, ...detail })}\n`
+    if (options.append) options.append(file, line)
+    else appendFileSync(file, line, 'utf8')
+    lastProbeWrittenAtMs = nowMs
   } catch {
     /* 写不进去就算了 */
   }
+}
+
+/** 单测用：清空 elapsedMs 的计时基准。 */
+export function resetStartupProbeClockForTest(): void {
+  lastProbeWrittenAtMs = null
 }

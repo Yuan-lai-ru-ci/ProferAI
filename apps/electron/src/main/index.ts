@@ -61,6 +61,11 @@ if (process.platform === 'win32' && app.isPackaged) {
 // bootstrap 已完成单实例检查，执行存储锁由随后启动的 Core 持有。
 registerProtocolsAndHandlers()
 
+// GPU 降级运行期看门狗（P1-5）：GPU 进程崩溃后 Chromium 会静默降级到软件合成且不自动恢复。
+// 只记录 lifecycle 日志并向用户提示一次「重启恢复」，不自动重启/重建窗口。
+// 必须在 whenReady 之前注册，确保子进程崩溃事件不会漏掉。
+installGpuWatchdog()
+
 function registerProtocolsAndHandlers(): void {
   // 注册自定义协议方案为“特权”（必须在 app ready 之前）
   // 用于内联预览本地文件（renderer 用 iframe 加载 profer-file:// 资源）
@@ -135,6 +140,7 @@ import { resolveAppThemeIsDark } from './lib/app-theme-service'
 import { createCenteredStartupSplashBounds, createStartupSplashHtml, SPLASH_READY_TITLE, SPLASH_REVEAL_FALLBACK_MS } from './lib/startup-splash'
 import { readSplashMedia } from './lib/splash-media'
 import { resolveWindowsAngleBackend, summarizeGpuFeatureStatus } from './lib/windows-graphics'
+import { installGpuWatchdog } from './lib/gpu-watchdog'
 import { handleProferFileRequest } from './lib/local-file-protocol'
 import { handleProferSkinRequest } from './lib/skin-service'
 import { disposeAgentPreviewRenderer } from './lib/agent-preview-renderer'

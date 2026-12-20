@@ -14,6 +14,7 @@
  *   bun run verify:startup --app out/mac-arm64/Profer.app
  *   PROFER_ELECTRON_OUTPUT_DIR=out-commercial bun run verify:startup
  *   bun run verify:startup --timeout 60000 --keep-profile   # 失败排查时保留隔离目录
+ *   bun run verify:startup --max-runtime-ready-ms 3000      # 收紧启动耗时预算（默认 5000，0 表示关闭）
  */
 
 import { spawn } from 'node:child_process'
@@ -23,6 +24,18 @@ import { join, resolve } from 'node:path'
 
 const DEFAULT_TIMEOUT_MS = 45_000
 const POLL_INTERVAL_MS = 250
+
+/**
+ * 默认启动耗时预算：spawn → desktop-runtime-ready。
+ *
+ * 参考 perf-baseline 实测的温启动约 0.8–1s，给 5s 留出抖动余量（磁盘冷、首启建索引、
+ * 杀毒扫描、CI 机器慢一个量级都不至于误报）。预算不是性能目标，是「启动明显退化 /
+ * 主进程死循环」的封顶线；真要卡到接近实测请用 --max-runtime-ready-ms 显式收紧。
+ */
+const DEFAULT_MAX_RUNTIME_READY_MS = 5_000
+
+/** 探针中构成「启动完成」的阶段。 */
+const READY_STAGES = ['window-created', 'desktop-runtime-ready'] as const
 
 /** 主进程加载阶段崩溃时 Electron 打到 stderr 的特征串。 */
 export const FATAL_STDERR_PATTERNS: readonly string[] = [
@@ -41,6 +54,45 @@ export interface StartupArtifact {
 export interface StartupEvaluation {
   ok: boolean
   reason: string
+}
+
+export interface ProbeRecord {
+  stage: string
+  /** 探针写入时的 ISO 时间戳（解析失败时为 null）。 */
+  at: string
+  timestampMs: number | null
+  /** 探针侧记录的「距上一条探针」增量（缺失或非法时为 null）。 */
+  elapsedMs: number | null
+}
+
+export interface StageTiming {
+  stage: string
+  /** 相对上一阶段的耗时（ms）。 */
+  deltaMs: number | null
+  /** 相对 spawn 的墙钟耗时（ms，精度受轮询间隔限制）。 */
+  sinceSpawnMs: number | null
+}
+
+export interface StartupTimings {
+  /** 各阶段耗时（按探测顺序）。 */
+  stages: StageTiming[]
+  /** main-loaded → desktop-runtime-ready；任一缺失为 null。 */
+  mainLoadedToRuntimeReadyMs: number | null
+  /** spawn → desktop-runtime-ready；desktop-runtime-ready 缺失为 null。 */
+  spawnToRuntimeReadyMs: number | null
+}
+
+export interface StartupBudget {
+  /** 预算上限（ms）；undefined 表示不做预算判定。 */
+  maxRuntimeReadyMs?: number
+  /** spawn 时刻（ms 时间戳）；缺失时只能看探针之间的增量。 */
+  spawnAtMs?: number
+}
+
+export interface BudgetEvaluation {
+  ok: boolean
+  reason: string
+  timings: StartupTimings
 }
 
 function findMacAppBundle(outputDir: string): string | null {
@@ -103,18 +155,127 @@ export function resolveStartupArtifact(input: {
 
 /** 探针文件是多行 JSON；只取 stage 序列。坏行忽略（写一半被杀时会留残行）。 */
 export function parseProbeStages(content: string): string[] {
-  const stages: string[] = []
+  return parseProbeRecords(content).map(record => record.stage)
+}
+
+/** 解析探针记录：保留 stage、at 与 elapsedMs，供耗时与预算判定使用。 */
+export function parseProbeRecords(content: string): ProbeRecord[] {
+  const records: ProbeRecord[] = []
   for (const line of content.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
     try {
-      const record = JSON.parse(trimmed) as { stage?: unknown }
-      if (typeof record.stage === 'string') stages.push(record.stage)
+      const record = JSON.parse(trimmed) as { stage?: unknown; at?: unknown; elapsedMs?: unknown }
+      if (typeof record.stage !== 'string') continue
+      const at = typeof record.at === 'string' ? record.at : ''
+      const parsedAt = at ? Date.parse(at) : Number.NaN
+      records.push({
+        stage: record.stage,
+        at,
+        timestampMs: Number.isFinite(parsedAt) ? parsedAt : null,
+        elapsedMs: typeof record.elapsedMs === 'number' && Number.isFinite(record.elapsedMs) ? record.elapsedMs : null,
+      })
     } catch {
       continue
     }
   }
-  return stages
+  return records
+}
+
+/**
+ * 计算各阶段耗时。
+ *
+ * - deltaMs 优先取探针的 elapsedMs：它剔除了 JS 线程卡顿（setTimeout 延迟）带来的
+ *   读数偏大，而阶段耗时预算要看的正是阶段本身花了多久；没写 elapsedMs 的旧探针
+ *   退回相邻 at 时间戳差。
+ * - main-loaded → desktop-runtime-ready 同样优先累加这段区间的 elapsedMs。
+ */
+export function computeStartupTimings(records: readonly ProbeRecord[], spawnAtMs?: number): StartupTimings {
+  const stages: StageTiming[] = []
+  let previousTimestamp: number | null = null
+  let deltaSumSinceMainLoaded: number | null = null
+  let mainLoadedToRuntimeReadyMs: number | null = null
+  let spawnToRuntimeReadyMs: number | null = null
+
+  for (const record of records) {
+    const deltaFromTimestamps = previousTimestamp !== null && record.timestampMs !== null
+      ? Math.max(0, record.timestampMs - previousTimestamp)
+      : null
+    const deltaMs = record.elapsedMs ?? deltaFromTimestamps
+    stages.push({
+      stage: record.stage,
+      deltaMs,
+      sinceSpawnMs: spawnAtMs !== undefined && record.timestampMs !== null ? Math.max(0, record.timestampMs - spawnAtMs) : null,
+    })
+
+    if (record.stage === 'main-loaded') {
+      deltaSumSinceMainLoaded = 0
+    } else if (deltaSumSinceMainLoaded !== null && deltaMs !== null) {
+      deltaSumSinceMainLoaded += deltaMs
+    }
+    if (record.stage === 'desktop-runtime-ready' && mainLoadedToRuntimeReadyMs === null) {
+      mainLoadedToRuntimeReadyMs = deltaSumSinceMainLoaded
+      if (record.timestampMs !== null && spawnAtMs !== undefined) {
+        spawnToRuntimeReadyMs = Math.max(0, record.timestampMs - spawnAtMs)
+      }
+    }
+    previousTimestamp = record.timestampMs
+  }
+
+  return { stages, mainLoadedToRuntimeReadyMs, spawnToRuntimeReadyMs }
+}
+
+/**
+ * 启动耗时预算判定。
+ *
+ * - 未给预算时直接通过（保持旧的「阶段到达即通过」判定）；
+ * - 阶段缺失时不在这里报错：启动成败由 evaluateStartup 决定，这里只回答「够不够快」；
+ * - spawn → ready 与 main-loaded → ready 两个口径都在预算内才算通过；
+ *   前者覆盖 Electron 冷启动/壳层加载，后者覆盖我们自己的 bundle 与 bootstrap。
+ * - main-loaded → ready 先判：它只累加探针 elapsedMs，不会被轮询间隔/事件循环卡顿
+ *   放大；spawn → ready 包含轮询误差（最多一个 POLL_INTERVAL_MS）与启动器开销，作为兜底撞顶。
+ */
+export function evaluateStartupBudget(input: {
+  records: readonly ProbeRecord[]
+  budget?: StartupBudget
+}): BudgetEvaluation {
+  const timings = computeStartupTimings(input.records, input.budget?.spawnAtMs)
+  const limit = input.budget?.maxRuntimeReadyMs
+  if (limit === undefined) {
+    return { ok: true, reason: '未设置启动耗时预算', timings }
+  }
+  const breakdown = formatTimings(timings)
+  if (timings.mainLoadedToRuntimeReadyMs !== null && timings.mainLoadedToRuntimeReadyMs > limit) {
+    return {
+      ok: false,
+      reason: `启动耗时超预算：main-loaded → desktop-runtime-ready ${timings.mainLoadedToRuntimeReadyMs}ms > 预算 ${limit}ms（${breakdown}）`,
+      timings,
+    }
+  }
+  if (timings.spawnToRuntimeReadyMs !== null && timings.spawnToRuntimeReadyMs > limit) {
+    return {
+      ok: false,
+      reason: `启动耗时超预算：spawn → desktop-runtime-ready ${timings.spawnToRuntimeReadyMs}ms > 预算 ${limit}ms（${breakdown}）`,
+      timings,
+    }
+  }
+  if (timings.mainLoadedToRuntimeReadyMs === null && timings.spawnToRuntimeReadyMs === null) {
+    return { ok: false, reason: `缺少 desktop-runtime-ready 探针，无法确认启动耗时是否在预算 ${limit}ms 内`, timings }
+  }
+  return {
+    ok: true,
+    reason: `启动耗时在预算内（上限 ${limit}ms）：main-loaded → ready ${timings.mainLoadedToRuntimeReadyMs ?? '?'}ms` +
+      `，spawn → ready ${timings.spawnToRuntimeReadyMs ?? '?'}ms（${breakdown}）`,
+    timings,
+  }
+}
+
+/** 一行阶段耗时摘要，写日志用。 */
+export function formatTimings(timings: StartupTimings): string {
+  if (timings.stages.length === 0) return '无阶段记录'
+  return timings.stages
+    .map(stage => `${stage.stage}=${stage.deltaMs === null ? '?' : `${stage.deltaMs}ms`}${stage.sinceSpawnMs === null ? '' : `(spawn+${stage.sinceSpawnMs}ms)`}`)
+    .join(' → ')
 }
 
 /**
@@ -156,6 +317,8 @@ export function evaluateStartup(input: {
 interface SmokeOptions {
   appPath?: string
   timeoutMs: number
+  /** 启动耗时预算（spawn → desktop-runtime-ready）；0 表示关闭预算判定。 */
+  maxRuntimeReadyMs: number
   outputDir: string
   keepProfile: boolean
 }
@@ -170,11 +333,17 @@ export function parseArgs(args: readonly string[], env: NodeJS.ProcessEnv = proc
   if (!Number.isFinite(timeoutMs) || timeoutMs < 5_000) {
     throw new Error(`--timeout 必须是 >= 5000 的毫秒数，实际为 ${rawTimeout}`)
   }
+  const rawBudget = valueOf('--max-runtime-ready-ms')
+  const maxRuntimeReadyMs = rawBudget === undefined ? DEFAULT_MAX_RUNTIME_READY_MS : Number(rawBudget)
+  if (!Number.isFinite(maxRuntimeReadyMs) || maxRuntimeReadyMs < 0) {
+    throw new Error(`--max-runtime-ready-ms 必须是 >= 0 的毫秒数（0 表示不判预算），实际为 ${rawBudget}`)
+  }
   const target = valueOf('--target') ?? 'oss'
   if (target !== 'oss' && target !== 'commercial') throw new Error(`--target 只能是 oss 或 commercial，实际为 ${target}`)
   return {
     appPath: valueOf('--app'),
     timeoutMs,
+    maxRuntimeReadyMs,
     outputDir: resolve(
       import.meta.dir,
       '..',
@@ -219,6 +388,11 @@ async function waitForExit(child: ReturnType<typeof spawn>, timeoutMs = 5_000): 
   })
 }
 
+/** 探针记录是否已集齐「启动完成」所需的阶段。 */
+function hasReadyStages(stages: readonly string[]): boolean {
+  return READY_STAGES.every(stage => stages.includes(stage))
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   const artifact = resolveStartupArtifact({
@@ -234,6 +408,7 @@ async function main(): Promise<void> {
 
   console.log(`[启动冒烟] 产物: ${artifact.label}`)
   console.log(`[启动冒烟] 隔离目录: ${profileRoot}`)
+  console.log(`[启动冒烟] 启动耗时预算: ${options.maxRuntimeReadyMs > 0 ? `${options.maxRuntimeReadyMs}ms（spawn → desktop-runtime-ready）` : '已关闭'}`)
 
   const child = spawn(artifact.binary, [`--user-data-dir=${userDataDir}`], {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -259,38 +434,61 @@ async function main(): Promise<void> {
   const startedAt = Date.now()
   let timedOut = false
   let stages: string[] = []
+  let records: ProbeRecord[] = []
   while (Date.now() - startedAt < options.timeoutMs) {
     if (existsSync(probeFile)) {
-      stages = parseProbeStages(readFileSync(probeFile, 'utf8'))
-      if ((stages.includes('window-created') && stages.includes('desktop-runtime-ready')) || stages.includes('bootstrap-failed')) break
+      records = parseProbeRecords(readFileSync(probeFile, 'utf8'))
+      stages = records.map(record => record.stage)
+      if (hasReadyStages(stages) || stages.includes('bootstrap-failed')) break
     }
     if (exitCode !== null) break
     // 加载阶段崩溃时 Electron 会弹模态对话框并一直挂着：命中特征串就端掉，不等超时。
     if (FATAL_STDERR_PATTERNS.some(pattern => stderr.includes(pattern))) break
     await new Promise(resolvePromise => setTimeout(resolvePromise, POLL_INTERVAL_MS))
   }
-  if (!(stages.includes('window-created') && stages.includes('desktop-runtime-ready')) && exitCode === null) timedOut = true
+  if (!hasReadyStages(stages) && exitCode === null) timedOut = true
 
   const evaluation = evaluateStartup({ stages, stderr, exitCode, timedOut })
+  // 预算只在阶段已到达时判定；阶段没到的失败原因由 evaluateStartup 给出，
+  // 不把「超时没起来」误报成「启动慢」。
+  const budget = evaluateStartupBudget({
+    records,
+    budget: evaluation.ok && options.maxRuntimeReadyMs > 0
+      ? { maxRuntimeReadyMs: options.maxRuntimeReadyMs, spawnAtMs: startedAt }
+      : undefined,
+  })
+  // 预算只影响「已经起来」的启动：没起来时由 evaluateStartup 决定失败与原因，
+  // 不把「缺 desktop-runtime-ready」当成额外的一条失败原因重复输出。
+  const budgetFailed = evaluation.ok && !budget.ok
+  const ok = evaluation.ok && budget.ok
+  const timings = budget.timings
   if (child.pid) {
     killTree(child.pid)
     await waitForExit(child)
   }
 
-  if (evaluation.ok) {
-    console.log(`[启动冒烟] 通过：${evaluation.reason}（${Math.round((Date.now() - startedAt) / 100) / 10}s）`)
+  // 各阶段耗时无条件打印：失败时看得到慢在哪一段，成功时也能积累基线。
+  console.log(`[启动冒烟] 阶段耗时: ${formatTimings(timings)}`)
+  console.log(`[启动冒烟] 关键耗时: main-loaded → desktop-runtime-ready ${timings.mainLoadedToRuntimeReadyMs ?? '?'}ms，spawn → desktop-runtime-ready ${timings.spawnToRuntimeReadyMs ?? '?'}ms`)
+
+  if (ok) {
+    console.log(`[启动冒烟] 通过：${evaluation.reason}；${budget.reason}（墙钟 ${Math.round((Date.now() - startedAt) / 100) / 10}s）`)
   } else {
-    console.error(`[启动冒烟] 失败：${evaluation.reason}`)
+    console.error(`[启动冒烟] 失败：${evaluation.ok ? budget.reason : evaluation.reason}`)
+    if (budgetFailed) {
+      console.error('[启动冒烟] 启动能到达就绪，但耗时超过了预算：排查本次改动是否拉长了启动关键路径，')
+      console.error('[启动冒烟] 或确认当前机器是否存在冷盘/杀毒扫描等干扰后用 --max-runtime-ready-ms 显式调整预算。')
+    }
     console.error(`[启动冒烟] 探针记录: ${stages.length ? stages.join(' → ') : '(无)'}`)
     if (stderr.trim()) console.error(`[启动冒烟] stderr 末尾:\n${tail(stderr)}`)
     if (stdout.trim()) console.error(`[启动冒烟] stdout 末尾:\n${tail(stdout)}`)
-    console.error('[启动冒烟] 这类失败一定意味着“产物起不来”，不要发版。')
+    if (!evaluation.ok) console.error('[启动冒烟] 这类失败一定意味着“产物起不来”，不要发版。')
   }
 
   if (!options.keepProfile) rmSync(profileRoot, { recursive: true, force: true })
   else console.error(`[启动冒烟] 隔离目录已保留: ${profileRoot}`)
 
-  process.exit(evaluation.ok ? 0 : 1)
+  process.exit(ok ? 0 : 1)
 }
 
 if (import.meta.main) {
