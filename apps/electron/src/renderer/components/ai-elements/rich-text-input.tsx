@@ -44,6 +44,8 @@ import { createSkillMentionSuggestion, createMcpMentionSuggestion, createSession
 import { createGoalCommandSuggestion } from '@/components/agent/goal-command-suggestion'
 import { shouldConvertClipboardTextToAttachment } from '@/lib/clipboard-text-attachment'
 import { getSessionReferenceDragData, type SessionReferenceDragItem } from '@/lib/session-reference-drag'
+import { isEditableTarget } from '@/lib/navigation-controller'
+import { shouldAcceptTurnSuggestionOnTab } from '@/lib/turn-suggestion-key'
 import { getFileReferenceDragData, type FileReferenceDragItem } from '@/lib/file-reference-drag'
 import {
   VOICE_DICTATION_INSERT_EVENT,
@@ -324,6 +326,11 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
   onAcceptSuggestionRef.current = onAcceptSuggestion
   const onDismissSuggestionRef = useRef(onDismissSuggestion)
   onDismissSuggestionRef.current = onDismissSuggestion
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  // 接受动作可能来自 ProseMirror keydown、幽灵按钮点击或 window 捕获层，
+  // 统一从 ref 取实现，保证三处行为一致且可同步防重复。
+  const acceptSuggestionRef = useRef<(text: string) => void>(() => {})
   // Mention 活跃状态（阻止 Enter 发送消息）
   const mentionActiveRef = useRef(false)
   // Mention 弹窗中的可选项数量（0 时 Enter 不阻塞发送）
@@ -625,10 +632,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         if (suggestionText && editorEmpty) {
           if (event.key === 'Tab' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
             event.preventDefault()
-            if (editor) {
-              editor.chain().focus().insertContent({ type: 'text', text: suggestionText }).run()
-              onAcceptSuggestionRef.current?.()
-            }
+            if (editor) acceptSuggestionRef.current(suggestionText)
             return true
           }
           if (event.key === 'Escape') {
@@ -805,6 +809,51 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
   // 落稿时序列化正文需要最新编辑器实例；ref 避免把 editor 放进 flushDraft 的依赖里。
   const editorRef = useRef(editor)
   editorRef.current = editor
+
+  acceptSuggestionRef.current = (text: string): void => {
+    const currentEditor = editorRef.current
+    if (!currentEditor || currentEditor.isDestroyed) return
+    // 同步清空建议引用：同一次按键不会同时被 window 捕获层和 ProseMirror handler 接受两次。
+    if (suggestionRef.current === text) suggestionRef.current = null
+    currentEditor.chain().focus().insertContent({ type: 'text', text }).run()
+    onAcceptSuggestionRef.current?.()
+  }
+
+  // 幽灵建议的「Tab 补全」不能只依赖编辑器持有焦点：用户读完回答后焦点常在
+  // 消息区/工具按钮上，ProseMirror 收不到 keydown，Tab 只会挪走焦点。
+  // window 捕获层在焦点不在输入控件/弹层时接管 Tab；编辑器聚焦时仍交给
+  // ProseMirror handleKeyDown，避免抢走 mention 列表与其他输入框的原生 Tab。
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent): void => {
+      const currentEditor = editorRef.current
+      const target = event.target instanceof Element ? event.target : null
+      const modalOpen = Boolean(document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+      ))
+      const shouldAccept = shouldAcceptTurnSuggestionOnTab({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        defaultPrevented: event.defaultPrevented,
+        isComposing: event.isComposing,
+        editableTarget: isEditableTarget(event.target),
+        inModalLayer: modalOpen || Boolean(target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')),
+        suggestion: suggestionRef.current,
+        disabled: disabledRef.current,
+        editorEmpty: Boolean(currentEditor && !currentEditor.isDestroyed && currentEditor.isEmpty && editorEmptyRef.current),
+      })
+      if (!shouldAccept) return
+      const text = suggestionRef.current
+      if (!text) return
+      event.preventDefault()
+      event.stopPropagation()
+      acceptSuggestionRef.current(text)
+    }
+    window.addEventListener('keydown', onWindowKeyDown, true)
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
+  }, [])
 
   // TipTap 会在构造后异步触发 create；仅在React提交挂载后通知父组件。
   useEffect(() => {
@@ -1081,11 +1130,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
             <button
               type="button"
               className="pointer-events-auto inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
-              onClick={() => {
-                if (!editor) return
-                editor.chain().focus().insertContent({ type: 'text', text: suggestion }).run()
-                onAcceptSuggestionRef.current?.()
-              }}
+              onClick={() => acceptSuggestionRef.current(suggestion)}
               aria-label="接受输入建议"
               title="接受建议（Tab）；忽略建议（Esc）"
             >
