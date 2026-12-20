@@ -359,7 +359,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const streaming = ownerStreaming || (observedActivity === 'active' && !streamState?.backgroundWaiting)
   const setPersistedGraph = useSetAtom(persistedGraphAtomFamily(sessionId))
   // 软空闲态：本轮主体已结束、UI 可输入，但 SDK 通道仍开着等后台任务唤醒。
-  // 此时服务端 activeSessions 仍保留，新消息须走注入通道而非新建 run。
+  // 新消息走普通发送，由主进程决定接管通道还是新建 run。
   const backgroundWaiting = streamState?.backgroundWaiting ?? false
 
   // 流式结束后从 JSONL 加载持久化 Graph，确保 ProjectGraphPanel 有数据可展示
@@ -1577,7 +1577,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
   /** ModelSelector 选择回调：主进程 session metadata 是跨重启真源。 */
   const handleModelSelect = React.useCallback((option: ModelOption): void => {
-    if (streaming || backgroundWaiting) {
+    if (streaming) {
       toast.info('Agent 运行中，完成后再切换模型')
       return
     }
@@ -1625,7 +1625,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         })
       })
       .catch((error) => console.error('[AgentView] 会话模型持久化失败:', error))
-  }, [sessionId, streaming, backgroundWaiting, setSessionChannelMap, setSessionModelMap, setAgentSessions, setStreamingStates, setDefaultChannelId, setDefaultModelId, agentChannelIds, setAgentChannelIds, sessionAgentRuntime])
+  }, [sessionId, streaming, setSessionChannelMap, setSessionModelMap, setAgentSessions, setStreamingStates, setDefaultChannelId, setDefaultModelId, agentChannelIds, setAgentChannelIds, sessionAgentRuntime])
 
   /** 首次发送前选择 runtime；不乐观覆盖 session，避免迟到响应把已绑定会话还原。 */
   const handleAgentRuntimeChange = React.useCallback(async (runtime: AgentRuntime): Promise<void> => {
@@ -1634,7 +1634,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       toast.info(AGENT_SESSION_RUNTIME_LOCKED_MESSAGE)
       return
     }
-    if (streaming || backgroundWaiting) {
+    if (streaming) {
       toast.info('Agent 已开始运行，内核选择已固定')
       return
     }
@@ -1660,7 +1660,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       setRuntimeSwitchInFlight(false)
       requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-input-mode="agent"] .ProseMirror')?.focus())
     }
-  }, [backgroundWaiting, sessionAgentRuntime, sessionId, sessionMeta, setAgentRuntime, setAgentSessions, streaming])
+  }, [sessionAgentRuntime, sessionId, sessionMeta, setAgentRuntime, setAgentSessions, streaming])
 
   /**
    * 未开始会话的内核跟着可用渠道走。
@@ -1671,11 +1671,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    */
   React.useEffect(() => {
     if (!channelsLoaded || !sessionMeta || !canSelectAgentSessionRuntime(sessionMeta)) return
-    if (streaming || backgroundWaiting || runtimeSwitchInFlight || hasAvailableModel) return
+    if (streaming || runtimeSwitchInFlight || hasAvailableModel) return
     const selection = resolveAgentRuntimeSelection(globalChannels, sessionAgentRuntime, effectiveAgentChannelIds, null)
     if (!selection || selection.runtime === sessionAgentRuntime) return
     void handleAgentRuntimeChange(selection.runtime)
-  }, [channelsLoaded, sessionMeta, streaming, backgroundWaiting, runtimeSwitchInFlight, hasAvailableModel,
+  }, [channelsLoaded, sessionMeta, streaming, runtimeSwitchInFlight, hasAvailableModel,
     globalChannels, sessionAgentRuntime, effectiveAgentChannelIds, handleAgentRuntimeChange])
 
   /** 构建 externalSelectedModel 给 ModelSelector */
@@ -1770,8 +1770,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   /**
    * 发送一条消息（正文 + 该次发送携带的引用列表）：
    * - streaming：直接插入正在运行的 Agent（软打断当前 turn），不再排队
-   * - backgroundWaiting：注入正在运行的 Agent，无需中断
-   * - 否则：新建一次 run
+   * - 其余：由主进程接管驻留通道或新建 run
    *
    * `initiator` 用于区分用户发起与自动续跑：后者不得清除既有未读。缺省即用户发起。
    */
@@ -1809,6 +1808,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           toolActivities: [],
           model: agentModelId || undefined,
           startedAt: streamStartedAt,
+          parkedGeneration: existing?.backgroundWaiting ? { startedAt: existing.startedAt, runId: existing.runId } : undefined,
           contextWindow: existing?.contextWindow,
         })
         return map
@@ -1849,7 +1849,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     // renderer 的 streaming 快照可能落后于 main 的旧 run completion。仅对明确的“会话未运行”
     // 响应降级为新 run；其他注入失败必须交由调用方处理，不能盲目重复执行。
-    if (streaming || backgroundWaiting) {
+    if (streaming) {
       try {
         await queueMessageIntoActiveAgent(messageId, payload.rawText, payload.sdkText, payload.mentions, streaming)
       } catch (error) {
@@ -1862,7 +1862,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     await startNewRun()
   }, [
     agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime,
-    streaming, backgroundWaiting, permissionMode, attachedDirs, attachedFileDirectories,
+    streaming, permissionMode, attachedDirs, attachedFileDirectories,
     clearStoppedByUser, queueMessageIntoActiveAgent, appendOptimisticPersistedMessage,
     revealRendererDraft, sessionId, setStreamingStates, consumeAgentInterruptionBlock, requestFollow,
   ])
@@ -1873,12 +1873,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const queueSendPrerequisitesMet = !runtimeSwitchInFlight && messagesLoaded
     && Boolean(agentChannelId) && hasAvailableModel && streamState?.stopping !== true
 
-  /** 自动发送队首：必须真正空闲。运行中/后台等待都不发，否则每轮都会被自己打断重开 */
-  const canSendQueuedNow = queueSendPrerequisitesMet && !streaming && !backgroundWaiting && observedActivity !== 'unknown'
+  /** 自动发送队首：必须真正空闲。运行中不发，否则每轮都会被自己打断重开 */
+  const canSendQueuedNow = queueSendPrerequisitesMet && !streaming && observedActivity !== 'unknown'
 
   /**
    * 「立即发送」按钮：运行中也可点。点下去由 sendPlainTextAgentMessage 走软打断
-   * （interrupt=true）插进当前轮；后台等待时则是无中断追加。
+   * （interrupt=true）插进当前轮；驻留时由主进程接管。
    * 故意不复用 canSendQueuedNow——那个是自动发送闸门，要求真正空闲。
    */
   const canInsertQueuedNow = queueSendPrerequisitesMet
@@ -1886,7 +1886,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   /** 按钮 tooltip 如实说明点下去会发生什么 */
   const sendQueuedNowLabel = streaming
     ? '插入当前轮（会打断本轮）'
-    : backgroundWaiting ? '追加到当前任务' : '立即发送'
+    : '立即发送'
 
   /** 立即发送某条队列消息：出队后发送，失败按 stop epoch 判定是否回队首 */
   const handleSendQueuedNow = React.useCallback((messageId: string): void => {
@@ -2062,7 +2062,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       return
     }
 
-    if (restricted && (streaming || backgroundWaiting)) {
+    if (restricted && streaming) {
       toast.info('请等当前任务结束后再发送，或取消本次资源限制。')
       return
     }
@@ -2102,31 +2102,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     // 空闲直发同样恢复被「停止」暂停的队列，旧消息继续自动发
     setQueuePaused(false)
-
-    // backgroundWaiting（软空闲，无活跃 turn）：直接注入，无需中断。
-    if (backgroundWaiting) {
-      if (pendingFilesSnapshot.length > 0) {
-        toast.info('Agent 后台等待中暂不支持追加发送附件', {
-          description: '请等待完成后再发送附件，或先撤除附件仅发送文本与引用。',
-        })
-        return
-      }
-      clearComposer()
-      setPromptSuggestions((prev) => {
-        if (!prev.has(sessionId)) return prev
-        const map = new Map(prev)
-        map.delete(sessionId)
-        return map
-      })
-      clearTurnSuggestion()
-      sendPlainTextAgentMessage(effectiveText, quotedSelections).catch((error) => {
-        console.error('[AgentView] 追加消息失败:', error)
-        toast.error('追加消息失败', { description: String(error) })
-        setInputContent(effectiveText)
-        setInputHtmlContent(draftHtmlSnapshot)
-      })
-      return
-    }
 
     // 清除当前会话的错误消息
     setAgentStreamErrors((prev) => {
@@ -2292,6 +2267,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         toolActivities: carryOver,
         model: agentModelId || undefined,
         startedAt: streamStartedAt,
+        parkedGeneration: existing?.backgroundWaiting ? { startedAt: existing.startedAt, runId: existing.runId } : undefined,
         contextWindow: existing?.contextWindow,
       })
       return map
@@ -2421,7 +2397,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
     })
-  }, [turnResourcesAtom, setTurnResources, attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, backgroundWaiting, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow, sendPlainTextAgentMessage])
+  }, [turnResourcesAtom, setTurnResources, attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow])
 
   // 输入框用 memo 隔离流式重渲染；提交入口必须保持引用稳定，否则 memo 永远失效。
   // 内部通过 ref 取最新 handleSend，旧闭包不会读到过期的 streaming/草稿状态。
@@ -2458,7 +2434,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     setStreamingStates((prev) => {
       const current = prev.get(sessionId)
-      if (!current || (!current.running && !current.backgroundWaiting)) return prev
+      if (!current?.running) return prev
       const map = new Map(prev)
       map.set(sessionId, { ...current, stopping: true })
       return map
@@ -2470,7 +2446,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         // Either response is authoritative only for the captured run. Re-read its committed
         // history if the stream's terminal frame did not arrive, never mutate the next run.
         const state = store.get(agentStreamingStatesAtom).get(sessionId)
-        if (state?.runId !== displayedRunId || (!state?.running && !state?.backgroundWaiting && !state?.stopping)) return
+        if (state?.runId !== displayedRunId || (!state?.running && !state?.stopping)) return
         setStreamingStates((prev) => {
           const current = prev.get(sessionId)
           if (!current || current.runId !== displayedRunId) return prev
@@ -2495,9 +2471,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   /** 手动发送 /compact 命令 */
   const compactInFlightRef = React.useRef(false)
   const handleCompact = React.useCallback((): void => {
-    // 防护：streaming（active turn 进行中）或 backgroundWaiting（后台任务等待态）
-    // 都不允许发送 /compact，避免与活跃的 agent session 冲突导致卡死
-    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming || backgroundWaiting) return
+    // 活跃轮次内不允许发送 /compact。
+    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming) return
     // 防重入：压缩 run 在飞行中（乐观 isCompacting 尚未生效的毫秒级窗口 + 整个压缩 run 期间）
     // 拒绝第二次压缩指令，避免一次按压（touch + 合成 mouse 等）发出两条 /compact。
     if (compactInFlightRef.current) return
@@ -2536,7 +2511,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         model: agentModelId || undefined,
         startedAt: streamStartedAt,
       }
-      map.set(sessionId, { ...current, running: true, startedAt: streamStartedAt, isCompacting: true, compactInFlight: true })
+      map.set(sessionId, { ...current, running: true, backgroundWaiting: false, startedAt: streamStartedAt, isCompacting: true, compactInFlight: true })
       return map
     })
 
@@ -2581,7 +2556,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       // 压缩 run 结束后才释放防重入锁（sendAgentMessage 的 promise 在整轮 run 完成后 resolve）
       compactInFlightRef.current = false
     })
-  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, backgroundWaiting, setStreamingStates, store, permissionMode])
+  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setStreamingStates, store, permissionMode])
 
   /** 复制错误信息到剪贴板 */
   const handleCopyError = React.useCallback(async (): Promise<void> => {
@@ -2602,7 +2577,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 只做渲染侧的副作用（跟随滚动、清错、置流式态）；消息本身由主进程持久化后回传。
    */
   const sendUserMessageInCurrentSession = React.useCallback((userMessage: string, draftOnFailure = userMessage, onFailure?: () => void): void => {
-    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming || backgroundWaiting) return
+    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming) return
     requestFollow(sessionId)
 
     // 清除错误状态
@@ -2660,7 +2635,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       })
       toast.error('发送消息失败', { description: error instanceof Error ? error.message : String(error) })
     })
-  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, backgroundWaiting, setAgentStreamErrors, setStreamingStates, permissionMode, requestFollow, appendOptimisticPersistedMessage, removeOptimisticPersistedMessage, setInputContent, setInputHtmlContent])
+  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setAgentStreamErrors, setStreamingStates, permissionMode, requestFollow, appendOptimisticPersistedMessage, removeOptimisticPersistedMessage, setInputContent, setInputHtmlContent])
 
   /**
    * 进入「修改重发」原地编辑态：编辑框就渲染在那条消息里（与 Chat 的「编辑后重发」同一位置）。
@@ -2668,9 +2643,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 目标可以是任意用户消息（对齐 Chat 模式的「编辑后重发」），不只是最后一条。
    */
   const handleEditUserMessage = React.useCallback((userMessageUuid: string): void => {
-    if (streaming || backgroundWaiting || streamState?.stopping || runningDelegationCount > 0) return
+    if (streaming || streamState?.stopping || runningDelegationCount > 0) return
     setEditingUserMessageUuid(userMessageUuid)
-  }, [backgroundWaiting, runningDelegationCount, streaming, streamState?.stopping])
+  }, [runningDelegationCount, streaming, streamState?.stopping])
 
   const handleCancelEditUserMessage = React.useCallback((): void => {
     setEditingUserMessageUuid(null)
@@ -2690,7 +2665,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     }
     // 安全判据（会话空闲 / 历史窗口边界）见 resolveRewriteSubmitBlock
     const blocked = resolveRewriteSubmitBlock({
-      sessionActive: runtimeSwitchInFlightRef.current || streaming || backgroundWaiting || Boolean(streamState?.stopping),
+      sessionActive: runtimeSwitchInFlightRef.current || streaming || Boolean(streamState?.stopping),
       hasEarlierHistory: historyHasMore,
       target,
     })
@@ -2708,7 +2683,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
     return false
-  }, [backgroundWaiting, hasAvailableModel, messagesLoaded, persistedSDKMessages, sessionId, streaming, streamState?.stopping, coreTarget])
+  }, [hasAvailableModel, messagesLoaded, persistedSDKMessages, sessionId, streaming, streamState?.stopping, coreTarget])
 
   /** 重试：在当前会话中重新发送最后一条用户消息（不截断历史，追加新一轮） */
   const handleRetry = React.useCallback((): void => {
@@ -2944,7 +2919,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 复用回退能力完成截断（含文件快照恢复），所以需要确认弹窗。
    */
   const handleRegenerateLastTurn = React.useCallback((): void => {
-    if (streaming || backgroundWaiting) return
+    if (streaming) return
     const target = resolveRegenerateTarget(persistedSDKMessages)
     if (!target) {
       toast.info('暂不支持重新生成', {
@@ -2958,7 +2933,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       draftId: ([...persistedSDKMessages].reverse().find(message => getUserTextFromSDKMessage(message) !== null) as { uuid?: string } | undefined)?.uuid,
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
-  }, [persistedSDKMessages, streaming, backgroundWaiting, coreTarget])
+  }, [persistedSDKMessages, streaming, coreTarget])
 
   const handleRewindCommitted = React.useCallback((result: RewindResult): void => {
     const request = rewindRequest
@@ -3033,11 +3008,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // 父会话与右侧探索分支会同时挂载；快捷键只归当前可见工作面，避免一次停止两个并行 run。
   React.useEffect(() => {
     const handler = (): void => {
-      if (ownsGlobalShortcuts && (streaming || backgroundWaiting)) handleStop()
+      if (ownsGlobalShortcuts && streaming) handleStop()
     }
     window.addEventListener('profer:stop-generation', handler)
     return () => window.removeEventListener('profer:stop-generation', handler)
-  }, [backgroundWaiting, handleStop, ownsGlobalShortcuts, streaming])
+  }, [handleStop, ownsGlobalShortcuts, streaming])
 
   // Cmd+L 也只聚焦当前可见会话自己的输入框，不能命中 DOM 中更早出现的父输入框。
   React.useEffect(() => {
@@ -3121,7 +3096,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           globalEffort={globalEffort}
           agentThinking={agentThinking}
           onToggleThinking={handleToggleAgentThinking}
-          running={streaming || backgroundWaiting}
+          running={streaming}
           onSessionUpdated={handleReasoningSessionUpdated}
           thinkingExpanded={thinkingExpanded}
           onThinkingExpandedChange={setThinkingExpanded}
@@ -3153,7 +3128,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         <AgentRuntimeSelector
           runtime={sessionAgentRuntime}
           locked={!canSelectAgentSessionRuntime(sessionMeta)}
-          disabled={streaming || backgroundWaiting || runtimeSwitchInFlight}
+          disabled={streaming || runtimeSwitchInFlight}
           onChange={handleAgentRuntimeChange}
         />
       ),
@@ -3179,7 +3154,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           key={sessionId}
           {...contextStatus}
           isCompacting={isCompacting}
-          isProcessing={streaming || backgroundWaiting}
+          isProcessing={streaming}
           planQuotaChannelId={planQuotaChannelId}
           onCompact={handleCompact}
           composerTool
@@ -3216,7 +3191,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     planQuotaChannelId,
     isCompacting,
     streaming,
-    backgroundWaiting,
     runtimeSwitchInFlight,
     handleCompact,
     presetMenuOpen,

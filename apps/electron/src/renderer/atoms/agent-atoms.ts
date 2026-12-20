@@ -76,7 +76,7 @@ export interface AgentStreamState {
   stopping?: boolean
   /**
    * 后台任务等待态（软空闲）：本轮主体已结束、UI 可输入，但 SDK 通道仍开着等后台任务唤醒。
-   * 此状态下 running 为 false，但服务端 activeSessions 仍保留，新消息必须走注入通道而非新建 run。
+   * 此状态下 running 为 false，新消息由主进程决定接管或新开。
    */
   backgroundWaiting?: boolean
   content: string
@@ -111,6 +111,8 @@ export interface AgentStreamState {
   compactInFlight?: boolean
   /** Core 确认的本轮身份；桌面乐观发送阶段尚未取得。 */
   runId?: string
+  /** SEND_MESSAGE 乐观占位时暂存旧通道代次；只在 run_resumed 确认接管后使用。 */
+  parkedGeneration?: { startedAt?: number; runId?: string }
   /** 流式开始时间戳（用于思考计时持久化） */
   startedAt?: number
   /** 重试状态（扩展版） */
@@ -754,8 +756,7 @@ export const ownerSessionIndicatorMapAtom = atom<Map<string, SessionIndicatorSta
   const map = new Map<string, SessionIndicatorStatus>()
 
   for (const [id, state] of streamStates) {
-    const isActive = state.running || state.stopping === true || state.backgroundWaiting === true
-    if (!isActive) continue
+    if (!state.running) continue
     const display = deriveAgentRuntimeDisplay({
       running: state.running,
       stopping: state.stopping,
@@ -944,7 +945,7 @@ export function applyAgentEvent(
 
     case 'run_resumed':
       // 后台任务完成自动唤醒：从"空闲可输入"恢复到运行态（防御性，监听器已显式处理）。
-      return { ...prev, running: true, backgroundWaiting: false }
+      return { ...prev, ...prev.parkedGeneration, parkedGeneration: undefined, running: true, backgroundWaiting: false }
 
     case 'typed_error':
       // 错误消息只负责展示，不能提前释放 renderer 运行态。
@@ -1309,6 +1310,7 @@ export const agentSessionTaskPanelModeAtomFamily = atomFamily((_sessionId: strin
  * 用于 ActiveTasksBar 显示运行中的 Agent 任务和 Shell 任务。
  */
 export interface BackgroundTask {
+  kind?: 'task' | 'service'
   /** 任务或 Shell ID */
   id: string
   /** 任务类型 */

@@ -3,6 +3,8 @@ import { createStore, Provider } from 'jotai'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
 import type { AgentGoalState, AgentSessionMeta } from '@profer/shared'
+import { agentStreamingStatesAtom, ownerSessionIndicatorMapAtom } from '@/atoms/agent-atoms'
+import { commandAtomFamily } from '@/components/agent/background-command-state'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
 import { AgentSessionItem } from './session-items'
 
@@ -26,8 +28,18 @@ function renderSession(options: {
   hasBrowser?: boolean
   goalStatus?: AgentGoalState['status']
   regeneratingTitle?: boolean
+  background?: 'waiting' | 'detached'
 }): string {
   const store = createStore()
+  if (options.background) {
+    const id = options.session.id
+    store.set(agentStreamingStatesAtom, new Map([[id, {
+      running: false, content: '', toolActivities: [], backgroundWaiting: options.background === 'waiting',
+    }]]))
+    expect(store.get(ownerSessionIndicatorMapAtom).get(id)).not.toBe('running')
+    const command = { taskId: 'a', toolUseId: 'b', command: 'test', startedAt: 1, status: 'running' } as const
+    store.set(commandAtomFamily(id), [command, { ...command, taskId: 'c', kind: 'service' }])
+  }
   if (options.hasBrowser) {
     store.set(browserStateMapAtom, new Map([[options.session.id, {} as never]]))
   }
@@ -129,4 +141,13 @@ describe('会话行 Goal 标记', () => {
     expect(html).toContain('data-session-markers-overflow')
     expect(html).toContain('+1')
   })
+})
+
+test('等待唤醒、普通命令与常驻服务独立显示，超时后只消除等待标记', () => {
+  for (const background of ['waiting', 'detached'] as const) {
+    const html = renderSession({ session: session(), background })
+    expect(html.includes('等待后台任务唤醒')).toBe(background === 'waiting')
+    expect(html).toContain('后台命令运行中')
+    expect(html).toContain('常驻服务运行中')
+  }
 })

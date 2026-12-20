@@ -493,7 +493,7 @@ describe('文件改动 chip 的草稿区基准', () => {
       message: {
         content: [
           writeToolUse('w1', `${projectRoot}/src/a.ts`),
-          writeToolUse('w2', `${projectStorageDir}/mem-v2.png`),
+          writeToolUse('w2', `${projectStorageDir}/.context/mem-v2.png`),
         ],
         model: 'deepseek-v4-flash',
       },
@@ -551,11 +551,11 @@ describe('文件改动 chip 的草稿区基准', () => {
     expect(markup).toContain('a.ts')
   })
 
-  test('反证：把项目根当 draftRoot 时 chip 区为空（修前的 bug 形态）', () => {
+  test('普通文件即使在 storageDir 内也展示', () => {
     const markup = renderTurn(projectRoot)
 
     expect(markup).toContain('file-changes-summary')
-    expect(markup).not.toContain('a.ts')
+    expect(markup).toContain('a.ts')
   })
 })
 
@@ -639,5 +639,45 @@ describe('压缩切轮后的耗时归并', () => {
     expect(turns).toHaveLength(2)
     expect(extractTurnUsage(turns[0]!.turnMessages).durationMs).toBe(10_000)
     expect(extractTurnUsage(turns[1]!.turnMessages).durationMs).toBe(20_000)
+  })
+})
+
+
+describe('压缩分段只合并文件 chip', () => {
+  const output = (name: string) => ({ ...assistantText(name), proferFileChanges: [{ path: `${name}.md`, source: 'bash' }] }) as SDKMessage
+  const replay = (middle: SDKMessage[]) => {
+    const messages = [userText('go'), output('before'), ...middle, assistantText('after'),
+      { type: 'result', proferFileChanges: [{ path: 'report.png', source: 'bash' }] } as unknown as SDKMessage]
+    return groupIntoTurns(messages).filter(group => group.type === 'assistant-turn').map(group => renderToStaticMarkup(
+      React.createElement(Provider, { store: createStore() }, React.createElement(TooltipProvider, null,
+        React.createElement(MessageGroupRenderer, { group, allMessages: messages, historicalTaskSubjects: new Map(), basePath: '/repo' }))),
+    ))
+  }
+  test('多次压缩，首段正文不变，末段包含后台 result 和前段文件', () => {
+    const [first, middle, last] = replay([systemMessage('compacting'), systemMessage('compact_boundary'), output('mid'), systemMessage('compact_boundary')])
+    expect(first).toContain('before')
+    expect(first).not.toContain('file-changes-summary')
+    expect(middle).not.toContain('file-changes-summary')
+    expect(last).toContain('before.md')
+    expect(last).toContain('mid.md')
+    expect(last).toContain('report.png')
+  })
+  test('不跨会话或已结束的轮次，独立任务的结果不回挂旧 chip', () => {
+    const result = { type: 'result', proferFileChanges: [{ path: 'other.png', source: 'bash' }] } as unknown as SDKMessage
+    const first = { ...output('before'), session_id: 'a' }
+    const second = { ...output('after'), session_id: 'b' }
+    for (const messages of [[first, systemMessage('compact_boundary'), second], [first, result, systemMessage('compact_boundary'), output('next')]]) {
+      const [turn] = groupIntoTurns(messages)
+      expect(turn?.type === 'assistant-turn' && turn.fileChangeMessages).toBeUndefined()
+    }
+    const [turn] = groupIntoTurns([first, systemMessage('task_trigger'), result])
+    expect(turn?.type === 'assistant-turn' && turn.fileChangeMessages).toEqual([first])
+  })
+  test('不跨用户、手动压缩、任务唤醒及其他独立消息', () => {
+    for (const boundary of [userText('/compact'), userText('new'), systemMessage('compact_boundary', { compact_metadata: { trigger: 'manual' } }), systemMessage('task_trigger'), systemMessage('permission_denied'), systemMessage('task_notification')]) {
+      const [first, last] = replay([systemMessage('compact_boundary'), boundary])
+      expect(first).toContain('before.md')
+      expect(last).not.toContain('before.md')
+    }
   })
 })

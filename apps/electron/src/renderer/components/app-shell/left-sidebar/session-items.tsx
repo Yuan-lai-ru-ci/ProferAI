@@ -42,6 +42,7 @@ import {
   useSessionMiniMapHover,
 } from '@/components/session-preview/SessionMiniMapPopover'
 import { browserStateMapAtom } from '@/atoms/browser-atoms'
+import { SessionBackgroundMarkers } from '@/components/agent/SessionBackgroundMarkers'
 import { currentAgentSessionIdAtom, unviewedCompletedSessionIdsAtom, type SessionIndicatorStatus } from '@/atoms/agent-atoms'
 import type { AppWindowSession, ConversationMeta, AgentGoalState, AgentSessionMeta, AgentWorkspace } from '@profer/shared'
 import { needsGoalAttention } from '@/domains/goal/goal-display-policy'
@@ -1096,6 +1097,7 @@ export const AgentSessionItem = React.memo(function AgentSessionItem({
                 active ? 'text-foreground' : 'text-foreground/[0.75] [.skin-slate-light_&]:text-foreground/[0.85]'
               )}>
                 {/* 行首状态标记：只在有标记时占位，按固定顺序向右堆，标题紧接其后 */}
+                <SessionBackgroundMarkers sessionId={session.id} />
                 {leadingMarkers.length > 0 && (
                   <span data-session-markers className="flex flex-shrink-0 items-center gap-1">
                     {leadingMarkers}

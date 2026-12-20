@@ -129,3 +129,14 @@ test('关闭旧输出后只接受当前任务的结果', async () => {
   close()
   expect(seen).toEqual(['new'])
 })
+
+test('服务沿用任务停止入口，折叠时仍显示独立状态', () => {
+  const tasks = activeTasks([], [{ ...running, kind: 'service' }])
+  const render = (open: boolean) => renderToStaticMarkup(
+    <TaskRail open={open} count={1} serviceCount={1} onToggle={() => {}}>
+      <ActiveTasksBar tasks={tasks} onTaskClick={() => {}} onTaskStop={async () => {}} />
+    </TaskRail>,
+  )
+  expect(render(false)).toContain('常驻服务运行中')
+  expect(render(true)).toContain('停止常驻服务 bg_12345a')
+})

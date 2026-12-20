@@ -426,6 +426,8 @@ export interface AssistantTurn {
   assistantMessages: SDKAssistantMessage[]
   /** 当前 turn 内所有消息（含 tool_result user 消息，供工具结果查找） */
   turnMessages: SDKMessage[]
+  /** 仅供文件汇总：自动压缩前段为 null，末段接收整轮消息。 */
+  fileChangeMessages?: SDKMessage[] | null
   /** 模型名称（取首条 assistant 消息的 model） */
   model?: string
   /** 创建时间（取首条 assistant 消息的时间） */
@@ -465,6 +467,7 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
   // 说明这是自动唤醒的新一轮，应另起独立消息块，而不是续接上一轮。
   // 注意：不能用 result 做信号——正常对话每轮也以 result 结束，会误伤普通回复。
   let pendingWakeBoundary = false
+  let allowCompactResult = false
 
   const flushTurn = (): void => {
     if (currentTurn && currentTurn.assistantMessages.length > 0) {
@@ -525,6 +528,7 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
       // 其他 system 消息（如 init、task_started、task_progress）归入当前 turn，不中断分组
       if (sysMsg.subtype === 'task_trigger' || sysMsg.subtype === 'compact_boundary' || sysMsg.subtype === 'compacting' || sysMsg.subtype === 'permission_denied' || sysMsg.subtype === 'interruption_record' || sysMsg.subtype === 'skill_routing_notice' || sysMsg.subtype === 'compact_skipped') {
         flushTurn()
+        allowCompactResult = isAutomaticCompact(sysMsg)
         groups.push({ type: 'system', message: sysMsg })
       } else if (sysMsg.subtype === 'task_notification') {
         // 后台任务完成通知：仅在没有进行中的 turn 时标记唤醒边界（真正的唤醒场景）。
@@ -553,13 +557,57 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
         // 当前没有 turn 可接收。回挂到该轮最后一个 assistant-turn，让耗时（已含
         // 压缩前 + 压缩）仍显示在最后一条回复上，而不是被静默丢弃。
         const fallbackTurn = runState.lastAssistantTurn
-        if (fallbackTurn) fallbackTurn.turnMessages.push(msg)
+        if (fallbackTurn) {
+          // 耗时保留原回挂规则；独立系统消息后的账本不应回填到旧回复。
+          if (!allowCompactResult && 'proferFileChanges' in msg) {
+            fallbackTurn.fileChangeMessages ??= fallbackTurn.turnMessages.slice()
+          }
+          fallbackTurn.turnMessages.push(msg)
+        }
       }
     }
   }
 
   flushTurn()
-  return mergeAdjacentTurns(groups)
+  const merged = mergeAdjacentTurns(groups)
+  projectCompactedFileChanges(merged)
+  return merged
+}
+
+function isAutomaticCompact(message: SDKSystemMessage): boolean {
+  const boundary = message as SDKSystemMessage & { compact_metadata?: { trigger?: string } }
+  return boundary.subtype === 'compact_boundary' && boundary.compact_metadata?.trigger !== 'manual'
+}
+
+/** 不合并正文、工具活动或计时，只把连续自动压缩段的文件展示权交给最后一段。 */
+function projectCompactedFileChanges(groups: MessageGroup[]): void {
+  let previous: AssistantTurn | undefined
+  let compacted = false
+  for (const group of groups) {
+    if (group.type === 'system') {
+      if (group.message.subtype === 'compacting') continue
+      if (isAutomaticCompact(group.message)) {
+        compacted = true
+        continue
+      }
+    }
+    if (group.type !== 'assistant-turn') {
+      previous = undefined
+    } else {
+      const previousId = previous?.assistantMessages[0]?.session_id
+      const nextId = group.assistantMessages[0]?.session_id
+      if (previous && compacted && !group.startsAfterWake
+        && (!previousId || !nextId || previousId === nextId)
+        && !previous.turnMessages.some(message => message.type === 'result')) {
+        const combined = previous.fileChangeMessages ?? previous.turnMessages.slice()
+        combined.push(...(group.fileChangeMessages ?? group.turnMessages))
+        previous.fileChangeMessages = null
+        group.fileChangeMessages = combined
+      }
+      previous = group
+    }
+    compacted = false
+  }
 }
 
 /**
@@ -1126,8 +1174,8 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
         </TurnFileMapProvider>
       </MessageContent>
       {/* 文件改动汇总：流式结束后展示本轮所有 Edit/Write/MultiEdit/NotebookEdit 文件 */}
-      {!isStreaming && (
-        <TurnFileChangesSummary sessionId={sessionId ?? undefined} turnMessages={turn.turnMessages} basePath={basePath} draftRoot={draftRoot} />
+      {!isStreaming && turn.fileChangeMessages !== null && (
+        <TurnFileChangesSummary sessionId={sessionId ?? undefined} turnMessages={turn.fileChangeMessages ?? turn.turnMessages} basePath={basePath} draftRoot={draftRoot} />
       )}
       {/* 操作栏：流式输出完成后显示操作按钮 */}
       {!isStreaming && (() => {
@@ -2098,6 +2146,12 @@ function MessageGroupRendererView({ sessionId, group, allMessages, historicalTas
     // 中断记录保留在消息数据中供恢复/续接使用，但不在会话正文显示。
     if (subtype === 'interruption_record') return null
     if (subtype === 'skill_routing_notice') return isLegacySkillAppliedNotice(group.message) ? null : <div data-message-id={groupId} data-message-nav-key={navKey}><AgentNotice message={group.message} fallback="Skill 未加载" /></div>
+    if (subtype === 'background_task_notice') {
+      const content = Array.isArray(group.message.content)
+        ? group.message.content.map(block => block && typeof block === 'object' && 'text' in block && typeof block.text === 'string' ? block.text : typeof block === 'string' ? block : '').filter(Boolean).join('\n')
+        : ''
+      return <div data-message-id={groupId} data-message-nav-key={navKey} className="space-y-2"><AgentNotice message={{ ...group.message, message: content }} fallback="后台命令已结束" /><TurnFileChangesSummary sessionId={sessionId ?? undefined} turnMessages={[group.message]} basePath={basePath} draftRoot={draftRoot} /></div>
+    }
     if (subtype === 'compact_skipped') return <div data-message-id={groupId} data-message-nav-key={navKey}><AgentNotice message={group.message} fallback="上下文压缩已跳过" /></div>
     return null
   }
@@ -2156,6 +2210,9 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
   for (let index = 0; index < previous.turnMessages.length; index++) {
     if (previous.turnMessages[index] !== next.turnMessages[index]) return false
   }
+  const before = previous.fileChangeMessages
+  const after = next.fileChangeMessages
+  if (before !== after && (!before || !after || before.length !== after.length || before.some((msg, i) => msg !== after[i]))) return false
   return previous.model === next.model
     && previous.createdAt === next.createdAt
     && previous.startsAfterWake === next.startsAfterWake

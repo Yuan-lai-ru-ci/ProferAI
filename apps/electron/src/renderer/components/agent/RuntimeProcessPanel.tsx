@@ -43,17 +43,21 @@ export function serviceUrl(proc: SessionProcessInfoWithSdkTask, remote: boolean)
 
 interface TaskRailProps {
   count: number
+  serviceCount?: number
   open: boolean
   onToggle: () => void
   children: React.ReactNode
   latest?: BackgroundCommandSnapshot['status']
 }
 
-export function TaskRail({ count, open, onToggle, children, latest }: TaskRailProps) {
+export function TaskRail({ count, serviceCount = 0, open, onToggle, children, latest }: TaskRailProps) {
   const regionId = React.useId()
   const Chevron = open ? ChevronDown : ChevronUp
+  const running = serviceCount
+    ? `${serviceCount} 个常驻服务运行中${count > serviceCount ? ` · ${count - serviceCount} 个后台任务` : ''}`
+    : `${count} 个任务运行中`
   const { Icon, label, iconClass } = count > 0
-    ? { Icon: Loader2, label: `${count} 个任务运行中`, iconClass: 'animate-spin' }
+    ? { Icon: Loader2, label: running, iconClass: 'animate-spin' }
     : latest === 'completed'
       ? { Icon: Check, label: '后台命令已完成', iconClass: 'text-success' }
       : latest === 'stopped'
@@ -79,13 +83,14 @@ interface RuntimeProcessPanelProps {
   sessionId: string
   remote: boolean
   activeIds: string[]
+  serviceCount?: number
   finished: BackgroundCommandSnapshot[]
   history: React.ReactNode
   children: React.ReactNode
   viewingOutput: boolean
 }
 
-export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, history, children, viewingOutput }: RuntimeProcessPanelProps) {
+export function RuntimeProcessPanel({ sessionId, remote, activeIds, serviceCount, finished, history, children, viewingOutput }: RuntimeProcessPanelProps) {
   const [mode, setMode] = useAtom(agentSessionTaskPanelModeAtomFamily(sessionId))
   const open = mode === 'open'
   const sdkTasks = useAtomValue(sdkBackgroundTasksAtomFamily(sessionId))
@@ -132,7 +137,7 @@ export function RuntimeProcessPanel({ sessionId, remote, activeIds, finished, hi
   if (!count && (!latest || mode === 'history' || (!open && noticeUntil <= Date.now()))) return null
   const toggle = () => setMode(open ? (count ? 'closed' : 'history') : 'open')
   return (
-    <TaskRail count={count} open={open} onToggle={toggle} latest={latest?.status}>
+    <TaskRail count={count} serviceCount={serviceCount} open={open} onToggle={toggle} latest={latest?.status}>
       {children}
       {extra.length > 0 && <div className="px-1.5 py-1 text-[11px] text-muted-foreground">其他后台任务</div>}
       {extra.map(task => <div key={task.id} className="flex items-center gap-2 px-1.5 py-2">

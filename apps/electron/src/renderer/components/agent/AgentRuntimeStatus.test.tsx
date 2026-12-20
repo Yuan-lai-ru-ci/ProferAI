@@ -19,6 +19,8 @@ describe('Agent 活跃状态行渲染', () => {
   test('后台与协作组合只渲染一条状态行，文案可折行', () => {
     const html = render({ running: false, backgroundWaiting: true, runningDelegationCount: 999 })
     expect(html.match(/data-runtime-status="[^"]+"/g)).toHaveLength(1)
+    expect(html).toContain('等待后台任务唤醒')
+    expect(html).not.toContain('animate-spin')
     expect(html).toContain('999 个协作子会话')
     expect(html).toContain('min-w-0')
     expect(html).toContain('break-words')

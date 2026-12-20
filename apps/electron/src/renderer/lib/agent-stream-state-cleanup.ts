@@ -55,6 +55,7 @@ export function settleCompletedAgentStreamState(
     running: false,
     awaitingOwnerTerminal: false,
     backgroundWaiting: backgroundTasksPending,
+    parkedGeneration: undefined,
     stopping: false,
     // 自动重试属于「本轮还没结束」的状态：终态到达（完成 / 失败 / 用户停止 / 连接断开）
     // 时必须收敛，否则用户暂停后界面会一直停在「重试 N/M · Ns 后继续」。

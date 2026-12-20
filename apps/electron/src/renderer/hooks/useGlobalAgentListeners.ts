@@ -1545,7 +1545,13 @@ export function installGlobalAgentListeners(
               const current = prev.get(sessionId)
               if (!current || current.running) return prev
               const map = new Map(prev)
-              map.set(sessionId, { ...current, running: true })
+              map.set(sessionId, {
+                ...current,
+                ...current.parkedGeneration,
+                parkedGeneration: undefined,
+                running: true,
+                backgroundWaiting: false,
+              })
               return map
             })
           }
@@ -1584,9 +1590,11 @@ export function installGlobalAgentListeners(
             continue
           }
           next.set(sessionId, {
-            running: true,
             content: '',
             toolActivities: [],
+            ...(action === 'parked' && current ? settleCompletedAgentStreamState(current, true) : {}),
+            running: action !== 'parked',
+            backgroundWaiting: action === 'parked',
             startedAt: restored?.startedAt,
             runId: restored?.runId,
             ...(restored?.contextWindow !== undefined ? {

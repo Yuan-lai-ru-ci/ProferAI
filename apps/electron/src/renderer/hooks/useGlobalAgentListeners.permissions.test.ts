@@ -116,9 +116,14 @@ describe('真实全局 listener 的权限配置路径', () => {
     expect(store.get(unviewedCompletedSessionIdsAtom).has(session.id)).toBe(true)
   })
 
-  test('真实 run_resumed 仍恢复运行态', () => {
-    const { store, emit } = harness({ running: false, content: '', toolActivities: [], backgroundWaiting: true })
+  test('真实 run_resumed 仍恢复驻留通道身份供真终态收敛', () => {
+    const { store, emit } = harness({
+      running: false, content: '', toolActivities: [], backgroundWaiting: true,
+      runId: 'parked-run', startedAt: 123, parkedGeneration: { runId: 'parked-run', startedAt: 123 },
+    })
     emit({ kind: 'profer_event', event: { type: 'run_resumed', sessionId: session.id } })
-    expect(store.get(agentStreamingStatesAtom).get(session.id)?.running).toBe(true)
+    const resumed = store.get(agentStreamingStatesAtom).get(session.id)
+    expect(resumed).toMatchObject({ running: true, backgroundWaiting: false, runId: 'parked-run', startedAt: 123 })
+    expect(resumed?.parkedGeneration).toBeUndefined()
   })
 })

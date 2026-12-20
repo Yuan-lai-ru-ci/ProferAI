@@ -77,6 +77,7 @@ export function TaskBadge({ task, onClick, onStop, onOutput }: TaskBadgeProps): 
         title={label}
       >
         <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+        {task.kind === 'service' && <span className="shrink-0 text-muted-foreground">常驻服务</span>}
         <span className="min-w-0 flex-1 truncate text-left font-mono">{label}</span>
         <span className="mr-1 shrink-0 tabular-nums text-muted-foreground">{formatElapsed(displayElapsed)}</span>
       </button>
@@ -94,8 +95,8 @@ export function TaskBadge({ task, onClick, onStop, onOutput }: TaskBadgeProps): 
       {onStop && (
         <button
           type="button"
-          title="停止任务"
-          aria-label={`停止任务 ${task.id}`}
+          title={task.kind === 'service' ? '停止常驻服务' : '停止任务'}
+          aria-label={`${task.kind === 'service' ? '停止常驻服务' : '停止任务'} ${task.id}`}
           onClick={onStop}
           className="grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         >

@@ -2,7 +2,7 @@ import * as React from 'react'
 import type { BackgroundCommandSnapshot } from '@profer/shared'
 import { ScrollRegion } from '../ai-elements/scroll-region'
 import { formatElapsed, shortenId } from './TaskBadge'
-import { activeTasks, asTask, createCommandAtom, watchOutput } from './background-command-state'
+import { activeTasks, asTask, commandAtomFamily, watchOutput } from './background-command-state'
 import { RuntimeProcessPanel } from './RuntimeProcessPanel'
 import { useAtom, useAtomValue } from 'jotai'
 import { toast } from 'sonner'
@@ -31,7 +31,7 @@ export function BackgroundTaskControls(props: BackgroundTaskControlsProps): Reac
 }
 
 function SessionTasks({ sessionId, remote }: BackgroundTaskControlsProps) {
-  const commands = useAtomValue(React.useMemo(() => createCommandAtom(sessionId), [sessionId]))
+  const commands = useAtomValue(commandAtomFamily(sessionId))
   const [tasks, setTasks] = useAtom(backgroundTasksAtomFamily(sessionId))
   const [pendingStop, setPendingStop] = React.useState<BackgroundTask | null>(null)
   const [stopping, setStopping] = React.useState(false)
@@ -81,6 +81,7 @@ function SessionTasks({ sessionId, remote }: BackgroundTaskControlsProps) {
   return (
     <>
       <RuntimeProcessPanel sessionId={sessionId} remote={remote}
+        serviceCount={active.filter(task => task.kind === 'service').length}
         activeIds={active.map(task => task.id)} finished={finished} viewingOutput={!!outputTask}
         history={finished.length > 0 && <CommandHistory finished={finished} onOutput={setOutputTask} />}>
         {active.length > 0 && <div className="px-1.5 py-1 text-[11px] text-muted-foreground">后台任务</div>}
@@ -91,7 +92,7 @@ function SessionTasks({ sessionId, remote }: BackgroundTaskControlsProps) {
       <AlertDialog open={pendingStop !== null} onOpenChange={(open) => !open && !stopping && setPendingStop(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>停止后台任务？</AlertDialogTitle>
+            <AlertDialogTitle>{pendingStop?.kind === 'service' ? '停止常驻服务？' : '停止后台任务？'}</AlertDialogTitle>
             <AlertDialogDescription className="line-clamp-4 break-all">
               {pendingStop?.intent || '将停止选中的后台任务。'}
             </AlertDialogDescription>

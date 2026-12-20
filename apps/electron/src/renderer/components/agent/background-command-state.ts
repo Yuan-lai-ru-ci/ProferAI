@@ -1,6 +1,12 @@
 import { atom } from 'jotai'
+import { atomFamily } from 'jotai/utils'
 import type { BackgroundCommandSnapshot, GetTaskOutputResult } from '@profer/shared'
 import type { BackgroundTask } from '@/atoms/agent-atoms'
+
+// 侧栏和任务面板共用快照；一个窗口只注册一个 IPC 监听器。
+const refreshers = new Map<string, Set<() => void>>()
+let unsubscribe: (() => void) | undefined
+export const commandAtomFamily = atomFamily(createCommandAtom)
 
 // 生命周期跟随会话视图，重挂时从宿主恢复，不参与普通工具流的清理。
 export function createCommandAtom(sessionId: string) {
@@ -17,13 +23,19 @@ export function createCommandAtom(sessionId: string) {
         if (current === revision) console.warn('读取后台命令失败', error)
       }
     }
-    const unsubscribe = api.onBackgroundCommandsChanged((id) => {
-      if (id === sessionId) void refresh()
-    })
+    const listeners = refreshers.get(sessionId) ?? new Set<() => void>()
+    listeners.add(refresh)
+    refreshers.set(sessionId, listeners)
+    unsubscribe ??= api.onBackgroundCommandsChanged(id => refreshers.get(id)?.forEach(fn => fn()))
     void refresh()
     return () => {
       revision++
-      unsubscribe()
+      listeners.delete(refresh)
+      if (!listeners.size) refreshers.delete(sessionId)
+      if (!refreshers.size) {
+        unsubscribe?.()
+        unsubscribe = undefined
+      }
     }
   }
   return commands
@@ -31,7 +43,7 @@ export function createCommandAtom(sessionId: string) {
 
 export function asTask(command: BackgroundCommandSnapshot): BackgroundTask {
   return {
-    id: command.taskId, type: 'shell', toolUseId: command.toolUseId,
+    id: command.taskId, kind: command.kind ?? 'task', type: 'shell', toolUseId: command.toolUseId,
     startTime: command.startedAt, elapsedSeconds: 0, intent: command.command,
   }
 }

@@ -67,13 +67,13 @@ describe('AgentMessages「修改重发」入口（任意用户消息，不限于
     expect(countOf(markup, '修改重发')).toBe(0)
   })
 
-  test('后台任务等待态同样不暴露入口', () => {
+  test('后台任务等待态允许修改重发', () => {
     const markup = renderMessages(twoTurns(), {
       onEditUserMessage: () => {},
       streamState: { backgroundWaiting: true } as React.ComponentProps<typeof AgentMessages>['streamState'],
     })
 
-    expect(countOf(markup, '修改重发')).toBe(0)
+    expect(countOf(markup, '修改重发')).toBe(2)
   })
 
   test('原地编辑态：只有目标那条消息变成编辑框，其余消息不再提供入口', () => {

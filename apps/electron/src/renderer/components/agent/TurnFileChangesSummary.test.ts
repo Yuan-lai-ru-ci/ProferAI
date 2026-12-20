@@ -89,6 +89,12 @@ describe('collectAuthoritativeFileChanges', () => {
     expect(result).toEqual(['/repo/a.ts', '/repo/b.ts'])
   })
 
+  test('reads detached background facts from a system notice for live and persisted turns', () => {
+    const notice = { type: 'system', subtype: 'background_task_notice', proferFileChanges: [{ path: '/repo/generated/report.md', source: 'bash' }] } as unknown as SDKMessage
+    expect(collectAuthoritativeFileChanges([notice])).toEqual(['/repo/generated/report.md'])
+    expect(collectModifiedFilePaths([notice])).toEqual(['/repo/generated/report.md'])
+  })
+
   test('ignores turns without ledger data', () => {
     expect(collectAuthoritativeFileChanges([toolUse('write-1', 'write', { path: '/repo/a.ts' })])).toEqual([])
   })
@@ -179,76 +185,20 @@ describe('collectModifiedFilePaths', () => {
   })
 })
 
-describe('文件改动 chip 不追踪会话工作目录里的草稿文件', () => {
-  const sessionPath = '/Users/me/.profer/agent-workspaces/profer/0ad480b7'
-
-  test('会话目录内的截图与临时产物不显示，项目改动保留', () => {
-    expect(resolveVisibleFileChanges(
-      [`${sessionPath}/mem-v2.png`, '/Users/me/profer/profer-main/src/a.ts', `${sessionPath}/.context/plan/x.md`],
-      sessionPath,
-    )).toEqual(['/Users/me/profer/profer-main/src/a.ts'])
-  })
-
-  test('会话目录前缀相同但并非子目录时不误伤', () => {
-    expect(resolveVisibleFileChanges(['/Users/me/.profer/agent-workspaces/profer/0ad480b7-backup/a.ts'], sessionPath))
-      .toEqual(['/Users/me/.profer/agent-workspaces/profer/0ad480b7-backup/a.ts'])
-  })
-
-  test('没有会话目录时保持原样；相对路径无法判断归属，保持可见', () => {
-    expect(resolveVisibleFileChanges([`${sessionPath}/mem-v2.png`])).toEqual([`${sessionPath}/mem-v2.png`])
-    expect(resolveVisibleFileChanges(['src/a.ts'], sessionPath)).toEqual(['src/a.ts'])
-  })
+test('普通产物保留，内部目录隐藏；相对、绝对路径统一后去重', () => {
+  expect(resolveVisibleFileChanges([
+    'report.md', '/session/./report.md', 'a/../shot.png', '.context/a.md', '/session/.context/b.md',
+  ], '/session', '/session')).toEqual(['/session/report.md', '/session/shot.png'])
+  expect(resolveVisibleFileChanges(['src/a.ts', 'd:\\repo\\src\\A.ts'], 'D:/storage', 'D:/repo')).toEqual(['D:/repo/src/a.ts'])
+  expect(resolveVisibleFileChanges(['report.md'], '/storage')).toEqual(['report.md'])
+  expect(resolveVisibleFileChanges(['.context/a.md'], '/storage', '/project')).toEqual([])
 })
-
-/**
- * P1-6 / FIX-B 回归：project 下草稿区是 storageDir，不是用户可见的项目根。
- *
- * 修前 `TurnFileChangesSummary` 拿 `sessionPath`（project 下 = 项目根）当草稿区，
- * 项目内改动全被当成草稿隐藏，文件改动 chip 变空。
- */
-describe('草稿区基准必须是 storageDir（project 下不再是 UI 根）', () => {
-  const projectRoot = '/Users/me/profer/profer-main'
-  const projectStorageDir = '/Users/me/.profer/agent-workspaces/proj/sessions/0ad480b7'
-
-  test('project：项目内改动看得见', () => {
-    expect(resolveVisibleFileChanges(
-      [`${projectRoot}/src/a.ts`, `${projectRoot}/README.md`],
-      projectStorageDir,
-    )).toEqual([`${projectRoot}/src/a.ts`, `${projectRoot}/README.md`])
-  })
-
-  test('project：storageDir 内的截图与 .context 草稿仍被隐藏', () => {
-    expect(resolveVisibleFileChanges(
-      [`${projectStorageDir}/mem-v2.png`, `${projectStorageDir}/.context/plan/x.md`, `${projectRoot}/src/a.ts`],
-      projectStorageDir,
-    )).toEqual([`${projectRoot}/src/a.ts`])
-  })
-
-  test('project：拿 UI 根当基准会把项目改动全部吃掉（修前的 bug，用基准反证）', () => {
-    expect(resolveVisibleFileChanges([`${projectRoot}/src/a.ts`], projectRoot)).toEqual([])
-  })
-
-  test('managed：storageDir 就是会话目录，行为与改造前一致', () => {
-    expect(resolveVisibleFileChanges(
-      [`${projectStorageDir}/mem-v2.png`, '/Users/me/profer/profer-main/src/a.ts'],
-      projectStorageDir,
-    )).toEqual(['/Users/me/profer/profer-main/src/a.ts'])
-  })
-
-  test('拿不到 storageDir 时不做草稿过滤（绝不回退到 UI 根）', () => {
-    expect(resolveVisibleFileChanges([
-      `${projectRoot}/src/a.ts`,
-      `${projectStorageDir}/mem-v2.png`,
-    ])).toEqual([`${projectRoot}/src/a.ts`, `${projectStorageDir}/mem-v2.png`])
-  })
-})
-
 
 test('current 子会话实时账本与完整重载展示相同的多文件，排除子草稿及失败写入', () => {
   const history = [toolUse('edit', 'Edit', { file_path: '/project/a.ts' }), toolUse('failed', 'write', { path: '/project/failed.ts' })]
   const live = [failedToolResult('failed'), toolResultWithChanges('edit', [
     { path: '/project/a.ts', source: 'edit' }, { path: '/project/b.ts', source: 'bash' },
-    { path: '/draft/temp.md', source: 'write' }, { path: '/project/a.ts', source: 'edit' },
+    { path: '/draft/.context/temp.md', source: 'write' }, { path: '/project/a.ts', source: 'edit' },
   ])]
   const expected = ['/project/a.ts', '/project/b.ts']
   expect(delegatedFilePaths(history, live, '/draft')).toEqual(expected)

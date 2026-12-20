@@ -1074,7 +1074,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
             </ConversationHistoryButton>
           </div>
         )}
-        {!hasContent && !runtimeDisplay.active && observedActivity !== 'active' ? (
+        {!hasContent && !showRuntimeStatus && !runtimeDisplay.active && observedActivity !== 'active' ? (
           <EmptyState />
         ) : (
           <>
@@ -1084,9 +1084,9 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
               const group = item.group
               const isLive = liveGroupSet.has(group) || group === streamingTurnGroup
               const shouldDisableActions = isLive
-              // 会话活跃态（streaming 或 backgroundWaiting）时禁用压缩/重试操作，
+              // 会话活跃态（streaming）时禁用压缩/重试操作，
               // 防止用户误操作触发与正在运行的 agent session 冲突
-              const isSessionActive = streaming || observedActivity === 'active' || activityUnconfirmed || (streamState?.backgroundWaiting ?? false) || runningDelegationCount > 0
+              const isSessionActive = streaming || observedActivity === 'active' || activityUnconfirmed || runningDelegationCount > 0
               // 仅在最后一个 assistant-turn 上显示"已被用户中断" badge。
               // 被中断的一轮可能没有任何 assistant 输出（刚发消息就停止），此时磁盘上
               // 不存在新的 assistant-turn，findLast 会错误指向上一个有内容的轮次——

@@ -12,7 +12,7 @@ if (start < 0 || end < 0) throw new Error('未找到手动直发入口')
 const callback = new Bun.Transpiler({ loader: 'ts' }).transformSync(`async function send(latestText: string) {${source.slice(start, end)}\n}`)
 const build = new Function('env', `with (env) { ${callback}; return send }`) as (env: object) => (text: string) => Promise<void>
 
-function fixture(busy = false, initial: TurnResourcePolicy = { skipSkillsOnce: true }) {
+function fixture(busy = false, initial: TurnResourcePolicy = { skipSkillsOnce: true }, parked = false) {
   const store = createStore()
   const turnResourcesAtom = atom<TurnResourcePolicy>(initial)
   const calls: AgentSendInput[] = []
@@ -28,7 +28,8 @@ function fixture(busy = false, initial: TurnResourcePolicy = { skipSkillsOnce: t
     runtimeSwitchInFlightRef: { current: false }, parseGoalCommand: () => ({ type: 'not_goal' }),
     pendingFilesRef: { current: [] }, richTextInputRef: { current: null }, inputHtmlContent: '',
     turnSuggestion: null, suggestion: null, messagesLoaded: true, hasAvailableModel: true,
-    streaming: busy, backgroundWaiting: false, streamState: undefined, attachedDirs: [], attachedFileDirectories: [],
+    streaming: busy, backgroundWaiting: parked, streamState: { running: busy, backgroundWaiting: parked }, attachedDirs: [], attachedFileDirectories: [],
+    buildAgentMessagePayload: (rawText: string) => ({ rawText }), createAgentQueuedMessage: noop,
     setQueuePaused: noop, setQueuedMessages: () => { queued++ }, setAgentStreamErrors: noop,
     setPromptSuggestions: noop, clearTurnSuggestion: noop, consumeAgentInterruptionBlock: () => '', requestFollow: noop,
     setStreamingStates: noop, sessionId: 'fixture', agentChannelId: 'fixture', agentModelId: 'model',
@@ -96,4 +97,15 @@ test.each([undefined, {}, { skipUserMcpOnce: true }] as const)('直发冲突不�
   expect(f.queued).toBe(0)
   expect(f.drafts).toEqual(['待重试'])
   expect(f.current()).toEqual(next ?? initial)
+})
+
+test('驻留会话由 SEND_MESSAGE 接管，真正运行时仍排队', async () => {
+  const parked = fixture(false, {}, true)
+  await parked.send('接管')
+  expect(parked.calls[0]?.userMessage).toBe('接管')
+  expect(parked.queued).toBe(0)
+  parked.result.resolve()
+  const running = fixture(true, {})
+  await running.send('排队')
+  expect([running.calls.length, running.queued]).toEqual([0, 1])
 })

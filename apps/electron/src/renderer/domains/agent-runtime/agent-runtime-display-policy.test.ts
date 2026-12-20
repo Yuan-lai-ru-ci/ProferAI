@@ -60,14 +60,14 @@ describe('Agent 活跃运行显示投影', () => {
       .toMatchObject({ kind: 'none', active: false, showRunningIndicator: false })
   })
 
-  test('后台与协作等待合成一条状态，空会话也保持活跃显示', () => {
+  test('后台与协作等待合成一条状态，不占运行态', () => {
     expect(deriveAgentRuntimeDisplay({ running: false, backgroundWaiting: true }))
-      .toMatchObject({ kind: 'background', active: true, label: '本轮已答复，后台任务仍在执行' })
+      .toMatchObject({ kind: 'background', active: false, label: '等待后台任务唤醒' })
     const combined = deriveAgentRuntimeDisplay({ running: false, backgroundWaiting: true, runningDelegationCount: 2 })
     expect(combined.kind).toBe('background')
     expect(combined.label).toContain('2 个协作子会话')
     expect(deriveAgentRuntimeDisplay({ running: false, runningDelegationCount: 2 }))
-      .toMatchObject({ kind: 'delegation', active: true })
+      .toMatchObject({ kind: 'delegation', active: false })
   })
 
   test('活跃轮次优先于子会话等待，不显示第二条等待指示', () => {
@@ -81,7 +81,7 @@ describe('Agent 活跃运行显示投影', () => {
     expect(deriveAgentRuntimeDisplay({ running: false, runningDelegationCount: 2.9 }).label).toContain('2 个')
   })
 
-  test('停止占位即使没有 running 也保持活跃，不渲染空欢迎页', () => {
-    expect(deriveAgentRuntimeDisplay({ running: false, stopping: true })).toMatchObject({ kind: 'stopping', active: true })
+  test('停止占位没有 running 时仍显示状态但不算活跃', () => {
+    expect(deriveAgentRuntimeDisplay({ running: false, stopping: true })).toMatchObject({ kind: 'stopping', active: false })
   })
 })

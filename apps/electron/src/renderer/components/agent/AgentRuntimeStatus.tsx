@@ -9,7 +9,7 @@ export function AgentRuntimeStatus({ display }: { display: AgentRuntimeDisplay }
   // interrupted 是“输出异常但运行未结束”，属于需要用户注意的异常停留，用红色区别于普通的等待文案。
   const interrupted = display.kind === 'interrupted'
   return <div className="flex min-h-[28px] min-w-0 items-center gap-2" data-runtime-status={display.kind} role="status">
-    <Spinner size="sm" aria-hidden="true" className={cn('shrink-0', interrupted ? 'text-destructive' : 'text-muted-foreground/60')} />
+    {display.active && <Spinner size="sm" aria-hidden="true" className={cn('shrink-0', interrupted ? 'text-destructive' : 'text-muted-foreground/60')} />}
     <span className={cn('min-w-0 break-words text-[13px] font-light', interrupted ? 'text-destructive/90' : 'text-muted-foreground/75')}>{display.label}</span>
   </div>
 }

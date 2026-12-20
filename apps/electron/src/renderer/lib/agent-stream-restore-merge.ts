@@ -8,11 +8,13 @@ import { isActiveRestoreSnapshot, shouldCreateRestoreState } from '@/lib/agent-s
  * - `settle`：本会话已有运行态但主进程确认没有活跃 run，收敛到可继续输入的终态；
  * - `placeholder`：写入 `running` 占位，等回放的终态把它收敛掉。
  */
-export type RestoreMergeAction = 'keep' | 'settle' | 'placeholder'
+export type RestoreMergeAction = 'keep' | 'settle' | 'placeholder' | 'parked'
 
 /** 恢复快照里本模块用到的字段（与 `AgentRuntimeRestoreSnapshot` 对齐）。 */
 export interface RestoreSnapshotShape {
   active: boolean
+  parked?: boolean
+  startedAt?: number
   hasTerminalEvent: boolean
 }
 
@@ -33,12 +35,16 @@ export function decideRestoreMerge(
   current: AgentStreamState | undefined,
   snapshot: string | RestoreSnapshotShape,
 ): RestoreMergeAction {
+  if (typeof snapshot !== 'string' && !snapshot.active && snapshot.parked) {
+    if (current?.startedAt != null && snapshot.startedAt != null && current.startedAt > snapshot.startedAt) return 'keep'
+    return current?.backgroundWaiting ? 'keep' : 'parked'
+  }
   if (!shouldCreateRestoreState(snapshot)) {
     // 主进程已确认没有活跃 run；清掉旧版本遗留的 running/stopping，保留用量快照。
     if (!current || (!current.running && !current.backgroundWaiting && !current.stopping)) return 'keep'
     return 'settle'
   }
-  if (current?.running || current?.backgroundWaiting) return 'keep'
+  if (current?.running) return 'keep'
   if (isActiveRestoreSnapshot(snapshot)) return 'placeholder'
   // 非活跃 run 的终态回放：本窗口已有状态说明该终态要么已经派发过、要么刚被竞态保护丢弃。
   // 此时补一个 running 占位没有任何事件能再收敛它，只会残留 spinner。

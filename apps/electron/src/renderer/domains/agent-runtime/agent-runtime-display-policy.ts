@@ -44,7 +44,7 @@ export interface AgentRuntimeDisplay {
 export function deriveAgentRuntimeDisplay(facts: AgentRuntimeDisplayFacts): AgentRuntimeDisplay {
   const rawCount = facts.runningDelegationCount ?? 0
   const count = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0
-  const active = facts.running || facts.stopping === true || facts.backgroundWaiting === true || count > 0
+  const active = facts.running
   const display = (kind: AgentRuntimeDisplay['kind'], label = '', showRetry = false): AgentRuntimeDisplay => ({
     kind, active, label, showRunningIndicator: kind === 'running', showRetry,
   })
@@ -64,8 +64,8 @@ export function deriveAgentRuntimeDisplay(facts: AgentRuntimeDisplayFacts): Agen
   }
   if (facts.backgroundWaiting) {
     return display('background', count > 0
-      ? `本轮已答复，后台任务和 ${count} 个协作子会话仍在执行`
-      : '本轮已答复，后台任务仍在执行')
+      ? `等待后台任务唤醒，另有 ${count} 个协作子会话在执行`
+      : '等待后台任务唤醒')
   }
   if (count > 0) return display('delegation', `本轮已答复，仍在等待 ${count} 个协作子会话`)
   return display('none')

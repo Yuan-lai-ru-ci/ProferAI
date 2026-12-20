@@ -101,3 +101,11 @@ describe('恢复时序（闸门 + 合并规则）', () => {
     expect(store.get('s1')?.running).toBe(false)
   })
 })
+
+test('重载恢复驻留而非 running，唤醒和超时都能收敛', () => {
+  const waiting = settleCompletedAgentStreamState(running(), true)
+  expect(decideRestoreMerge(running(200), { active: false, parked: true, startedAt: 100, hasTerminalEvent: false })).toBe('keep')
+  expect(decideRestoreMerge(undefined, { active: false, parked: true, hasTerminalEvent: false })).toBe('parked')
+  expect(decideRestoreMerge(waiting, { active: true, hasTerminalEvent: false })).toBe('placeholder')
+  expect(decideRestoreMerge(waiting, { active: false, hasTerminalEvent: false })).toBe('settle')
+})
