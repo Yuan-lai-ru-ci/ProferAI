@@ -74,9 +74,14 @@ describe('Mac 设置页接线契约', () => {
     expect(about).toContain("status.manualUrl && status.status === 'available'")
     expect(about).toContain('请手动下载')
     expect(about).toContain('handleOpenManualUpdate')
-    for (const path of ['renderer/atoms/updater.ts', 'renderer/vite-env.d.ts', 'preload/index.ts']) {
-      expect(source(path)).toContain("| 'disabled' | 'error'")
-    }
+    // 更新状态联合类型已收口：renderer 侧真源在 atoms/updater.ts，vite-env 只引用该类型；
+    // preload 引用主进程 updater-types.ts，避免三处各写一份联合类型再次漂移。
+    expect(source('renderer/atoms/updater.ts')).toContain("| 'disabled' | 'error'")
+    expect(source('renderer/vite-env.d.ts')).toContain("import('./atoms/updater').UpdateStatus")
+    expect(source('preload/index.ts')).toContain("import('../main/lib/updater/updater-types').UpdateStatus")
+    const mainTypes = readFileSync(new URL('../src/main/lib/updater/updater-types.ts', import.meta.url), 'utf8')
+    expect(mainTypes).toContain("| { status: 'disabled' }")
+    expect(mainTypes).toContain("| { status: 'error'; error: string; restartRequired?: boolean }")
   })
 })
 
