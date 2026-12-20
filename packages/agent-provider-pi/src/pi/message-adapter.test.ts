@@ -383,6 +383,28 @@ describe('sanitizePiContextMessages', () => {
     expect((result[5] as unknown as { content: Array<Record<string, unknown>> }).content[0]!.text).toBe(long)
   })
 
+  test('单条超大工具结果即使属于最新组也被硬顶截断，且幂等', () => {
+    // 模拟 ComputerObserve 整窗 AX 文本：一条最新工具结果 240K 字符，超过单条硬顶。
+    const huge = 'H'.repeat(240_000)
+    const messages = [
+      assistantCalling(['old']),
+      bashResult('old', 'ok'),
+      assistantCalling(['huge']),
+      bashResult('huge', huge),
+    ]
+
+    const result = sanitizePiContextMessages(messages)
+    const text = String((result[3] as unknown as { content: Array<Record<string, unknown>> }).content[0]!.text)
+
+    expect(text.length).toBeLessThanOrEqual(150_000)
+    expect(text).toContain(TOOL_RESULT_BUDGET_MARKER)
+    expect(text.startsWith('H')).toBe(true)
+    expect((result[1] as unknown as { content: Array<Record<string, unknown>> }).content[0]!.text).toBe('ok')
+    // 幂等：已截断的结果再次经过预算不再变化。
+    const again = sanitizePiContextMessages(result)
+    expect(String((again[3] as unknown as { content: Array<Record<string, unknown>> }).content[0]!.text)).toBe(text)
+  })
+
   test('同一条 assistant 回复的并行工具结果成组保留，不按条数劈开', () => {
     const long = 'P'.repeat(50_000)
     const messages = [

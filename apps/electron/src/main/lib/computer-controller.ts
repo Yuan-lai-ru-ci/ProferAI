@@ -19,6 +19,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { compressToolImageForModel } from './agent-image-compression'
 import { getSettings } from './settings-service'
 import { normalizeComputerInput } from './computer-tool-params'
+import { boundComputerToolText } from './computer-text-budget'
 
 /** 暴露给模型的工具 → 上游 Cua 工具名；ComputerObserve 按 mode 分流。 */
 const UPSTREAM_TOOL: Record<string, string> = {
@@ -282,7 +283,7 @@ class ComputerController {
     const content: ComputerContentBlock[] = []
     for (const block of result.content ?? []) {
       if (isTextBlock(block)) {
-        content.push({ type: 'text', text: block.text })
+        content.push({ type: 'text', text: boundComputerToolText(block.text) })
         continue
       }
       if (isImageBlock(block)) {
@@ -292,7 +293,7 @@ class ComputerController {
       }
     }
     if (content.length === 0) {
-      content.push({ type: 'text', text: JSON.stringify(result.structuredContent ?? null) })
+      content.push({ type: 'text', text: boundComputerToolText(JSON.stringify(result.structuredContent ?? null)) })
     }
     return {
       content,

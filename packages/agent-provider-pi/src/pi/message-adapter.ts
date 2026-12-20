@@ -150,6 +150,14 @@ export const EMPTY_IMAGE_PLACEHOLDER_TEXT = '[图像内容不可用：工具返�
  *   退化为张数裁剪，至少不会把无限图片塞进请求。
  */
 const KEEP_RECENT_TOOL_RESULT_GROUPS = 2
+/**
+ * 单条工具结果文本硬顶（字符），对最近两组同样生效。
+ *
+ * “最近两组保持完整”只用于避免刚调用完的工具信息被过早截断；单条超大结果
+ * （例如整窗 AX 文本一次返回数百万字符）会在一步内跳过自动压缩阈值并顶穿窗口，
+ * 因此任何一条工具结果都不能超过这个硬顶。
+ */
+const MAX_SINGLE_TOOL_RESULT_TEXT_CHARS = 150_000
 /** 单条旧工具结果文本上限（字符）。 */
 const MAX_OLD_TOOL_RESULT_TEXT_CHARS = 8_000
 /**
@@ -369,6 +377,16 @@ function applyTextBudget(
       total -= (loads[groupIndex] ?? 0) - groupLoad
       loads[groupIndex] = groupLoad
     }
+  }
+  // 单条硬顶放在聚合预算之后，覆盖最近两组：防止一条超大工具结果一步顶穿窗口。
+  // （放在聚合预算之前会改变旧组的总量判断，使原本该被整理的旧大结果不再触发整理。）
+  for (let index = 0; index < next.length; index += 1) {
+    const message = next[index]
+    if (message?.role !== 'toolResult') continue
+    const capped = budgetToolResultText((message as ToolResultMessage).content, MAX_SINGLE_TOOL_RESULT_TEXT_CHARS)
+    if (capped === null) continue
+    next[index] = { ...message, content: capped as ToolResultMessage['content'] } as AgentMessage
+    changed = true
   }
   return { messages: changed ? next : messages, changed }
 }
