@@ -238,8 +238,8 @@ export interface ElectronAPI {
   /** 获取宿主操作系统和 CPU 架构，供安装包选择使用 */
   getPlatformInfo: () => { platform: NodeJS.Platform; arch: string }
 
-  /** 手写笔墨迹识别：传入 PNG dataURL，返回识别文本（macOS Vision，离线） */
-  recognizeHandwriting: (pngBase64: string) => Promise<{ text: string; error?: 'unsupported-platform' | 'helper-missing' | 'recognize-failed' }>
+  /** 手写笔识别：传入笔迹点列（首选）与 PNG dataURL（兜底），返回识别文本 */
+  recognizeHandwriting: (input: string | { image?: string; strokes?: number[][][] }) => Promise<{ text: string; error?: 'unsupported-platform' | 'helper-missing' | 'recognize-failed' | 'ink-unavailable' }>
 
   /**
    * 本地终端（命令行 Tab）。
@@ -2007,7 +2007,7 @@ const electronAPI: ElectronAPI = {
 
   getPlatformInfo: () => ({ platform: process.platform, arch: process.arch }),
 
-  recognizeHandwriting: (pngBase64: string) => ipcRenderer.invoke('pen:recognize', pngBase64),
+  recognizeHandwriting: (input: string | { image?: string; strokes?: number[][][] }) => ipcRenderer.invoke('pen:recognize', input),
 
   // 运行时
   getRuntimeStatus: () => {

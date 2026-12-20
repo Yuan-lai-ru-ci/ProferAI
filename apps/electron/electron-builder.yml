@@ -160,6 +160,9 @@ mac:
     # 手写笔 OCR 小工具（macOS Vision）；非 macOS 平台不携带，渲染进程回退到图片附件。
     - from: resources/bin/pen-ocr
       to: bin/pen-ocr
+    # 手写笔在线笔迹识别（macOS CoreHandwriting）；必要时回退到 pen-ocr。
+    - from: resources/bin/pen-ink
+      to: bin/pen-ink
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: resources/entitlements.mac.plist
@@ -168,6 +171,7 @@ mac:
   binaries:
     - resources/bin/profer
     - resources/bin/pen-ocr
+    - resources/bin/pen-ink
   extendInfo:
     NSMicrophoneUsageDescription: "Profer 需要访问麦克风，用于将你的语音实时转写为文本。"
     NSAppleEventsUsageDescription: "Profer 需要通过系统事件将你确认的文本粘贴到当前应用的光标位置。"

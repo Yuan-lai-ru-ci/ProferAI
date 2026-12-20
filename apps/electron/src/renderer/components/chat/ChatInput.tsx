@@ -315,7 +315,7 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
    * 手写笔落墨：composer 卡片即起笔点。
    *
    * 没有开关、没有设备扫描——笔一落笔 PenInkLayer 自己判定笔设备，
-   * 抬手空闲后调系统 OCR 识别成文字插到光标处；认不出来只提示，不塞图片附件。
+   * 抬手空闲后调系统手写引擎识别成文字插到光标处；认不出来只提示，不塞图片附件。
    */
   const composerCardRef = React.useRef<HTMLDivElement | null>(null)
 

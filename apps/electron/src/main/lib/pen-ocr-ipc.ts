@@ -1,26 +1,43 @@
 /**
- * 手写笔 OCR —— 把墨迹图片识别成文字
+ * 手写笔识别 —— 把笔迹变成文字
  *
- * 两个平台都只用「系统自带能力」，不打包模型、不联网：
- * - macOS：Vision（VNRecognizeTextRequest），编译成 resources/bin/pen-ocr
- * - Windows：Windows.Media.Ocr（WinRT），由 resources/pen-ocr/PenOcr.ps1 驱动
+ * 两条链路：
+ * - macOS 27+：CoreHandwriting 在线笔迹识别（resources/bin/pen-ink），直接吃笔迹点列，
+ *   与系统手写输入同一套离线引擎；速度与准确率都高于图片 OCR
+ * - 兜底：macOS Vision（resources/bin/pen-ocr，图片 OCR）/ Windows Windows.Media.Ocr（PenOcr.ps1）
  *
- * 调用点只有 recognizeHandwriting 一处，将来换 MyScript / 视觉模型也只改这里。
+ * 调用点只有 recognizeHandwriting 一处，将来换模型也只改这里。
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app, ipcMain } from 'electron'
 
+/** 笔迹点列：每一笔是 [x, y] 点列（CSS px） */
+export type InkStrokePayload = number[][][]
+
+export interface PenRecognizeInput {
+  /** 兜底用：墨迹渲染出的 PNG dataURL */
+  image?: string
+  /** 首选：笔迹点列（macOS 在线笔迹识别直接使用） */
+  strokes?: InkStrokePayload
+}
+
 export interface PenOcrResult {
   /** 识别出的文本；失败时为空串 */
   text: string
   /** 失败原因，供渲染进程决定提示文案 */
-  error?: 'unsupported-platform' | 'helper-missing' | 'recognize-failed'
+  error?: 'unsupported-platform' | 'helper-missing' | 'recognize-failed' | 'ink-unavailable'
+  /** 实际使用的识别引擎，供诊断 */
+  engine?: 'ink' | 'vision' | 'winrt'
 }
+
+/** CoreHandwriting 识别语言与模式：中文简体和带语言模型的最隹结果 */
+const INK_LOCALE = 'zh-Hans-CN'
+const INK_MODE = '4'
 
 const PNG_DATA_URL_PREFIX = /^data:image\/png;base64,/
 
@@ -103,12 +120,95 @@ async function recognizeOnWindows(imagePath: string, workDir: string): Promise<s
   return (await readFile(outFile, 'utf8')).trim()
 }
 
-export async function recognizeHandwriting(pngBase64: string): Promise<PenOcrResult> {
+interface InkHelperResult {
+  /** helper 真实运行并给出了结果（即使文本为空） */
+  ran: boolean
+  text: string
+}
+
+/**
+ * 调用 macOS CoreHandwriting 在线笔迹识别 helper。
+ * helper 不可用（旧系统 / 未编译 / 异常）时返回 ran=false，由调用方回退到图片 OCR。
+ */
+function runInkHelper(strokes: InkStrokePayload, timeout = 10_000): Promise<InkHelperResult> {
+  return new Promise((resolve) => {
+    if (process.platform !== 'darwin' || strokes.length === 0) {
+      resolve({ ran: false, text: '' })
+      return
+    }
+    const helper = resolveBundledResource('bin', 'pen-ink')
+    if (!helper) {
+      resolve({ ran: false, text: '' })
+      return
+    }
+
+    let settled = false
+    let stdout = ''
+    const finish = (result: InkHelperResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(helper, [INK_LOCALE, INK_MODE], { windowsHide: true })
+    } catch {
+      resolve({ ran: false, text: '' })
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+      finish({ ran: false, text: '' })
+    }, timeout)
+
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => { stdout += chunk })
+    child.on('error', () => finish({ ran: false, text: '' }))
+    child.on('close', () => {
+      if (settled) return
+      const line = stdout.trim()
+      if (!line) {
+        finish({ ran: false, text: '' })
+        return
+      }
+      try {
+        const parsed = JSON.parse(line) as { ok?: boolean; text?: string }
+        if (parsed.ok === true && typeof parsed.text === 'string') {
+          finish({ ran: true, text: parsed.text.trim() })
+          return
+        }
+      } catch {
+        // 输出不是 JSON：当作 helper 不可用
+      }
+      finish({ ran: false, text: '' })
+    })
+
+    try {
+      child.stdin?.end(JSON.stringify({ strokes }))
+    } catch {
+      finish({ ran: false, text: '' })
+    }
+  })
+}
+
+export async function recognizeHandwriting(input: string | PenRecognizeInput): Promise<PenOcrResult> {
+  const normalized: PenRecognizeInput = typeof input === 'string' ? { image: input } : input
+
+  // 首选：在线笔迹识别（不需要把墨迹渲染成图；识别无结果时不自动回退到图片 OCR）
+  if (Array.isArray(normalized.strokes) && normalized.strokes.length > 0) {
+    const ink = await runInkHelper(normalized.strokes)
+    if (ink.ran) return { text: ink.text, engine: 'ink' }
+    // 在线笔迹 helper 不可用（旧系统/未编译）：让渲染层补墨迹图兜底
+    if (!normalized.image) return { text: '', error: 'ink-unavailable' }
+  }
+
   if (process.platform !== 'darwin' && process.platform !== 'win32') {
     return { text: '', error: 'unsupported-platform' }
   }
 
-  const payload = pngBase64.replace(PNG_DATA_URL_PREFIX, '')
+  const payload = (normalized.image ?? '').replace(PNG_DATA_URL_PREFIX, '')
   if (payload.length === 0) return { text: '', error: 'recognize-failed' }
 
   let dir: string | undefined
@@ -121,7 +221,7 @@ export async function recognizeHandwriting(pngBase64: string): Promise<PenOcrRes
       ? await recognizeOnMac(imagePath)
       : await recognizeOnWindows(imagePath, dir)
 
-    return { text }
+    return { text, engine: process.platform === 'darwin' ? 'vision' : 'winrt' }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.error('[pen-ocr] 识别失败:', error)
@@ -144,14 +244,20 @@ const WARMUP_PNG =
 function warmUpPenOcr(): void {
   if (process.platform !== 'darwin' && process.platform !== 'win32') return
   setTimeout(() => {
-    void recognizeHandwriting(`data:image/png;base64,${WARMUP_PNG}`).catch(() => undefined)
+    void recognizeHandwriting({ image: `data:image/png;base64,${WARMUP_PNG}` }).catch(() => undefined)
+    if (process.platform === 'darwin') {
+      // 同时预热在线笔迹 helper：新出现的二进制/模型首次加载会被系统扫描
+      void runInkHelper([[[0, 0], [12, 0], [24, 0]]], 60_000).catch(() => undefined)
+    }
   }, 3000)
 }
 
 export function registerPenOcrIpc(): void {
-  ipcMain.handle('pen:recognize', async (_event, pngBase64: string): Promise<PenOcrResult> => {
-    if (typeof pngBase64 !== 'string') return { text: '', error: 'recognize-failed' }
-    return recognizeHandwriting(pngBase64)
+  ipcMain.handle('pen:recognize', async (_event, input: string | PenRecognizeInput): Promise<PenOcrResult> => {
+    if (typeof input !== 'string' && (typeof input !== 'object' || input === null)) {
+      return { text: '', error: 'recognize-failed' }
+    }
+    return recognizeHandwriting(input)
   })
   warmUpPenOcr()
 }

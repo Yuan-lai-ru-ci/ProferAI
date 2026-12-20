@@ -24,6 +24,7 @@ import {
   type InkPoint,
   type InkStroke,
 } from '@/lib/pen-ink'
+import { isPenLikePointer } from '@/lib/pen-device'
 
 /** 手写板高度 */
 const PAD_HEIGHT = 190
@@ -34,7 +35,7 @@ const TAP_SLOP = 4
 /** 低于这个位移不采样 */
 const MIN_SEGMENT = 0.7
 /** 抬手后多久自动识别 */
-const DEFAULT_COMMIT_DELAY_MS = 1400
+const DEFAULT_COMMIT_DELAY_MS = 650
 /** 橡皮擦半径（CSS px） */
 const ERASER_RADIUS = 14
 /** 笔点这些元素时当点击处理，不落墨 */
@@ -43,11 +44,9 @@ const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"
 /** 总开关：出问题时可一键关掉，不影响输入框 */
 export const PEN_INK_ENABLED = true
 
-/** 笔 = pen 类型，或「mouse 类型但压力不是恒定 0.5」 */
-function isPenLike(event: PointerEvent): boolean {
-  if (event.pointerType === 'pen') return true
-  if (event.pointerType !== 'mouse') return false
-  return event.pressure > 0 && Math.abs(event.pressure - 0.5) > 0.02
+/** 笔点在这些元素上时当点击处理，不落墨 */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null
 }
 
 export interface PenInkLayerProps {
@@ -78,6 +77,18 @@ export function PenInkLayer({
   const lastErasePointRef = React.useRef<InkPoint | null>(null)
   const dprRef = React.useRef(1)
   const colorRef = React.useRef('#111827')
+  /** 已落定笔画的离屏画布：每帧只贴图 + 画当前一笔，不再重算所有笔画 */
+  const committedCanvasRef = React.useRef<HTMLCanvasElement | null>(null)
+  /** 本次书写期间缓存的画布位置，避免每个采样点都触发布局读取 */
+  const canvasRectRef = React.useRef<{ left: number; top: number } | null>(null)
+  const rafRef = React.useRef<number | null>(null)
+  /** 笔按下后还没抬手：抬手且没有拖动才展开手写板 */
+  const penDownRef = React.useRef<{ pointerId: number; x: number; y: number } | null>(null)
+  const openTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 识别期间又有新笔画落定：识别结束后补一轮提交 */
+  const inFlightBatchRef = React.useRef<InkStroke[]>([])
+  /** 手写板会话代号：收起/重开后在途识别结果不再插字 */
+  const sessionRef = React.useRef(0)
   const [padVisible, setPadVisible] = React.useState(false)
   const [recognizing, setRecognizing] = React.useState(false)
 
@@ -97,17 +108,69 @@ export function PenInkLayer({
 
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
+    const committed = committedCanvasRef.current
+    if (committed && committed.width > 0 && committed.height > 0) {
+      ctx.drawImage(committed, 0, 0)
+    }
+    const current = currentRef.current
+    if (current) {
+      const dpr = dprRef.current
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = colorRef.current
+      ctx.fill(buildStrokePath(current.points, current.size))
+    }
+  }, [])
+
+  /** 笔迹采样很密，合到一帧里只重画一次 */
+  const scheduleRedraw = React.useCallback(() => {
+    if (rafRef.current !== null) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      redraw()
+    })
+  }, [redraw])
+
+  const ensureCommittedCanvas = React.useCallback((width: number, height: number): void => {
+    let off = committedCanvasRef.current
+    if (!off) {
+      off = document.createElement('canvas')
+      committedCanvasRef.current = off
+    }
+    if (off.width !== width) off.width = width
+    if (off.height !== height) off.height = height
+  }, [])
+
+  /** 把一笔完整笔画画到离屏画布上（只算一次平滑） */
+  const paintCommittedStroke = React.useCallback((stroke: InkStroke): void => {
+    const off = committedCanvasRef.current
+    const ctx = off?.getContext('2d')
+    if (!off || !ctx) return
     const dpr = dprRef.current
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.fillStyle = colorRef.current
+    ctx.fill(buildStrokePath(stroke.points, stroke.size))
+  }, [])
 
+  /** 擦除/尺寸变化后重建离屏画布，再同步到可见画布 */
+  const rebuildCommitted = React.useCallback(() => {
+    const canvas = canvasRef.current
+    const off = committedCanvasRef.current
+    if (!canvas || !off) {
+      redraw()
+      return
+    }
+    const ctx = off.getContext('2d')
+    if (!ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, off.width, off.height)
+    const dpr = dprRef.current
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.fillStyle = colorRef.current
     for (const stroke of strokesRef.current) {
       ctx.fill(buildStrokePath(stroke.points, stroke.size))
     }
-    if (currentRef.current) {
-      ctx.fill(buildStrokePath(currentRef.current.points, currentRef.current.size))
-    }
-  }, [])
+    redraw()
+  }, [redraw])
 
   /**
    * 画布尺寸只从「卡片宽度 + 固定板高」算，并写死 CSS 宽高。
@@ -136,8 +199,10 @@ export function PenInkLayer({
       canvas.height = height
     }
     colorRef.current = getComputedStyle(canvas).color || '#111827'
-    redraw()
-  }, [containerRef, redraw])
+    ensureCommittedCanvas(width, height)
+    canvasRectRef.current = null
+    rebuildCommitted()
+  }, [containerRef, ensureCommittedCanvas, rebuildCommitted])
 
   const clearCommitTimer = React.useCallback(() => {
     if (commitTimerRef.current !== null) {
@@ -157,12 +222,14 @@ export function PenInkLayer({
   const closePad = React.useCallback(() => {
     clearCommitTimer()
     clearIdleTimer()
+    sessionRef.current += 1
     strokesRef.current = []
     currentRef.current = null
     pendingRef.current = null
-    redraw()
+    penDownRef.current = null
+    rebuildCommitted()
     setActive(false)
-  }, [clearCommitTimer, clearIdleTimer, redraw, setActive])
+  }, [clearCommitTimer, clearIdleTimer, rebuildCommitted, setActive])
 
   const schedulePadIdleRef = React.useRef<() => void>(() => {})
   const scheduleCommitRef = React.useRef<() => void>(() => {})
@@ -182,10 +249,11 @@ export function PenInkLayer({
         return
       }
       strokesRef.current = []
-      redraw()
+      sessionRef.current += 1
+      rebuildCommitted()
       setActive(false)
     }, wait)
-  }, [clearIdleTimer, redraw, setActive])
+  }, [clearIdleTimer, rebuildCommitted, setActive])
 
   schedulePadIdleRef.current = schedulePadIdle
 
@@ -208,31 +276,42 @@ export function PenInkLayer({
       return
     }
 
-    // 识别期间又落笔：等这一批结束再提交，避免把新笔画一起清掉
+    // 识别期间又落笔：等这一批结束再补一轮提交，避免把新笔画一起清掉
     if (recognizingRef.current) return
 
     const batch = strokesRef.current.slice()
     if (batch.length === 0) return
 
-    // 识别图放大、加白边、笔画加粗：OCR 对细笔画和紧贴边缘的图都不敏感
-    const dataUrl = strokesToPngDataUrl(batch, { scale: 3, padding: 24, weight: 1.6 })
+    // 首选在线笔迹识别：只传点列，不再每次把墨迹导成图片；旧系统才在回退时补图
+    const strokes = batch.map((stroke) =>
+      stroke.points.map((point) => [Math.round(point.x * 10) / 10, Math.round(point.y * 10) / 10]),
+    )
     const recognize = window.electronAPI?.recognizeHandwriting
-    if (!dataUrl || typeof recognize !== 'function') {
+    if (typeof recognize !== 'function') {
       toast.warning('手写识别不可用')
       return
     }
 
     recognizingRef.current = true
+    inFlightBatchRef.current = batch
+    const session = sessionRef.current
     setRecognizing(true)
-    void recognize(dataUrl)
+    void recognize({ strokes })
       .then((result) => {
+        if (result?.error === 'ink-unavailable') {
+          const image = strokesToPngDataUrl(batch, { scale: 3, padding: 24, weight: 1.6 })
+          return image ? recognize({ image }) : result
+        }
+        return result
+      })
+      .then((result) => {
+        if (sessionRef.current !== session) return
         const text = result?.text?.trim() ?? ''
         if (text.length > 0) {
           // 只摘掉这一批，识别期间新写的笔画保留
           strokesRef.current = strokesRef.current.filter((stroke) => !batch.includes(stroke))
-          redraw()
+          rebuildCommitted()
           onTextRef.current(text)
-          schedulePadIdle()
           return
         }
         // 只回文字，不回图片；认不出就保留墨迹，让用户接着写
@@ -252,9 +331,22 @@ export function PenInkLayer({
       })
       .finally(() => {
         recognizingRef.current = false
+        const inFlight = inFlightBatchRef.current
+        inFlightBatchRef.current = []
         setRecognizing(false)
+        if (sessionRef.current !== session) {
+          // 旧会话的识别结束了；新会话如果已经写了墨迹，补一轮提交
+          if (strokesRef.current.length > 0) scheduleCommitRef.current()
+          return
+        }
+        schedulePadIdle()
+        // 识别期间又有新笔画落定：补一轮提交，避免墨迹永远不被识别；
+        // 识别失败的那一批不自动重试，留给用户接着写或手动收起。
+        if (strokesRef.current.some((stroke) => !inFlight.includes(stroke))) {
+          scheduleCommitRef.current()
+        }
       })
-  }, [clearCommitTimer, redraw, schedulePadIdle])
+  }, [clearCommitTimer, rebuildCommitted, schedulePadIdle])
 
   commitRef.current = commit
 
@@ -271,39 +363,75 @@ export function PenInkLayer({
   /**
    * 打开手写板：只监听 composer 卡片本身（元素级）。
    * 不用 window 监听、不 preventDefault —— 编辑器照常拿到点击和光标。
+   *
+   * 在 pointerup 且没有拖动时、等 click 与光标落定后再展开：
+   * pointerdown 就展开会把编辑器顶下去，这一下点不中光标，识别结果就插到旧位置。
    */
   React.useEffect(() => {
     const container = containerRef.current
     if (!container) return
 
-    const handleOpen = (event: PointerEvent): void => {
-      if (!event.isPrimary || !isPenLike(event)) return
-      const target = event.target
-      if (target instanceof Element && target.closest(INTERACTIVE_SELECTOR)) return
+    const handleOpenDown = (event: PointerEvent): void => {
+      // 任何新的 pointerdown 都清掉上一次残留的笔按下记录，避免鼠标抬起时误触展开
+      penDownRef.current = null
+      if (!event.isPrimary || !isPenLikePointer(event)) return
+      if (isInteractiveTarget(event.target)) return
       if (activeRef.current) return
-      setActive(true)
-      schedulePadIdle()
+      penDownRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
     }
 
-    container.addEventListener('pointerdown', handleOpen)
-    return () => container.removeEventListener('pointerdown', handleOpen)
+    const handleOpenUp = (event: PointerEvent): void => {
+      const down = penDownRef.current
+      if (!down || down.pointerId !== event.pointerId) return
+      penDownRef.current = null
+      // 拖动是选字/拖拽，不是点按，不展开手写板
+      if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_SLOP) return
+      if (activeRef.current) return
+      if (openTimerRef.current !== null) clearTimeout(openTimerRef.current)
+      openTimerRef.current = setTimeout(() => {
+        openTimerRef.current = null
+        if (activeRef.current) return
+        setActive(true)
+        schedulePadIdle()
+      }, 0)
+    }
+
+    const handleOpenCancel = (): void => {
+      penDownRef.current = null
+    }
+
+    container.addEventListener('pointerdown', handleOpenDown)
+    container.addEventListener('pointerup', handleOpenUp)
+    container.addEventListener('pointercancel', handleOpenCancel)
+    return () => {
+      container.removeEventListener('pointerdown', handleOpenDown)
+      container.removeEventListener('pointerup', handleOpenUp)
+      container.removeEventListener('pointercancel', handleOpenCancel)
+    }
   }, [containerRef, schedulePadIdle, setActive])
+
+  React.useEffect(() => () => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    if (openTimerRef.current !== null) clearTimeout(openTimerRef.current)
+    clearCommitTimer()
+    clearIdleTimer()
+  }, [clearCommitTimer, clearIdleTimer])
 
   const pointFromEvent = React.useCallback((event: PointerEvent): InkPoint => {
     const canvas = canvasRef.current
     if (!canvas) return { x: 0, y: 0, pressure: 0 }
-    const rect = canvas.getBoundingClientRect()
+    const rect = canvasRectRef.current ?? canvas.getBoundingClientRect()
     return { x: event.clientX - rect.left, y: event.clientY - rect.top, pressure: event.pressure ?? 0 }
   }, [])
 
-  /** 擦掉落在半径内的笔画 */
-  const eraseAt = React.useCallback((point: InkPoint): void => {
+  /** 擦掉落在半径内的笔画；返回是否有笔画被擦掉 */
+  const eraseAt = React.useCallback((point: InkPoint): boolean => {
     const before = strokesRef.current.length
     strokesRef.current = strokesRef.current.filter(
       (stroke) => !stroke.points.some((p) => Math.hypot(p.x - point.x, p.y - point.y) <= ERASER_RADIUS),
     )
-    if (strokesRef.current.length !== before) redraw()
-  }, [redraw])
+    return strokesRef.current.length !== before
+  }, [])
 
   const handlePadPointerDown = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
     const native = event.nativeEvent
@@ -318,9 +446,10 @@ export function PenInkLayer({
       event.preventDefault()
       event.stopPropagation()
       erasingRef.current = true
+      canvasRectRef.current = canvasRef.current?.getBoundingClientRect() ?? null
       const point = pointFromEvent(native)
       lastErasePointRef.current = point
-      eraseAt(point)
+      if (eraseAt(point)) rebuildCommitted()
       try {
         event.currentTarget.setPointerCapture(native.pointerId)
       } catch {
@@ -331,10 +460,11 @@ export function PenInkLayer({
       return
     }
 
-    if (!isPenLike(native)) return
+    if (!isPenLikePointer(native)) return
     // 只吃掉手写板内部的默认行为，不影响应用其它区域
     event.preventDefault()
     event.stopPropagation()
+    canvasRectRef.current = canvasRef.current?.getBoundingClientRect() ?? null
     try {
       event.currentTarget.setPointerCapture(native.pointerId)
     } catch {
@@ -343,7 +473,7 @@ export function PenInkLayer({
     clearCommitTimer()
     clearIdleTimer()
     pendingRef.current = { point: pointFromEvent(native), pointerId: native.pointerId }
-  }, [clearCommitTimer, clearIdleTimer, pointFromEvent])
+  }, [clearCommitTimer, clearIdleTimer, pointFromEvent, rebuildCommitted])
 
   const handlePadPointerMove = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
     const native = event.nativeEvent
@@ -352,16 +482,18 @@ export function PenInkLayer({
       event.preventDefault()
       const point = pointFromEvent(native)
       const last = lastErasePointRef.current
+      let changed = false
       // 快速划动时补采样，避免漏擦
       if (last) {
         const distance = Math.hypot(point.x - last.x, point.y - last.y)
         const steps = Math.max(1, Math.floor(distance / (ERASER_RADIUS / 2)))
         for (let i = 1; i <= steps; i++) {
-          eraseAt({ x: last.x + ((point.x - last.x) * i) / steps, y: last.y + ((point.y - last.y) * i) / steps, pressure: 0 })
+          changed = eraseAt({ x: last.x + ((point.x - last.x) * i) / steps, y: last.y + ((point.y - last.y) * i) / steps, pressure: 0 }) || changed
         }
       }
-      eraseAt(point)
+      changed = eraseAt(point) || changed
       lastErasePointRef.current = point
+      if (changed) rebuildCommitted()
       return
     }
     const pending = pendingRef.current
@@ -386,8 +518,8 @@ export function PenInkLayer({
       if (Math.hypot(point.x - last.x, point.y - last.y) < MIN_SEGMENT) continue
       current.points.push(point)
     }
-    redraw()
-  }, [pointFromEvent, redraw])
+    scheduleRedraw()
+  }, [eraseAt, pointFromEvent, rebuildCommitted, redraw, scheduleRedraw])
 
   const finishStroke = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
     const native = event.nativeEvent
@@ -395,6 +527,7 @@ export function PenInkLayer({
     if (erasingRef.current) {
       erasingRef.current = false
       lastErasePointRef.current = null
+      canvasRectRef.current = null
       try {
         if (event.currentTarget.hasPointerCapture(native.pointerId)) {
           event.currentTarget.releasePointerCapture(native.pointerId)
@@ -407,6 +540,7 @@ export function PenInkLayer({
       else schedulePadIdle()
       return
     }
+    canvasRectRef.current = null
     try {
       if (event.currentTarget.hasPointerCapture(native.pointerId)) {
         event.currentTarget.releasePointerCapture(native.pointerId)
@@ -425,9 +559,10 @@ export function PenInkLayer({
     if (!current) return
     currentRef.current = null
     strokesRef.current.push(current)
+    paintCommittedStroke(current)
     redraw()
     scheduleCommit()
-  }, [redraw, scheduleCommit])
+  }, [paintCommittedStroke, redraw, scheduleCommit, schedulePadIdle])
 
   return (
     <div
