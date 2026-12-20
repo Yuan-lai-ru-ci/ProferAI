@@ -14,7 +14,7 @@
 import type { AgentMessage, AgentStreamCompletePayload } from '@profer/shared'
 import { strip1MContextSuffix } from '@profer/shared'
 import type { WebContents } from 'electron'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getAdapter } from '@profer/core'
 import { agentEventBus, emitSessionStreamEvent, getSessionWebContents, isAgentSessionActive } from './agent-service'
@@ -64,16 +64,45 @@ function suggestionStorePath(): string {
   return join(getConfigDir(), 'turn-suggestions.json')
 }
 
-function readSuggestionStore(): PersistedTurnSuggestions {
+/** 文件签名（mtimeMs + size + ino）：文件未变时直接命中缓存，不重复 JSON.parse。 */
+function suggestionFileSignature(path: string): string {
   try {
-    const parsed = JSON.parse(readFileSync(suggestionStorePath(), 'utf8')) as Partial<PersistedTurnSuggestions>
-    if (parsed.version !== 1 || !parsed.suggestions || typeof parsed.suggestions !== 'object') {
-      return { version: 1, suggestions: {} }
-    }
-    return { version: 1, suggestions: parsed.suggestions }
+    const stat = statSync(path)
+    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
   } catch {
-    return { version: 1, suggestions: {} }
+    return 'missing'
   }
+}
+
+/**
+ * 解析结果缓存（性能 P0-5b）：键为文件路径，值为文件签名 + 解析后的存储。
+ *
+ * 写入后同步更新缓存，避免写后立刻读又 parse 一次；外部修改 / 删除时签名变化，
+ * 下一次读自动刷新。
+ */
+let suggestionStoreCache: { path: string; signature: string; store: PersistedTurnSuggestions } | null = null
+
+function emptySuggestionStore(): PersistedTurnSuggestions {
+  return { version: 1, suggestions: {} }
+}
+
+function readSuggestionStore(): PersistedTurnSuggestions {
+  const path = suggestionStorePath()
+  const signature = suggestionFileSignature(path)
+  if (suggestionStoreCache && suggestionStoreCache.path === path && suggestionStoreCache.signature === signature) {
+    return suggestionStoreCache.store
+  }
+  let store = emptySuggestionStore()
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<PersistedTurnSuggestions>
+    if (parsed.version === 1 && parsed.suggestions && typeof parsed.suggestions === 'object') {
+      store = { version: 1, suggestions: parsed.suggestions }
+    }
+  } catch {
+    // 文件不存在 / 损坏：返回空存储（保持原有降级行为）。
+  }
+  suggestionStoreCache = { path, signature, store }
+  return store
 }
 
 function writeSuggestionStore(store: PersistedTurnSuggestions): void {
@@ -81,12 +110,22 @@ function writeSuggestionStore(store: PersistedTurnSuggestions): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const path = suggestionStorePath()
   const temporary = `${path}.${process.pid}.tmp`
+  let written = false
   try {
     writeFileSync(temporary, JSON.stringify(store), { mode: 0o600 })
     renameSync(temporary, path)
+    written = true
   } catch (error) {
     try { unlinkSync(temporary) } catch { /* 临时文件可能未创建 */ }
     throw error
+  } finally {
+    if (written) {
+      // 写入后同步更新缓存（重新签名，避免下次读又 parse）。
+      suggestionStoreCache = { path, signature: suggestionFileSignature(path), store }
+    } else {
+      // 写入失败时丢弃缓存，下次读以磁盘为准。
+      suggestionStoreCache = null
+    }
   }
 }
 

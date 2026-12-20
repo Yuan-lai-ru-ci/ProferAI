@@ -116,3 +116,59 @@ describe('桌面共享 Run 账本', () => {
     expect(persisted(file).runs[0]).toMatchObject({ id: run.id, status: 'queued' })
   })
 })
+
+describe('桌面共享 Run 账本保留裁剪（P0-5c）', () => {
+  test('Given 小阈值保留策略 When 多次 begin/start/finish Then 旧的终态记录进归档 JSONL、主文件变小、非终态不丢', () => {
+    const file = path()
+    const host = createDesktopRunLedger(() => file, { flushIntervalMs: 0, retention: { maxRuns: 2, now: 1_000 } })
+    host.initialize()
+    const finishedIds: string[] = []
+    for (let index = 0; index < 5; index++) {
+      const run = host.ledger.begin({ trigger: trigger(`t-${index}`), runtime: 'pi', executorRef: 's' }).run
+      host.ledger.start(run.id)
+      host.ledger.finish(run.id, { status: 'completed' })
+      finishedIds.push(run.id)
+    }
+    // 最后排一条非终态 run：裁剪后仍必须在主快照里。
+    const live = host.ledger.begin({ trigger: trigger('live'), runtime: 'pi', executorRef: 's' }).run
+    host.ledger.start(live.id)
+    const persistedMain = persisted(file)
+    // maxRuns=2 只数终态 run：保留最新 2 条终态 + 非终态 live。
+    expect(persistedMain.runs.map((run) => run.id)).toEqual([finishedIds[3] as string, finishedIds[4] as string, live.id])
+    // 归档文件可读为 JSONL：最旧的 3 条终态 run 及它们的 event 都在归档里，主文件里不再有。
+    const archiveLines = readFileSync(`${file}.archive.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { kind: string; run?: { id: string }; event?: { id: string; runId: string } })
+    const archivedRunIds = archiveLines.filter((line) => line.kind === 'run').map((line) => line.run?.id)
+    expect(archivedRunIds).toEqual(finishedIds.slice(0, 3))
+    // 主快照引用完整：所有 event.runId 指向主快照里的 run。
+    expect(persistedMain.events.every((event) => persistedMain.runs.some((run) => run.id === event.runId))).toBe(true)
+    // 归档的 event 归属归档 run。
+    expect(archiveLines.filter((line) => line.kind === 'event').every((line) => archivedRunIds.includes(line.event?.runId))).toBe(true)
+    host.ledger.finish(live.id, { status: 'completed' })
+  })
+
+  test('Given 默认保留策略 When 刚创建的运行 When 初始化与数次运行 Then 不裁剪任何近期记录', () => {
+    const file = path()
+    const host = instantHost(file)
+    host.initialize()
+    for (let index = 0; index < 3; index++) {
+      const run = host.ledger.begin({ trigger: trigger(`recent-${index}`), runtime: 'pi', executorRef: 's' }).run
+      host.ledger.start(run.id)
+      host.ledger.finish(run.id, { status: 'completed' })
+    }
+    expect(persisted(file).runs).toHaveLength(3)
+    expect(() => readFileSync(`${file}.archive.jsonl`, 'utf8')).toThrow()
+  })
+
+  test('Given retention: false When 超出限额的旧运行 Then 不裁剪（保留原行为）', () => {
+    const file = path()
+    const seed = new AgentRunLedger(createFileRunLedgerPort(file))
+    for (let index = 0; index < 3; index++) {
+      const run = seed.begin({ trigger: trigger(`legacy-${index}`), runtime: 'pi', executorRef: 's' }).run
+      seed.start(run.id)
+      seed.finish(run.id, { status: 'completed' })
+    }
+    const host = createDesktopRunLedger(() => file, { flushIntervalMs: 0, retention: false })
+    host.initialize()
+    expect(host.ledger.list()).toHaveLength(3)
+  })
+})

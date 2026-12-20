@@ -965,3 +965,104 @@ describe('P0-2 rootPath 缺失时写入不重建项目目录', () => {
     expect(existsSync(join(configDir, 'presets'))).toBe(false)
   })
 })
+
+describe('扫描缓存失效（P0-5b）', () => {
+  test('外部改预设文件内容后立即生效（缓存签名刷新）', () => {
+    const { slug, root } = addProject()
+    const presetsDir = join(root, '.profer', 'presets')
+    mkdirSync(presetsDir, { recursive: true })
+    writeFileSync(join(presetsDir, '_config.json'), JSON.stringify({
+      schema: 'profer.presets/1', disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [],
+    }), 'utf-8')
+    const presetPath = join(presetsDir, 'live.json')
+    writeFileSync(presetPath, JSON.stringify({
+      schema: 'profer.preset/1', id: 'live', name: '改名前', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    }), 'utf-8')
+    expect(presetStore.readConfig(slug).presets[0]?.name).toBe('改名前')
+
+    // 外部直接改写同一文件（size 不同）→ 必须立即读到新内容
+    writeFileSync(presetPath, JSON.stringify({
+      schema: 'profer.preset/1', id: 'live', name: '改名后的名', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    }), 'utf-8')
+    expect(presetStore.readConfig(slug).presets[0]?.name).toBe('改名后的名')
+  })
+
+  test('外部同大小同毫秒改写：ino 兜底 + size 相同时依赖 mtime；至少改大小必然刷新', () => {
+    const { slug, root } = addProject()
+    const presetsDir = join(root, '.profer', 'presets')
+    mkdirSync(presetsDir, { recursive: true })
+    writeFileSync(join(presetsDir, '_config.json'), JSON.stringify({
+      schema: 'profer.presets/1', disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [],
+    }), 'utf-8')
+    const presetPath = join(presetsDir, 'sized.json')
+    const mk = (name: string): string => JSON.stringify({
+      schema: 'profer.preset/1', id: 'sized', name, description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    })
+    writeFileSync(presetPath, mk('A'), 'utf-8')
+    expect(presetStore.readConfig(slug).presets[0]?.name).toBe('A')
+
+    writeFileSync(presetPath, mk('A-改长名字'), 'utf-8')
+    expect(presetStore.readConfig(slug).presets[0]?.name).toBe('A-改长名字')
+  })
+
+  test('外部新增 / 删除预设文件后列表与诊断自动刷新', () => {
+    const { slug, root } = addProject()
+    const presetsDir = join(root, '.profer', 'presets')
+    mkdirSync(presetsDir, { recursive: true })
+    writeFileSync(join(presetsDir, '_config.json'), JSON.stringify({
+      schema: 'profer.presets/1', disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [],
+    }), 'utf-8')
+    expect(presetStore.readConfig(slug).presets).toEqual([])
+
+    const p = join(presetsDir, 'added.json')
+    writeFileSync(p, JSON.stringify({
+      schema: 'profer.preset/1', id: 'added', name: '新增', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    }), 'utf-8')
+    expect(presetStore.readConfig(slug).presets.map((item) => item.id)).toEqual(['added'])
+
+    rmSync(p, { force: true })
+    expect(presetStore.readConfig(slug).presets).toEqual([])
+  })
+
+  test('listDiagnostics 与 readConfig 共享同一次目录读，结果一致', () => {
+    const { slug, root } = addProject()
+    const presetsDir = join(root, '.profer', 'presets')
+    mkdirSync(presetsDir, { recursive: true })
+    writeFileSync(join(presetsDir, '_config.json'), JSON.stringify({
+      schema: 'profer.presets/1', disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [],
+    }), 'utf-8')
+    writeFileSync(join(presetsDir, 'keep.json'), JSON.stringify({
+      schema: 'profer.preset/1', id: 'keep', name: 'KEEP', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    }), 'utf-8')
+
+    expect(presetStore.readConfig(slug).presets.map((item) => item.id)).toEqual(['keep'])
+    // 诊断读取不能把缓存里的 state 改坏：再读 config 仍完整
+    const diagnostics = presetStore.listDiagnostics(slug)
+    expect(Array.isArray(diagnostics)).toBe(true)
+    expect(presetStore.readConfig(slug).presets.map((item) => item.id)).toEqual(['keep'])
+  })
+
+  test('删除 _config.json 后回退旧单文件语义仍成立', () => {
+    const { slug, root } = addProject()
+    const presetsDir = join(root, '.profer', 'presets')
+    mkdirSync(presetsDir, { recursive: true })
+    writeFileSync(join(presetsDir, '_config.json'), JSON.stringify({
+      schema: 'profer.presets/1', disabledGlobalPresetIds: [], disabledWorkspacePresetIds: [],
+    }), 'utf-8')
+    writeFileSync(join(presetsDir, 'dir-only.json'), JSON.stringify({
+      schema: 'profer.preset/1', id: 'dir-only', name: 'DIR ONLY', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1,
+    }), 'utf-8')
+    const legacyPath = join(root, '.profer', 'agent-presets.json')
+    writeFileSync(legacyPath, JSON.stringify({
+      presets: [{ id: 'legacy-1', name: '旧岗位', description: '', isBuiltin: false, createdAt: 1, updatedAt: 1 }],
+      defaultPresetId: 'legacy-1',
+      disabledGlobalPresetIds: [],
+    }), 'utf-8')
+
+    expect(presetStore.readConfig(slug).presets.map((item) => item.id)).toEqual(['dir-only'])
+    rmSync(join(presetsDir, '_config.json'), { force: true })
+    // 目录在但无 _config.json + 旧文件存在：回退旧单文件（签名必须带上旧文件才能失效）
+    expect(presetStore.readConfig(slug).presets.map((item) => item.id)).toEqual(['legacy-1'])
+    expect(presetStore.listDiagnostics(slug).map((item) => item.kind)).toContain('legacy-fallback')
+  })
+})

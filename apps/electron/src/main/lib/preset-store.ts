@@ -440,27 +440,38 @@ interface DirectoryState {
 function fileSignature(filePath: string): string {
   try {
     const stat = statSync(filePath)
-    return `${stat.mtimeMs}:${stat.size}`
+    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
   } catch {
     return 'missing'
   }
 }
 
-/** 目录签名：文件名 + mtime + size（只 stat 不读内容），用于缓存失效判定。 */
+/**
+ * 目录签名：文件名 + mtime + size + ino（只 stat 不读内容），用于缓存失效判定。
+ *
+ * 为什么不对单个文件做 stat 缓存：改写已存在文件（writeFileSync）不会更新目录 mtime，
+ * 同毫秒内的改写也让 mtime 可能不变，只有每次重新 stat 才能保证「改文件→立即可见」。
+ * P0-5b 的优化边界：用一次 readdir 同时得到条目名单与 `_config.json` 存在性，
+ * 去掉原先每个文件一次 existsSync + 一次 statSync 的重复 syscall；目录权威时不再 stat 旧单文件。
+ */
 function storageSignature(configDir: string): string {
   const dir = join(configDir, PRESETS_DIR_NAME)
-  const legacySignature = fileSignature(join(configDir, LEGACY_PRESET_FILENAME))
-  if (!existsSync(dir)) return `legacy:${legacySignature}`
-  let dirSignature: string
+  let dirNames: string[]
   try {
-    const names = readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
-    const parts = names.map((name) => `${name}@${fileSignature(join(dir, name))}`)
-    dirSignature = `dir:${parts.join('|')}`
+    dirNames = readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
   } catch {
-    dirSignature = 'dir:unreadable'
+    // 目录不存在：与改造前 existsSync(dir) 分支等价。
+    if (!existsSync(dir)) return `legacy:${fileSignature(join(configDir, LEGACY_PRESET_FILENAME))}`
+    // 目录存在但不可读。
+    return 'dir:unreadable'
   }
-  // 目录没有 `_config.json` 时读取会回退旧单文件：签名必须带上旧文件，否则旧文件被改/删后缓存不失效
-  return existsSync(join(dir, PRESET_CONFIG_FILENAME)) ? dirSignature : `${dirSignature}+legacy:${legacySignature}`
+  const parts = dirNames.map((name) => `${name}@${fileSignature(join(dir, name))}`)
+  const dirSignature = `dir:${parts.join('|')}`
+  // 目录没有 `_config.json` 时读取会回退旧单文件：签名必须带上旧文件，否则旧文件被改/删后缓存不失效。
+  // 目录权威时不再 stat 旧单文件（省一次 syscall）。
+  return dirNames.includes(PRESET_CONFIG_FILENAME)
+    ? dirSignature
+    : `${dirSignature}+legacy:${fileSignature(join(configDir, LEGACY_PRESET_FILENAME))}`
 }
 
 function readConfigFileExtras(rawConfig: Record<string, unknown>): Record<string, unknown> {
@@ -1204,11 +1215,12 @@ function deletePresetFor(workspaceSlug: string, presetId: string): void {
 
 function listDiagnosticsFor(workspaceSlug: string): PresetStoreDiagnostic[] {
   const target = resolveTarget(workspaceSlug)
-  const storageDiagnostics = target.mode === 'project'
-    ? [...readDirectoryState(workspaceSlug, target.configDir).diagnostics]
-    : []
+  // 一次读目录状态同时拿 diagnostics 与 config，避免两次 storageSignature 全量 stat。
+  const projectState = target.mode === 'project' ? readDirectoryState(workspaceSlug, target.configDir) : undefined
+  const storageDiagnostics = projectState ? [...projectState.diagnostics] : []
 
-  const config = readConfigFor(workspaceSlug)
+  // readConfigFor 返回 structuredClone 副本（含 managed 后端），保持调用方可修改语义。
+  const config = structuredClone(projectState ? projectState.config : readConfigFor(workspaceSlug))
   const reference = config.defaultPresetReference
   if (reference && reference.presetScope === 'workspace' && !config.presets.some((preset) => preset.id === reference.presetId)) {
     storageDiagnostics.push({ kind: 'default-missing', ref: reference.presetId })

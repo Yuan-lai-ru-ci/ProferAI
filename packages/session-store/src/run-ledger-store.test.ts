@@ -175,3 +175,112 @@ describe('Run ledger file port', () => {
     expect(port.load()).toEqual(committed)
   })
 })
+
+describe('Run ledger 裁剪与归档（P0-5c）', () => {
+  const trigger = (id: string) => ({ schemaVersion: 1 as const, id, kind: 'user_message' as const, actor: { type: 'user' as const }, createdAt: 1 })
+  const run = (id: string, status: 'completed' | 'failed' | 'stopped' | 'queued' | 'running' | 'waiting', createdAt: number, finishedAt?: number) => ({
+    schemaVersion: 1 as const, id, triggerId: `trigger-${id}`, executorRef: 'agent', runtime: 'pi', status, createdAt,
+    ...(finishedAt !== undefined ? { finishedAt } : {}),
+  })
+  const event = (id: string, runId: string, at: number) => ({ schemaVersion: 1 as const, id, runId, type: 'queued', at })
+
+  function snapshot(runs: ReturnType<typeof run>[], events: ReturnType<typeof event>[]): RunLedgerSnapshot {
+    return { schemaVersion: 1, triggers: runs.map((item) => trigger(item.triggerId)), runs, events }
+  }
+  function archiveRecords(path: string): { kind: string; snapshotId: string; run?: { id: string }; event?: { id: string; runId: string }; trigger?: { id: string } }[] {
+    const raw = readFileSync(`${path}.archive.jsonl`, 'utf8').trim()
+    return raw.length === 0 ? [] : raw.split('\n').map((line) => JSON.parse(line))
+  }
+
+  test('Given 超过 maxRuns 的终态运行 When 保存 Then 旧记录进归档 JSONL 且主文件变小并通过严格校验', () => {
+    const path = fixture()
+    const port = createFileRunLedgerPort(path, { retention: { maxRuns: 2, now: 1_000 } })
+    const many = Array.from({ length: 6 }, (_, index) => run(`r${index}`, 'completed', index + 1, index + 1))
+    const events = many.map((item) => event(`e-${item.id}`, item.id, item.createdAt))
+    port.save(snapshot(many, events))
+    const archived = archiveRecords(path)
+    // 归档按 JSONL 逐行记录，kind 区分 run/event/trigger，snapshotId 同批一致。
+    expect(archived.filter((item) => item.kind === 'run').map((item) => item.run?.id)).toEqual(['r0', 'r1', 'r2', 'r3'])
+    expect(new Set(archived.map((item) => item.snapshotId)).size).toBe(1)
+    const kept = JSON.parse(readFileSync(path, 'utf8')) as RunLedgerSnapshot
+    expect(kept.runs.map((item) => item.id)).toEqual(['r4', 'r5'])
+    // 主快照引用完整：每个 event 的 runId 都属于某个保留 run；trigger 也在。
+    expect(kept.events.every((item) => kept.runs.some((candidate) => candidate.id === item.runId))).toBe(true)
+    expect(kept.triggers.map((item) => item.id)).toEqual(['trigger-r4', 'trigger-r5'])
+    // 归档自身引用完整：归档里的 event 指向归档 run，trigger 也在归档中。
+    const archivedRuns = archived.filter((item) => item.kind === 'run').map((item) => item.run?.id)
+    const archivedEvents = archived.filter((item) => item.kind === 'event')
+    expect(archivedEvents.every((item) => archivedRuns.includes(item.event?.runId))).toBe(true)
+    expect(archived.filter((item) => item.kind === 'trigger').map((item) => item.trigger?.id)).toEqual(['trigger-r0', 'trigger-r1', 'trigger-r2', 'trigger-r3'])
+    // 主文件变小：只保留 2 条 run。
+    expect(kept.runs).toHaveLength(2)
+  })
+
+  test('Given 非终态 run When 裁剪 Then running/waiting/queued 永不丢失，即使没有终态可归档', () => {
+    const path = fixture()
+    const port = createFileRunLedgerPort(path, { retention: { maxRuns: 1, maxAgeMs: 1, now: 1_000_000 } })
+    const live = [run('running', 'running', 1), run('waiting', 'waiting', 2), run('queued', 'queued', 3)]
+    port.save(snapshot(live, live.map((item) => event(`e-${item.id}`, item.id, item.createdAt))))
+    const kept = JSON.parse(readFileSync(path, 'utf8')) as RunLedgerSnapshot
+    expect(kept.runs.map((item) => item.id)).toEqual(['running', 'waiting', 'queued'])
+    // 无终态可归档时不产生归档文件。
+    expect(() => readFileSync(`${path}.archive.jsonl`, 'utf8')).toThrow()
+  })
+
+  test('Given 归档写入失败 When 保存 Then 主文件保持裁剪前快照，不丢数据', () => {
+    const path = fixture()
+    const base = snapshot([run('a', 'completed', 1, 2), run('b', 'completed', 3, 4)], [event('e-a', 'a', 2), event('e-b', 'b', 4)])
+    // 先正常保存（不裁剪）。
+    createFileRunLedgerPort(path).save(base)
+    const failing = createFileRunLedgerPort(path, {
+      retention: { maxRuns: 1, now: 100 },
+      archive: { archive: () => { throw new Error('磁盘满了') } },
+    })
+    const next = snapshot(
+      [...base.runs, run('c', 'completed', 5, 6)],
+      [...base.events, event('e-c', 'c', 6)],
+    )
+    expect(() => failing.save(next)).toThrow('磁盘满了')
+    // 主文件仍是裁剪前快照（不回滚到空、不裁剪）。
+    const onDisk = JSON.parse(readFileSync(path, 'utf8')) as RunLedgerSnapshot
+    expect(onDisk.runs.map((item) => item.id)).toEqual(['a', 'b', 'c'])
+    // 归档文件不存在（写入失败未产生半成品）。
+    expect(() => readFileSync(`${path}.archive.jsonl`, 'utf8')).toThrow()
+  })
+
+  test('Given 已裁剪并归档 When load/reconcileInterrupted Then 归档记录不会被带回主快照', () => {
+    const path = fixture()
+    const ledger = new AgentRunLedger(createFileRunLedgerPort(path, { retention: { maxRuns: 1, now: 100 } }))
+    const begin = (id: string) => ledger.begin({ id, trigger: trigger(`trigger-${id}`), executorRef: 'agent', runtime: 'pi' }).run
+    for (const id of ['a', 'b', 'c']) { begin(id); ledger.start(id); ledger.finish(id, { status: 'completed' }) }
+    expect(ledger.list().map((item) => item.id)).toEqual(['c'])
+    // 新实例从磁盘重读：归档的 a/b 不回带。
+    const reloaded = new AgentRunLedger(createFileRunLedgerPort(path))
+    expect(reloaded.list().map((item) => item.id)).toEqual(['c'])
+    expect(reloaded.get('a')).toBeUndefined()
+    expect(reloaded.findByTrigger('trigger-a')).toBeUndefined()
+    reloaded.reconcileInterrupted()
+    expect(reloaded.list().map((item) => item.id)).toEqual(['c'])
+    expect(reloaded.list().some((item) => item.id === 'a')).toBe(false)
+  })
+
+  test('Given 旧记录已归档 When 再次保存 Then 不会重复归档同一 run（主快照已被裁剪，归档只含一次）', () => {
+    const path = fixture()
+    const port = createFileRunLedgerPort(path, { retention: { maxRuns: 2, now: 100 } })
+    const initial = snapshot([run('a', 'completed', 1, 2), run('b', 'completed', 3, 4), run('c', 'completed', 5, 6)], [event('e-c', 'c', 6), event('e-a', 'a', 2), event('e-b', 'b', 4)])
+    port.save(initial)
+    expect(archiveRecords(path).filter((item) => item.kind === 'run').map((item) => item.run?.id)).toEqual(['a'])
+    // 再保存同一保留集合：没有可归档记录，不再追加归档。
+    const kept = port.load()
+    port.save(kept)
+    expect(archiveRecords(path).filter((item) => item.kind === 'run').map((item) => item.run?.id)).toEqual(['a'])
+    // 再新增一条：b 是新的最旧终态，进归档。
+    port.save({
+      ...kept,
+      triggers: [...kept.triggers, trigger('trigger-d')],
+      runs: [...kept.runs, run('d', 'completed', 7, 8)],
+      events: [...kept.events, event('e-d', 'd', 8)],
+    })
+    expect(archiveRecords(path).filter((item) => item.kind === 'run').map((item) => item.run?.id)).toEqual(['a', 'b'])
+  })
+})

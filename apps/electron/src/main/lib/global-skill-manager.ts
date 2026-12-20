@@ -7,7 +7,7 @@ import { resolveSkillSources } from '@profer/agent-provider-pi/skills/skill-reso
  */
 import { randomUUID, createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, mkdirSync, rmSync, renameSync, writeFileSync, unlinkSync, copyFileSync, statSync, lstatSync, readlinkSync, symlinkSync, cpSync } from 'node:fs'
-import { join, dirname, relative, resolve, basename } from 'node:path'
+import { join, dirname, relative, resolve, basename, sep } from 'node:path'
 import { assertSafeSkillSegment, canonicalSkillSegmentKey, safeSkillPath, assertSafeSkillRootChild } from './skill-path-security'
 import {
   getBuiltinGlobalSkillsDir,
@@ -80,6 +80,65 @@ let rootsOverride: SkillRootsOverride | null = null
 let bundledSkillsRoot: string | null = null
 let globalSkillSystemInitialized = false
 
+// ============================================================
+// 同步扫盘缓存（性能 P0-5b）
+//
+// prepareRuntimeSkills / resolveEffectiveSkills 每次工具装配都会走 allGlobalManifests()
+// 与 skillDirectoryHash()，后者对每个已解析 Skill 递归读取并 sha256 所有文件；
+// 工作区扫描还逐个读 descriptor / .source.json。用「目录条目列表 + 文件 mtime/size」
+// 组成签名做结果缓存：外部修改（writeFileSync / writeManifest / 删除 / 改名）后签名变化，
+// 结果自动刷新；签名不变时零文件读取。
+//
+// 缓存值只作为不可变数据保存，调用方拿到的是拷贝，避免修改污染缓存。
+// ============================================================
+
+/** 文件签名：mtimeMs + size + ino（ino 兜住同尺寸快速重写导致的 mtime 撞车）。缺失返回 missing。 */
+function fileStatSignature(filePath: string): string {
+  try {
+    const stat = statSync(filePath)
+    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+  } catch {
+    return 'missing'
+  }
+}
+
+/** 目录条目签名：仅排序后的名字列表（目录 mtime 变化不可靠，名字列表才可靠）。 */
+function directoryEntrySignature(dir: string): string {
+  try {
+    return readdirSync(dir).sort().join('\0')
+  } catch {
+    return 'missing'
+  }
+}
+
+function cloneManifest(manifest: GlobalSkillManifest): GlobalSkillManifest {
+  return JSON.parse(JSON.stringify(manifest)) as GlobalSkillManifest
+}
+
+function cloneResolvedSkill(skill: ResolvedSkillMeta): ResolvedSkillMeta {
+  return { ...skill }
+}
+
+/** 全局 manifest 列表缓存：键为 manifest 路径，值为文件签名 + 解析结果。 */
+const manifestCache = new Map<string, { signature: string; manifest: GlobalSkillManifest | null }>()
+let manifestScanSignatureCache: string | null = null
+let manifestScanCache: GlobalSkillManifest[] | null = null
+
+/** 目录内容 hash 缓存：键为目录路径，值为条目签名 + hash。 */
+const directoryHashCache = new Map<string, { signature: string; hash: string }>()
+
+/** 工作区 Skill 扫描缓存：键为扫描根，值为（文件签名集合 + 解析结果列表）。 */
+const workspaceScanCache = new Map<string, { signature: string; skills: ResolvedSkillMeta[] }>()
+
+/** 清空全部扫盘缓存（测试切换根目录 / 进程内重置时使用）。 */
+function clearGlobalSkillScanCaches(): void {
+  manifestCache.clear()
+  manifestScanSignatureCache = null
+  manifestScanCache = null
+  directoryHashCache.clear()
+  workspaceScanCache.clear()
+}
+
 /** 运行时资源路径由主进程在注册 IPC 前注入；测试可注入临时 bundle。 */
 export function configureGlobalSkillSystem(bundleRoot: string): void {
   bundledSkillsRoot = resolve(bundleRoot)
@@ -141,12 +200,14 @@ export function __setGlobalSkillRoots(globalRoot: string, workspacesRoot: string
   rootsOverride = { globalRoot, workspacesRoot }
   mkdirSync(globalRoot, { recursive: true })
   mkdirSync(workspacesRoot, { recursive: true })
+  clearGlobalSkillScanCaches()
 }
 
 export function __resetGlobalSkillRoots(): void {
   rootsOverride = null
   bundledSkillsRoot = null
   globalSkillSystemInitialized = false
+  clearGlobalSkillScanCaches()
 }
 
 function globalRoot(): string {
@@ -277,6 +338,70 @@ function parseManifest(path: string, skillId: string, type: GlobalSkillType): Gl
   }
 }
 
+/**
+ * 读取单个全局 manifest（带文件签名缓存）：文件未变时不再读盘 / JSON.parse。
+ * 返回拷贝，调用方修改不会污染缓存。
+ */
+function readManifestCached(skillId: string, type: GlobalSkillType): GlobalSkillManifest | null {
+  const path = manifestPath(skillId, type)
+  // 旧名账本首次读取会就地改名：改名后再次按当前路径读取，避免直接用改名前的签名。
+  const legacyPath = join(dirname(path), LEGACY_LEDGER_FILENAME)
+  if (!existsSync(path) && existsSync(legacyPath)) return readManifest(skillId, type)
+
+  const signature = fileStatSignature(path)
+  const cached = manifestCache.get(path)
+  if (cached && cached.signature === signature) return cached.manifest ? cloneManifest(cached.manifest) : null
+
+  const manifest = parseManifest(path, skillId, type)
+  manifestCache.set(path, { signature, manifest: manifest ? cloneManifest(manifest) : null })
+  return manifest ? cloneManifest(manifest) : null
+}
+
+/** 扫描签名：根列表 + 每个 manifest 文件签名 + 目录条目名单（钉住新增 / 删除 / 修改）。 */
+function manifestScanSignature(): string {
+  const parts: string[] = []
+  for (const [type, root] of [['builtin-meta', builtinRoot()], ['user-global', userRoot()]] as const) {
+    if (!existsSync(root)) {
+      parts.push(`${type}:<missing>`)
+      continue
+    }
+    for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory()) continue
+      const dirPath = join(root, entry.name)
+      parts.push(`${type}/${entry.name}@${fileStatSignature(join(dirPath, LEDGER_FILENAME))}:${fileStatSignature(join(dirPath, LEGACY_LEDGER_FILENAME))}`)
+    }
+  }
+  return parts.join('\n')
+}
+
+function allGlobalManifests(): GlobalSkillManifest[] {
+  const scanSignature = manifestScanSignature()
+  if (manifestScanSignatureCache === scanSignature && manifestScanCache) {
+    return manifestScanCache.map(cloneManifest)
+  }
+
+  const result: GlobalSkillManifest[] = []
+  const seenManifestPaths = new Set<string>()
+  for (const [type, root] of [['builtin-meta', builtinRoot()], ['user-global', userRoot()]] as const) {
+    if (!existsSync(root)) continue
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const manifest = readManifestCached(entry.name, type)
+      const path = join(root, entry.name, LEDGER_FILENAME)
+      seenManifestPaths.add(path)
+      if (manifest) result.push(manifest)
+    }
+  }
+  // 清理已删除目录的 manifest 缓存条目，避免长期增长。
+  for (const cachedPath of [...manifestCache.keys()]) {
+    if (cachedPath.startsWith(globalRoot()) && !seenManifestPaths.has(cachedPath)) manifestCache.delete(cachedPath)
+  }
+
+  manifestScanSignatureCache = scanSignature
+  manifestScanCache = result.map(cloneManifest)
+  return result
+}
+
 interface ParsedSkillMeta {
   slug: string
   name: string
@@ -315,6 +440,25 @@ function readSkillManifestFromDir(dir: string, skillId: string, type: GlobalSkil
     updatedAt: now,
     ...(source ? { source } : {}),
   }
+}
+
+/** 清理某目录下的 manifest 缓存条目（删除 / 写入 / 改名后立即失效）。 */
+function invalidateManifestCacheForPath(dirPath: string): void {
+  const prefix = `${dirPath}${sep}`
+  for (const cachedPath of [...manifestCache.keys()]) {
+    if (cachedPath === dirPath || cachedPath.startsWith(prefix)) manifestCache.delete(cachedPath)
+  }
+}
+
+/** 工作区 Skill 写操作后的缓存失效：扫描缓存按根前缀删除（key 含 includeInactive 后缀），目录内容 hash 整体清空。 */
+function invalidateWorkspaceSkillCaches(workspaceSlug: string): void {
+  for (const root of [workspaceSkillsRoot(workspaceSlug), workspaceInactiveRoot(workspaceSlug)]) {
+    const prefix = `${root}\0`
+    for (const key of [...workspaceScanCache.keys()]) {
+      if (key === root || key.startsWith(prefix)) workspaceScanCache.delete(key)
+    }
+  }
+  directoryHashCache.clear()
 }
 
 interface DirectoryReplaceOperations {
@@ -424,19 +568,7 @@ export function __replaceStagedDirectoryForTest(staged: string, target: string, 
 
 function writeManifest(manifest: GlobalSkillManifest): void {
   writeJsonFileAtomic(manifestPath(manifest.skillId, manifest.type), manifest)
-}
-
-function allGlobalManifests(): GlobalSkillManifest[] {
-  const result: GlobalSkillManifest[] = []
-  for (const [type, root] of [['builtin-meta', builtinRoot()], ['user-global', userRoot()]] as const) {
-    if (!existsSync(root)) continue
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const manifest = readManifest(entry.name, type)
-      if (manifest) result.push(manifest)
-    }
-  }
-  return result
+  invalidateManifestCacheForPath(skillPath(manifest.skillId, manifest.type))
 }
 
 function skillSlugsEqual(left: string, right: string): boolean {
@@ -746,6 +878,7 @@ export function saveWorkspaceSkillCopyContent(workspaceSlug: string, workspaceSk
   const temporary = `${target}.${randomUUID()}.tmp`
   writeFileSync(temporary, content, 'utf-8')
   renameSync(temporary, target)
+  invalidateWorkspaceSkillCaches(workspaceSlug)
 }
 
 /** 当前工作区的全局 Skill 覆盖清单，仅返回可序列化的快照。 */
@@ -868,6 +1001,7 @@ export function deleteUserGlobalSkill(skillId: string, confirmationToken?: strin
   }
   delete indexAfter.skills[skillId]
   renameSync(source, backup)
+  invalidateManifestCacheForPath(source)
   try {
     saveGlobalIndex(indexAfter)
     // 副本本身保留，但已不存在全局源时任何 override 都是失效管理记录；删除它而不是写墓碑。
@@ -1181,8 +1315,10 @@ export function copyGlobalSkillToWorkspace(skillId: string, workspaceSlug: strin
     if (previousOverride) overrides.globalSkills[source.skillId] = previousOverride
     else delete overrides.globalSkills[source.skillId]
     try { writeWorkspaceSkillOverrides(workspaceSlug, overrides) } catch { /* 保留原始错误 */ }
+    invalidateWorkspaceSkillCaches(workspaceSlug)
     throw error
   }
+  invalidateWorkspaceSkillCaches(workspaceSlug)
   return { skill: { ...source, enabledInWorkspace: false, replacedInWorkspace: true, sourceStatus: 'available', actualSource: 'workspace' }, workspaceSlug, workspaceSkillSlug: targetSlug, workspaceSkillId, override: overrides.globalSkills[source.skillId]! }
 }
 
@@ -1391,6 +1527,8 @@ export function migrateLegacyWorkspaceSkills(bundleRoot: string): { migrated: nu
   failed.push(...legacyMasterResult.failed)
   state.failedEntries = [...state.failedEntries.filter((item) => !item.startsWith('legacy-master/')), ...legacyMasterResult.failed]
   writeMigrationState(state)
+  // 迁移会改写工作区 Skill 目录与全局 manifest；完成后清掉扫盘缓存。
+  clearGlobalSkillScanCaches()
   for (const workspaceSlug of listWorkspaceSlugs()) {
     try {
       // 必须先读取既有备份，再创建本次备份；否则当前副本会被当成“历史证据”，
@@ -1557,39 +1695,73 @@ export function migrateLegacyWorkspaceSkills(bundleRoot: string): { migrated: nu
     delete state.completedAt
   }
   writeMigrationState(state)
+  clearGlobalSkillScanCaches()
   return { migrated, unknown, legacyMasters, failed }
+}
+
+/**
+ * 扫描一个工作区 Skill 根（active 或 inactive），按目录内容签名缓存扫描结果。
+ *
+ * 签名包含：根目录条目名单 + 每个 skill 的 SKILL.md / SKILL.json / .source.json
+ * 文件签名 + 该 skill 目录自己的条目名单（含未标记为目录的条目，保守）。
+ * 首次扫描后根目录已有新/删/改名 skill 时签名变化，结果自动刷新。
+ */
+function scanWorkspaceSkillRoot(workspaceSlug: string, root: string, enabled: boolean, includeInactive: boolean): ResolvedSkillMeta[] {
+  // 缓存键带上 includeInactive：同一个 inactive 根在 includeInactive=false 时返回空，
+  // 不能把全量结果覆盖成空（下次全量扫描会拿到错误缓存）。
+  const cacheKey = `${root}\0${includeInactive ? 'all' : 'active'}`
+  if (!existsSync(root)) {
+    workspaceScanCache.delete(cacheKey)
+    return []
+  }
+  const entries = readdirSync(root, { withFileTypes: true })
+  const signatureParts: string[] = []
+  const skillDirs: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    assertSafeSkillSegment(entry.name, 'workspace Skill slug')
+    if (!existsSync(join(root, entry.name, 'SKILL.md'))) continue
+    if (!enabled && !includeInactive) continue
+    skillDirs.push(entry.name)
+    signatureParts.push(`${entry.name}|${directoryEntrySignature(join(root, entry.name))}|${fileStatSignature(join(root, entry.name, 'SKILL.md'))}|${fileStatSignature(join(root, entry.name, SKILL_MANIFEST_FILENAME))}|${fileStatSignature(join(root, entry.name, '.source.json'))}`)
+  }
+  const signature = signatureParts.join('\n')
+  const cached = workspaceScanCache.get(cacheKey)
+  if (cached && cached.signature === signature) return cached.skills.map(cloneResolvedSkill)
+
+  const result: ResolvedSkillMeta[] = []
+  for (const name of skillDirs) {
+    const dir = join(root, name)
+    // 元数据优先级统一走 skill-manifest：有模块清单时清单优先，无清单回退 frontmatter。
+    const descriptor = readSkillDescriptor(dir, name).descriptor
+    const source = readSource(dir)
+    const workspaceSkillId = ensureWorkspaceSkillId(dir, source)
+    result.push({
+      workspaceSkillId,
+      slug: name,
+      name: descriptor.name,
+      version: descriptor.version,
+      path: dir,
+      scope: 'workspace',
+      actualSource: 'workspace',
+      ...(source?.sourceSkillId ? { sourceSkillId: source.sourceSkillId } : {}),
+      ...(source?.workspaceSkillId ? { workspaceSkillId: source.workspaceSkillId } : {}),
+      ...(source?.sourceSkillType ? { sourceSkillType: source.sourceSkillType } : {}),
+      ...(source?.sourceVersion ? { sourceVersion: source.sourceVersion } : {}),
+      ...(source?.copiedAt ? { copiedAt: source.copiedAt } : {}),
+      ...(source?.replacementForSkillId ? { replacementForSkillId: source.replacementForSkillId } : {}),
+      ...(source?.sourceStatus ? { sourceStatus: source.sourceStatus } : {}),
+    })
+  }
+  workspaceScanCache.set(cacheKey, { signature, skills: result.map(cloneResolvedSkill) })
+  return result
 }
 
 function scanWorkspaceSkills(workspaceSlug: string, includeInactive = false): ResolvedSkillMeta[] {
   assertSafeSkillSegment(workspaceSlug, 'workspaceSlug')
   const result: ResolvedSkillMeta[] = []
   for (const [root, enabled] of [[workspaceSkillsRoot(workspaceSlug), true], [workspaceInactiveRoot(workspaceSlug), false]] as const) {
-    if (!existsSync(root)) continue
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      assertSafeSkillSegment(entry.name, 'workspace Skill slug')
-      if (!existsSync(join(root, entry.name, 'SKILL.md')) || (!enabled && !includeInactive)) continue
-      // 元数据优先级统一走 skill-manifest：有模块清单时清单优先，无清单回退 frontmatter。
-      const descriptor = readSkillDescriptor(join(root, entry.name), entry.name).descriptor
-      const source = readSource(join(root, entry.name))
-      const workspaceSkillId = ensureWorkspaceSkillId(join(root, entry.name), source)
-      result.push({
-        workspaceSkillId,
-        slug: entry.name,
-        name: descriptor.name,
-        version: descriptor.version,
-        path: join(root, entry.name),
-        scope: 'workspace',
-        actualSource: 'workspace',
-        ...(source?.sourceSkillId ? { sourceSkillId: source.sourceSkillId } : {}),
-        ...(source?.workspaceSkillId ? { workspaceSkillId: source.workspaceSkillId } : {}),
-        ...(source?.sourceSkillType ? { sourceSkillType: source.sourceSkillType } : {}),
-        ...(source?.sourceVersion ? { sourceVersion: source.sourceVersion } : {}),
-        ...(source?.copiedAt ? { copiedAt: source.copiedAt } : {}),
-        ...(source?.replacementForSkillId ? { replacementForSkillId: source.replacementForSkillId } : {}),
-        ...(source?.sourceStatus ? { sourceStatus: source.sourceStatus } : {}),
-      })
-    }
+    result.push(...scanWorkspaceSkillRoot(workspaceSlug, root, enabled, includeInactive))
   }
   return result
 }
@@ -1756,6 +1928,14 @@ export function getRuntimeSkillsPath(projection: RuntimeSkillsProjection): strin
 const RUNTIME_COPY_EXCLUDE = [...LEDGER_FILENAMES, '.source.json']
 
 function skillDirectoryHash(dir: string, normalize?: (relativePath: string, content: Buffer) => Buffer): string {
+  // 无 normalize 时可以按目录内容签名缓存；normalize（忽略 version）只在迁移路径使用，不缓存。
+  const cacheable = normalize === undefined
+  const contentSignature = cacheable ? skillDirectoryContentSignature(dir) : ''
+  if (cacheable && contentSignature !== null) {
+    const cached = directoryHashCache.get(dir)
+    if (cached && cached.signature === contentSignature) return cached.hash
+  }
+
   const hash = createHash('sha256')
   const visit = (current: string, prefix: string): void => {
     for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -1770,7 +1950,39 @@ function skillDirectoryHash(dir: string, normalize?: (relativePath: string, cont
     }
   }
   try { visit(dir, '') } catch { hash.update('unreadable') }
-  return hash.digest('hex')
+  const digest = hash.digest('hex')
+  if (cacheable && contentSignature !== null) {
+    directoryHashCache.set(dir, { signature: contentSignature, hash: digest })
+    if (directoryHashCache.size > 2048) {
+      const oldest = directoryHashCache.keys().next().value
+      if (oldest !== undefined) directoryHashCache.delete(oldest)
+    }
+  }
+  return digest
+}
+
+/**
+ * 目录内容签名：只 stat 每个文件（mtimeMs + size + ino），不读内容。
+ * 任何文件新增/删除/改名/改内容 → 签名变化，缓存自然失效；unreadable 返回 null。
+ * 与 skillDirectoryHash 的遍历规则保持一致（忽略账本 / .source.json / 阻塞项 / symlink）。
+ */
+function skillDirectoryContentSignature(dir: string): string | null {
+  const parts: string[] = []
+  const visit = (current: string, prefix: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === '.source.json' || LEDGER_FILENAMES.includes(entry.name) || !shouldCopySkillEntry(entry.name) || entry.isSymbolicLink()) continue
+      const full = join(current, entry.name)
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) visit(full, rel)
+      else if (entry.isFile()) parts.push(`${rel}@${fileStatSignature(full)}`)
+    }
+  }
+  try {
+    visit(dir, '')
+    return parts.join('\n')
+  } catch {
+    return null
+  }
 }
 
 /**

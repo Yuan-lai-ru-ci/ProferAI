@@ -1,4 +1,4 @@
-import { AgentRunLedger, type RunLedgerPort, type RunLedgerSnapshot } from '@profer/agent-runtime'
+import { AgentRunLedger, DEFAULT_RUN_LEDGER_RETENTION, type RunLedgerPort, type RunLedgerRetention, type RunLedgerSnapshot } from '@profer/agent-runtime'
 import { createFileRunLedgerPort } from '@profer/session-store'
 
 /** 桌面账本写入合并窗口：窗口内多次 Run 状态变化合并为一次整文件原子落盘。 */
@@ -10,6 +10,10 @@ const desktopRunLedgerHosts = new Set<{ flush(): void }>()
 export interface DesktopRunLedgerOptions {
   /** 写入合并窗口（毫秒）；0 表示立即写盘。默认 250ms，退出时由 flushDesktopRunLedger() 同步冲刷。 */
   flushIntervalMs?: number
+  /** 保留策略（性能 P0-5c）：默认 DEFAULT_RUN_LEDGER_RETENTION；传 false 关闭裁剪（测试或特殊场景）。 */
+  retention?: RunLedgerRetention | false
+  /** 裁剪判定时钟（测试注入）；默认 Date.now。 */
+  now?: () => number
 }
 
 /** 两条执行链共用一个文件账本；先对账旧进程，未知副作用不自动重放。 */
@@ -20,11 +24,14 @@ export function createDesktopRunLedger(resolvePath: () => string, options: Deskt
   flush(): void
 } {
   const flushIntervalMs = options.flushIntervalMs ?? DESKTOP_RUN_LEDGER_FLUSH_INTERVAL_MS
+  const retention = options.retention === false ? undefined
+    : options.retention ?? { ...DEFAULT_RUN_LEDGER_RETENTION }
   let filePort: RunLedgerPort | undefined
   let initialized = false
   let initializationError: unknown
   let initializationFailed = false
-  const file = (): RunLedgerPort => filePort ??= createFileRunLedgerPort(resolvePath())
+  // 裁剪阈值在 createFileRunLedgerPort 中生效：每次落盘先归档旧记录再写裁剪后的主快照。
+  const file = (): RunLedgerPort => filePort ??= createFileRunLedgerPort(resolvePath(), retention !== undefined ? { retention, ...(options.now ? { now: options.now } : {}) } : {})
 
   // 待写快照只保留最新一份：端口缓存已是内存事实源，窗口内合并写盘不丢状态。
   // 写盘失败时保留该快照，下一次写入先同步重试、退出时由 flush 同步重试。

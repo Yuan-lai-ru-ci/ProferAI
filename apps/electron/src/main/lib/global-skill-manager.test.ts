@@ -893,3 +893,114 @@ version: 1.0.0
     expect(existsSync(join(dir, 'skill.manifest.json'))).toBe(false)
   })
 })
+
+describe('扫盘缓存失效（P0-5b）', () => {
+  test('新增 / 改名 / 修改 / 删除工作区 Skill 后结果自动刷新', () => {
+    const paths = setup()
+    const slug = 'cache-invalidate'
+    const skillsRoot = join(paths.workspaces, slug, 'skills')
+    mkdirSync(skillsRoot, { recursive: true })
+    const writeSkill = (name: string, content: string): void => {
+      mkdirSync(join(skillsRoot, name), { recursive: true })
+      writeFileSync(join(skillsRoot, name, 'SKILL.md'), content, 'utf-8')
+    }
+
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'alpha')).toBe(false)
+    writeSkill('alpha', '---\nname: Alpha\nversion: 1.0.0\n---\n\n# Alpha\n')
+    expect(resolveEffectiveSkills(slug).find((s) => s.slug === 'alpha')?.name).toBe('Alpha')
+
+    // 原地改 SKILL.md 内容：缓存必须失效并读到新名称
+    writeSkill('alpha', '---\nname: Alpha 改名\nversion: 1.0.0\n---\n\n# Alpha\n')
+    expect(resolveEffectiveSkills(slug).find((s) => s.slug === 'alpha')?.name).toBe('Alpha 改名')
+
+    // 目录改名：旧 slug 消失、新 slug 出现
+    renameSync(join(skillsRoot, 'alpha'), join(skillsRoot, 'beta'))
+    const afterRename = resolveEffectiveSkills(slug)
+    expect(afterRename.some((s) => s.slug === 'alpha')).toBe(false)
+    expect(afterRename.some((s) => s.slug === 'beta')).toBe(true)
+
+    // 删除整个目录
+    rmSync(join(skillsRoot, 'beta'), { recursive: true, force: true })
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'beta')).toBe(false)
+  })
+
+  test('修改 user-global manifest 后 prepareRuntimeSkills 读到新名称，且不返回陈旧数据', () => {
+    const paths = setup()
+    const builtin = listGlobalSkills()[0]!
+    const copy = copyGlobalSkillToUserGlobal(builtin.skillId, 'cache-user')
+    const userDir = join(paths.global, 'user', copy.skillId)
+    const before = prepareRuntimeSkills('cache-user-ws')
+    expect(before.skills.find((s) => s.slug === 'cache-user')).toBeDefined()
+
+    // 外部直接改写 manifest（模拟 writeManifest / 手工编辑）：name 存在 manifest 里，
+    // 缓存必须按文件签名失效，读到新名称与版本。
+    const manifestPath = join(userDir, 'skill-library.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, name: '缓存用户改名', version: '2.0.0' }), 'utf-8')
+    const after = prepareRuntimeSkills('cache-user-ws')
+    expect(after.skills.find((s) => s.slug === 'cache-user')?.name).toBe('缓存用户改名')
+    expect(after.skills.find((s) => s.slug === 'cache-user')?.version).toBe('2.0.0')
+  })
+
+  test('同名解析结果不因调用方修改而污染缓存', () => {
+    const paths = setup()
+    const builtin = listGlobalSkills().find((s) => s.type === 'builtin-meta')!
+    // 打开两个 workspace 验证同名解析稳定：builtin 与 user-global 均会进入 globals
+    const copy = copyGlobalSkillToUserGlobal(builtin.skillId, 'cache-copy')
+    const resolved = resolveEffectiveSkills('override-ws').filter((s) => s.slug === 'cache-copy')
+    expect(resolved).toHaveLength(1)
+    expect(resolved[0]?.path).toContain(join('user', copy.skillId))
+
+    // 修改返回值不得污染缓存
+    const originalName = resolved[0]!.name
+    resolved[0]!.name = '被调用方改动'
+    expect(resolveEffectiveSkills('override-ws').find((s) => s.slug === 'cache-copy')?.name).toBe(originalName)
+  })
+
+  test('inactive 目录：仅 includeInactive 扫描生效，激活/停用后自动刷新', () => {
+    const paths = setup()
+    const slug = 'cache-inactive'
+    const inactiveRoot = join(paths.workspaces, slug, 'skills-inactive')
+    mkdirSync(inactiveRoot, { recursive: true })
+    mkdirSync(join(inactiveRoot, 'sleepy'), { recursive: true })
+    writeFileSync(join(inactiveRoot, 'sleepy', 'SKILL.md'), '---\nname: Sleepy\nversion: 1.0.0\n---\n', 'utf-8')
+
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'sleepy')).toBe(false)
+    // 激活：从 inactive 目录挪到 active 目录
+    const activeRoot = join(paths.workspaces, slug, 'skills')
+    mkdirSync(activeRoot, { recursive: true })
+    renameSync(join(inactiveRoot, 'sleepy'), join(activeRoot, 'sleepy'))
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'sleepy')).toBe(true)
+
+    // 再停用：拷回 inactive 并删 active
+    mkdirSync(join(inactiveRoot, 'sleepy'), { recursive: true })
+    writeFileSync(join(inactiveRoot, 'sleepy', 'SKILL.md'), '---\nname: Sleepy\nversion: 1.0.0\n---\n', 'utf-8')
+    rmSync(join(activeRoot, 'sleepy'), { recursive: true, force: true })
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'sleepy')).toBe(false)
+  })
+})
+
+describe('inactive 扫描缓存键（P0-5b 回归）', () => {
+  test('先扫 active-only 再扫 all：inactive Skill 不丢；交错调用不互相污染', () => {
+    const paths = setup()
+    const slug = 'cache-inactive-order'
+    const inactiveRoot = join(paths.workspaces, slug, 'skills-inactive')
+    mkdirSync(inactiveRoot, { recursive: true })
+    mkdirSync(join(inactiveRoot, 'sleepy'), { recursive: true })
+    writeFileSync(join(inactiveRoot, 'sleepy', 'SKILL.md'), '---\nname: Sleepy\nversion: 1.0.0\n---\n', 'utf-8')
+
+    // 多次交错调用：resolveEffectiveSkills 内部会同时走 active-only 与 all 两次扫描
+    for (let i = 0; i < 3; i += 1) {
+      const resolved = resolveEffectiveSkills(slug)
+      // inactive Skill 不会出现在有效解析里（它是 inactive 的）
+      expect(resolved.some((s) => s.slug === 'sleepy')).toBe(false)
+    }
+
+    // 直接把 copy 成 active：应立刻出现（active-only 扫描含它）
+    const activeRoot = join(paths.workspaces, slug, 'skills')
+    mkdirSync(join(activeRoot, 'awake'), { recursive: true })
+    writeFileSync(join(activeRoot, 'awake', 'SKILL.md'), '---\nname: Awake\nversion: 1.0.0\n---\n', 'utf-8')
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'awake')).toBe(true)
+    expect(resolveEffectiveSkills(slug).some((s) => s.slug === 'sleepy')).toBe(false)
+  })
+})

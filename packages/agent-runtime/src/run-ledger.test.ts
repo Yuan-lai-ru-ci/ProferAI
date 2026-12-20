@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { TaskStatus, deriveTaskState, type AgentTask } from '@profer/agent-fabric'
 import {
-  AgentRunLedger, createInMemoryRunLedgerPort,
-  type RunLedgerPort, type RunLedgerSnapshot, type TaskTrigger,
+  AgentRunLedger, createInMemoryRunLedgerPort, computeRunLedgerRetention, DEFAULT_RUN_LEDGER_RETENTION,
+  type AgentRun, type RunEvent, type RunLedgerPort, type RunLedgerSnapshot, type TaskTrigger,
 } from './run-ledger'
 
 function trigger(id: string, kind: TaskTrigger['kind'] = 'user_message'): TaskTrigger {
@@ -187,5 +187,122 @@ describe('AgentRunLedger 生命周期与持久事实', () => {
     expect(() => ledger.resume('queued', trigger('resume', 'resume'))).toThrow()
     expect(() => ledger.wait('queued', { type: 'request', id: 'approval' })).toThrow()
     expect(port.load()).toEqual(snapshot)
+  })
+})
+
+function retentionRun(id: string, status: AgentRun['status'], createdAt: number, finishedAt?: number): AgentRun {
+  return {
+    schemaVersion: 1, id, triggerId: `trigger-${id}`, executorRef: 'agent', runtime: 'pi', status, createdAt,
+    ...(finishedAt !== undefined ? { finishedAt } : {}),
+  }
+}
+function retentionEvent(id: string, runId: string, at: number): RunEvent {
+  return { schemaVersion: 1, id, runId, type: 'queued', at }
+}
+
+function retentionSnapshot(runs: AgentRun[], events: RunEvent[], triggers: TaskTrigger[] = runs.map((item) => trigger(item.triggerId))): RunLedgerSnapshot {
+  return { schemaVersion: 1, triggers, runs, events }
+}
+
+describe('Run ledger 保留裁剪（P0-5c）', () => {
+  test('超过 maxRuns 的终态 run 连同不再引用的 trigger/event 一起归档，保留 run 的引用完整性不破', () => {
+    // 4 条终态 run、1 条非终态；maxRuns=2 时应归档最旧 2 条终态，非终态永不裁剪。
+    const runs = [
+      retentionRun('old-1', 'completed', 1, 2), retentionRun('old-2', 'failed', 3, 4),
+      retentionRun('new-1', 'completed', 5, 6), retentionRun('new-2', 'stopped', 7, 8),
+      retentionRun('live', 'running', 9),
+    ]
+    const events = runs.flatMap((item) => [retentionEvent(`e-${item.id}-a`, item.id, item.createdAt), retentionEvent(`e-${item.id}-b`, item.id, item.createdAt + 1)])
+    const input = retentionSnapshot(runs, events)
+    const { keep, archived } = computeRunLedgerRetention(input, { maxRuns: 2, now: 100 })
+    expect(keep.runs.map((item) => item.id)).toEqual(['new-1', 'new-2', 'live'])
+    expect(archived.runs.map((item) => item.id)).toEqual(['old-1', 'old-2'])
+    // 归档 run 的 trigger/event 全量进入归档；主快照和归档各自引用完整。
+    expect(archived.triggers.map((item) => item.id)).toEqual(['trigger-old-1', 'trigger-old-2'])
+    expect(archived.events.filter((item) => item.runId.startsWith('old-')).length).toBe(4)
+    expect(keep.events.every((item) => keep.runs.some((r) => r.id === item.runId))).toBe(true)
+    expect(archived.events.every((item) => archived.runs.some((r) => r.id === item.runId))).toBe(true)
+    expect(keep.triggers.map((item) => item.id)).toEqual(['trigger-new-1', 'trigger-new-2', 'trigger-live'])
+    // 顺序保持原相对顺序。
+    expect(keep.runs.map((item) => item.createdAt)).toEqual([5, 7, 9])
+    expect(archived.runs.map((item) => item.createdAt)).toEqual([1, 3])
+  })
+
+  test('超过 maxAgeMs 的终态 run 被归档；非终态即使很老也不动；同 run 追加 trigger 被保留引用', () => {
+    const runs = [retentionRun('stale', 'completed', 1, 10), retentionRun('fresh', 'completed', 950, 960), retentionRun('queued-old', 'queued', 1)]
+    const events: RunEvent[] = [
+      retentionEvent('e-stale', 'stale', 11),
+      { schemaVersion: 1, id: 'e-fresh-input', runId: 'fresh', triggerId: 'extra-input', type: 'input_attached', at: 961 },
+      retentionEvent('e-fresh-done', 'fresh', 962),
+    ]
+    const input = retentionSnapshot(runs, events, [trigger('trigger-stale'), trigger('trigger-fresh'), trigger('trigger-queued-old'), trigger('extra-input')])
+    const { keep, archived } = computeRunLedgerRetention(input, { maxAgeMs: 100, now: 1_000 })
+    expect(keep.runs.map((item) => item.id)).toEqual(['fresh', 'queued-old'])
+    expect(archived.runs.map((item) => item.id)).toEqual(['stale'])
+    // extra-input 仍被保留 run 的事件引用，不能归档。
+    expect(keep.triggers.map((item) => item.id)).toEqual(['trigger-fresh', 'trigger-queued-old', 'extra-input'])
+    expect(archived.triggers.map((item) => item.id)).toEqual(['trigger-stale'])
+    expect(archived.events.map((item) => item.id)).toEqual(['e-stale'])
+  })
+
+  test('归档 run 的 events 全部随其 run 进归档，保留 run 的 events 全量留在主快照', () => {
+    // maxRuns 只数终态 run：2 条终态 run 中保留最新的 1 条，最旧的归档；非终态 run 不占上限。
+    const runs = [retentionRun('old', 'completed', 1, 2), retentionRun('mid', 'completed', 3, 4), retentionRun('live', 'running', 5)]
+    const events = [
+      retentionEvent('e-old-1', 'old', 10), retentionEvent('e-old-2', 'old', 20),
+      retentionEvent('e-mid-1', 'mid', 30), retentionEvent('e-live-1', 'live', 40), retentionEvent('e-live-2', 'live', 50),
+    ]
+    const { keep, archived } = computeRunLedgerRetention(retentionSnapshot(runs, events), { maxRuns: 1, now: 100 })
+    expect(keep.runs.map((item) => item.id)).toEqual(['mid', 'live'])
+    expect(archived.runs.map((item) => item.id)).toEqual(['old'])
+    expect(keep.events.map((item) => item.id)).toEqual(['e-mid-1', 'e-live-1', 'e-live-2'])
+    expect(archived.events.map((item) => item.id)).toEqual(['e-old-1', 'e-old-2'])
+  })
+
+  test('maxRuns 只统计终态 run：单个终态 run 不会被裁剪，非终态永远保留', () => {
+    const runs = [retentionRun('only-terminal', 'completed', 1, 2), retentionRun('live', 'queued', 3)]
+    const events = [retentionEvent('e-only', 'only-terminal', 10), retentionEvent('e-live', 'live', 20)]
+    const { keep, archived } = computeRunLedgerRetention(retentionSnapshot(runs, events), { maxRuns: 1, now: 100 })
+    expect(keep.runs.map((item) => item.id)).toEqual(['only-terminal', 'live'])
+    expect(archived.runs).toEqual([])
+    expect(archived.events).toEqual([])
+  })
+
+  test('没有任何可裁剪记录时保持原快照引用；未启用策略时不裁剪；默认策略常量存在且为正数', () => {
+    expect(DEFAULT_RUN_LEDGER_RETENTION.maxRuns).toBeGreaterThan(0)
+    expect(DEFAULT_RUN_LEDGER_RETENTION.maxAgeMs).toBeGreaterThan(0)
+    const fresh = retentionSnapshot([retentionRun('one', 'completed', 1, 2)], [retentionEvent('e1', 'one', 2)])
+    // 未达阈值：无裁剪，不复用新对象。
+    expect(computeRunLedgerRetention(fresh, { maxRuns: 10, now: 100 }).keep).toBe(fresh)
+    // 空策略：等价于不裁剪。
+    expect(computeRunLedgerRetention(fresh, {}).keep).toBe(fresh)
+  })
+
+  test('内存端口以 retention 选项接入：端口 save 内部完成裁剪 + 归档，保存失败保留原状', () => {
+    const archival: RunLedgerSnapshot[] = []
+    const port: RunLedgerPort = createInMemoryRunLedgerPort({
+      retention: { maxRuns: 1, now: 100, archive: { archive: (records) => { archival.push(records) } } },
+    })
+    const a = retentionSnapshot([retentionRun('r1', 'completed', 1, 2)], [retentionEvent('e1', 'r1', 2)])
+    port.save(a)
+    const b: RunLedgerSnapshot = {
+      schemaVersion: 1,
+      triggers: [...a.triggers, trigger('trigger-r2')],
+      runs: [...a.runs, retentionRun('r2', 'completed', 3, 4)],
+      events: [...a.events, retentionEvent('e2', 'r2', 4)],
+    }
+    port.save(b)
+    expect(port.load().runs.map((item) => item.id)).toEqual(['r2'])
+    expect(port.load().triggers.map((item) => item.id)).toEqual(['trigger-r2'])
+    expect(archival).toHaveLength(1)
+    expect(archival[0]?.runs.map((item) => item.id)).toEqual(['r1'])
+    expect(archival[0]?.events.map((item) => item.id)).toEqual(['e1'])
+    // 归档抛错：端口保存失败，快照保持原状。
+    const failing: RunLedgerPort = createInMemoryRunLedgerPort({
+      retention: { maxRuns: 1, now: 100, archive: { archive: () => { throw new Error('归档失败') } } },
+    })
+    failing.save(a)
+    expect(() => failing.save(b)).toThrow('归档失败')
+    expect(failing.load()).toEqual(a)
   })
 })
