@@ -248,7 +248,7 @@ import { listAgentPresets, listGlobalAgentPresets, getDefaultPresetId, setDefaul
 import { getAgentSessionNavigationIndex } from './lib/agent-navigation-index'
 import type { SessionIndexRepairInput, SessionIndexStatus } from './lib/agent-session-index'
 import { createHandoffSession } from './lib/session-handoff-service'
-import { getAgentWorkPolicy, getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
+import { getAgentWorkPolicy, getAgentContextUsageSnapshot, onAgentRunComplete, runAgent, stopAgent, stopAgentAndWait, stopGoalRunAndWait, isGoalRunActive, generateAgentTitle, regenerateAgentTitle, saveFilesToAgentSession, saveFilesToWorkspaceFiles, isAgentSessionActive, detachParkedAgentSession, prepareAgentSessionConfigurationChange, queueAgentMessage, updateAgentPermissionMode, restoreActiveAgentStreams, registerWebContents, getSessionWebContents, getAgentRuntimeCapabilities, getAgentTaskOutput, stopAgentTask, emitSessionStreamEvent, agentCatalogInvalidationPublisher, type AgentStopOutcome } from './lib/agent-service'
 import { registerTurnSuggestionService, getPersistedTurnSuggestion, clearPersistedTurnSuggestion } from './lib/turn-suggestion-service'
 import { publishAgentSessionProjection, setAgentSessionUnread, updateAgentSessionUiMeta } from './lib/agent-session-ui-projection-publisher'
 import { requestSessionDeletion, requestSessionDeletions, resumePendingSessionDeletions, waitForSessionDeletions } from './lib/agent-session-deletion-service'
@@ -2365,6 +2365,7 @@ export function registerIpcHandlers(): void {
     if (!session) throw new Error('会话不存在')
     if (expectedRevision !== undefined && (session.revision ?? 0) !== expectedRevision) throw new Error('REVISION_CONFLICT: 会话状态已更新，请刷新后重试')
     if (isAgentSessionActive(sessionId)) throw new Error('Agent 正在运行，完成后再切换预设')
+    await prepareAgentSessionConfigurationChange(sessionId)
     const updated = rebindAgentSessionPreset(sessionId, reference)
     publishAgentSessionProjection(updated)
     return updated
@@ -2393,6 +2394,7 @@ export function registerIpcHandlers(): void {
       if (!session) throw new Error('会话不存在')
       if (expectedRevision !== undefined && (session.revision ?? 0) !== expectedRevision) throw new Error('REVISION_CONFLICT: 会话状态已更新，请刷新后重试')
       if (isAgentSessionActive(sessionId)) throw new Error('Agent 正在运行，完成后再切换预设')
+      await prepareAgentSessionConfigurationChange(sessionId)
       // 按会话所属工作区解析；存在性校验：未知 ID 报错而非静默回退 standard
       const workspaceSlug = session.workspaceId ? getAgentWorkspace(session.workspaceId)?.slug : undefined
       const resolved = getAgentPreset(workspaceSlug, presetId)
@@ -2699,6 +2701,7 @@ export function registerIpcHandlers(): void {
       if (isAgentSessionActive(id)) {
         throw new Error('Agent 正在运行，完成后再切换模型')
       }
+      await prepareAgentSessionConfigurationChange(id)
       const localCoreClient = getLocalCoreClient()
       if (localCoreClient || isLocalCoreEnabled()) {
         if (!localCoreClient) throw new Error('本地Core未就绪')
@@ -2917,10 +2920,9 @@ export function registerIpcHandlers(): void {
       // （STREAM_COMPLETE 在 finally 之前发送），短暂等待后重试一次
       if (isAgentSessionActive(input.sessionId)) {
         await new Promise((r) => setTimeout(r, 500))
-        if (isAgentSessionActive(input.sessionId)) {
-          throw new Error('会话正在运行中，请停止后再迁移')
-        }
+        if (isAgentSessionActive(input.sessionId)) throw new Error('会话正在运行中，请停止后再迁移')
       }
+      await detachParkedAgentSession(input.sessionId)
       return moveSessionToWorkspace(input.sessionId, input.targetWorkspaceId)
     }
   )
@@ -3046,6 +3048,7 @@ export function registerIpcHandlers(): void {
     async (_, input: ForkSessionInput): Promise<AgentSessionMeta> => {
       const coreFork = await forkCoreNative(input)
       if (coreFork) return coreFork
+      await detachParkedAgentSession(input.sessionId)
       const session = await forkAgentSession(input)
       // Fork 直接在 session manager 内创建元数据，绕过 CREATE_SESSION 的镜像生命周期。
       // 将它作为新的桌面会话处理，确保 Pi fork 也会立即获得可双向续聊的飞书群。
@@ -4227,6 +4230,7 @@ export function registerIpcHandlers(): void {
       if (core) return core
       if (!getAgentSessionMeta(sessionId)) throw new Error(`Agent 会话不存在: ${sessionId}`)
       if (isAgentSessionActive(sessionId)) throw new Error('Agent 正在运行，完成后再切换快速模式')
+      await prepareAgentSessionConfigurationChange(sessionId)
       return updateAgentSessionUiMeta(sessionId, { codexFastMode: enabled })
     },
   )
@@ -4245,6 +4249,7 @@ export function registerIpcHandlers(): void {
       if (core) return core
       if (!getAgentSessionMeta(sessionId)) throw new Error(`Agent 会话不存在: ${sessionId}`)
       if (isAgentSessionActive(sessionId)) throw new Error('Agent 正在运行，完成后再切换推理档位')
+      await prepareAgentSessionConfigurationChange(sessionId)
       return updateAgentSessionUiMeta(sessionId, { openAIThinkingLevel: level })
     },
   )
@@ -4263,6 +4268,7 @@ export function registerIpcHandlers(): void {
       if (core) return core
       if (!getAgentSessionMeta(sessionId)) throw new Error(`Agent 会话不存在: ${sessionId}`)
       if (isAgentSessionActive(sessionId)) throw new Error('Agent 正在运行，完成后再切换思考强度')
+      await prepareAgentSessionConfigurationChange(sessionId)
       return updateAgentSessionUiMeta(sessionId, { agentEffort: effort })
     },
   )

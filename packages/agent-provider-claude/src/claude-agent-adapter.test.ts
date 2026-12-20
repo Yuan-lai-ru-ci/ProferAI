@@ -572,6 +572,71 @@ describe('Claude provider：终态、取消与清理', () => {
     })
   }
 
+  async function park(harness: Harness) {
+    const stream = harness.adapter.query(baseInput('park'))[Symbol.asyncIterator]()
+    const first = stream.next()
+    await waitUntil(() => harness.double.state.options !== undefined)
+    const hooks = harness.double.state.options!.hooks as {
+      Stop: Array<{ hooks: Array<(input: unknown) => Promise<unknown>> }>
+      UserPromptSubmit: Array<{ hooks: Array<(input: unknown) => Promise<unknown>> }>
+    }
+    await hooks.Stop[0]!.hooks[0]!({ background_tasks: [{ task_id: 'bg' }] })
+    harness.double.push({ type: 'result', terminal_reason: 'completed' })
+    expect((await first).value._keepChannelOpenForTasks).toBe(true)
+    return { stream, hooks }
+  }
+
+  test('后台进度持续到达也不能续期，超预算只通知一次并结束 SDK', async () => {
+    const notices: string[] = []
+    const harness = createHarness({ backgroundWaitMs: 30, onDetachedResult: (_, text) => notices.push(text) })
+    let progress: ReturnType<typeof setInterval> | undefined
+    try {
+      const { stream } = await park(harness)
+      progress = setInterval(() => harness.double.push({ type: 'system', subtype: 'task_progress', task_id: 'bg' }), 5)
+      while (!(await stream.next()).done) expect(notices).toHaveLength(0)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toContain('可能中断')
+      expect(harness.double.state.closeCalls).toBe(1)
+    } finally { clearInterval(progress); harness.dispose() }
+  })
+
+  test('后台完成但宿主拒绝接管，仅通知结果，不透传续轮', async () => {
+    const notices: string[] = []
+    const harness = createHarness({ backgroundWaitMs: 500, beforeBackgroundWake: () => false,
+      onDetachedResult: (_, text) => notices.push(text) })
+    try {
+      const { stream } = await park(harness)
+      harness.double.push({ type: 'system', subtype: 'task_notification', task_id: 'bg', summary: '完成构建' })
+      expect((await stream.next()).done).toBe(true)
+      expect(notices[0]).toContain('完成构建')
+      expect(harness.double.state.closeCalls).toBe(1)
+    } finally { harness.dispose() }
+  })
+
+  for (const source of ['user', 'schedule_wakeup']) {
+    test(`${source} 接管后取消旧预算，后续任务通知不重复申请运行权`, async () => {
+      const claims: string[] = []
+      const harness = createHarness({ backgroundWaitMs: 20, beforeBackgroundWake: id => { claims.push(id); return true } })
+      try {
+        const { stream, hooks } = await park(harness)
+        if (source === 'user') {
+          await harness.adapter.sendQueuedMessage('park', {
+            type: 'user', message: { role: 'user', content: '继续' }, parent_tool_use_id: null,
+            session_id: 'park', uuid: 'queued-1', priority: 'now',
+          })
+        } else {
+          await hooks.UserPromptSubmit[0]!.hooks[0]!({ source })
+        }
+        await new Promise(resolve => setTimeout(resolve, 40))
+        expect(harness.double.state.closeCalls).toBe(0)
+        harness.double.push({ type: 'system', subtype: 'task_notification', task_id: 'bg' })
+        expect((await stream.next()).done).toBe(false)
+        expect(claims).toEqual(source === 'user' ? [] : ['park'])
+        await stream.return?.()
+      } finally { harness.dispose() }
+    })
+  }
+
   test('Given Stop hook 观察到后台任务 When 本轮主体结束 Then 保持通道并标注软空闲', async () => {
     const harness = createHarness()
     try {

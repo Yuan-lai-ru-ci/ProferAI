@@ -49,14 +49,21 @@ describe('provider chip-only 观察接线', () => {
       }
       expect(options.onFileChangeObserved).toBeFunction()
       options.onFileChangeObserved('tool-1', { path: '/fixture/project/a.ts', source: runtime === 'pi' ? 'bash' : 'write' })
-      options.onFileChangeObserved('tool-1', { path: '/fixture/storage/tmp.png', source: 'write' })
+      options.onFileChangeObserved('tool-1', { path: '/fixture/storage/.context/tmp.png', source: 'write' })
+      options.onFileChangeObserved('tool-1', { path: '/fixture/storage/report.md', source: 'write' })
+      options.onFileChangeObserved('tool-1', { path: '/fixture/storage/.runtime/state', source: 'write' })
       expect(shadow).toEqual([])
       const message = {
         type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'ok' }] },
       } as SDKMessage
       const attached = fileWriteChips.attach(sessionId, message)
-      expect(attached).toMatchObject({ message: { content: [{ proferFileChanges: [{ path: '/fixture/project/a.ts', source: runtime === 'pi' ? 'bash' : 'write' }] }] } })
+      expect(attached).toMatchObject({ message: { content: [{ proferFileChanges: [{ path: '/fixture/project/a.ts', source: runtime === 'pi' ? 'bash' : 'write' }, { path: '/fixture/storage/report.md', source: 'write' }] }] } })
       if (runtime === 'pi') {
+        options.onFileWrite!('tool-1', { path: '/fixture/storage/result.png', source: 'write' })
+        expect(fileWriteChips.attach(sessionId, message)).toMatchObject({
+          message: { content: [{ proferFileChanges: [{ path: '/fixture/storage/result.png', source: 'write' }] }] },
+        })
+        expect(shadow).toEqual([])
         options.onFileWrite!('tool-2', { path: '/fixture/project/b.ts', source: 'edit' })
         expect(shadow).toEqual([{ toolUseId: 'tool-2', path: '/fixture/project/b.ts', source: 'edit' }])
       }

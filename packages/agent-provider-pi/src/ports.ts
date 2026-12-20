@@ -8,6 +8,7 @@
  */
 
 import type { PiModelRegistryHost } from './pi/model-registry'
+import type { BackgroundCommandSnapshot } from '@profer/shared'
 import type { BackgroundTaskPort, CommandExecutionPort, ProcessRegistrationPort } from '@profer/agent-runtime'
 
 /** 宿主事实注入；未提供时退化为无外部副作用的默认行为（与 runtime 原默认值一致）。 */
@@ -64,6 +65,9 @@ export interface PiAgentAdapterPorts {
   commands?: CommandExecutionPort
   /** 后台任务端口；TaskOutput / TaskStop 与 shell 后台任务依赖它。 */
   backgroundTasks?: BackgroundTaskPort
+  backgroundWaitMs?: number
+  beforeBackgroundWake?: (sessionId: string) => boolean
+  onDetachedResult?: (sessionId: string, snapshot: BackgroundCommandSnapshot, output: string) => void
   /** 进程注册端口；用于把 agent 拉起的子进程登记到宿主进程表。 */
   processRegistration?: ProcessRegistrationPort
   /** 宿主事实注入。 */

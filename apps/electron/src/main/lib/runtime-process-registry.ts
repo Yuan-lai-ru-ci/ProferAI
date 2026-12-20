@@ -118,15 +118,16 @@ export function registerPendingPiRuntimeProcess(
   cwd: string,
   launcher: 'bash' | 'powershell' | 'wsl' = 'bash',
   shellPid?: number,
+  persistent = false,
 ): RuntimeProcessRecord | undefined {
-  const likelyService = isLongRunningServiceCommand(command)
+  const likelyService = persistent || isLongRunningServiceCommand(command)
   // 只登记长期运行的服务命令；短命令/工具命令（git diff、测试等）不进登记表、不落盘、不调度巡检。
   if (!likelyService) return undefined
   const serviceCwd = resolveServiceWorkingDirectory(command, cwd)
   const data = load()
   const now = Date.now()
   // Avoid duplicate records caused by a retry or duplicate tool event in a short window.
-  const existing = data.records.find((r) => r.sessionId === sessionId && r.command === command && r.cwd === serviceCwd && r.launcher === launcher
+  const existing = !persistent && data.records.find((r) => r.sessionId === sessionId && r.command === command && r.cwd === serviceCwd && r.launcher === launcher
     && r.status !== 'exited' && now - r.launchedAt < 15_000)
   if (existing) {
     // A pre-spawn observation may already exist. Upgrade it as soon as Profer's

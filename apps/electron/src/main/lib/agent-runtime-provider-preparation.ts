@@ -5,7 +5,7 @@ import type {
   AgentRuntimeQuery,
 } from '@profer/agent-runtime'
 import { homedir } from 'node:os'
-import { canonicalAgentToolName, type ProferPermissionMode } from '@profer/shared'
+import { isInternalChipPath, canonicalAgentToolName, type ProferPermissionMode } from '@profer/shared'
 import { buildAgentSdkEnv } from './agent-sdk-env'
 import { resolveHostAgentRuntimeEnv } from './agent-runtime-env-host'
 import { resolveSDKCliPath } from './agent-sdk-cli-path'
@@ -133,7 +133,7 @@ export function createElectronProviderQueryPreparation(
       } catch { /* chip 展示增强不能让布局缺失的查询失败，Renderer 仍会按 draftRoot 过滤 */ }
       // 观察只进入消息 chip；尤其 Bash 快照不能升级为 Shadow 或 rewind 的写入证据。
       const onFileChangeObserved = (toolCallId: string, fact: { path: string; source: string }): void => {
-        if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
+        if (isInternalChipPath(fact.path, chipStorageDir)) return
         fileWriteChips.record(input.sessionId, toolCallId, fact)
       }
       if (input.runtime === 'claude') {
@@ -263,8 +263,9 @@ export function createElectronProviderQueryPreparation(
             }
           : {}),
         onFileWrite: (toolCallId: string, fact: { path: string; source: string }) => {
-          if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
           onFileChangeObserved(toolCallId, fact)
+          // 展示范围扩大不改变 Shadow 的证据边界。
+          if (chipStorageDir && isPathInsideDirectory(fact.path, chipStorageDir)) return
           piShadowLedger?.push({
             toolUseId: toolCallId,
             path: fact.path,

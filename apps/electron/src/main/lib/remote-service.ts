@@ -40,7 +40,7 @@ import { app, BrowserWindow } from 'electron'
 
 import { AGENT_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, DEFAULT_AGENT_RUNTIME, normalizeAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, type AgentSessionMeta } from '@profer/shared'
 import type { AgentRuntime, AgentSendInput } from '@profer/shared'
-import { agentEventBus, runAgentHeadless, runAgentRuntimeHeadless, peekAgentRunClaimFailureForSession, describeAgentRunRejection, stopAgent, isAgentSessionActive, listActiveAgentRuntimeContexts, updateAgentPermissionMode, queueAgentMessage, regenerateAgentTitle, saveFilesToAgentSession } from './agent-service'
+import { agentEventBus, runAgentHeadless, runAgentRuntimeHeadless, peekAgentRunClaimFailureForSession, describeAgentRunRejection, stopAgent, isAgentSessionActive, getAgentSessionActivity, prepareAgentSessionConfigurationChange, listActiveAgentRuntimeContexts, updateAgentPermissionMode, queueAgentMessage, regenerateAgentTitle, saveFilesToAgentSession } from './agent-service'
 import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, undoAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './agent-rewind-gateway'
 import { publishAgentSessionProjection, setAgentSessionUnread, updateAgentSessionUiMeta } from './agent-session-ui-projection-publisher'
 import { buildArchiveToggleUpdates } from './agent-unread-policy'
@@ -795,7 +795,9 @@ export function buildSessionItem(s: ReturnType<typeof listAgentSessions>[number]
     pinned: s.pinned,
     archived: s.archived,
     draft: s.draft,
-    active: isAgentSessionActive(s.id),
+    active: getAgentSessionActivity(s.id).active,
+    parked: getAgentSessionActivity(s.id).parked,
+    serviceRunning: getAgentSessionActivity(s.id).serviceRunning,
   }
 }
 
@@ -1314,7 +1316,8 @@ export async function handleRemoteCommand(
             completedButUnconfirmed: meta.completedButUnconfirmed ?? false,
             createdAt: meta.createdAt,
             updatedAt: meta.updatedAt,
-            active: isAgentSessionActive(id),
+            parked: getAgentSessionActivity(id).parked,
+            serviceRunning: getAgentSessionActivity(id).serviceRunning,
           },
           messages: projectSdkMessagesToPocketView(getAgentSessionSDKMessages(id)),
         },
@@ -1385,6 +1388,7 @@ export async function handleRemoteCommand(
       const modelRevisionError = validateExpectedRevision(parsed, sessionId)
       if (modelRevisionError) return modelRevisionError
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换模型' }
+      await prepareAgentSessionConfigurationChange(sessionId)
       const session = getAgentSessionMeta(sessionId)
       if (!session) return { ok: false, error: '会话不存在' }
       if (channelId) {
@@ -1419,6 +1423,7 @@ export async function handleRemoteCommand(
       if (normalizeAgentRuntime(meta.agentRuntime) === runtime) return { ok: true, data: buildSessionItem(meta) }
       if (!canSelectAgentSessionRuntime(meta)) return { ok: false, error: AGENT_SESSION_RUNTIME_LOCKED_MESSAGE }
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 已开始运行，内核选择已固定' }
+      await prepareAgentSessionConfigurationChange(sessionId)
       const updated = updateAgentSessionUiMeta(sessionId, { agentRuntime: runtime })
       return { ok: true, data: buildSessionItem(updated) }
     }
@@ -1484,6 +1489,7 @@ export async function handleRemoteCommand(
       const presetRevisionError = validateExpectedRevision(parsed, sessionId)
       if (presetRevisionError) return presetRevisionError
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换预设' }
+      await prepareAgentSessionConfigurationChange(sessionId)
       // 按会话所属工作区解析；存在性校验：未知 ID 报错而非静默回退 standard（与桌面 UPDATE_SESSION_PRESET 同语义）
       const workspaceSlug = session.workspaceId ? getAgentWorkspace(session.workspaceId)?.slug : undefined
       const resolved = getAgentPreset(workspaceSlug, presetId)
@@ -1950,6 +1956,7 @@ export async function handleRemoteCommand(
       }
       if (!getAgentSessionMeta(sessionId)) return { ok: false, error: `Agent 会话不存在: ${sessionId}` }
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换推理档位' }
+      await prepareAgentSessionConfigurationChange(sessionId)
       const updated = updateAgentSessionUiMeta(sessionId, { openAIThinkingLevel: level as import('@profer/shared').AgentThinkingLevel | null })
       return { ok: true, data: buildSessionItem(updated) }
     }
@@ -1965,6 +1972,7 @@ export async function handleRemoteCommand(
       }
       if (!getAgentSessionMeta(sessionId)) return { ok: false, error: `Agent 会话不存在: ${sessionId}` }
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换思考强度' }
+      await prepareAgentSessionConfigurationChange(sessionId)
       const updated = updateAgentSessionUiMeta(sessionId, { agentEffort: effort as import('@profer/shared').AgentEffort | null })
       return { ok: true, data: buildSessionItem(updated) }
     }

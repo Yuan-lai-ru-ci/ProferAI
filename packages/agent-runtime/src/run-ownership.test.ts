@@ -271,3 +271,26 @@ describe('双向竞争：共享登记表下的跨引擎互斥', () => {
     expect(holdingStarts).toBe(1)
   })
 })
+
+test('旧链字符串 token：拆通道同步阻止续轮，等入口释放；陈旧唤醒不接管新驻留', async () => {
+  const registry = new AgentRunOwnershipRegistry({ desktopParking: true })
+  const sessionId = 'parked-legacy'
+  const runtime = 'claude' as const
+  let closes = 0
+  registry.claim({ sessionId, runtime, token: 'old' })
+  registry.park(sessionId, 'old', async () => { closes++ })
+  const done = registry.detachParkedChannel(sessionId)
+  expect(registry.detachParkedChannel(sessionId)).toBe(done)
+  expect(closes).toBe(1)
+  expect(registry.resumeForToken(sessionId, 'old')).toBe(false)
+  expect(registry.claim({ sessionId, runtime }).ok).toBe(false)
+  registry.release(sessionId, 'old')
+  await done
+  registry.claim({ sessionId, runtime, token: 'new' })
+  registry.park(sessionId, 'new', async () => {})
+  expect(registry.resumeForToken(sessionId, 'old')).toBe(false)
+  expect(registry.release(sessionId, 'old')).toBe(false)
+  expect(registry.isParked(sessionId)).toBe(true)
+  expect(registry.release(sessionId, 'new')).toBe(true)
+  expect(registry.getSessionRunState(sessionId)).toBe('idle')
+})

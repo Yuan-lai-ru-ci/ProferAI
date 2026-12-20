@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder'
 import type { BackgroundTaskPort, CommandExecutionPort, CommandExecutionResult } from '@profer/agent-runtime'
 import type { BackgroundCommandSnapshot, GetTaskOutputResult } from '@profer/shared'
 import { isSameProcess, terminateProcessTreeGracefully } from './process-monitor'
-import { listOwnedRuntimeProcesses, markOwnedRuntimeProcessExited, type RuntimeProcessRecord } from './runtime-process-registry'
+import { registerPendingPiRuntimeProcess, listOwnedRuntimeProcesses, markOwnedRuntimeProcessExited, type RuntimeProcessRecord } from './runtime-process-registry'
 
 export type PiBackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped'
 
@@ -25,6 +25,7 @@ type StartRequest = Parameters<NonNullable<BackgroundTaskPort['startCommand']>>[
 interface CommandTask {
   sessionId: string
   snapshot: BackgroundCommandSnapshot
+  delivery?: 'detached' | 'notified' | 'disposed'
   spawned: boolean
   output: string
   truncated: boolean
@@ -55,9 +56,10 @@ export class PiBackgroundTaskManager {
   private readonly commands = new Map<string, CommandTask>()
   private readonly listeners = new Set<(sessionId: string) => void>()
   private readonly completionListeners = new Set<(sessionId: string, task: BackgroundCommandSnapshot, output: string) => void>()
+  private readonly detachedListeners = new Set<(sessionId: string, task: BackgroundCommandSnapshot, output: string) => void>()
   private readonly completionWaiters = new Map<string, Set<() => void>>()
 
-  constructor(private execution?: CommandExecutionPort) {}
+  constructor(private execution?: CommandExecutionPort, private readonly registerService = registerPendingPiRuntimeProcess) {}
 
   setExecution(execution: CommandExecutionPort): void {
     this.execution = execution
@@ -75,6 +77,29 @@ export class PiBackgroundTaskManager {
   onCommandCompleted(listener: (sessionId: string, task: BackgroundCommandSnapshot, output: string) => void): () => void {
     this.completionListeners.add(listener)
     return () => this.completionListeners.delete(listener)
+  }
+
+  onDetachedResult(listener: (sessionId: string, snapshot: BackgroundCommandSnapshot, output: string) => void): () => void {
+    this.detachedListeners.add(listener)
+    return () => this.detachedListeners.delete(listener)
+  }
+
+  // 终态与释放通道可按任一顺序发生；两边均尝试投递且只投递一次。
+  detachCommand(sessionId: string, taskId: string): void {
+    const task = this.commands.get(taskId)
+    if (task?.sessionId !== sessionId || task.delivery) return
+    task.delivery = 'detached'
+    this.notifyDetached(task)
+  }
+
+  private notifyDetached(task: CommandTask): void {
+    if (task.delivery !== 'detached' || task.snapshot.endedAt === undefined) return
+    task.delivery = 'notified'
+    const { snapshot, output } = this.commandResult(task)
+    for (const listener of this.detachedListeners) {
+      try { listener(task.sessionId, snapshot, output) }
+      catch (error) { console.warn('后台命令通知失败', error) }
+    }
   }
 
   waitForCommand(sessionId: string, taskId: string, signal?: AbortSignal): Promise<{ snapshot: BackgroundCommandSnapshot; output: string }> {
@@ -118,6 +143,10 @@ export class PiBackgroundTaskManager {
       try { wake() } catch (error) { console.warn('后台命令等待回调失败', error) }
     }
     this.completionWaiters.delete(task.snapshot.taskId)
+    if (task.delivery) {
+      this.notifyDetached(task)
+      return
+    }
     for (const listener of this.completionListeners) {
       try { listener(task.sessionId, { ...task.snapshot }, `${task.truncated ? '[前文已截断]\n' : ''}${task.output}`) }
       catch (error) { console.warn('后台命令完成回调失败', error) }
@@ -133,7 +162,7 @@ export class PiBackgroundTaskManager {
   async startCommand(request: StartRequest): Promise<BackgroundCommandSnapshot> {
     if (this.shuttingDown) throw new Error('应用正在退出，无法启动后台命令')
     const execution = this.execution
-    const { signal, callbacks, toolUseId, onResult, onBackgroundCommandStarted, ...input } = request
+    const { signal, persistent, callbacks, toolUseId, onResult, onBackgroundCommandStarted, ...input } = request
     const { sessionId, command } = input
     if (!execution || process.platform === 'win32' || input.runtime === 'claude' ||
       (input.launcher && input.launcher !== 'bash') || (input.runtimeEnv?.shellKind && input.runtimeEnv.shellKind !== 'posix') ||
@@ -141,7 +170,7 @@ export class PiBackgroundTaskManager {
     signal?.throwIfAborted()
     const taskId = `bg_${randomUUID()}`
     const handleId = randomUUID()
-    const snapshot: BackgroundCommandSnapshot = { taskId, toolUseId, command, startedAt: Date.now(), status: 'running' }
+    const snapshot: BackgroundCommandSnapshot = { kind: persistent ? 'service' : 'task', taskId, toolUseId, command, startedAt: Date.now(), status: 'running' }
     const task: CommandTask = { sessionId, snapshot, spawned: false, output: '', truncated: false }
     this.commands.set(taskId, task)
     const stdout = new StringDecoder('utf8')
@@ -168,6 +197,11 @@ export class PiBackgroundTaskManager {
             if (controller.signal.aborted) return
             signal?.removeEventListener('abort', abort)
             task.spawned = true
+            if (persistent) {
+              this.detachCommand(sessionId, taskId)
+              try { this.registerService(sessionId, command, input.cwd, 'bash', pid, true) }
+              catch (error) { console.warn('后台服务进程登记失败', error) }
+            }
             onBackgroundCommandStarted?.(taskId)
             ready()
             this.notify(sessionId)
@@ -177,9 +211,12 @@ export class PiBackgroundTaskManager {
           onStderr: data => { append(stderr.write(data)); callbacks?.onStderr?.(data) },
         },
       })
-    }).then(result => {
+    }).then(async result => {
       append(stdout.end() + stderr.end())
-      try { onResult?.(result) } catch (error) { console.warn('后台命令结果回调失败', error) }
+      try {
+        const facts = await onResult?.(result)
+        if (facts?.length) snapshot.proferFileChanges = facts
+      } catch (error) { console.warn('后台命令结果回调失败', error) }
       if (!task.spawned) throw new Error(result.stderr || (controller.signal.aborted ? '后台命令启动已取消' : '后台命令启动失败'))
       Object.assign(snapshot, outcome(result), { exitCode: result.exitCode })
     }).catch(error => {
@@ -214,6 +251,7 @@ export class PiBackgroundTaskManager {
   async disposeCommands(sessionId?: string): Promise<void> {
     if (sessionId === undefined) this.shuttingDown = true
     const tasks = [...this.commands.values()].filter(t => sessionId === undefined || t.sessionId === sessionId)
+    for (const task of tasks) task.delivery = 'disposed'
     await Promise.all(tasks.map(async task => {
       const active = task.active
       if (active) {

@@ -124,7 +124,8 @@ describe('runtime coordinator stream restore ownership', () => {
     const restoreBody = slice(source, 'export function restoreActiveAgentStreams(', 'function isMainRendererWindow(')
     expect(restoreBody).toContain('isAgentExecutionActive(sessionId)')
     expect(restoreBody).toContain('registerWebContents(sessionId, webContents)')
-    expect(restoreBody).toContain('const active = isAgentExecutionActive(sessionId)')
+    expect(restoreBody).toContain("const active = runState === 'running'")
+    expect(restoreBody).toContain("...(runState === 'parked' ? { parked: true } : {})")
     expect(restoreBody).toContain('active,')
   })
 
@@ -242,6 +243,7 @@ function restoreHarness(owner: unknown) {
     getSessionWebContents: () => owner,
     isSessionWindowContents: (target: unknown, _sessionId: string) => target === owner,
     runtimeContextStore: { list: () => [] },
+    getAgentSessionRunState: () => 'running',
     isAgentExecutionActive: () => true,
     registerWebContents: (sessionId: string) => { bindings.push(sessionId) },
     isTerminalBacklogEvent: () => false,

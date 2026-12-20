@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, ResourceLoader } from '@earendil-works/pi-coding-agent'
+import { PiBackgroundWait } from './pi/background-wait'
+import type { BackgroundTaskPort } from '@profer/agent-runtime'
 import { PiAgentAdapter } from './pi-agent-adapter'
 
 for (const priority of ['now', 'later'] as const) {
@@ -37,4 +39,37 @@ for (const priority of ['now', 'later'] as const) {
       } finally { sessions.clear(); adapter.dispose() }
     })
   }
+}
+
+const waitPort = {
+  waitForCommand: async (_sessionId: string, id: string, signal?: AbortSignal) => {
+    if (id === 'fast') return { snapshot: { taskId: id, status: 'completed' }, output: 'ok' }
+    return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(Error('取消'))))
+  },
+} as BackgroundTaskPort
+
+test('混合后台命令先完成者先唤醒，不阻塞到最慢命令；超预算不产生结果', async () => {
+  const stop = new AbortController()
+  expect(await new PiBackgroundWait().first(waitPort, 's', ['slow', 'fast'], 1000, stop.signal)).toMatchObject([{ taskId: 'fast' }])
+  expect(await new PiBackgroundWait().first(waitPort, 's', ['slow'], 5, stop.signal)).toEqual([])
+})
+
+for (const priority of ['now', 'later'] as const) {
+  test(`等待中 ${priority} 用户消息抢占自动续轮，由同一 prompt owner 消费`, async () => {
+    const adapter = new PiAgentAdapter({ backgroundWaitMs: 20 })
+    const parkedWait = new PiBackgroundWait()
+    const active = { session: {}, parkedWait }
+    const sessions = (adapter as unknown as { activeSessions: Map<string, typeof active> }).activeSessions
+    sessions.set('s', active)
+    const results = parkedWait.first(waitPort, 's', ['fast', 'slow'], 20, new AbortController().signal)
+    const accepted = adapter.sendQueuedMessage('s', {
+      type: 'user', message: { role: 'user', content: 'next' }, parent_tool_use_id: null, session_id: 's', priority,
+    })
+    expect(await results).toEqual([])
+    const user = parkedWait.takeUserPrompt()!
+    expect(await user.contentReady).toBe('next')
+    user.resolveAccepted()
+    await accepted
+    sessions.clear()
+  })
 }

@@ -49,7 +49,7 @@ function serviceSlice(label: string, startMarker: string, endMarker: string): st
 // 切片只能落在函数边界，因此 runAgent / runAgentHeadless 会引用位于切片外的真实 helper。
 // 活跃判定、未读策略、headless 开关判定本身就是 run 生命周期逻辑，必须编译真实实现，
 // 只注入它们的边界依赖（模块单例 / 未读落盘 / 设置模式）；用等价闭包代替会让被验证的契约静默失效。
-const activeSessionHelpersSource = serviceSlice('活跃判定 helper', 'function isAgentExecutionActive(', 'export function restoreActiveAgentStreams(')
+const activeSessionHelpersSource = serviceSlice('活跃判定 helper', 'function getAgentSessionRunState(', 'export function restoreActiveAgentStreams(')
 const unreadPolicyHelpersSource = serviceSlice('未读策略 helper', 'function clearSessionUnreadOnRequestEntry(', 'export async function runAgent(')
 const headlessGateSource = serviceSlice('headless 开关判定', 'function canUseRuntimeHeadless(', '/**\n * 将完整 headless 输入交给 runtime coordinator')
 
@@ -78,7 +78,9 @@ function serviceFixture(sendMessage: (input: AgentSendInput, callbacks: SessionC
     isLocalCoreSessionActive: () => false,
     // 桌面 runtime 开关默认关：本 fixture 固定走旧分支（新分支由入口路由 parity 覆盖）。
     resolveDesktopRunChain: () => 'orchestrator',
-    // isAgentExecutionActive 真实实现读两个模块单例：旧 orchestrator 与新 runtime coordinator。
+    // isAgentExecutionActive 真实实现读 runOwnership 的会话状态（getAgentSessionRunState）。
+    runOwnership: { isParked: () => false, getSessionRunState: () => (isActive() ? 'running' : 'idle') },
+    queueAgentMessage: async () => { throw new Error('fixture 未覆盖 parked 排队分支') },
     runtimeCoordinator: { isRunning: () => false },
     createAgentRunOutcomeReporter,
     // 入口发起者推断与未读策略判定都用真实实现；只把「模式设置」与「未读落盘」两个边界注入。
@@ -127,6 +129,7 @@ test('桌面与 headless 的内核不匹配拒绝不广播假终态，也不清�
     isIndependentLocalCore: () => false,
     shouldUseLocalCorePi: () => false,
     isLocalCoreSessionActive: () => false,
+    runOwnership: { isParked: () => false, getSessionRunState: () => 'running' },
     runtimeCoordinator: { isRunning: () => false },
     activeStreamEventBacklogs: backlog,
     completedStreamEventBacklogs: new Map(),

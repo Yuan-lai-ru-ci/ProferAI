@@ -99,7 +99,7 @@ async function consumeRuntimeStream(
   stream: AsyncIterable<SDKMessage>,
   signal: AbortSignal,
   callbacks: AgentRuntimeCallbacks,
-  context: { sessionId: string; startedAt: number },
+  context: { sessionId: string; startedAt: number; desktopParking: boolean },
 ): Promise<AgentRunOutcome> {
   const iterator = stream[Symbol.asyncIterator]()
   let terminalResult: SDKMessage | undefined
@@ -114,7 +114,7 @@ async function consumeRuntimeStream(
       terminalResult = message
       if (isKeepChannelOpenForTasks(message)) {
         // 轻量完成：不是终态。继续 park 在 iterator.next()，等后台任务完成后的续轮消息；
-        // 期间不结算 outcome、不释放执行权，因此 UI 空闲可输入但主进程仍持有会话。
+        // 期间不结算 outcome，桌面宿主可将执行权转为驻留。
         awaitingBackgroundWake = true
         const result = message as { subtype?: unknown; errors?: unknown }
         await callbacks.onBackgroundTasksPending?.({
@@ -129,7 +129,7 @@ async function consumeRuntimeStream(
             : {}),
         })
       }
-    } else if (awaitingBackgroundWake && isBackgroundWakeMessage(message)) {
+    } else if (awaitingBackgroundWake && (context.desktopParking ? message.type === 'assistant' || message.type === 'user' : isBackgroundWakeMessage(message))) {
       // 唤醒先于消息投影：UI 必须先离开空闲态，再渲染续轮内容（与旧编排层顺序一致）。
       awaitingBackgroundWake = false
       await callbacks.onEvent({
@@ -382,6 +382,7 @@ export class AgentRuntimeCoordinator {
       if (finished || this.active.get(input.sessionId)?.token !== token || controller.signal.aborted) return
       const control = this.active.get(input.sessionId)
       if (control) control.stopping = true
+      this.ownership.resumeForToken(input.sessionId, token)
       const effectiveReason = reason.startsWith('AbortError') ? 'stopped_by_user' : reason
       const userStop = effectiveReason === 'stopped_by_user' || effectiveReason === 'user'
       const trustedCascade = effectiveReason === 'parent_cancel' || effectiveReason === 'delegation_cancel'
@@ -436,6 +437,8 @@ export class AgentRuntimeCoordinator {
     const runCallbacks: AgentRuntimeCallbacks = {
       onEvent: async (event) => {
         if (finished || controller.signal.aborted) return
+        if (event.type === 'host_event' && event.event.type === 'run_resumed'
+          && !this.ownership.resumeForToken(input.sessionId, token)) return
         const eventMessage = event.type === 'message' ? event.message
           : event.type === 'stream_payload' && event.payload.kind === 'sdk_message' ? event.payload.message : undefined
         if (eventMessage) observeSideEffects(eventMessage)
@@ -466,7 +469,8 @@ export class AgentRuntimeCoordinator {
       },
       onBackgroundTasksPending: async (signal) => {
         // 轻量完成不是终态：只转发给宿主投影，不参与 outcome 判定。
-        if (finished) return
+        if (finished || controller.signal.aborted) return
+        this.ownership.park(input.sessionId, token, () => this.stopWithinDeadline(input.sessionId, ownerControl, 'channel_detached'))
         await callbacks.onBackgroundTasksPending?.(signal)
       },
     }
@@ -590,7 +594,7 @@ export class AgentRuntimeCoordinator {
         let outcome: AgentRunOutcome
         try {
           const execution = adapter.stream
-            ? consumeRuntimeStream(adapter.stream(prepared), controller.signal, runCallbacks, { sessionId: input.sessionId, startedAt })
+            ? consumeRuntimeStream(adapter.stream(prepared), controller.signal, runCallbacks, { sessionId: input.sessionId, startedAt, desktopParking: this.ownership.desktopParking })
             : adapter.query(prepared, runCallbacks)
           providerDrainSettled = false
           providerDrain = adapter.waitForDrain?.(input.sessionId) ?? execution.then(() => undefined, () => undefined)
@@ -599,6 +603,8 @@ export class AgentRuntimeCoordinator {
         } catch (error) {
           outcome = { status: 'failed', error: error instanceof Error ? error.message : String(error) }
         } finally {
+          // 自然结束或重试也要退出驻留，恢复原入口的收尾与资源隔离契约。
+          this.ownership.resumeForToken(input.sessionId, token)
           acceptingInput = false
           providerAttemptActive = false
           // Provider 接收与 settle 竞态时，先保存已接收的输入，再封存原 Run。
@@ -734,7 +740,7 @@ export class AgentRuntimeCoordinator {
     }
   }
   isRunning(sessionId: string): boolean {
-    return this.active.has(sessionId)
+    return this.active.has(sessionId) && !this.ownership.isParked(sessionId)
   }
 
   async stop(sessionId: string, reason = 'stopped_by_user'): Promise<void> {

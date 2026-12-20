@@ -75,6 +75,10 @@ export type ClaudeSpawnProcessLike = (
 
 /** 依赖注入选项：宿主提供进程生命周期、应用版本、SDK 加载方式与进程启动。 */
 export interface ClaudeProviderDependencies {
+  /** 每次软空闲的固定预算；未传时沿用 SDK 活动续期策略。 */
+  backgroundWaitMs?: number
+  beforeBackgroundWake?: (sessionId: string) => boolean
+  onDetachedResult?: (sessionId: string, text: string) => void
   processLifecycle?: ProcessLifecyclePort
   /** 应用版本；仅用于 Anthropic-compatible 计划渠道的 User-Agent，省略时用宿主已初始化的版本。 */
   appVersion?: string
@@ -105,6 +109,7 @@ type SDKUserMessage = import('@anthropic-ai/claude-agent-sdk').SDKUserMessage
  * 让 SDK 自然调用 endInput() 关闭 stdin，子进程检测到 EOF 后退出，iterator 返回 done:true。
  */
 interface MessageChannel {
+  onQueued?: () => void
   /** 向队列推送消息（非阻塞） */
   enqueue: (msg: SDKUserMessage) => void
   /** 供 SDK streamInput() 消费的长生命周期 AsyncGenerator */
@@ -1077,9 +1082,13 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
     // task_notification 驱动新一轮 turn。idleTimer 是兜底：超过空闲上限无任何活动则释放子进程。
     // 声明在 try 外，使 finally 也能 clearIdleTimer。
     let backgroundTasksPending = false
+    const budget = this.ports.backgroundWaitMs
+    let deadline: number | undefined
+    let detached = false
     let idleTimer: NodeJS.Timeout | null = null
     let terminateAfterTerminalResult = false
     const clearIdleTimer = (): void => {
+      deadline = undefined
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
     }
 
@@ -1087,15 +1096,44 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
       // 动态导入 SDK（宿主可注入替身）
       const sdk = await this.loadSdk()
 
-      // armIdleTimer 闭包引用下方创建的 channel，故定义在 try 内（channel 在作用域内）。
-      const armIdleTimer = (): void => {
+      // SDK 没有将任务移出 Query 的接口。仅关闭 stdin 也不能保证阻止自动续轮。
+      const detach = (text: string): void => {
+        detached = true
         clearIdleTimer()
+        channel.close()
+        if (activeChannels.get(options.sessionId) === channel) activeChannels.delete(options.sessionId)
+        queryIterator.close()
+        try {
+          this.ports.onDetachedResult?.(options.sessionId, text)
+        } catch (error) {
+          console.warn('[Claude 适配器] 后台通知写入失败', error)
+        }
+      }
+      const expire = (): void => detach('Claude 后台等待超时，已关闭执行通道，未完成的任务可能中断。')
+      const armIdleTimer = (): void => {
+        if (deadline !== undefined) return
+        clearIdleTimer()
+        if (budget !== undefined) deadline = Date.now() + budget
         idleTimer = setTimeout(() => {
-          console.warn(`[Claude 适配器] 后台任务空闲超时 (${BACKGROUND_IDLE_TIMEOUT_MS}ms)，释放子进程: ${options.sessionId}`)
+          if (budget !== undefined) {
+            if (deadline !== undefined && activeControllers.get(options.sessionId) === controller) expire()
+            return
+          }
           channel.close()
-        }, BACKGROUND_IDLE_TIMEOUT_MS)
+        }, budget ?? BACKGROUND_IDLE_TIMEOUT_MS)
         idleTimer.unref?.()
       }
+      const allowWake = (notice: string): boolean => {
+        if (detached || controller.signal.aborted) return false
+        if (deadline === undefined) return true
+        if (Date.now() >= deadline || this.ports.beforeBackgroundWake?.(options.sessionId) === false) {
+          detach(notice)
+          return false
+        }
+        clearIdleTimer()
+        return true
+      }
+      const wakeNotice = 'Claude 后台唤醒未获接管，已关闭执行通道，未完成的任务可能中断。'
 
       const rewindHooks = options.rewindEvidence
         ? createClaudeRewindEvidenceHooks(options.rewindEvidence, { sessionId: options.sessionId })
@@ -1222,6 +1260,14 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
             ],
           }),
           ...(rewindHooks?.PostToolUseFailure && { PostToolUseFailure: rewindHooks.PostToolUseFailure }),
+          // 定时唤醒可能没有 task_notification；在 CLI 提交机器输入时先申请运行权。
+          ...(budget !== undefined && { UserPromptSubmit: [{
+            hooks: [async (input: unknown) => {
+              const { source } = input as { source?: string }
+              if (source === 'sdk' || source === 'user') return { continue: true }
+              return { continue: allowWake(wakeNotice) }
+            }],
+          }] }),
           Stop: [{
             hooks: [async (input: unknown) => {
               const bt = (input as { background_tasks?: unknown[] }).background_tasks
@@ -1299,6 +1345,8 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
       // 收到 result 后调用 channel.close() 让 SDK 自然关闭 stdin 并退出子进程。
       const channel = createMessageChannel(controller.signal)
 
+      if (budget !== undefined) channel.onQueued = clearIdleTimer
+
       // 将初始 prompt 入队
       channel.enqueue({
         type: 'user' as const,
@@ -1333,7 +1381,7 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
       // (terminateAfterTerminalResult 声明在 try 外，以便 finally 据此清理排队计数器)
 
       for await (const sdkMessage of queryIterator) {
-        if (controller.signal.aborted) break
+        if (controller.signal.aborted || detached) break
 
         const msg = sdkMessage as Record<string, unknown>
 
@@ -1367,7 +1415,14 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
           }
         }
 
-        if (msg.type === 'system' && idleTimer != null) {
+        if (deadline !== undefined) {
+          if (taskEvent && msg.subtype === 'task_notification') {
+            if (!allowWake(`Claude 后台任务 ${taskEvent.taskId}：${taskEvent.summary || taskEvent.status}。未自动续轮，执行通道已关闭。`)) break
+          } else if (msg.type === 'assistant' || msg.type === 'user' || msg.type === 'result') {
+            if (!allowWake(wakeNotice)) break
+          }
+        }
+        if (budget === undefined && msg.type === 'system' && idleTimer != null) {
           const sub = msg.subtype
           if (sub === 'task_started' || sub === 'task_progress' || sub === 'task_notification') {
             armIdleTimer()
@@ -1408,7 +1463,7 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
             // _keepChannelOpenForTasks 注解（不让 UI 进软空闲态，否则会与"继续中"的真实状态冲突）。
             // 但若此时同时有后台任务在飞行（keepForTasks），仍 arm idle timer 作为安全网：
             // 任务活动会持续重置计时器，仅在长时间彻底静默时兜底释放子进程，避免叠加场景下子进程泄漏。
-            if (keepForTasks) armIdleTimer()
+            if (budget === undefined && keepForTasks) armIdleTimer()
           } else {
             // result 表示本轮真正结束。先关闭消息通道（让 SDK 不再读取新输入），
             // 再标记 terminateAfterTerminalResult，在 yield 本条 result 后主动 break 出循环。
@@ -1428,6 +1483,9 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
         // orchestrator 收到 done 后才进入 owner finally。
         if (terminateAfterTerminalResult) break
       }
+    } catch (error) {
+      // 主动关闭时，SDK 也可能以拒绝待处理的 next() 而非 done 结束。
+      if (!detached) throw error
     } finally {
       // 注意：pidMap 的清理由 child.on('exit') 触发，不在这里清除
       // 原因：finally 可能先于子进程真正退出执行，此时仍需保留 PID 以便 abort/dispose 兜底
@@ -1481,6 +1539,7 @@ export class ClaudeAgentAdapter implements AgentProviderAdapter {
     }
     // 通过消息通道入队，generator 会自动 yield 给 SDK
     channel.enqueue(message as import('@anthropic-ai/claude-agent-sdk').SDKUserMessage)
+    channel.onQueued?.()
     options?.onAccepted?.()
     console.log(`[Claude 适配器] 队列消息已注入: sessionId=${sessionId}, uuid=${message.uuid}, priority=${message.priority}`)
   }

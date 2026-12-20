@@ -1576,3 +1576,51 @@ test('a captured stop cannot stop the next owner after the original run has ende
   gates.get('next')!()
   expect(await next.promise).toEqual({ status: 'completed' })
 })
+
+describe('桌面后台通道', () => {
+  for (const wake of ['provider', 'queue', 'detach']) {
+    test(`进度不唤醒；${wake} 保留唯一写入者并清理原 token`, async () => {
+      const ownership = createAgentRunOwnershipRegistry({ desktopParking: true })
+      let ready!: () => void
+      const parked = new Promise<void>(resolve => { ready = resolve })
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const resumed: string[] = []
+      const coordinator = new AgentRuntimeCoordinator({ ownership, adapters: { pi: {
+        runtime: 'pi', stop: async () => release(), query: async () => ({ status: 'completed' }),
+        stream: () => (async function* () {
+          yield { type: 'result', subtype: 'success', _keepChannelOpenForTasks: true } as never
+          yield { type: 'system', subtype: 'task_progress' } as never
+          ready()
+          await gate
+          yield { type: 'assistant', message: { content: [] } } as never
+        })(),
+      } } })
+      const id = query.sessionId
+      const handle = coordinator.run(query, { onEvent: event => {
+        if (event.type === 'host_event' && event.event.type === 'run_resumed') resumed.push(ownership.getSessionRunState(id))
+      } })
+      const token = ownership.getOwner(id)?.token
+      await parked
+      expect(coordinator.isRunning(id)).toBe(false)
+      expect(ownership.ownerCount()).toBe(0)
+      expect(ownership.getSessionRunState(id)).toBe('parked')
+      expect(ownership.claim(query).ok).toBe(false)
+      if (wake === 'detach') {
+        const closed = ownership.detachParkedChannel(id)
+        expect(ownership.resumeParked(id)).toBe(false)
+        expect(ownership.claim(query).ok).toBe(false)
+        await closed
+      } else {
+        if (wake === 'queue') {
+          expect(ownership.resumeParked(id)).toBe(true)
+          expect(ownership.getOwner(id)?.token).toBe(token)
+        }
+        release()
+      }
+      await handle.promise
+      expect(resumed).toEqual(wake === 'detach' ? [] : ['running'])
+      expect(ownership.getSessionRunState(id)).toBe('idle')
+    })
+  }
+})

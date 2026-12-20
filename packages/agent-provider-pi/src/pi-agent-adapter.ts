@@ -13,7 +13,7 @@ import { prependPiCompactionTaskGuidance, canonicalAgentToolName } from '@profer
 
 import { FileReadTracker, isTruncatedReadOutput, readFileState } from './pi/file-read-tracker'
 import { runWithPiFileMutationEvidence, type PiFileMutationEvidence } from './pi/rewind-evidence'
-import { diffSnapshots, snapshotTree } from './pi/file-write-snapshot'
+import { diffSnapshots, snapshotTree, startBashChipObservation } from './pi/file-write-snapshot'
 import type { PiAgentAdapterPorts, PiProviderHostDependencies } from './ports'
 import type { Dispatcher } from 'undici'
 import { buildWslBashArgs, windowsPathToWslPath, executeWslBashCommand, executeLocalBashCommand, waitForLocalBashProcess, classifyLocalBashFailure } from './pi/shell-execution'
@@ -96,6 +96,7 @@ import {
 } from './pi/message-adapter'
 import { DEFAULT_CONTEXT_WINDOW, buildModel, normalizePiApi } from './pi/model-registry'
 import { createPartialMessageCoalescer, type PartialMessageCoalescer } from './pi/streaming-control'
+import { PiBackgroundWait } from './pi/background-wait'
 import { runPiPromptChain, type PiInterruptReservation } from './pi/prompt-chain'
 import { createPiRetryTerminalGate, getPiNativeRetryOutcome, mapPiNativeRetryEvent } from './pi/retry-control'
 import { mapPiHarnessLifecycleEvent, type PiHarnessLifecycleObserver } from './pi/harness-lifecycle'
@@ -372,6 +373,7 @@ interface ActivePiSession {
   /** 已把终态回注给模型的命令，避免重复汇报。 */
   reportedBackgroundTaskIds: Set<string>
   /** 等待后台命令时使用；停止/中断会话立即取消等待。 */
+  parkedWait?: PiBackgroundWait
   backgroundAbort: AbortController
   /** 本次 query 的事件队列；取消时必须能立即结束 generator。 */
   queue?: AsyncQueue<SDKMessage>
@@ -635,7 +637,7 @@ export function pendingBackgroundCommandIds(
   reported: ReadonlySet<string> = new Set(),
 ): string[] {
   if (taskIds.size === 0) return []
-  const known = new Set(port?.listCommands?.(sessionId).map(task => task.taskId) ?? [])
+  const known = new Set(port?.listCommands?.(sessionId).filter(task => task.kind !== 'service').map(task => task.taskId) ?? [])
   return [...taskIds].filter(taskId => !reported.has(taskId) && known.has(taskId))
 }
 
@@ -1823,6 +1825,7 @@ function withBashFileChangeObservation(
   cwd: string,
   onFileChangeObserved: PiAgentQueryOptions['onFileChangeObserved'],
   onShellFileVersions: PiAgentQueryOptions['onShellFileVersions'],
+  additionalDirectories: readonly string[] = [],
 ): BashOperations {
   if (!onFileChangeObserved && !onShellFileVersions) return operations
   return {
@@ -1833,8 +1836,20 @@ function withBashFileChangeObservation(
       const captureContent = !!onShellFileVersions && scanRoot === resolve(cwd)
       const snapshot = () => snapshotTree(scanRoot, { captureContent }).catch(() => null)
       const before = await snapshot()
-      if (!before) return operations.exec(command, executionCwd, options)
-      const result = await operations.exec(command, executionCwd, options)
+      const finishChipObservation = await startBashChipObservation(command, scanRoot, additionalDirectories)
+      let result: Awaited<ReturnType<BashOperations['exec']>>
+      try {
+        result = await operations.exec(command, executionCwd, options)
+      } catch (error) {
+        await finishChipObservation().catch(() => [])
+        throw error
+      }
+      const chipChanges = options.signal?.aborted ? [] : await finishChipObservation().catch(() => [])
+      for (const path of chipChanges) {
+        try { onFileChangeObserved?.(toolCallId, { path, source: 'bash' }) }
+        catch { /* chip 展示失败不改变命令结果。 */ }
+      }
+      if (!before || !captureContent) return result
       const after = await snapshot()
       if (!after || options.signal?.aborted) return result
       for (const path of diffSnapshots(before, after)) {
@@ -1862,6 +1877,7 @@ function createProferBashToolOptions(
   processRegistration: ProcessRegistrationPort = defaultProcessRegistrationPort,
   onFileChangeObserved?: PiAgentQueryOptions['onFileChangeObserved'],
   onShellFileVersions?: PiAgentQueryOptions['onShellFileVersions'],
+  additionalDirectories: readonly string[] = [],
 ): BashToolOptions | undefined {
   const taskIds = new Map<string, string>()
   const currentToolCallId = (): string | undefined => piToolExecutionContext.getStore()?.toolCallId
@@ -1932,7 +1948,7 @@ function createProferBashToolOptions(
       spawnHook,
       operations: runtimeEnv?.shellKind === 'wsl'
         ? operations
-        : withBashFileChangeObservation(operations, cwd, onFileChangeObserved, onShellFileVersions),
+        : withBashFileChangeObservation(operations, cwd, onFileChangeObserved, onShellFileVersions, additionalDirectories),
     }
   }
 
@@ -1949,6 +1965,7 @@ function createProferBashToolOptions(
       cwd,
       onFileChangeObserved,
       onShellFileVersions,
+      additionalDirectories,
     ),
     spawnHook,
   }
@@ -2105,7 +2122,7 @@ function backgroundControls(port: BackgroundTaskPort, sessionId: string): ToolDe
       async execute() { return createJsonToolResult(list()) },
     },
     {
-      name: 'TaskOutput', label: '后台输出', description: '仅在用户要求看进度、排障或需要中间日志时读取即时快照。不要在启动后立即查询或轮询；命令完成后会自动唤醒。',
+      name: 'TaskOutput', label: '后台输出', description: '仅在用户要求看进度、排障或需要中间日志时读取即时快照。不要在启动后立即查询或轮询；普通任务在等待预算内完成会自动唤醒。',
       parameters: Type.Object({ taskId }),
       async execute(_, { taskId }) {
         lookup(taskId)
@@ -2145,28 +2162,30 @@ export function buildBuiltinToolDefinitions(
   onFileChangeObserved?: PiAgentQueryOptions['onFileChangeObserved'],
   onShellFileVersions?: PiAgentQueryOptions['onShellFileVersions'],
   onBackgroundCommandStarted?: (taskId: string) => void,
+  additionalDirectories: readonly string[] = [],
 ): ToolDefinition[] {
   const powerShellTool = commands
     ? createWindowsPowerShellToolDefinition(sdk, cwd, runtimeEnv, {}, sessionId, commands, backgroundTasks, processRegistration)
     : createWindowsPowerShellToolDefinition(sdk, cwd, runtimeEnv, {}, sessionId)
   const writeTool = sdk.createWriteToolDefinition(cwd, { operations: createStrictWriteOperations(onFileWrite, onFileMutation) })
-  const bash = sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved, onShellFileVersions))
+  const bash = sdk.createBashToolDefinition(cwd, createProferBashToolOptions(sessionId, cwd, runtimeEnv, onToolExecutionResult, commands, backgroundTasks, processRegistration, onFileChangeObserved, onShellFileVersions, additionalDirectories))
   const bashTools: ToolDefinition[] = [bash as unknown as ToolDefinition]
   if (process.platform !== 'win32' && runtimeEnv?.shellKind === 'posix' && runtimeEnv.shellPath && backgroundTasks?.startCommand && backgroundTasks.listCommands) {
     const start = backgroundTasks.startCommand.bind(backgroundTasks)
     bashTools[0] = {
       ...bashTools[0]!,
-      description: `${bash.description} 后台运行：设 run_in_background=true 会立即返回 taskId，命令在后台继续运行。命令结束（完成、失败、超时或停止）后，Profer 会自动把真实退出码与输出尾部送回本会话并唤醒你继续处理，无需轮询或等待；启动后请继续不依赖该结果的工作，或直接结束本轮。启动回执不是执行结果，拿到终态前不要宣称构建/测试通过。`,
+      description: `${bash.description} 后台运行：设 run_in_background=true 会立即返回 taskId，命令在后台继续运行。dev server/watch 必须加 persistent=true，常驻服务不等待、不唤醒、不占运行态。普通任务超预算仅通知，预算内结束后，Profer 会自动把真实退出码与输出尾部送回本会话并唤醒你继续处理，无需轮询或等待；启动后请继续不依赖该结果的工作，或直接结束本轮。启动回执不是执行结果，拿到终态前不要宣称构建/测试通过。`,
       promptGuidelines: [
         ...(((bashTools[0] as { promptGuidelines?: string[] }).promptGuidelines) ?? []),
-        '耗时命令（构建、测试、全量检查、长时间安装）用 run_in_background=true 在后台运行：立即返回 taskId，结束后 Profer 会自动唤醒你并送回退出码与输出；不要用 sleep、反复 TaskOutput 或阻塞等待盯着它。',
+        '耗时命令（构建、测试、全量检查、长时间安装）用 run_in_background=true 在后台运行：立即返回 taskId，dev server/watch 必须加 persistent=true（常驻服务不等待、不唤醒、不占运行态）。普通任务超预算仅通知，预算内结束后 Profer 会自动唤醒你并送回退出码与输出；不要用 sleep、反复 TaskOutput 或阻塞等待盯着它。',
       ],
       parameters: Type.Object({
         ...bash.parameters.properties,
-        run_in_background: Type.Optional(Type.Boolean({ description: '后台运行：立即返回 taskId；结束后自动唤醒本会话并回注退出码与输出' })),
+        persistent: Type.Optional(Type.Boolean({ description: '常驻服务：与 run_in_background=true 同用，不等待、不唤醒、不占运行态' })),
+        run_in_background: Type.Optional(Type.Boolean({ description: '后台运行：立即返回 taskId；等待预算内结束自动唤醒，超预算仅通知' })),
       }),
       async execute(id, input, signal, update, ctx) {
-        const params = input as Parameters<typeof bash.execute>[1] & { run_in_background?: boolean }
+        const params = input as Parameters<typeof bash.execute>[1] & { run_in_background?: boolean; persistent?: boolean }
         if (params.run_in_background !== true) return bash.execute(id, params, signal, update, ctx)
         // 每次调用独立保留回执，沿用 SDK 的环境构造，跳过前台服务登记。
         let receipt: Awaited<ReturnType<typeof start>> | undefined
@@ -2174,15 +2193,22 @@ export function buildBuiltinToolDefinitions(
           operations: {
             async exec(command, directory, options) {
               ensureBashWorkingDirectory(directory)
-              // 后台任务可能跨轮且与编辑并行，不能用目录快照归属文件改动。
+              // 后台任务可能跨轮且与其他任务并行；只记录授权观察范围内前后快照证实的变化。
+              let finishChipObservation: () => Promise<string[]> = async () => []
+              try { finishChipObservation = await startBashChipObservation(command, directory, additionalDirectories) }
+              catch { /* 展示观察不能阻止后台命令。 */ }
               receipt = await start({
                 sessionId, toolUseId: id, runtime: 'pi', launcher: 'bash', runtimeEnv,
                 shell: requireLocalBashShellPath(runtimeEnv.shellPath), cwd: directory, command,
                 env: mergeRuntimeEnv(options.env, runtimeEnv.env), signal,
                 timeoutMs: options.timeout === undefined ? undefined : options.timeout * 1000,
+                persistent: params.persistent,
                 onBackgroundCommandStarted,
-                onResult(result) {
+                async onResult(result) {
+                  const paths = await finishChipObservation().catch(() => [])
+                  const facts = paths.map(path => ({ path, source: 'bash' as const }))
                   reportCommandExecutionResult(onToolExecutionResult, result, id)
+                  return facts
                 },
               })
               return { exitCode: 0 }
@@ -2191,10 +2217,10 @@ export function buildBuiltinToolDefinitions(
         })
         await launch.execute(id, params, signal, undefined, ctx)
         if (!receipt) throw new Error('后台命令未返回启动回执')
-        if (receipt.status !== 'running') return createJsonToolResult(receipt)
+        if (receipt.status !== 'running' || receipt.kind === 'service') return createJsonToolResult(receipt)
         const nextStep = '不要立即查询、轮询或用 sleep 等待。继续不依赖结果的工作；没有就结束本轮。'
         return createJsonToolResult({
-          ...receipt, nextStep: backgroundTasks.waitForCommand ? `${nextStep}命令完成后会自动唤醒。` : nextStep,
+          ...receipt, nextStep: backgroundTasks.waitForCommand ? `${nextStep}预算内完成会自动唤醒，超预算仅通知。` : nextStep,
         })
       },
     }
@@ -2370,6 +2396,10 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         partialAssistantCoalescer = undefined
         if (!active.disposed) {
           active.disposed = true
+          active.backgroundAbort.abort()
+          if (input.backgroundTasks?.detachCommand) {
+            for (const id of pendingBackgroundCommands(input, active)) input.backgroundTasks.detachCommand(input.sessionId, id)
+          }
           rejectPendingInterruptPrompts(active, createAbortError())
           try {
             active.session?.dispose()
@@ -2482,6 +2512,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             active.backgroundTaskIds.add(taskId)
             input.onBackgroundCommandStarted?.(taskId)
           },
+          input.additionalDirectories ?? [],
         ),
         ...buildProferProductToolDefinitions(sdk, input.canUseTool, input.goalReport),
       ])
@@ -2891,7 +2922,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               // 本轮结束但仍有本轮启动的后台命令在飞：让上层保持运行通道（UI 空闲可输入），
               // 命令终态后由下方 wake 循环注入结果并自动续轮。与 Claude 的轻量完成语义一致。
               // 仅当宿主能等待终态时才标记 keep-open；否则会永挂不结算。
-              if (input.backgroundTasks?.waitForCommand && pendingBackgroundCommands(input, active).length > 0) {
+              if (this.ports.backgroundWaitMs === undefined && input.backgroundTasks?.waitForCommand && pendingBackgroundCommands(input, active).length > 0) {
                 ;(pendingTerminalResult as Record<string, unknown>)._keepChannelOpenForTasks = true
               }
               break
@@ -3071,13 +3102,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             session.agent.state.messages = dropTrailingAbortedAssistant(session.agent.state.messages)
           },
         }
-        const runCompactionAwareChain = async (initialPrompt: string): Promise<void> => {
+        const runCompactionAwareChain = async (initialPrompt: string, prepared = false): Promise<void> => {
           let continuationPrompt: string | undefined
           do {
             await runPiPromptChain(
               continuationPrompt ?? initialPrompt,
               active,
-              chainDeps,
+              prepared && continuationPrompt === undefined ? { ...chainDeps, prepareInitialPrompt: async prompt => prompt } : chainDeps,
             )
             if (!compactContextRequested) {
               // 估算低估时 SDK 的自动压缩会迟到，这里用真实 usage 补一个触发点。
@@ -3128,10 +3159,27 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           await runCompactionAwareChain(appendOutputFormatInstruction(input.prompt, input.outputFormat))
           const port = input.backgroundTasks
           if (!port?.waitForCommand) return
-          for (let round = 0; round < MAX_BACKGROUND_WAKE_ROUNDS; round += 1) {
+          const budget = this.ports.backgroundWaitMs
+          const deadlines = new Map<string, number>()
+          for (let round = 0; round < MAX_BACKGROUND_WAKE_ROUNDS;) {
             const pending = pendingBackgroundCommands(input, active)
             if (pending.length === 0) break
             if (active.abortRequested || active.disposed) break
+            if (budget !== undefined) {
+              const now = Date.now()
+              // 另一条用户消息或自动续轮可能占用 prompt；按真实结束时间判定是否超预算。
+              const ended = new Map(port.listCommands?.(input.sessionId).map(task => [task.taskId, task.endedAt]))
+              for (const id of pending) {
+                const deadline = deadlines.get(id) ?? now + budget
+                deadlines.set(id, deadline)
+                if (deadline <= (ended.get(id) ?? now)) {
+                  active.reportedBackgroundTaskIds.add(id)
+                  port.detachCommand?.(input.sessionId, id)
+                }
+              }
+              if (pending.some(id => active.reportedBackgroundTaskIds.has(id))) continue
+              active.parkedWait = new PiBackgroundWait()
+            }
             // 本轮已结束但仍有待回注的命令：先把终态交给上层（带 keep-open 标记），UI 进入空闲可输入。
             if (pendingTerminalResult) {
               ;(pendingTerminalResult as Record<string, unknown>)._keepChannelOpenForTasks = true
@@ -3139,6 +3187,36 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               pendingTerminalResult = undefined
             }
             flushPiSessionFile?.(true)
+            if (active.parkedWait) {
+              const wait = active.parkedWait
+              const remaining = Math.min(...pending.map(id => deadlines.get(id)!)) - Date.now()
+              const results = await wait.first(port, input.sessionId, pending, remaining, active.backgroundAbort.signal)
+              active.parkedWait = undefined
+              const user = wait.takeUserPrompt()
+              if (user) {
+                try {
+                  const content = await user.contentReady
+                  if (active.disposed || active.abortRequested) throw createAbortError()
+                  user.resolveAccepted()
+                  await runCompactionAwareChain(content, true)
+                } catch (error) {
+                  user.rejectAccepted(error)
+                  throw error
+                }
+                continue
+              }
+              if (active.abortRequested || active.disposed) break
+              if (!results.length) {
+                if (pending.some(id => deadlines.get(id)! <= Date.now())) continue
+                break
+              }
+              if (runtimeGuard.shouldStopBeforeNextTurn() || this.ports.beforeBackgroundWake?.(input.sessionId) === false) break
+              for (const result of results) active.reportedBackgroundTaskIds.add(result.taskId)
+              round++
+              await runCompactionAwareChain(appendOutputFormatInstruction(buildBackgroundCommandResultPrompt(results), input.outputFormat))
+              continue
+            }
+            round++
             const waitSignal = AbortSignal.any([active.backgroundAbort.signal, AbortSignal.timeout(MAX_BACKGROUND_WAIT_MS)])
             const finished = (await Promise.all(pending.map(async taskId => {
               const known = port.listCommands?.(input.sessionId).find(task => task.taskId === taskId)
@@ -3283,7 +3361,8 @@ export class PiAgentAdapter implements AgentProviderAdapter {
   ): Promise<void> {
     const active = this.activeSessions.get(sessionId)
     if (!active) throw new Error('当前会话没有正在运行的 Agent')
-    const session = await waitForActiveSession(active)
+    // 等待态已持有就绪会话，必须在第一个 await 之前预订 prompt owner。
+    const session = active.parkedWait && active.session ? active.session : await waitForActiveSession(active)
     const assertCurrent = (): void => {
       if (this.activeSessions.get(sessionId) !== active || active.session !== session || active.disposed
         || (!options?.interrupt && active.abortRequested) || options?.isCurrent?.() === false) {
@@ -3298,6 +3377,17 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       session.agent.clearAllQueues()
       const stopOverride = active.runtimeGuard.getLimitResultOverride()
       throw new Error(stopOverride?.errors[0] ?? 'Agent 已达到运行限制，无法继续追加消息')
+    }
+    if (active.parkedWait) {
+      const contentReady = (active.resourceLoader
+        ? preparePromptWithProferSkills(active.resourceLoader, message.message.content, options?.skillMentions)
+        : Promise.resolve(message.message.content)).then(content => {
+          assertCurrent()
+          return preparePromptForPiSkillQueue(content)
+        })
+      await active.parkedWait.reserve(contentReady)
+      options?.onAccepted?.()
+      return
     }
     if (options?.interrupt) {
       // Must reserve before any async skill preparation or abort. Otherwise the prompt chain may finish
@@ -3347,7 +3437,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     assertCurrent()
     if (message.priority === 'now') {
       await session.steer(queuedContent)
-    } else if (!session.isStreaming) {
+    } else if (!session.isStreaming && this.ports.backgroundWaitMs === undefined) {
       // 等后台命令的空闲态：followUp 只入队不起轮，必须 prompt 才能响应用户。
       // 不 await 整轮：prompt 会一直挂到本轮结束，IPC 不能因此阻塞。
       const turn = session.prompt(queuedContent, { source: 'rpc', expandPromptTemplates: false })
@@ -3381,6 +3471,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     for (const active of this.activeSessions.values()) {
       if (!active.disposed) {
         active.disposed = true
+        active.backgroundAbort.abort()
         rejectPendingInterruptPrompts(active, createAbortError())
         active.session?.dispose()
       }

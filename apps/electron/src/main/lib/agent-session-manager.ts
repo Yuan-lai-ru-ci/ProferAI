@@ -1636,6 +1636,18 @@ function convertLegacyMessage(legacy: AgentMessage): SDKMessage {
     } as unknown as SDKMessage
   }
 
+  if (legacy.role === 'status' && legacy.proferFileChanges?.length) {
+    return {
+      type: 'system',
+      subtype: 'background_task_notice',
+      uuid: legacy.id,
+      content: [legacy.content],
+      proferFileChanges: legacy.proferFileChanges,
+      _legacy: true,
+      _createdAt: legacy.createdAt,
+    } as unknown as SDKMessage
+  }
+
   if (legacy.role === 'status') {
     // 错误消息转换为 assistant error 格式
     return {

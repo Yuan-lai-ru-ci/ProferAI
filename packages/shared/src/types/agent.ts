@@ -367,6 +367,7 @@ export interface SDKSystemMessage {
   model?: string
   /** task 相关字段 */
   task_id?: string
+  proferFileChanges?: Array<{ path: string; source: string }>
   description?: string
   task_type?: string
   tool_use_id?: string
@@ -1189,6 +1190,8 @@ export interface AgentMessage {
   model?: string
   /** 工具活动数据（agent 事件列表，用于回放工具调用） */
   events?: AgentEvent[]
+  /** 后台 Bash 终态前后观察到的真实文件变化，供会话历史回放 chip。 */
+  proferFileChanges?: Array<{ path: string; source: string }>
   /** 错误代码（status 消息，role='status' 时使用） */
   errorCode?: ErrorCode
   /** 错误标题（status 消息） */
@@ -2085,6 +2088,7 @@ export interface SessionHealth {
 
 /** 桌面 Pi 显式后台命令，按会话查询；日志仅在打开输出时读取。 */
 export interface BackgroundCommandSnapshot {
+  kind?: 'task' | 'service'
   taskId: string
   toolUseId: string
   command: string
@@ -2093,6 +2097,8 @@ export interface BackgroundCommandSnapshot {
   endedAt?: number
   exitCode?: number | null
   summary?: string
+  /** 命令执行期间经真实目录快照确认的文件变化。 */
+  proferFileChanges?: Array<{ path: string; source: string }>
 }
 
 /**
@@ -2151,6 +2157,8 @@ export interface AgentRuntimeRestoreSnapshot {
   sessionId: string
   /** renderer 刷新时仍由主进程持有的运行所有权。 */
   active: boolean
+  /** 刷新时会话通道驻留等待后台任务，输入可接管该通道。 */
+  parked?: boolean
   runId?: string
   startedAt?: number
   /** 已回放的实时事件窗口是否包含终态。 */

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { getAgentRuntimePlanMode } from './agent-runtime-plan-mode'
 import { resolveEffectivePermissionMode } from '@profer/shared'
 import { resolveSessionDelegationPermissionCap, resolveSessionPermissionOptions } from './agent-session-permission-policy'
@@ -69,6 +70,7 @@ import {
   configureSessionPersistenceStatusPublisher,
   getAgentSessionMeta,
   getAgentSessionMessages,
+  appendAgentMessage,
   setAgentSessionActiveChecker,
   updateAgentSessionMeta,
   resolveAgentSessionCwd,
@@ -114,6 +116,21 @@ import { applyAgentSdkAuthEnv } from './agent-sdk-auth-env'
 // ===== 实例创建 =====
 
 const eventBus = new AgentEventBus()
+const writtenBackgroundNotices = new Set<string>()
+
+function writeDetachedBackgroundNotice(sessionId: string, content: string, proferFileChanges?: Array<{ path: string; source: string }>, taskId?: string): void {
+  if (!getAgentSessionMeta(sessionId)) return
+  if (taskId) {
+    const key = `${sessionId}:${taskId}`
+    if (writtenBackgroundNotices.has(key)) return
+    writtenBackgroundNotices.add(key)
+    if (writtenBackgroundNotices.size > 2048) writtenBackgroundNotices.delete(writtenBackgroundNotices.values().next().value!)
+  }
+  const message: AgentMessage = { id: randomUUID(), role: 'status', content, createdAt: Date.now(), ...(proferFileChanges?.length ? { proferFileChanges } : {}) }
+  appendAgentMessage(sessionId, message)
+  setAgentSessionUnread(sessionId, true)
+  eventBus.emit(sessionId, { kind: 'sdk_message', message: { type: 'system', subtype: 'background_task_notice', uuid: message.id, content: [content], _createdAt: message.createdAt, ...(proferFileChanges?.length ? { proferFileChanges } : {}) } as unknown as import('@profer/shared').SDKMessage })
+}
 
 /** 订阅任意会话的运行结束（含桌面与 headless 入口），回传本轮发起者。返回取消函数。 */
 export function onAgentRunComplete(listener: (sessionId: string, initiator: AgentRunInitiator | undefined) => void): () => void {
@@ -145,10 +162,18 @@ const toolAssemblyBuild = async (sdk: unknown, context: unknown) => {
 /** Runtime ports 的 Electron 组合根；旧 orchestrator 通过显式 ports 逐步脱离宿主 service。 */
 const claudeProcessLifecycle = createElectronClaudeProcessLifecyclePort()
 export const agentRuntimeHost = createElectronAgentHost({ eventBus, execution: executionService, toolAssemblyBuild, processLifecycle: claudeProcessLifecycle })
-const claudeAdapter = new ClaudeAgentAdapter({ processLifecycle: agentRuntimeHost.ports.processLifecycle })
+const claudeAdapter = new ClaudeAgentAdapter({
+  processLifecycle: agentRuntimeHost.ports.processLifecycle,
+  backgroundWaitMs: 3 * 60 * 1000,
+  beforeBackgroundWake: (sessionId) => runOwnership.resumeParked(sessionId),
+  onDetachedResult: (sessionId, text) => writeDetachedBackgroundNotice(sessionId, text),
+})
 const piAdapter = new PiAgentAdapter({
   commands: agentRuntimeHost.ports.commands,
   backgroundTasks: agentRuntimeHost.ports.backgroundTasks,
+  backgroundWaitMs: 3 * 60 * 1000,
+  beforeBackgroundWake: (sessionId) => runOwnership.resumeParked(sessionId),
+  onDetachedResult: (sessionId, snapshot, output) => writeDetachedBackgroundNotice(sessionId, `${snapshot.command}\n退出码: ${snapshot.exitCode ?? 'unknown'}\n${output}`),
   processRegistration: agentRuntimeHost.ports.processRegistration,
   imageTranscoder: createElectronPiImageTranscoder(),
   toolResultPersist: createElectronPiToolResultPersist(),
@@ -163,7 +188,11 @@ const adapter = new RuntimeRoutingAgentAdapter({ claude: claudeAdapter, pi: piAd
  * 两个引擎内部的 map（coordinator 的控制表、编排器的运行令牌视图）只承担各自的
  * stop/wait 路由与诊断，不再承担互斥。
  */
-const runOwnership = createAgentRunOwnershipRegistry()
+const runOwnership = createAgentRunOwnershipRegistry({ desktopParking: true })
+piBackgroundTaskManager.onCommandsChanged((sessionId) => {
+  const meta = getAgentSessionMeta(sessionId)
+  if (meta) publishAgentSessionProjection(meta)
+})
 const desktopRuns = createDesktopRunLedger(() => join(getConfigDir(), 'agent-runs.json'))
 /** 启动与首次执行共用幂等对账；读取失败会阻止后续执行。 */
 export function initializeAgentRunLedger(): void { desktopRuns.initialize() }
@@ -219,7 +248,7 @@ setAgentStopper((sessionId, source) => {
  * 接线后 `orchestrator.isActive` 本身就读共享登记表，因此 OR 的语义是
  * 「登记表里是否有 owner」（两个分支实际同源），**不是**互斥手段。
  */
-setAgentSessionActiveChecker((sessionId) => orchestrator.isActive(sessionId) || runtimeCoordinator.isRunning(sessionId) || isLocalCoreSessionActive(sessionId))
+setAgentSessionActiveChecker((sessionId) => getAgentSessionRunState(sessionId) === 'running')
 const runtimeContextStore = new AgentRuntimeContextStore()
 const usageRecorder = createContextUsageRecorder({ save: saveAgentContextUsageSnapshot, remove: deleteAgentContextUsageSnapshot })
 
@@ -238,6 +267,7 @@ export { eventBus as agentEventBus }
 export async function withAgentSessionExclusive<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
   const meta = getAgentSessionMeta(sessionId)
   if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
+  await detachParkedAgentSession(sessionId)
   const claim = runOwnership.claim({ sessionId, runtime: normalizeAgentRuntime(meta.agentRuntime) })
   if (!claim.ok) throw new Error('会话正在运行中，请停止后再回退')
   try {
@@ -361,8 +391,13 @@ export function getSessionWebContents(sessionId: string): WebContents | null {
   return wc && !wc.isDestroyed() ? wc : null
 }
 
+function getAgentSessionRunState(sessionId: string): 'running' | 'parked' | 'idle' {
+  if (isLocalCoreSessionActive(sessionId)) return 'running'
+  return runOwnership.getSessionRunState(sessionId)
+}
+
 function isAgentExecutionActive(sessionId: string): boolean {
-  return orchestrator.isActive(sessionId) || runtimeCoordinator.isRunning(sessionId) || isLocalCoreSessionActive(sessionId)
+  return getAgentSessionRunState(sessionId) === 'running'
 }
 
 function beginActiveStreamBacklog(sessionId: string): void {
@@ -437,13 +472,15 @@ export function restoreActiveAgentStreams(
   }
   const contextSnapshots = new Map(runtimeContextStore.list().map((snapshot) => [snapshot.sessionId, snapshot]))
   for (const [sessionId, backlog] of snapshots) {
-    if (!isAgentExecutionActive(sessionId) && !completedStreamEventBacklogs.has(sessionId)) continue
+    const runState = getAgentSessionRunState(sessionId)
+    if (runState === 'idle' && !completedStreamEventBacklogs.has(sessionId)) continue
     registerWebContents(sessionId, webContents)
-    const active = isAgentExecutionActive(sessionId)
+    const active = runState === 'running'
     const context = contextSnapshots.get(sessionId)
     restored.push({
       sessionId,
       active,
+      ...(runState === 'parked' ? { parked: true } : {}),
       hasTerminalEvent: backlog.some(isTerminalBacklogEvent),
       ...(context ? { contextWindow: context.contextWindow, contextUpdatedAt: context.updatedAt } : {}),
     })
@@ -475,14 +512,16 @@ export function restoreActiveAgentStreams(
   // 否则那个窗口会收到 SESSION_RELEASED 并冻结在快照上。
   if (allowed) {
     for (const sessionId of allowed) {
-      if (isWindowTabHandoffPending(webContents, sessionId) || snapshots.has(sessionId) || !isAgentExecutionActive(sessionId)) continue
+      const runState = getAgentSessionRunState(sessionId)
+      if (isWindowTabHandoffPending(webContents, sessionId) || snapshots.has(sessionId) || runState === 'idle') continue
       const owner = getSessionWebContents(sessionId)
       if (owner && owner !== webContents && isSessionWindowContents(owner, sessionId)) continue
       registerWebContents(sessionId, webContents)
       const context = contextSnapshots.get(sessionId)
       restored.push({
         sessionId,
-        active: true,
+        active: runState === 'running',
+        ...(runState === 'parked' ? { parked: true } : {}),
         hasTerminalEvent: false,
         ...(context ? { contextWindow: context.contextWindow, contextUpdatedAt: context.updatedAt } : {}),
       })
@@ -875,6 +914,18 @@ export async function runAgent(
   webContents: WebContents,
   onDraftPromoted?: (session: import('@profer/shared').AgentSessionMeta) => void | Promise<void>,
 ): Promise<void> {
+  if (runOwnership.isParked(input.sessionId)) {
+    await queueAgentMessage({
+      sessionId: input.sessionId,
+      userMessage: input.userMessage,
+      rawUserMessage: input.rawUserMessage,
+      uuid: input.uuid,
+      mentionedSkills: input.mentionedSkills,
+      mentionedMcpServers: input.mentionedMcpServers,
+      mentionedSessionIds: input.mentionedSessionIds,
+    }, webContents)
+    return
+  }
   // IR-D1：桌面 runtime 开关**默认开启**（v0.16.11 起）；显式置为 `0` 回旧编排器，便于发版后止损。
   // 判定实现在 agent-runtime-desktop-switch.ts：`isDesktopRuntimeSwitchEnabled` 只认值 `'0'` 为关闭；
   // 未设置或其他值都走新链。
@@ -1080,6 +1131,17 @@ export async function runAgentRuntimeHeadless(
   callbacks: HeadlessAgentRunCallbacks & Pick<AgentRuntimeQuery, 'takeTodoWrapUp'>,
 ): Promise<void> {
   input = normalizeHeadlessSendInput(input, callbacks.source)
+  if (runOwnership.isParked(input.sessionId)) {
+    const owner = runOwnership.getReservation(input.sessionId)
+    if (owner) {
+      await queueRuntimeUserMessage({ sessionId: input.sessionId, userMessage: input.userMessage, rawUserMessage: input.rawUserMessage, uuid: input.uuid }, {
+        runtime: owner.runtime,
+        queue: queued => runtimeCoordinator.queueMessage(queued),
+        send: (sessionId, message, options) => adapter.sendQueuedMessage!(sessionId, message, options),
+      })
+      return
+    }
+  }
   if (isIndependentLocalCore() || isLocalCorePiInput(input)) {
     const initiator = input.initiator ?? resolveRunInitiator(input.triggeredBy, callbacks.source)
     await runAgentThroughLocalCore({ ...input, initiator }, getSessionWebContents(input.sessionId) ?? agentStreamOwner(localAgentWindows(), input.sessionId) ?? undefined, callbacks)
@@ -1562,9 +1624,12 @@ export type AgentStopOutcome = 'stopped' | 'already_finished'
 
 /** 删除运行中会话前停止并等待其真实运行生命周期结束。 */
 export async function stopAgentAndWait(sessionId: string): Promise<AgentStopOutcome> {
-  if (isLocalCoreSessionActive(sessionId)) {
-    await stopLocalCoreSession(sessionId)
-    return 'stopped'
+  if (getAgentSessionRunState(sessionId) === 'parked') {
+    const owner = runOwnership.getReservation(sessionId)
+    if (owner?.runtime === 'pi' || owner?.runtime === 'claude') {
+      await runOwnership.detachParkedChannel(sessionId)
+      return 'stopped'
+    }
   }
   if (runtimeCoordinator.isRunning(sessionId)) {
     stopAgentOwner(sessionId, 'user')
@@ -1613,8 +1678,29 @@ export async function rewindAgentSession(
 /**
  * 检查指定会话是否正在运行
  */
+export async function detachParkedAgentSession(sessionId: string): Promise<void> {
+  if (!runOwnership.isParked(sessionId)) return
+  const owner = runOwnership.getReservation(sessionId)
+  if (owner?.runtime === 'claude' || owner?.runtime === 'pi') {
+    await runOwnership.detachParkedChannel(sessionId)
+  }
+}
+
+export async function prepareAgentSessionConfigurationChange(sessionId: string): Promise<void> {
+  await detachParkedAgentSession(sessionId)
+}
+
 export function isAgentSessionActive(sessionId: string): boolean {
-  return orchestrator.isActive(sessionId) || runtimeCoordinator.isRunning(sessionId) || isLocalCoreSessionActive(sessionId)
+  return getAgentSessionRunState(sessionId) === 'running'
+}
+
+export function getAgentSessionActivity(sessionId: string): { active: boolean; parked: boolean; serviceRunning: boolean } {
+  const state = getAgentSessionRunState(sessionId)
+  return {
+    active: state === 'running',
+    parked: state === 'parked',
+    serviceRunning: piBackgroundTaskManager.listCommands(sessionId).some(task => task.kind === 'service' && task.status === 'running'),
+  }
 }
 
 /** 中止所有活跃的 Agent 会话（应用退出时调用） */
@@ -1690,7 +1776,10 @@ export async function queueAgentMessage(
     if (result.recordingError) console.error('[Core] 追加已接收，但运行记账失败：', result.recordingError)
     return result.messageId
   }
-  if (runtimeCoordinator.isRunning(input.sessionId)) {
+  const parkedOwner = runOwnership.isParked(input.sessionId) ? runOwnership.getReservation(input.sessionId) : undefined
+  if (parkedOwner && !runOwnership.resumeParked(input.sessionId)) throw new Error('会话正在结束，请稍后重试')
+  const parkedRuntimeOwner = parkedOwner !== undefined && typeof parkedOwner.token === 'symbol'
+  if (runtimeCoordinator.isRunning(input.sessionId) || parkedRuntimeOwner) {
     return queueRuntimeUserMessage(input, {
       runtime: normalizeAgentRuntime(getAgentSessionMeta(input.sessionId)?.agentRuntime),
       queue: queued => runtimeCoordinator.queueMessage(queued),
@@ -1847,7 +1936,12 @@ let backgroundWakeRegistered = false
 export function registerBackgroundCommandWake(): void {
   if (backgroundWakeRegistered) return
   backgroundWakeRegistered = true
+  piBackgroundTaskManager.onDetachedResult((sessionId, task, output) => {
+    writeDetachedBackgroundNotice(sessionId, `${task.command}\n退出码: ${task.exitCode ?? 'unknown'}\n${output}`, task.proferFileChanges, task.taskId)
+  })
   piBackgroundTaskManager.onCommandCompleted((sessionId, task, output) => {
+    if (task.kind === 'service') return
+    writeDetachedBackgroundNotice(sessionId, `${task.command}\n退出码: ${task.exitCode ?? 'unknown'}\n${output}`, task.proferFileChanges, task.taskId)
     void wakeAgentAfterBackgroundCommand(sessionId, task, output)
   })
 }

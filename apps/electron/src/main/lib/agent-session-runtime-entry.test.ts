@@ -40,6 +40,7 @@ function fixture(meta: AgentSessionMeta, active = false, settingsFail = false) {
     validateExpectedRevision: (parsed: Record<string, unknown>) => parsed.expectedRevision !== undefined && parsed.expectedRevision !== session.revision
       ? { ok: false, error: 'revision conflict' } : undefined,
     buildSessionItem: (meta: AgentSessionMeta) => ({ ...meta, agentRuntimeLocked: !canSelectAgentSessionRuntime(meta) }),
+    prepareAgentSessionConfigurationChange: async () => {},
     updateAgentSessionUiMeta: (_id: string, patch: Partial<AgentSessionMeta>) => {
       writes.push(patch); session = { ...session, ...patch, revision: (session.revision ?? 0) + 1 }; projections.push(session); return session
     },

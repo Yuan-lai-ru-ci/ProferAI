@@ -34,6 +34,7 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
     listAgentPresets: () => [],
     routeCoreResourceOrFallback: async () => { throw new Error('fixture route not configured') },
     isAgentSessionActive: () => false,
+    prepareAgentSessionConfigurationChange: async () => {},
     ensureCoreSessionMirror: () => {},
     killTerminalsBySession: () => {},
     getSettings: () => ({ agentRuntime: 'claude' }),

@@ -1,6 +1,6 @@
 import { createTodoScheduler } from '@profer/agent-runtime'
 import { prepareTodoSession, resolveTodoTarget } from './planning-operations'
-import { resolveExecutionPreferences, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
+import { isInternalChipPath, resolveExecutionPreferences, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 import { createCoreDomainOperations } from './domain-operations'
 import { corePerfMetrics } from './perf-metrics'
 import { PiExecutorAdapter } from './pi-executor-host'
@@ -61,7 +61,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentRuntime, AgentSessionMeta, AgentWorkspace, AgentEffort, SDKMessage, CodexOAuthCredentials, ProviderType, XaiOAuthCredentials, ConversationMeta, AgentSessionHandoffResult } from '@profer/shared'
 import { HANDOFF_DOCUMENT_PROMPT, evaluatePptCapability, resolveAgentSdk1MSelection, inferAgentSdkContextWindow } from '@profer/shared'
 import type { AgentRuntimeQuery, AgentRuntimePorts, SessionPort, RuntimeHostPort, CredentialPort, RuntimeCredential } from '@profer/agent-runtime'
-import { AgentRunLedger, AgentRuntimeCoordinator, AgentRuntimePreparationError, createAgentRunContext, createAgentRuntimeProviderAdapter, createAgentQueryPreparationPort } from '@profer/agent-runtime'
+import { createFileWriteChipLedger, AgentRunLedger, AgentRuntimeCoordinator, AgentRuntimePreparationError, createAgentRunContext, createAgentRuntimeProviderAdapter, createAgentQueryPreparationPort } from '@profer/agent-runtime'
 import { injectGoalMcpServer } from '@profer/agent-provider-claude/goal-tools'
 import { injectClaudePlanningMcpServer, ClaudeAgentAdapter, applyAgentSdkAuthEnv } from '@profer/agent-provider-claude'
 import { loadPiPlanningToolDefinitions, PiAgentAdapter, type PiAgentQueryOptions } from '@profer/agent-provider-pi'
@@ -1154,6 +1154,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const scope = harness.shouldStartPiHarness(input.runtime) ? harness.startPiHarnessRun({ sessionId: session.id, userMessage: input.prompt, prompt: input.prompt, permissionMode: effectiveMode(session.id) }) : undefined
         const piOptions: PiAgentQueryOptions = {
           ...evidence.pi,
+          additionalDirectories: projectContext.additionalDirectories,
           onHarnessLifecycle: event => scope?.observeLifecycle(event),
           projectInstructionFiles: projectContext.projectInstructionFiles,
           sessionId: input.sessionId,
@@ -1377,16 +1378,30 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     stream(input, callbacks) {
       // 必须同步调用底层stream，先登记provider资源，再让coordinator捕获drain。
       if (!adapter.stream) throw new Error('Provider缺少流入口')
-      const source = adapter.stream(input, callbacks)
+      // 每次尝试独占展示账本，迟到的回调不能污染重试；不接入 rewind 证据链。
+      const chips = createFileWriteChipLedger()
+      const key = input.runId ?? input.sessionId
+      const storageDir = join(config.configDir, 'session-workspaces', input.sessionId)
+      let active = true
+      const record = (toolCallId: string, fact: { path: string; source: string }): void => {
+        if (active && !isInternalChipPath(fact.path, storageDir)) chips.record(key, toolCallId, fact)
+      }
+      const source = adapter.stream({ ...input, providerInput: {
+        ...input.providerInput,
+        onFileChangeObserved: record,
+        ...(input.runtime === 'pi' && { onFileWrite: record }),
+      } }, callbacks)
       let finish!: () => void
       const drained = new Promise<void>(resolve => { finish = resolve })
       evidenceDrains.set(input.sessionId, drained)
       return (async function* () {
         let failed = true
         try {
-          yield* source
+          for await (const message of source) yield chips.attach(key, message)
           failed = input.abortSignal?.aborted === true
         } finally {
+          active = false
+          chips.dropSession(key)
           try {
             if (input.runId) {
               const evidence = runEvidence.get(input.runId)

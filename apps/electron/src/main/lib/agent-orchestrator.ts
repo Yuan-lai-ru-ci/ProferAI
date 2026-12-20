@@ -50,7 +50,7 @@ import type {
   AgentThinkingLevel,
   ErrorCode,
 } from '@profer/shared'
-import { normalizeAgentRuntime, AgentSessionRuntimeMismatchError, resolveAgentRuntimeChannelConflict } from '@profer/shared'
+import { isInternalChipPath, normalizeAgentRuntime, AgentSessionRuntimeMismatchError, resolveAgentRuntimeChannelConflict } from '@profer/shared'
 import {
   SAFE_TOOLS,
   THINKING_SIGNATURE_ERROR_CODE,
@@ -1564,7 +1564,7 @@ export class AgentOrchestrator {
       pendingTerminalCompletion = { messages, opts }
     }
     // 轻量完成：turn 主体结束但仍有后台任务在飞行。
-    // 关键区别——不释放 active ownership，保留 adapter 通道与权限状态，
+    // 桌面宿主转为驻留，保留 adapter 通道与权限状态，
     // 以便 ① adapter 保持的通道在任务完成时自动续轮 ② 用户在等待期手动注入消息能复用通道。
     // UI 侧通过 backgroundTasksPending 进入"空闲可输入"态（spinner 停、输入框启用）。
     const idleComplete = (
@@ -1575,6 +1575,9 @@ export class AgentOrchestrator {
           resultErrors?: string[]
         },
     ): void => {
+        if (!this.stoppedBySessions.has(sessionId)) {
+          this.ownership.park(sessionId, runGeneration, () => this.stopAndWait(sessionId))
+        }
         callbacks.onComplete(messages, {
           ...(runFacts ? { runId: runFacts.run.id, taskId: runFacts.run.taskId, triggerId: runFacts.context.trigger.id } : {}),
           ...opts,
@@ -2528,7 +2531,7 @@ export class AgentOrchestrator {
       const draftDiscardRoot = agentStorageDir ?? agentCwd
       // chip-only 观察不写 Shadow/rewind；目录差分不能证明会话对文件的所有权。
       const onFileChangeObserved = (toolCallId: string, fact: { path: string; source: string }): void => {
-        if (isPathInsideDirectory(fact.path, draftDiscardRoot)) return
+        if (isInternalChipPath(fact.path, draftDiscardRoot)) return
         const existing = fileWritesByToolUse.get(toolCallId) ?? []
         if (!existing.some(item => item.path === fact.path)) {
           fileWritesByToolUse.set(toolCallId, [...existing, fact])
@@ -2624,11 +2627,9 @@ export class AgentOrchestrator {
             await persistPiRewindTracker(join(createElectronSessionStorePaths().rewindDir, sessionId, 'pi-tracker.json'), tracker)
           },
           onFileWrite: (toolCallId: string, fact: { path: string; source: string }) => {
-            // 会话私有存储目录是 Agent 的草稿区：截图、临时产物、.context 草稿都不是用户要 review 的改动。
-            // 在这里就不入账，历史记录与 chip 都不会被草稿污染。
-            // 不能用 cwd 判定：project 下 cwd 是项目根，会把项目内所有改动当成草稿丢掉。
-            if (isPathInsideDirectory(fact.path, draftDiscardRoot)) return
             onFileChangeObserved(toolCallId, fact)
+            // 展示与回退分离：会话内普通文件可展示，不改变 Shadow 历史归属。
+            if (isPathInsideDirectory(fact.path, draftDiscardRoot)) return
             pushShadowEvidence({
               toolUseId: toolCallId,
               path: fact.path,
@@ -3066,7 +3067,8 @@ export class AgentOrchestrator {
             // applyAgentEvent 的流式分支不会重置 running，故必须显式通知。
             if (awaitingBackgroundWake) {
               const sub = msg.type === 'system' ? (msg as { subtype?: string }).subtype : undefined
-              if (msg.type === 'assistant' || msg.type === 'user' || sub === 'task_started' || sub === 'task_progress') {
+              if (msg.type === 'assistant' || msg.type === 'user' || (!this.ownership.desktopParking && (sub === 'task_started' || sub === 'task_progress'))) {
+                if (!this.ownership.resumeForToken(sessionId, runGeneration)) break
                 awaitingBackgroundWake = false
                 this.eventPort.emit(sessionId, {
                   kind: 'profer_event',
@@ -3594,7 +3596,7 @@ export class AgentOrchestrator {
                 (hasDeferredTool ? ', hasDeferredTool=true' : ''),
               )
               if (keptOpenForTasks) {
-                // 轻量完成：UI 置空闲可输入，但 host 保持运行态（不 releaseActiveRun、不 break、不启动 drain 超时），
+                // 轻量完成：UI 置空闲可输入，桌面转为驻留（不 break、不启动 drain 超时），
                 // while 循环继续 park 在 queryIterator.next()，等待后台任务完成时 SDK 自动 yield 的新一轮消息。
                 awaitingBackgroundWake = true
                 idleComplete([...(this.sessionPort.getAgentMessages?.(sessionId) ?? [])], {
@@ -3630,6 +3632,7 @@ export class AgentOrchestrator {
             }
           }
 
+          this.ownership.resumeForToken(sessionId, runGeneration)
           // 错误 break 触发了 → 继续循环
           if (shouldRetryFromError) {
             continue
@@ -3709,6 +3712,7 @@ export class AgentOrchestrator {
           break  // 成功完成，退出重试循环
         } catch (error) {
 
+          this.ownership.resumeForToken(sessionId, runGeneration)
           // 打印 stderr
           const fullStderr = stderrChunks.join('').trim()
           if (fullStderr) {
@@ -4179,6 +4183,8 @@ export class AgentOrchestrator {
    * 中止指定会话；Stop 仅标记并 abort，运行所有权由 owner finally 释放。
    */
   stop(sessionId: string, source: AgentStopSource = 'user'): void {
+    const generation = this.runCompletions.get(sessionId)?.token
+    if (generation) this.ownership.resumeForToken(sessionId, generation)
     if (!this.activeSessions.has(sessionId) || this.stoppedBySessions.has(sessionId)) return
     this.stopSources.set(sessionId, source)
     this.stoppedBySessions.add(sessionId)
@@ -4290,6 +4296,7 @@ export class AgentOrchestrator {
    * 省略 `assistantMessageUuid` 时清空整段对话（见 `resetClaudeSession`）。
    */
   async rewindSession(sessionId: string, assistantMessageUuid?: string): Promise<RewindSessionResult> {
+    if (this.ownership.isParked(sessionId)) await this.ownership.detachParkedChannel(sessionId)
     // 0. 阻止运行中会话回退（JSONL 并发写入会损坏文件）
     if (this.activeSessions.has(sessionId)) {
       throw new Error('会话正在运行中，请停止后再回退')
@@ -4416,7 +4423,7 @@ export class AgentOrchestrator {
 
   /** 中止所有活跃的 Agent 会话（应用退出时调用） */
   stopAll(): void {
-    const activeSessionIds = Array.from(this.activeSessions.keys())
+    const activeSessionIds = Array.from(this.runCompletions.keys())
     if (activeSessionIds.length > 0) {
       console.log(`[Agent 编排] 正在请求中止所有活跃会话 (${activeSessionIds.length} 个)...`)
       for (const sessionId of activeSessionIds) this.stop(sessionId)

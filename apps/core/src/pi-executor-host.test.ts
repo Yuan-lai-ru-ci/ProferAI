@@ -60,6 +60,14 @@ function handle(message) {
       .then(result => { send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'fixture', tool: result } } }); finish() })
     return
   }
+  if (mode === 'chips') {
+    for (const name of message.params.bridges.events) {
+      send({ jsonrpc: '2.0', method: 'executor.event', params: { name, args: ['tool', { path: '/report', source: name === 'onFileWrite' ? 'write' : 'bash' }] } })
+    }
+    send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'result', proferFileChanges: [{ path: '/background', source: 'bash' }] } } })
+    finish()
+    return
+  }
   if (mode === 'event') {
     send({ jsonrpc: '2.0', method: 'executor.event', params: { name: 'onSessionId', args: ['sdk-1', '/tmp/session.jsonl'] } })
     send({ jsonrpc: '2.0', method: 'executor.message', params: { message: { type: 'fixture', id: 'after-event' } } })
@@ -252,6 +260,18 @@ test('stop 会取消正在执行的宿主工具信号', async () => {
   await consuming
   expect(toolSignal?.aborted).toBe(true)
   adapter.dispose()
+})
+test('执行器写入和观察回调先于消息，后台结果保留顶层改动', async () => {
+  const adapter = createAdapter(stubFallback('unused'))
+  const seen: string[] = []
+  const record = (id: string, fact: { source: string }) => { seen.push(`${id}:${fact.source}`) }
+  try {
+    for await (const message of adapter.query(input('chips', { onFileWrite: record, onFileChangeObserved: record }))) {
+      seen.push(message.type)
+      expect(message).toMatchObject({ proferFileChanges: [{ path: '/background', source: 'bash' }] })
+    }
+    expect(seen).toEqual(['tool:write', 'tool:bash', 'result'])
+  } finally { adapter.dispose() }
 })
 
 test('takeTodoWrapUp 作为 request hook 回宿主取值（非 fire-and-forget 事件）', async () => {

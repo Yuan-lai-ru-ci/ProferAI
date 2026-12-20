@@ -52,6 +52,7 @@ export {
   formatThinkingSignatureError,
   normalizeThinkingSignatureError,
 } from './thinking-signature-error'
+export { isInternalChipPath } from './file-change-path'
 export { normalizePathForCompare } from './normalize-path'
 export {
   DEFAULT_IMAGE_ATTACHMENT_PROMPT,

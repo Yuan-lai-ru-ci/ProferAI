@@ -66,6 +66,7 @@ export interface AgentRunClaimInput {
 }
 
 export interface AgentRunOwnershipRegistryOptions {
+  desktopParking?: boolean
   now?: () => number
 }
 
@@ -79,17 +80,70 @@ export interface AgentRunOwnershipRegistryOptions {
  */
 export class AgentRunOwnershipRegistry {
   private readonly owners = new Map<string, AgentRunOwner>()
+  private readonly parked = new Map<string, { owner: AgentRunOwner; close: () => Promise<void> }>()
+  private readonly closing = new Map<string, { token: AgentRunOwnershipToken; done: Promise<void>; finish: () => void }>()
+  readonly desktopParking: boolean
   private readonly now: () => number
 
   constructor(options: AgentRunOwnershipRegistryOptions = {}) {
+    this.desktopParking = options.desktopParking === true
     this.now = options.now ?? Date.now
+  }
+
+  getSessionRunState(sessionId: string): 'running' | 'parked' | 'idle' {
+    return this.isParked(sessionId) ? 'parked' : this.isOwned(sessionId) ? 'running' : 'idle'
+  }
+
+  isParked(sessionId: string): boolean {
+    return this.parked.has(sessionId)
+  }
+
+  park(sessionId: string, token: AgentRunOwnershipToken, close: () => Promise<void>): void {
+    const owner = this.owners.get(sessionId)
+    if (!this.desktopParking || owner?.token !== token || this.closing.has(sessionId)) return
+    this.owners.delete(sessionId)
+    this.parked.set(sessionId, { owner, close })
+  }
+
+  resumeParked(sessionId: string): boolean {
+    const channel = this.parked.get(sessionId)
+    if (!channel) return false
+    this.parked.delete(sessionId)
+    this.owners.set(sessionId, channel.owner)
+    return true
+  }
+
+  /** Pi 或用户输入可能已先接管；过期流不能接管同 id 的新通道。 */
+  resumeForToken(sessionId: string, token: AgentRunOwnershipToken): boolean {
+    if (this.closing.has(sessionId)) return false
+    if (this.owners.get(sessionId)?.token === token) return true
+    return this.parked.get(sessionId)?.owner.token === token && this.resumeParked(sessionId)
+  }
+
+  /** 同步撤销唤醒资格并启动 stop；旧入口 finally 释放前仍互斥。 */
+  detachParkedChannel(sessionId: string): Promise<void> {
+    const channel = this.parked.get(sessionId)
+    if (!channel) return this.closing.get(sessionId)?.done ?? Promise.resolve()
+    this.resumeParked(sessionId)
+    const released = Promise.withResolvers<void>()
+    // 先登记再调用宿主，防止同步 abort 回调重入。
+    const closed = Promise.withResolvers<void>()
+    const done = Promise.all([closed.promise, released.promise]).then(() => undefined)
+    this.closing.set(sessionId, { token: channel.owner.token, done, finish: released.resolve })
+    try { closed.resolve(channel.close()) } catch (error) { closed.reject(error) }
+    return done
+  }
+
+  /** 预检和 claim 同时避让驻留通道，但驻留不计入运行数。 */
+  getReservation(sessionId: string): AgentRunOwner | undefined {
+    return this.owners.get(sessionId) ?? this.parked.get(sessionId)?.owner
   }
 
   /** 同步原子取得执行权；调用方必须在任何 await 之前调用。 */
   claim(input: AgentRunClaimInput): AgentRunClaimResult {
-    const existing = this.owners.get(input.sessionId)
+    const existing = this.getReservation(input.sessionId)
     if (existing) {
-      if (input.token !== undefined && existing.token === input.token) {
+      if (input.token !== undefined && existing.token === input.token && !this.isParked(input.sessionId) && !this.closing.has(input.sessionId)) {
         return { ok: true, owner: existing, adopted: true }
       }
       if (existing.runtime !== input.runtime) {
@@ -116,9 +170,15 @@ export class AgentRunOwnershipRegistry {
 
   /** 只有当前 owner 的 token 能释放；返回 false 表示本次释放无效（旧 token / 已被接管）。 */
   release(sessionId: string, token: AgentRunOwnershipToken): boolean {
-    const owner = this.owners.get(sessionId)
+    const owner = this.getReservation(sessionId)
     if (!owner || owner.token !== token) return false
     this.owners.delete(sessionId)
+    this.parked.delete(sessionId)
+    const closing = this.closing.get(sessionId)
+    if (closing?.token === token) {
+      this.closing.delete(sessionId)
+      closing.finish()
+    }
     return true
   }
 
@@ -143,6 +203,9 @@ export class AgentRunOwnershipRegistry {
   /** 宿主退出/测试清理用；不用于运行中的正常释放路径。 */
   releaseAll(): void {
     this.owners.clear()
+    this.parked.clear()
+    for (const entry of this.closing.values()) entry.finish()
+    this.closing.clear()
   }
 }
 
@@ -187,7 +250,7 @@ export function peekAgentRunClaimFailure(
   sessionId: string,
   runtime: AgentRuntime,
 ): AgentRunClaimFailure | undefined {
-  const owner = registry.getOwner(sessionId)
+  const owner = registry.getReservation(sessionId)
   if (!owner) return undefined
   if (owner.runtime !== runtime) {
     return { ok: false, reason: 'runtime_mismatch', owner, expected: owner.runtime, received: runtime }

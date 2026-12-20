@@ -79,7 +79,7 @@ describe.skipIf(process.platform === 'win32')('Pi 本地后台命令', () => {
     const events: string[] = []
     const results: Array<number | null> = []
     const off = manager.onCommandsChanged(id => events.push(id))
-    const input = { ...request, signal: signal.signal, command: 'sleep 1 & echo $!; wait; echo done >&2; exit 7', onResult: (r: { exitCode: number | null }) => results.push(r.exitCode) }
+    const input = { ...request, signal: signal.signal, command: 'sleep 1 & echo $!; wait; echo done >&2; exit 7', onResult: (r: { exitCode: number | null }) => { results.push(r.exitCode) } }
     try {
       const [a, b] = await Promise.all([manager.startCommand(input), manager.startCommand(input)])
       signal.abort()
@@ -117,6 +117,31 @@ describe.skipIf(process.platform === 'win32')('Pi 本地后台命令', () => {
     expect(manager.listCommands('s')).toEqual([])
     const task = await manager.startCommand({ ...input, timeoutMs: 50 })
     expect(await manager.getOutput('s', task.taskId, { block: true })).toMatchObject({ status: 'failed', summary: expect.stringContaining('超时') })
+  })
+
+  test('终态回调可异步返回文件事实，并在查询与通知快照中保留', async () => {
+    const manager = new PiBackgroundTaskManager(createExecutionService())
+    const completed: Array<{ path: string; source: string }> = []
+    const off = manager.onCommandCompleted((_sessionId, task) => {
+      const fact = task.proferFileChanges?.[0]
+      if (fact) completed.push(fact)
+    })
+    try {
+      const task = await manager.startCommand({
+        ...request,
+        command: 'printf output',
+        async onResult() {
+          await Promise.resolve()
+          return [{ path: '/workspace/result.md', source: 'bash' }]
+        },
+      })
+      const result = await manager.waitForCommand('s', task.taskId)
+      expect(result.snapshot.proferFileChanges).toEqual([{ path: '/workspace/result.md', source: 'bash' }])
+      expect(completed).toEqual([{ path: '/workspace/result.md', source: 'bash' }])
+    } finally {
+      off()
+      await manager.disposeCommands('s')
+    }
   })
 
   test('接管前取消、按会话清理和退出期间的迟到启动', async () => {
@@ -191,4 +216,30 @@ describe.skipIf(process.platform === 'win32')('Pi 本地后台命令', () => {
       await manager.disposeCommands()
     }
   })
+})
+
+test.skipIf(process.platform === 'win32')('常驻独立登记；脱离前后终态均只通知一次，删除时静默清理', async () => {
+  const registered: number[] = []
+  const manager = new PiBackgroundTaskManager(createExecutionService(), (_, __, ___, ____, pid, persistent) => {
+    if (pid && persistent) registered.push(pid)
+    return undefined
+  })
+  const notices: string[] = []
+  manager.onDetachedResult((sessionId, task, output) => notices.push(`${sessionId}:${task.kind}:${task.exitCode}:${output}`))
+  try {
+    const service = await manager.startCommand({ ...request, persistent: true, command: 'printf ready; exit 3' })
+    expect(service.kind).toBe('service')
+    expect(registered).toHaveLength(1)
+    await manager.waitForCommand('s', service.taskId)
+    const short = await manager.startCommand({ ...request, command: 'printf result' })
+    await manager.waitForCommand('s', short.taskId)
+    manager.detachCommand('s', short.taskId)
+    manager.detachCommand('s', short.taskId)
+    const long = await manager.startCommand({ ...request, command: 'sleep 5' })
+    manager.detachCommand('s', long.taskId)
+    expect((await manager.getOutput('s', long.taskId)).status).toBe('running')
+  } finally {
+    await manager.disposeCommands('s')
+  }
+  expect(notices).toEqual(['s:service:3:ready', 's:task:0:result'])
 })

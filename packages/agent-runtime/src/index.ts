@@ -9,6 +9,7 @@
  */
 
 export * from './query-preparation'
+export { createFileWriteChipLedger, type FileWriteChipFact } from './file-write-chips'
 export * from './session-deletion'
 export * from './contract'
 export * from './ports'
