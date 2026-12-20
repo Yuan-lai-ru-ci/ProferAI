@@ -638,6 +638,14 @@ function findOtherOwners(sender: WebContents | undefined, session: AppWindowSess
 // Keep the decision and the actual renderer mutation under one lock. Returning a
 // naked "not found" would leave a second window free to open before the first reports.
 const navigatingSessions = new Set<string>()
+/** 归属被阻断属于低频但必须能事后定因的事件：记录分支与当时的锁/归属状态。 */
+function focusBlocked(session: AppWindowSession, origin: WindowMoveCore, reason: string, extra: Record<string, unknown> = {}): 'blocked' {
+  logLifecycle('window.focus-blocked', {
+    reason, sessionId: session.sessionId, type: session.type,
+    targetId: origin.targetId, coreId: origin.coreId, generation: origin.generation, ...extra,
+  })
+  return 'blocked'
+}
 export async function focusWindowForSession(
   sender: WebContents, input: unknown, intentId: string, focusOther: boolean,
 ): Promise<WindowNavigationResult> {
@@ -646,7 +654,11 @@ export async function focusWindowForSession(
   const origin = sessionRoute(sender, session)
   if (!origin) throw new Error('当前窗口 Core 尚未就绪')
   const key = `${origin.coreId ?? origin.targetId}:${session.type}:${session.sessionId}`
-  if (pending.has(key) || movingSessions.has(key) || navigatingSessions.has(key)) return 'blocked'
+  if (pending.has(key) || movingSessions.has(key) || navigatingSessions.has(key)) {
+    return focusBlocked(session, origin, 'locked', {
+      pending: pending.has(key), moving: movingSessions.has(key), navigating: navigatingSessions.has(key), intentId,
+    })
+  }
   navigatingSessions.add(key)
   const controller = new AbortController()
   const abort = (): void => controller.abort()
@@ -670,13 +682,23 @@ export async function focusWindowForSession(
     // Neither a stale report nor filtered/archived metadata can prove absence.
     const present = await Promise.all(peers.map(({ win, core }) => ask(win.webContents, core, 'probe')))
     const owners = peers.filter((_, i) => present[i])
-    if (owners.length > 1 || !sameRoute(sessionRoute(sender, session), origin)) return 'blocked'
+    if (owners.length > 1 || !sameRoute(sessionRoute(sender, session), origin)) {
+      return focusBlocked(session, origin, owners.length > 1 ? 'multiple-owners' : 'route-changed', { owners: owners.length, focusOther, intentId })
+    }
     const owner = owners[0]
-    if (!owner) return await ask(sender, origin, 'open-local') ? 'local' : 'blocked'
+    if (!owner) {
+      return await ask(sender, origin, 'open-local')
+        ? 'local'
+        : focusBlocked(session, origin, 'open-local-rejected', { focusOther, intentId })
+    }
     if (!focusOther) return 'other'
-    if (!await ask(owner.win.webContents, owner.core, 'activate') || owner.win.isDestroyed()) return 'blocked'
+    if (!await ask(owner.win.webContents, owner.core, 'activate') || owner.win.isDestroyed()) {
+      return focusBlocked(session, origin, 'owner-activate-rejected', { focusOther, intentId, ownerDestroyed: owner.win.isDestroyed() })
+    }
     const record = getRecordBySender(owner.win.webContents)
-    return record && focusSessionWindow(record.id) ? 'other' : 'blocked'
+    return record && focusSessionWindow(record.id)
+      ? 'other'
+      : focusBlocked(session, origin, 'focus-owner-window-failed', { focusOther, intentId, hasRecord: !!record })
   } finally {
     controller.abort()
     for (const stop of stops) stop()
