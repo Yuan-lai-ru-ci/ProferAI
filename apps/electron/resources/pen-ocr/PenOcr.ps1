@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
     PenOcr.ps1 — 用 Windows 自带的 OCR 引擎（Windows.Media.Ocr）识别手写图片
 
@@ -69,8 +69,9 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 
-if ($bitmap.PixelWidth -gt $engine.MaxImageDimension -or $bitmap.PixelHeight -gt $engine.MaxImageDimension) {
-    throw "image too large for Windows OCR: $($bitmap.PixelWidth)x$($bitmap.PixelHeight), max $($engine.MaxImageDimension)"
+$maxDimension = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+if ($maxDimension -gt 0 -and ($bitmap.PixelWidth -gt $maxDimension -or $bitmap.PixelHeight -gt $maxDimension)) {
+    throw "image too large for Windows OCR: $($bitmap.PixelWidth)x$($bitmap.PixelHeight), max $maxDimension"
 }
 
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
