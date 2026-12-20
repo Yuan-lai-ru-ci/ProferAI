@@ -1,4 +1,4 @@
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { AgentSessionMeta } from '@profer/shared'
@@ -121,17 +121,36 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     }
   }
 
+  /**
+   * 把旧文件备份到 `<file>.bak`，返回旧文件字节数；没有可备份的旧文件时返回 0。
+   *
+   * 优先用硬链接：同一 inode 多一个目录项，省掉整份拷贝（pi-state 可达几十 MB）。
+   * 必须先建好链接再 rename 提交新文件：链接若在 rename 之后补建，中间崩溃会留下
+   * 「新文件 + 旧内容 .bak」的假备份。文件系统不支持硬链接（如 FAT/exFAT、部分网络盘）
+   * 时回退到 copyFileSync。备份失败不能阻断主文件写入。
+   */
+  const backupPrevious = (filePath: string): number => {
+    let previousSize = 0
+    try { previousSize = statSync(filePath).size } catch { return 0 }
+    const backupPath = `${filePath}.bak`
+    try { unlinkSync(backupPath) } catch { /* 旧备份不存在：link 会创建；删不掉：link/copy 失败后不备份 */ }
+    try {
+      linkSync(filePath, backupPath)
+    } catch {
+      try { copyFileSync(filePath, backupPath) } catch { return 0 }
+    }
+    return previousSize
+  }
+
   const writeAtomic = (filePath: string, data: unknown, skipBackup = false, kind: 'session-index' | 'session-index-recover' = 'session-index'): void => {
     const started = nowMs()
     const directory = dirname(filePath)
     if (!existsSync(directory)) mkdirSync(directory, { recursive: true })
-    let backupBytes = 0
-    if (!skipBackup && existsSync(filePath)) {
-      try { backupBytes = statSync(filePath).size; copyFileSync(filePath, `${filePath}.bak`) } catch { backupBytes = 0 }
-    }
-    const json = JSON.stringify(data, null, 2)
+    const json = JSON.stringify(data)
     const tempPath = skipBackup ? `${filePath}.recover-${randomUUID()}` : `${filePath}.tmp`
     writeFileSync(tempPath, json, 'utf8')
+    // 临时文件写成功后再备份旧文件、再提交 rename：任何一步失败都不会出现半截文件。
+    const backupBytes = skipBackup ? 0 : backupPrevious(filePath)
     renameSync(tempPath, filePath)
     notifySessionStoreWrite(options.onWrite, { kind, bytes: Buffer.byteLength(json, 'utf8') + backupBytes, files: backupBytes > 0 ? 2 : 1, ms: nowMs() - started })
   }
@@ -142,13 +161,10 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     const filePath = getPiStatePath()
     const directory = dirname(filePath)
     if (!existsSync(directory)) mkdirSync(directory, { recursive: true })
-    let backupBytes = 0
-    if (existsSync(filePath)) {
-      try { backupBytes = statSync(filePath).size; copyFileSync(filePath, `${filePath}.bak`) } catch { backupBytes = 0 }
-    }
-    const tempPath = `${filePath}.tmp`
     const json = JSON.stringify(pi)
+    const tempPath = `${filePath}.tmp`
     writeFileSync(tempPath, json, 'utf8')
+    const backupBytes = backupPrevious(filePath)
     renameSync(tempPath, filePath)
     notifySessionStoreWrite(options.onWrite, { kind: 'pi-state', bytes: Buffer.byteLength(json, 'utf8') + backupBytes, files: backupBytes > 0 ? 2 : 1, ms: nowMs() - started })
   }

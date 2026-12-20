@@ -13,6 +13,8 @@ import { pairAndSelectCoreInvitation } from './lib/core-connection-service'
 import { STARTUP_STAGE_DESKTOP_RUNTIME_READY, STARTUP_STAGE_BOOTSTRAP_FAILED, STARTUP_STAGE_MAIN_LOADED, STARTUP_STAGE_WINDOW_CREATED, writeStartupProbe } from './lib/startup-probe'
 import { flushAgentSessionIndex, flushSDKMessagePersistence } from './lib/agent-session-manager'
 import { flushAgentContextUsageWrites } from './lib/agent-context-usage-store'
+import { flushDesktopRunLedger } from './lib/agent-run-ledger-host'
+import { desktopPerfMetrics } from './lib/perf-metrics'
 
 // 启动探针：只在发布前的启动冒烟里生效（PROFER_STARTUP_PROBE_FILE）。
 // 写在模块顶部是故意的：能到这里就说明 CJS bundle 的模块求值没崩，
@@ -996,7 +998,7 @@ function sendToMainWindow(channel: string, data?: unknown): void {
   }
 }
 
-app.whenReady().then(bootstrap).then(() => {
+app.whenReady().then(() => desktopPerfMetrics().measureSync('bootstrap', bootstrap)).then(() => {
   // 引导完成（Core 目标服务可用）后才处理配对深链。macOS 冷启动时 `open-url` 会早于 ready
   // 触发，直接配对会对着尚未初始化的服务失败；早到的链接先排队，这里统一补放。
   pairLinkReady = true
@@ -1061,6 +1063,12 @@ async function showPairLinkDialog(options: { type: 'warning' | 'error'; title: s
  * 单点失败不应阻止窗口和托盘的创建（用户至少要能看到界面）。
  */
 async function bootstrap(): Promise<void> {
+  // 性能指标采样（仅 PROFER_PERF=1 时生效）：覆盖启动关键路径与常驻期间的事件循环 lag。
+  // 未启用时 startSampling 为空操作，无行为变化。
+  safeRun('startPerfMetrics', () => {
+    desktopPerfMetrics().startSampling()
+  })
+
   // ─── 第一梯队：必须在窗口显示前完成的关键路径 ───
 
   // Electron 不会自动提供文本右键菜单；先注册监听，确保主窗口和后续子窗口都能使用。
@@ -1426,6 +1434,8 @@ app.on('before-quit', (event) => {
       await flushAgentContextUsageWrites()
       // 会话索引是 coalesced 写入，退出前必须同步落盘。
       flushAgentSessionIndex()
+      // Run 账本是节流合并写入，退出前同步冲刷待写快照，避免终态丢失。
+      flushDesktopRunLedger()
     })
     void awaitQuitCleanup(flushPromise, timeoutMs).then((result) => {
       persistenceExitPending = false

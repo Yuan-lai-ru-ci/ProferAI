@@ -50,9 +50,10 @@ import { forkPiSessionArtifact } from './pi-session-fork'
 import { isRecoveredEphemeralTransportError } from './error-patterns'
 import { adoptPiFileCheckpoints, loadPiFileCheckpoint, restorePiFileCheckpoint, prunePiFileCheckpoints, removePiFileCheckpointsAsync } from './pi-file-checkpoint'
 import { getPiTranscriptIndex, invalidatePiTranscriptCache, isPiTranscriptPathFor, resolvePiTranscriptPath } from './pi-session-files'
-import { isSessionDeletionPending } from './agent-session-deletion-queue'
+import { getSessionDeletionPendingIds, isSessionDeletionPending } from './agent-session-deletion-queue'
 import { removeToolResultDirAsync } from './agent-tool-result-store'
 import { assertNotProjectLifecyclePath } from './workspace-delete-guard'
+import { readJsonlTailPage, scanJsonlTailMatches } from './session-jsonl-tail'
 import { readProjectSessionIndex, projectSessionIndexPath, writeProjectSessionIndex, listProjectSessionMetas, writeProjectSessionMeta } from './project-session-index'
 import {
   isProjectSessionsDirSafe,
@@ -593,7 +594,16 @@ const writeIndex = (index: AgentSessionsIndex) => {
   assertDesktopSessionWriteAllowed()
   sessionIndex.write(index)
   mirrorProjectSessionIndexes(index)
+  agentSessionListRevision += 1
 }
+
+/**
+ * 索引变更版本：每次 writeIndex 递增。
+ *
+ * 索引对象被多处就地修改（sessions.push / splice / 字段替换），引用恒定时不能用来判断
+ * 「索引是否变了」；listAgentSessions 缓存用它做变更键。
+ */
+let agentSessionListRevision = 0
 
 /**
  * 退出前把合并窗口内的会话索引强制落盘。
@@ -835,12 +845,45 @@ export function repairAgentSessionIndex(input: SessionIndexRepairInput): Session
   return result
 }
 
+/**
+ * 列表投影缓存：按「索引对象引用 + includeArchived + 待删除集合引用」缓存过滤+排序结果。
+ *
+ * 刷新链上 listAgentSessions 会被多次调用（侧栏 / 标签页 / 自动化选择器），
+ * 每次对 2000+ 条排序是热路径浪费。索引对象被就地修改（push/splice/字段替换），
+ * 引用恒定，不能用引用判变化；所以用「每次 writeIndex 递增的 revision + 索引对象引用
+ * + 待删除集合引用」做缓存键。readIndex 从磁盘重载得到新对象时引用也会变，同样失效。
+ *
+ * 缓存的是排序后的数组；调用方可能对它做原地操作，所以每次返回一份浅拷贝。
+ */
+interface AgentSessionListCache {
+  index: AgentSessionsIndex
+  revision: number
+  includeArchived: boolean
+  pending: ReadonlySet<string>
+  list: AgentSessionMeta[]
+}
+let agentSessionListCache: AgentSessionListCache | undefined
+
 export function listAgentSessions(includeArchived = false): AgentSessionMeta[] {
+  const index = readIndex()
+  const pending = getSessionDeletionPendingIds()
+  const cache = agentSessionListCache
+  if (
+    cache
+    && cache.index === index
+    && cache.revision === agentSessionListRevision
+    && cache.includeArchived === includeArchived
+    && cache.pending === pending
+  ) {
+    return cache.list.slice()
+  }
   // 已接受删除但还没清理完的会话不再对外可见：入队即隐藏，避免刷新后复活。
-  return readIndex().sessions
+  const list = index.sessions
     .filter((session) => includeArchived || !session.archived)
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .filter((session) => !isSessionDeletionPending(session.id))
+    .filter((session) => !pending.has(session.id))
+  agentSessionListCache = { index, revision: agentSessionListRevision, includeArchived, pending, list }
+  return list.slice()
 }
 
 /** 已归档 Agent 会话数量；不含隐藏草稿与待删除会话。 */
@@ -1364,7 +1407,7 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
 export const DESKTOP_AGENT_PAGE_SIZE = 60
 
 /** 解析单行 SDKMessage（兼容旧 AgentMessage 格式）；损坏行返回 null 不中断 */
-function parseSDKMessageLine(line: string, id: string): SDKMessage | null {
+export function parseSDKMessageLine(line: string, id: string): SDKMessage | null {
   try {
     const parsed = JSON.parse(line)
     // 旧格式检测：AgentMessage 有 `role` 字段，SDKMessage 有 `type` 字段
@@ -1392,7 +1435,7 @@ function isRecoverySignal(message: SDKMessage): boolean {
  * （表现为「Agent Running 一闪就什么都没有了」）。只有该错误之后确实还有正常产出
  * （干净 assistant 消息 / result）时，才按原设计把它从历史里去掉。
  */
-function dropRecoveredEphemeralTransportErrors(messages: SDKMessage[]): SDKMessage[] {
+export function dropRecoveredEphemeralTransportErrors(messages: SDKMessage[]): SDKMessage[] {
   if (messages.length === 0) return messages
   let dropped = false
   const kept: SDKMessage[] = []
@@ -1421,9 +1464,10 @@ function dropRecoveredEphemeralTransportErrors(messages: SDKMessage[]): SDKMessa
  * 旧格式（有 `role` 字段）会被转换为近似的 SDKMessage。
  * 新格式（有 `type` 字段）直接返回。
  *
- * 分页模式（传 opts.tail）：只解析尾部窗口内的行，避免全量 JSON.parse 的内存分配
- * 风暴（切大会话时主进程 GC 卡顿的根因之一），返回 SDKMessagePage；
- * 无 opts 时保持旧行为返回全量数组（重试/分叉/回退等需要完整历史的调用方）。
+ * 分页模式（传 opts.tail/turns/before）：从文件尾分块倒读，只读并解析窗口内的行，
+ * 避免全量 readFileSync + split + JSON.parse 的 I/O 与内存风暴（切大会话时主进程 GC
+ * 卡顿的根因之一），返回 SDKMessagePage；无 opts 时保持旧行为返回全量数组
+ * （重试/分叉/回退等需要完整历史的调用方）。
  */
 export function getAgentSessionSDKMessages(id: string): SDKMessage[]
 export function getAgentSessionSDKMessages(id: string, opts: { tail?: number; turns?: number; before?: number }): SDKMessagePage
@@ -1439,41 +1483,52 @@ export function getAgentSessionSDKMessages(
   }
 
   try {
-    const raw = readFileSync(filePath, 'utf-8')
-    const lines = raw.split('\n').filter((line) => line.trim())
-
-    // 分页模式：只解析窗口内的行
+    // 分页模式：倒读尾部，只解析窗口内的行
     if (opts && (opts.tail !== undefined || opts.turns !== undefined || opts.before !== undefined)) {
-      const total = lines.length
-      const before = opts.before !== undefined ? Math.max(0, Math.min(opts.before, total)) : total
-      let startLine = Math.max(0, before - (opts.tail ?? DESKTOP_AGENT_PAGE_SIZE))
+      // 对话组模式：倒扫描到第 N 条真实用户输入确定 startLine（找不到则 0，与旧实现一致），
+      // 再把 [startLine, before) 的行逐行解析为消息。
       if (opts.turns !== undefined) {
-        // 对话组模式：向后扫到第 N 条真实用户输入；扫描本身只解析行、不保留消息。
-        let remaining = Math.max(1, Math.min(20, Math.floor(opts.turns)))
-        startLine = 0
-        for (let i = before - 1; i >= 0; i--) {
-          const parsed = parseSDKMessageLine(lines[i]!, id)
-          if (parsed && parsed.type === 'user' && isUserInputMessage(parsed as SDKUserMessage)) {
-            remaining -= 1
-            if (remaining === 0) { startLine = i; break }
-          }
+        const scan = scanJsonlTailMatches<true>(filePath, {
+          before: opts.before,
+          needed: opts.turns,
+          match: (line) => {
+            const parsed = parseSDKMessageLine(line, id)
+            return parsed && parsed.type === 'user' && isUserInputMessage(parsed as SDKUserMessage) ? true : null
+          },
+        })
+        const before = opts.before !== undefined
+          ? Math.max(0, Math.min(opts.before, scan.total))
+          : scan.total
+        const page = readJsonlTailPage<SDKMessage>(filePath, {
+          tail: before - scan.startIndex,
+          before: opts.before,
+          map: (line) => parseSDKMessageLine(line, id),
+        })
+        return {
+          messages: dropRecoveredEphemeralTransportErrors(page.items),
+          total: scan.total,
+          startIndex: scan.startIndex,
+          endIndex: before - 1,
+          hasMore: scan.startIndex > 0,
         }
       }
-      const messages: SDKMessage[] = []
-      for (let i = startLine; i < before; i++) {
-        const parsed = parseSDKMessageLine(lines[i]!, id)
-        if (parsed) messages.push(parsed)
-      }
+      const page = readJsonlTailPage<SDKMessage>(filePath, {
+        tail: opts.tail ?? DESKTOP_AGENT_PAGE_SIZE,
+        before: opts.before,
+        map: (line) => parseSDKMessageLine(line, id),
+      })
       return {
-        messages: dropRecoveredEphemeralTransportErrors(messages),
-        total,
-        startIndex: startLine,
-        endIndex: before - 1,
-        hasMore: startLine > 0,
+        messages: dropRecoveredEphemeralTransportErrors(page.items),
+        total: page.total,
+        startIndex: page.startIndex,
+        endIndex: page.endIndex - 1,
+        hasMore: page.hasMore,
       }
     }
 
     // 全量模式（旧行为）
+    const raw = readFileSync(filePath, 'utf-8')
+    const lines = raw.split('\n').filter((line) => line.trim())
     const messages: SDKMessage[] = []
     for (const line of lines) {
       const parsed = parseSDKMessageLine(line, id)

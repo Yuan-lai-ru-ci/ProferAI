@@ -145,6 +145,22 @@ export function isSessionDeletionPending(sessionId: string): boolean {
   return pendingIds.has(sessionId)
 }
 
+/**
+ * 当前待删除集合的只读引用（每次替换新 Set，旧引用不再变化）。
+ *
+ * 供 listAgentSessions 缓存做身份比较：入队/出队/放弃/测试重置都会提交新 Set，
+ * 缓存无需逐条调用 isSessionDeletionPending 也能立即反映变化。
+ * 不得修改返回的 Set。
+ */
+export function getSessionDeletionPendingIds(): ReadonlySet<string> {
+  try {
+    load()
+  } catch {
+    return new Set()
+  }
+  return pendingIds
+}
+
 export function listSessionDeletionRequests(): SessionDeletionRequest[] {
   load()
   return [...state!.requests]

@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import * as nodeFs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSyncSessionIndexStore, SessionIndexCorruptedError } from './sync-index-store'
@@ -413,5 +414,107 @@ describe('sync session index store: Pi 状态拆分', () => {
     await mkdir(blockedDir)
     store.flushSync()
     expect((await readJson(indexPath) as AgentSessionsIndex).sessions[0]?.id).toBe('dirty')
+  })
+})
+
+describe('sync session index store: 写盘备份与文件格式', () => {
+  test('写入后 .bak 是上一版内容；连续两次写入后 .bak 是第一次写入的内容', async () => {
+    const { indexPath, piStatePath } = await setup()
+    const store = createSyncSessionIndexStore(() => indexPath)
+
+    // 首次写（无旧文件）：不生成 .bak。
+    store.write({ version: 1, sessions: [meta('first', piFields)] })
+    expect(await stat(`${indexPath}.bak`).then(() => true, () => false)).toBe(false)
+    expect(await stat(`${piStatePath}.bak`).then(() => true, () => false)).toBe(false)
+
+    // 第二次写：索引 .bak 是第一次写入的索引；pi-state 未变，不重写也不产生 .bak。
+    store.write({ version: 1, sessions: [meta('first', piFields), meta('second')] })
+    const firstBackup = JSON.parse(await readFile(`${indexPath}.bak`, 'utf8')) as AgentSessionsIndex
+    expect(firstBackup.sessions.map(session => session.id)).toEqual(['first'])
+    expect(await stat(`${piStatePath}.bak`).then(() => true, () => false)).toBe(false)
+
+    // 第三次写仅改 Pi：pi-state 的 .bak 是上一版 Pi 内容，索引 .bak 仍是第二次写入的索引。
+    store.write({ version: 1, sessions: [meta('first', { piEntryBindings: { 'msg-2': 'entry-2' } }), meta('second')] })
+    const piBackup = JSON.parse(await readFile(`${piStatePath}.bak`, 'utf8')) as { states: Record<string, Record<string, unknown>> }
+    expect(piBackup.states.first?.piEntryBindings).toEqual({ 'msg-1': 'entry-1' })
+    const indexBackup = JSON.parse(await readFile(`${indexPath}.bak`, 'utf8')) as AgentSessionsIndex
+    expect(indexBackup.sessions.map(session => session.id)).toEqual(['first', 'second'])
+  })
+
+  test('首次写入（无旧文件）不报错且不产生 .bak', async () => {
+    const { indexPath, piStatePath } = await setup()
+    const store = createSyncSessionIndexStore(() => indexPath)
+    expect(() => store.write({ version: 1, sessions: [meta('new', piFields)] })).not.toThrow()
+    expect((await readJson(indexPath) as AgentSessionsIndex).sessions[0]?.id).toBe('new')
+    expect(await stat(`${indexPath}.bak`).then(() => true, () => false)).toBe(false)
+    expect(await stat(`${piStatePath}.bak`).then(() => true, () => false)).toBe(false)
+  })
+
+  test('索引按紧凑 JSON 写盘，旧格式（带缩进）文件仍可读且迁移后保留备份', async () => {
+    const { indexPath } = await setup()
+    const indented = `${JSON.stringify({ version: 1, sessions: [meta('legacy', piFields)] }, null, 2)}\n`
+    await writeFile(indexPath, indented, 'utf8')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    expect(store.get('legacy')?.id).toBe('legacy')
+
+    const raw = await readFile(indexPath, 'utf8')
+    expect(raw).not.toContain('\n')
+    expect(raw).toBe(JSON.stringify(JSON.parse(raw)))
+    // 迁移前（带缩进的旧版）完整内容留在 .bak 里，可回溯。
+    expect(await readFile(`${indexPath}.bak`, 'utf8')).toBe(indented)
+  })
+
+  test('硬链接不支持时回退到整份拷贝备份', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, JSON.stringify({ version: 1, sessions: [meta('original')] }), 'utf8')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    // 只让 linkSync 报错，其余 node:fs 导出原样透传。
+    const linkSpy = spyOn(nodeFs, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('不支持硬链接'), { code: 'EPERM' })
+    })
+    try {
+      store.write({ version: 1, sessions: [meta('next')] })
+    } finally {
+      linkSpy.mockRestore()
+    }
+    const backup = JSON.parse(await readFile(`${indexPath}.bak`, 'utf8')) as AgentSessionsIndex
+    expect(backup.sessions[0]?.id).toBe('original')
+    expect((await readJson(indexPath) as AgentSessionsIndex).sessions[0]?.id).toBe('next')
+  })
+
+  test('提交路径与恢复路径在硬链接备份下保持不变', async () => {
+    const { indexPath, piStatePath } = await setup()
+    const store = createSyncSessionIndexStore(() => indexPath)
+    store.write({ version: 1, sessions: [meta('v1', piFields)] })
+    store.write({ version: 1, sessions: [meta('v1', piFields), meta('v2')] })
+
+    // 提交：主文件与 .bak 不是同一个 inode（rename 换掉了目录项），.bak 内容仍是上一版。
+    const [mainStat, bakStat] = await Promise.all([stat(indexPath), stat(`${indexPath}.bak`)])
+    expect(bakStat.ino).not.toBe(mainStat.ino)
+    expect((await readJson(`${indexPath}.bak`) as AgentSessionsIndex).sessions.map(session => session.id)).toEqual(['v1'])
+
+    // 恢复：主文件损坏时回读 .bak，且恢复过程不把损坏主文件写回 .bak。
+    const backupBefore = await readFile(`${indexPath}.bak`, 'utf8')
+    await writeFile(indexPath, '{broken-after-hardlink-backup}', 'utf8')
+    const reopened = createSyncSessionIndexStore(() => indexPath)
+    expect(reopened.get('v1')?.id).toBe('v1')
+    expect(await readFile(`${indexPath}.bak`, 'utf8')).toBe(backupBefore)
+    expect((await readJson(indexPath) as AgentSessionsIndex).sessions.map(session => session.id)).toEqual(['v1'])
+
+    // Pi 状态：.bak 也能在重建时作为恢复源。
+    const piBefore = await readJson(piStatePath) as { states: Record<string, Record<string, unknown>> }
+    expect(piBefore.states.v1?.piEntryBindings).toEqual({ 'msg-1': 'entry-1' })
+  })
+
+  test('节点数稳定：重复写盘不会和 .bak 共用同一个 inode', async () => {
+    const { indexPath } = await setup()
+    const store = createSyncSessionIndexStore(() => indexPath)
+    store.write({ version: 1, sessions: [meta('a')] })
+    store.write({ version: 1, sessions: [meta('a', { title: 'a2' })] })
+    const main = await stat(indexPath)
+    const bak = await stat(`${indexPath}.bak`)
+    expect(bak.ino).not.toBe(main.ino)
+    // 主文件 nlink 为 1：旧 inode 只被 .bak 独占，避免再改主文件时把备份带脏。
+    expect(main.nlink).toBe(1)
   })
 })

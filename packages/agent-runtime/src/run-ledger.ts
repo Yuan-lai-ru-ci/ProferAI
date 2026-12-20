@@ -236,7 +236,8 @@ export class AgentRunLedger {
   }
 
   private save(snapshot: RunLedgerSnapshot): void {
-    this.port.save(structuredClone(snapshot))
+    // snapshot 来自 read() 的 structuredClone，已是与端口缓存/存储隔离的副本，无需再拷贝。
+    this.port.save(snapshot)
   }
 
   private saveRun(snapshot: RunLedgerSnapshot, run: AgentRun): AgentRun {
