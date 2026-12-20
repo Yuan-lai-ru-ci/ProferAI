@@ -246,7 +246,8 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
   const [officeText, setOfficeText] = React.useState(() => initialCache?.officeText ?? '')
   const [officeFallbackHtml, setOfficeFallbackHtml] = React.useState(() => initialCache?.officeHtml ?? '')
   // HTML 默认展示运行后的页面；用户可随时切换回源码高亮预览。
-  const [htmlPreviewUrl, setHtmlPreviewUrl] = React.useState(() => initialCache?.htmlPreviewUrl ?? '')
+  const [htmlPreview, setHtmlPreview] = React.useState(initialCache?.htmlPreview)
+  const htmlPreviewUrl = htmlPreview?.url
   const [htmlSourceMode, setHtmlSourceMode] = React.useState(false)
   const [pdfSrc, setPdfSrc] = React.useState(() => initialCache?.pdfSrc ?? '')
   const [pdfError, setPdfError] = React.useState('')
@@ -370,7 +371,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     setDocxHtml('')
     setOfficeHtml('')
     setOfficeText('')
-    setHtmlPreviewUrl('')
+    setHtmlPreview(undefined)
     setHtmlSourceMode(false)
     setPdfSrc('')
     setPdfError('')
@@ -431,6 +432,9 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       ? getContentCacheKey('preview', previewContentVersion)
       : getContentCacheKey('diff', refreshVersion)
     const cached = cacheGet(cacheKey)
+    // 内嵌 HTML 随会话版本复查，不要为无关写入卸载 iframe；独立窗口仍支持强制刷新。
+    const htmlScope = getContentCacheKey('preview', 0)
+    const previousHtml = isHtml && hideToolbar && htmlPreview?.scope === htmlScope ? htmlPreview : undefined
 
     if (cached) {
       // 命中：直接同步渲染，不闪
@@ -443,7 +447,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       setOfficeHtml(cached.officeHtml ?? '')
       setOfficeText(cached.officeText ?? '')
       setOfficeFallbackHtml(cached.officeHtml ?? '')
-      setHtmlPreviewUrl(cached.htmlPreviewUrl ?? '')
+      setHtmlPreview(cached.htmlPreview)
       setPdfSrc(cached.pdfSrc ?? '')
       setPdfError('')
       setPdfZoom(100)
@@ -452,7 +456,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       resetImageZoom(1)
       setLoading(false)
       return // 缓存命中，直接返回，不执行 load()
-    } else {
+    } else if (!previousHtml) {
       if (!isOfvBacked && !isUnsupported) setLoading(true)
       setOldContent('')
       setNewContent('')
@@ -462,7 +466,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       setOfficeHtml('')
       setOfficeText('')
       setOfficeFallbackHtml('')
-      setHtmlPreviewUrl('')
+      setHtmlPreview(undefined)
       setPdfSrc('')
       setPdfError('')
       setPdfZoom(100)
@@ -482,7 +486,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
       try {
         let content = cached?.newContent ?? ''
         let old = cached?.oldContent ?? ''
-        let htmlUrl = cached?.htmlPreviewUrl ?? ''
+        let nextHtml: PreviewCacheEntry['htmlPreview']
 
         if (!cached) {
           if (previewOnly) {
@@ -490,6 +494,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
             // denied 路径拿到准确提示；否则后面各类型分支只会各自报“加载失败/不存在”。
             const described = await window.electronAPI.describePath(filePath, fileAccess)
             if (cancelled) return
+            if (previousHtml && described.kind !== 'file') setHtmlPreview(undefined)
             if (described.kind === 'directory') {
               setPathKind('directory')
               setLoading(false)
@@ -568,10 +573,14 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
             if (result === null) setNotFound(true)
             content = result?.content ?? ''
             if (isHtml) {
-              const preview = await window.electronAPI.resolveHtmlPreviewPath(filePath, fileAccess)
-              if (cancelled) return
-              htmlUrl = preview?.url ?? ''
-              setHtmlPreviewUrl(htmlUrl)
+              if (result && previousHtml?.resolvedPath === result.resolvedPath && content === newContent) {
+                nextHtml = previousHtml
+              } else {
+                const preview = await window.electronAPI.resolveHtmlPreviewPath(filePath, fileAccess)
+                if (cancelled) return
+                if (preview) nextHtml = { url: preview.url, scope: htmlScope, resolvedPath: result?.resolvedPath }
+              }
+              setHtmlPreview(nextHtml)
             }
           } else {
             const result = await window.electronAPI.getDiffContents({ dirPath, filePath, gitRoot, sessionId, baseRef })
@@ -585,13 +594,17 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
           setOldContent(old)
           setNewContent(content)
 
-          if (cacheKey) cacheSet(cacheKey, { oldContent: old, newContent: content, htmlPreviewUrl: htmlUrl || undefined })
+          if (cacheKey) cacheSet(cacheKey, { oldContent: old, newContent: content, htmlPreview: nextHtml })
         }
 
         if (previewOnly && !isMarkdown && content) {
           if (!cancelled) setLoading(false)
         }
       } catch (error) {
+        if (!cancelled && previousHtml) {
+          setHtmlPreview(undefined)
+          setNewContent('')
+        }
         if (!cancelled && isPdf) {
           setPdfSrc('')
           setPdfError(error instanceof Error && error.message ? error.message : 'PDF 预览加载失败，请重试')

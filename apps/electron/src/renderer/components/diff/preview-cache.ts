@@ -17,8 +17,8 @@ export type PreviewCacheEntry = {
   docxHtml?: string
   officeHtml?: string
   officeText?: string
-  /** HTML 预览的目录级 token URL，允许加载同目录相对资源 */
-  htmlPreviewUrl?: string
+  /** HTML 目录 URL 只为同一预览上下文、同一解析路径复用。 */
+  htmlPreview?: { url: string; scope: string; resolvedPath?: string }
 }
 
 /** 内容缓存保留的最大条目数（LRU） */

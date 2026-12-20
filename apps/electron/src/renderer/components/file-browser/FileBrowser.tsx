@@ -188,8 +188,13 @@ export function FileBrowser({ rootPath, hideToolbar, embedded, hideEmpty, emptyH
   const listDir = React.useCallback((dirPath: string): Promise<FileEntry[]> => (
     loadDirectory ? loadDirectory(dirPath) : window.electronAPI.listDirectory(dirPath)
   ), [loadDirectory])
-  const [entries, setEntries] = React.useState<FileEntry[]>([])
-  const [loading, setLoading] = React.useState(false)
+  // 同目录复查时沿用上次结果（包括空目录），切换目录或数据源时不展示旧文件。
+  const [listing, setListing] = React.useState<{ rootPath: string; listDir: typeof listDir; entries: FileEntry[] } | null>(null)
+  const [refreshing, setRefreshing] = React.useState(false)
+  const requestSeq = React.useRef(0)
+  const current = listing?.rootPath === rootPath && listing.listDir === listDir ? listing : null
+  const entries = current?.entries ?? []
+  const loading = refreshing && !current
   const [uploading, setUploading] = React.useState(false)
   const [dragOver, setDragOver] = React.useState(false)
   const [viewMode, setViewMode] = React.useState<'list' | 'grid'>('list')
@@ -252,18 +257,20 @@ export function FileBrowser({ rootPath, hideToolbar, embedded, hideEmpty, emptyH
 
   /** 加载根目录 */
   const loadRoot = React.useCallback(async () => {
+    const seq = ++requestSeq.current
     if (!rootPath) return
-    setLoading(true)
+    setRefreshing(true)
     setError(null)
     try {
       const items = await listDir(rootPath)
-      setEntries(items)
+      if (seq === requestSeq.current) setListing({ rootPath, listDir, entries: items })
     } catch (err) {
+      if (seq !== requestSeq.current) return
       const msg = err instanceof Error ? err.message : '加载失败'
       setError(msg)
-      setEntries([])
+      setListing(null)
     } finally {
-      setLoading(false)
+      if (seq === requestSeq.current) setRefreshing(false)
     }
   }, [rootPath, listDir])
 
@@ -554,9 +561,9 @@ export function FileBrowser({ rootPath, hideToolbar, embedded, hideEmpty, emptyH
             size="icon"
             className="h-7 w-7 flex-shrink-0"
             onClick={loadRoot}
-            disabled={loading}
+            disabled={refreshing}
           >
-            <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+            <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
           </Button>
           {/* 上传按钮（只读模式隐藏：文件写入属于所属 Core，本机上传不适用） */}
           {!readOnly && !fileOps && (
