@@ -84,6 +84,22 @@ async function windowsBuild(mac, windows, host, remote) {
   await run(windows, 'ssh', ['-T', '-o', 'BatchMode=yes', host,
     `cd ${remote} && exec /mnt/c/Windows/System32/cmd.exe /d /c node ${worker}`])
   await pipe('ssh -T -o BatchMode=yes "$1" "$2" | tar -xf -', `cd ${remote} && tar -cf - result`)
+  // 产物已回传，删除本批次远端目录；两份 node_modules 与 out 留在 D: 盘会无限累积。
+  // 失败批次不会走到这里，现场日志与中间产物保留用于排障。
+  // verify:startup 刚启动过 win-unpacked 里的 Profer.exe，句柄释放有延迟，失败后重试一次。
+  let cleanup = 'ok'
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await run(windows, 'ssh', ['-T', '-o', 'BatchMode=yes', host, `rm -rf ${remote}`])
+      cleanup = 'ok'
+      break
+    } catch (error) {
+      cleanup = error.message
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 2000))
+    }
+  }
+  if (cleanup !== 'ok') console.warn(`远端批次目录清理失败（产物已回传，可手动删除 ${remote}）：${cleanup}`)
+  return { cleanup }
 }
 
 async function main() {
@@ -107,7 +123,10 @@ async function main() {
     fs.copyFileSync(path.join(__dirname, worker), path.join(mac, worker))
     git('archive', '--format=tar', '-o', path.join(mac, 'source.tar'), commit)
     const results = await Promise.allSettled([
-      windowsBuild(mac, windows, host, remote).then(() => { report.completedSeconds.windows = elapsed() }),
+      windowsBuild(mac, windows, host, remote).then(result => {
+        report.completedSeconds.windows = elapsed()
+        report.windowsCleanup = result.cleanup
+      }),
       run(mac, process.execPath, [worker]).then(() => { report.completedSeconds.mac = elapsed() }),
     ])
     const failures = results.filter(r => r.status === 'rejected')
