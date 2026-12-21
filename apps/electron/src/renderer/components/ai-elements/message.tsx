@@ -960,6 +960,7 @@ interface CopyableMarkdownBlockProps {
  *
  * 常态只占图标宽度，hover（或键盘聚焦）时文字按 ease-out-quint 滑出淡入——
  * 曲线快速起步、缓收尾，展开到位的最后一帧比较轻，不会有硬停顿。
+ * 展开上限按标签字数计算（每个字 1em，另加少量余量），避免固定上限截断较长标签。
  */
 function SelectionToolbarButton({ label, icon, onClick }: {
   label: string
@@ -971,12 +972,13 @@ function SelectionToolbarButton({ label, icon, onClick }: {
       type="button"
       aria-label={label}
       onClick={onClick}
+      style={{ '--selection-action-label-chars': label.length } as React.CSSProperties}
       className="group/selection-action inline-flex items-center rounded p-1 text-xs text-muted-foreground transition-[background-color,color] duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {icon}
       <span
         aria-hidden="true"
-        className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,margin-left] duration-200 ease-out-quint group-hover/selection-action:ml-1 group-hover/selection-action:max-w-[2.5rem] group-hover/selection-action:opacity-100 group-focus-visible/selection-action:ml-1 group-focus-visible/selection-action:max-w-[2.5rem] group-focus-visible/selection-action:opacity-100"
+        className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,margin-left] duration-200 ease-out-quint group-hover/selection-action:ml-1 group-hover/selection-action:max-w-[calc(var(--selection-action-label-chars)*1em_+_0.25rem)] group-hover/selection-action:opacity-100 group-focus-visible/selection-action:ml-1 group-focus-visible/selection-action:max-w-[calc(var(--selection-action-label-chars)*1em_+_0.25rem)] group-focus-visible/selection-action:opacity-100"
       >
         {label}
       </span>

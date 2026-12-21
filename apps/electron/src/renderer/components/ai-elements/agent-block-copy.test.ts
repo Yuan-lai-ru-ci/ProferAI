@@ -39,6 +39,10 @@ describe('agent block copy serialization', () => {
     expect(source).toContain('label="引用"')
     expect(source).toContain('label="探索"')
     expect(source).toContain('group-hover/selection-action:max-w-')
+    // 展开上限按标签字数计算，不能用固定 2.5rem 截断「在侧边聊天」。
+    expect(source).not.toContain('max-w-[2.5rem]')
+    expect(source).toContain('--selection-action-label-chars')
+    expect(source).toContain('group-hover/selection-action:max-w-[calc(var(--selection-action-label-chars)*1em_+_0.25rem)]')
     expect(source).toContain("selectionGroupStart && 'rounded-t-md border-t-[3px]'")
     expect(source).toContain("selectionGroupEnd ? 'bottom-0 rounded-b-md border-b-[3px]' : selectionBridgeAfterClassName")
     expect(source).toContain("selecting && 'select-none'")
@@ -131,7 +135,8 @@ describe('agent block copy serialization', () => {
     expect(source).toContain('aria-label="退出多选"')
     expect(source).toContain('title="退出多选 (Esc)"')
     expect(source).toContain('onClick={onExitSelection}')
-    expect(source).toContain('setSelection({ selectedIds: new Set(), selecting: false })')
+    expect(source).toContain('setSelection((current) => (')
+    expect(source).toContain(': { selectedIds: new Set(), selecting: false }')
   })
 
   test('图片和图片占位不会触发多选块切换', async () => {
