@@ -14,7 +14,7 @@ import { isChannelEnabledForRuntime } from '@profer/shared'
 export interface SmokeCandidate {
   label: string
   channelId: string
-  runtime: 'claude' | 'pi'
+  runtime: 'pi'
   modelId: string
 }
 
@@ -26,14 +26,14 @@ export interface SmokeCandidateSettings {
 /** 渠道内挑一个启用模型：默认渠道的已选模型优先，否则按运行时取第一个可用模型。 */
 export function pickSmokeModelId(
   channel: Channel,
-  runtime: 'pi' | 'claude',
+  preferClaudeModel: boolean,
   preferred?: string | undefined,
 ): string | undefined {
   const enabled = channel.models.filter((model) => model.enabled && typeof model.id === 'string' && model.id.length > 0)
   if (enabled.length === 0) return undefined
   if (preferred && enabled.some((model) => model.id === preferred)) return preferred
-  if (runtime === 'claude') {
-    // Claude 内核需要 Claude 协议模型；优先 id 含 claude 的模型。
+  if (preferClaudeModel) {
+    // 仅改变 Pi 的模型偏好；优先 id 含 claude 的模型。
     return enabled.find((model) => model.id.toLowerCase().includes('claude'))?.id ?? enabled[0]?.id
   }
   // Pi 内核优先非 Claude 模型（保持 Pi 渠道的默认模型语义）。
@@ -60,15 +60,11 @@ export function discoverSmokeCandidates(
 
   const candidates: SmokeCandidate[] = []
   for (const channel of ordered) {
-    const supportsClaude = isChannelEnabledForRuntime(channel, 'claude')
-    const supportsPi = isChannelEnabledForRuntime(channel, 'pi')
-    if (!supportsClaude && !supportsPi) continue
-    const runtime: 'pi' | 'claude' = preferClaude
-      ? (supportsClaude ? 'claude' : 'pi')
-      : (supportsPi ? 'pi' : 'claude')
+    if (!isChannelEnabledForRuntime(channel, 'pi')) continue
+    const runtime = 'pi'
     const modelId = pickSmokeModelId(
       channel,
-      runtime,
+      preferClaude,
       channel.id === settings.agentChannelId ? settings.agentModelId : undefined,
     )
     if (!modelId) continue

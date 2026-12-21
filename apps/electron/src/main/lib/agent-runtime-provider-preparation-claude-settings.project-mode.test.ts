@@ -170,39 +170,35 @@ async function prepareProviderOptions(query: AgentRuntimeQuery): Promise<Record<
   ) as Record<string, unknown>
 }
 
-describe('headless 链：project 下 Claude options 内联 SDK settings', () => {
-  test('Given project 会话 When headless 一轮准备 provider Then settings 与磁盘 settings 同值且 plansDirectory 落在 storage', async () => {
-    const root = makeProject('settings')
-    writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('settings session', undefined, 'id-p1', undefined, 'claude', false)
+describe('headless 链：Claude 引擎退役后 provider preparation 的单引擎契约', () => {
+  test('Given project 的 Pi 会话 When headless 一轮准备 provider Then 不出现 Claude 专用 SDK options', async () => {
+    const root = makeProject('settings-pi')
+    writeWorkspacesIndex([projectEntry('p1', root)])
+    const meta = createAgentSession('pi settings session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     expect(layout.storageDir.startsWith(join(root, '.profer', 'sessions'))).toBe(true)
 
     const query = await captureHeadlessQuery(
-      { sessionId: meta.id, userMessage: '继续', channelId: 'channel-1', workspaceId: 'id-p1', triggeredBy: 'user' },
-      { cwd: root, workspaceId: 'id-p1', workspaceSlug: 'p1' },
+      { sessionId: meta.id, userMessage: '继续', channelId: 'channel-1', workspaceId: 'id-p1', agentRuntime: 'pi', triggeredBy: 'user' },
+      { cwd: root, workspaceId: 'id-p1', workspaceSlug: 'p1', runtime: 'pi' },
     )
     const options = await prepareProviderOptions(query)
 
-    const settings = options.settings as { plansDirectory?: string; skipWebFetchPreflight?: boolean; autoMemoryDirectory?: string }
-    expect(settings).toEqual({
-      plansDirectory: layout.plansDirectory,
-      skipWebFetchPreflight: true,
-      autoMemoryDirectory: getWorkspaceAutoMemoryDir('p1'),
-    })
-    // SDK 把 plansDirectory 解释为「相对项目根」：解析后必须等于 storageDir 下的 .context，绝不落项目根。
-    expect(resolve(root, settings.plansDirectory!)).toBe(layout.contextDir)
-    expect(existsSync(join(root, '.claude'))).toBe(false)
-    // 只新增 settings：模型/权限/工具字段保持原样。
+    expect(query.runtime).toBe('pi')
+    // Claude SDK 的内联 settings / CLI / env / sdkPermissionMode 都不再出现；
+    // plansDirectory 仍落在会话存储布局里（Pi 通过 runtimeEnv / piTurnPrompt 同源）。
+    expect('settings' in options).toBe(false)
+    expect('sdkCliPath' in options).toBe(false)
+    expect('sdkPermissionMode' in options).toBe(false)
+    expect('allowDangerouslySkipPermissions' in options).toBe(false)
+    expect('env' in options).toBe(false)
     expect(options.cwd).toBe(root)
-    expect(options.sdkPermissionMode).toBeUndefined()
   })
 
-  test('Given project 会话带权限覆盖 When headless 准备 provider Then settings 与权限模式同时生效', async () => {
-    const root = makeProject('settings-permission')
+  test('Given project 的 Pi 会话带 plan 权限 When headless 准备 provider Then Pi 权限模式保留且无 Claude settings', async () => {
+    const root = makeProject('settings-pi-plan')
     writeWorkspacesIndex([projectEntry('p2', root)])
-    const meta = createAgentSession('permission session', undefined, 'id-p2', undefined, 'claude', false)
-    const layout = resolveAgentSessionWriteLayout('p2', meta.id)
+    const meta = createAgentSession('pi plan session', undefined, 'id-p2', undefined, 'pi', false)
 
     const query = await captureHeadlessQuery(
       {
@@ -210,83 +206,65 @@ describe('headless 链：project 下 Claude options 内联 SDK settings', () => 
         userMessage: '继续',
         channelId: 'channel-1',
         workspaceId: 'id-p2',
+        agentRuntime: 'pi',
         triggeredBy: 'user',
         permissionModeOverride: 'plan',
       },
-      { cwd: root, workspaceId: 'id-p2', workspaceSlug: 'p2' },
-    )
-    const options = await prepareProviderOptions(query)
-
-    expect((options.settings as { plansDirectory?: string }).plansDirectory).toBe(layout.plansDirectory)
-    expect(options.sdkPermissionMode).toBe('plan')
-  })
-
-  test('Given managed 会话 When headless 准备 provider Then 不传 settings（SDK 继续读 cwd 下的文件）', async () => {
-    writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
-    const layout = resolveAgentSessionWriteLayout('default', meta.id)
-
-    const query = await captureHeadlessQuery(
-      { sessionId: meta.id, userMessage: '继续', channelId: 'channel-1', workspaceId: 'id-default', triggeredBy: 'user' },
-      { cwd: layout.storageDir, workspaceId: 'id-default', workspaceSlug: 'default' },
-    )
-    const options = await prepareProviderOptions(query)
-
-    expect('settings' in options).toBe(false)
-  })
-
-  test('Given automation 来源 When project 下 headless 一轮准备 provider Then settings 同样生效', async () => {
-    const root = makeProject('settings-automation')
-    writeWorkspacesIndex([projectEntry('p3', root)])
-    const meta = createAgentSession('automation session', undefined, 'id-p3', undefined, 'claude', false)
-    const layout = resolveAgentSessionWriteLayout('p3', meta.id)
-
-    const query = await captureHeadlessQuery(
-      {
-        sessionId: meta.id,
-        userMessage: '整理周报',
-        channelId: 'channel-1',
-        workspaceId: 'id-p3',
-        triggeredBy: 'automation',
-        automationContext: '<automation id="a-1" name="周报" />',
-      },
-      { cwd: root, workspaceId: 'id-p3', workspaceSlug: 'p3' },
-    )
-    const options = await prepareProviderOptions(query)
-
-    expect((options.settings as { plansDirectory?: string }).plansDirectory).toBe(layout.plansDirectory)
-    expect(resolve(root, (options.settings as { plansDirectory: string }).plansDirectory)).toBe(layout.contextDir)
-  })
-
-  test('Given project 的 Pi 会话 When headless 准备 provider Then 不出现 Claude 专用 settings', async () => {
-    const root = makeProject('settings-pi')
-    writeWorkspacesIndex([projectEntry('p4', root)])
-    const meta = createAgentSession('pi session', undefined, 'id-p4', undefined, 'pi', false)
-
-    const query = await captureHeadlessQuery(
-      { sessionId: meta.id, userMessage: '继续', channelId: 'channel-1', workspaceId: 'id-p4', agentRuntime: 'pi', triggeredBy: 'user' },
-      { cwd: root, workspaceId: 'id-p4', workspaceSlug: 'p4', runtime: 'pi' },
+      { cwd: root, workspaceId: 'id-p2', workspaceSlug: 'p2', runtime: 'pi' },
     )
     const options = await prepareProviderOptions(query)
 
     expect(query.runtime).toBe('pi')
+    expect((options as { permissionMode?: string }).permissionMode).toBe('plan')
     expect('settings' in options).toBe(false)
+    expect('sdkPermissionMode' in options).toBe(false)
   })
 
-  test('Given query 只带 workspaceId（无装配 context）When project 准备 provider Then 仍按工作区解析 settings', async () => {
-    const root = makeProject('settings-workspace-id')
-    writeWorkspacesIndex([projectEntry('p5', root)])
-    const meta = createAgentSession('workspace id session', undefined, 'id-p5', undefined, 'claude', false)
-    const layout = resolveAgentSessionWriteLayout('p5', meta.id)
+  test('Given 退役引擎 claude 的 query When provider preparation Then 直接拒绝，不产出任何 Claude SDK options', async () => {
+    const root = makeProject('settings-claude')
+    writeWorkspacesIndex([projectEntry('p3', root)])
+    const meta = createAgentSession('session for retired-engine query', undefined, 'id-p3')
+    const layout = resolveAgentSessionWriteLayout('p3', meta.id)
 
-    const options = await prepareProviderOptions({
+    await expect(prepareProviderOptions({
       sessionId: meta.id,
       runtime: 'claude',
       prompt: 'fixture',
       cwd: root,
-      workspaceId: 'id-p5',
-    })
+      workspaceId: 'id-p3',
+    })).rejects.toThrow('不支持指定的执行引擎')
+    // 拒绝发生在任何设置构造之前；磁盘上不应出现 SDK 专用 settings 目录。
+    expect(existsSync(join(root, '.claude'))).toBe(false)
+    expect(layout.storageDir.startsWith(join(root, '.profer', 'sessions'))).toBe(true)
+  })
 
-    expect((options.settings as { plansDirectory?: string }).plansDirectory).toBe(layout.plansDirectory)
+  test('Given 退役引擎请求经 headless 入口 When 一轮运行 Then 在构造 query 前拒绝，不启动 provider', async () => {
+    const root = makeProject('settings-claude-headless')
+    writeWorkspacesIndex([projectEntry('p4', root)])
+    const meta = { ...createAgentSession('legacy headless session', undefined, 'id-p4'), agentRuntime: 'claude' as const }
+    let ran = false
+    await expect(runRuntimeHeadlessEntry(
+      { sessionId: meta.id, userMessage: '继续', channelId: 'channel-1', workspaceId: 'id-p4', triggeredBy: 'user' } as never,
+      { onEvent: () => undefined },
+      {
+        resolveRunContext: () => ({
+          runtime: 'pi',
+          cwd: root,
+          toolAssemblyContext: { sessionId: meta.id, workspaceId: 'id-p4', workspaceSlug: 'p4', agentCwd: root },
+        }),
+        run: () => {
+          ran = true
+          return { sessionId: meta.id, runtime: 'pi', promise: Promise.resolve({ status: 'completed' as const }), stop: async () => undefined }
+        },
+        sessions: { getMeta: () => meta, appendMessages: () => undefined, updateMeta: () => undefined, getMessages: () => [] },
+        messages: () => [],
+        emitPlanModeEvent: () => undefined,
+        onRunStarted: () => undefined,
+        applyCompletionUnread: () => undefined,
+        sink: { onError: () => undefined, onComplete: () => undefined },
+      } as never,
+    )).rejects.toThrow('此历史会话仅可查看或导出')
+    expect(ran).toBe(false)
+    agentRuntimePolicyRuns.releaseRun(meta.id)
   })
 })

@@ -1,13 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { turnIdCandidatesForMessage } from '@profer/agent-runtime'
 import type { RewindTarget, SDKMessage, AgentSessionMeta, AgentWorkspace, SubmitAfterRewindInput, SubmitAfterRewindResult } from '@profer/shared'
-import { normalizeAgentRuntime } from '@profer/shared'
 import { createRewindStore, readShadowTurnAttributions, type SessionStorePaths } from '@profer/session-store'
 import { createAgentRewindService, type RewindResolverResult } from './native-rewind-engine'
 import { createRewindFilePort } from './native-rewind-file-port'
-import { resolveClaudeRewind, rewindBoundaryIndex, type ClaudeRewindTurn } from './native-rewind-claude'
 import { loadPiRewindTracker, persistPiRewindTracker, restorePiRewindTracker } from './native-rewind-pi'
-import type { ClaudeRewindToolEvidence } from '@profer/agent-provider-claude'
 import type { PiFileMutationEvidence } from '@profer/agent-provider-pi'
 import { createAgentRewindNotice } from './native-rewind-notice'
 import { shadowTurnBoundaryIndex } from './native-rewind-boundary'
@@ -137,10 +134,6 @@ function sdkEntry(message: SDKMessage): { uuid?: string; type?: string; message?
   return message as unknown as { uuid?: string; type?: string; message?: { content?: Array<{ type?: string; name?: string }> }; tool_name?: string }
 }
 
-function isClaudeWriterEntry(entry: ReturnType<typeof sdkEntry>): boolean {
-  return entry.message?.content?.some(block => block.type === 'tool_use' && (block.name === 'Write' || block.name === 'Edit')) === true
-}
-
 /** 真实用户轮消息：tool_result 也是 `type: 'user'`，但不是用户开的轮。 */
 function isUserTurnMessage(message: SDKMessage): boolean {
   const entry = sdkEntry(message)
@@ -166,6 +159,19 @@ function userTurnUuidFor(messages: SDKMessage[], positions: Map<SDKMessage, numb
  * 拿 assistant 下标当记录下标，第 2 轮以后就会整体错位——把该撤的文件轮整段漏掉，
  * 于是「对话截了、文件没截」看上去却是成功。因此按 turnId（用户消息 uuid）定位。
  */
+/** 回退边界 = 最后保留的那一轮在 turns 里的下标（-1 表示回到会话开始）。 */
+type PiRewindTurn = { turnId: string; userMessageUuid: string; assistantMessageUuid: string }
+function rewindBoundaryIndex(turns: PiRewindTurn[], target: RewindTarget): number | undefined {
+  if (target.kind === 'session-start') return -1
+  if (target.kind === 'message') {
+    const index = turns.findIndex(turn => turn.assistantMessageUuid === target.messageUuid)
+    return index < 0 ? undefined : index
+  }
+  const index = turns.findIndex(turn => turn.turnId === target.turnId)
+  if (index < 0) return undefined
+  return target.kind === 'after-turn' ? index : index - 1
+}
+
 function shadowTurnBoundaryFrom(sessionId: string, turnUuid: string): number | undefined {
   const meta = ports.getMeta(sessionId)
   const workspaceId = meta?.workspaceId
@@ -180,15 +186,6 @@ function shadowTurnBoundaryFrom(sessionId: string, turnUuid: string): number | u
     console.warn('[Core rewind] 读取工作区归属记录失败，文件回退降级为仅对话:', error)
     return undefined
   }
-}
-
-async function readClaudeEvidence(sessionId: string): Promise<ClaudeRewindToolEvidence[]> {
-  const store = createRewindStore(ports.paths, sessionId)
-  const manifests = await store.listManifestsBySession(sessionId)
-  return manifests
-    .filter(manifest => manifest.metadata?.kind === 'claude-tool-evidence')
-    .map(manifest => manifest.metadata?.evidence as ClaudeRewindToolEvidence)
-    .filter((item): item is ClaudeRewindToolEvidence => Boolean(item && item.sessionId === sessionId && typeof item.path === 'string'))
 }
 
 function relativeWorkspacePath(sessionId: string, path: string): { rootId: string; relativePath: string; coverage: 'managed' | 'project' } | undefined {
@@ -234,7 +231,7 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
   })
 }
 
-/** 主进程回退适配器：Claude / Pi 都支持对话锚点；文件回退统一走工作区历史（Shadow Git）。 */
+/** 主进程回退适配器：Pi 对话锚点；文件回退统一走工作区历史（Shadow Git）。旧 Claude 历史只读拒绝。 */
 
   return createAgentRewindService({
     ports: {
@@ -242,8 +239,9 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
         async read(sessionId) {
           const meta = ports.getMeta(sessionId)
           if (!meta) return undefined
-          const runtime = normalizeAgentRuntime(meta.agentRuntime)
-          if (runtime !== 'claude' && runtime !== 'pi') return undefined
+          // 旧 Claude 历史只读：明确拒绝回退，不能伪装成"会话不存在"而误导调用方。
+          if (meta.agentRuntime !== 'pi') throw new Error('Claude 历史只读，不支持原生回退；请另开 Pi 会话')
+          const runtime = 'pi' as const
           const messages = ports.messages(sessionId)
           const revision = Number.parseInt(createHash('sha256').update(JSON.stringify(messages)).digest('hex').slice(0, 12), 16)
           return {
@@ -272,26 +270,25 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
       resolver: {
         async resolve(input): Promise<RewindResolverResult> {
           const meta = ports.getMeta(input.sessionId)
-          const runtime = meta ? normalizeAgentRuntime(meta.agentRuntime) : undefined
-          if (!meta || runtime !== (meta.agentRuntime ? normalizeAgentRuntime(meta.agentRuntime) : runtime)) {
-            return { supported: false, runtime: runtime ?? 'claude', reason: '当前 runtime 没有可用的回退适配器' }
+          // 旧 Claude 历史只读：不解析回退目标、不计算边界、不做文件回退。
+          if (!meta || meta.agentRuntime !== 'pi') {
+            return { supported: false, runtime: 'pi', reason: '当前会话不是 Pi 运行时；旧 Claude 历史只读，不支持原生回退' }
           }
+          const runtime = 'pi' as const
           const messages = ports.messages(input.sessionId)
           const positions = new Map<SDKMessage, number>()
           messages.forEach((message, index) => positions.set(message, index))
           const assistantMessages = messages.filter(message => sdkEntry(message).type === 'assistant' && typeof sdkEntry(message).uuid === 'string')
-          const turns: ClaudeRewindTurn[] = []
-          const turnByAssistant = new Map<string, string>()
+          // 回退轮次由 assistant 消息定位；Pi 一轮可产生多条 assistant，按用户轮归属。
+          const turns: PiRewindTurn[] = []
           for (let index = 0; index < assistantMessages.length; index += 1) {
             const assistant = sdkEntry(assistantMessages[index]!)
             const assistantUuid = assistant.uuid!
             const userUuid = userTurnUuidFor(messages, positions, assistantMessages[index]!)
             if (!userUuid) continue
-            const turnId = sessionTurnId(input.sessionId, index)
-            turns.push({ turnId, userMessageUuid: userUuid, assistantMessageUuid: assistantUuid })
-            turnByAssistant.set(assistantUuid, turnId)
+            turns.push({ turnId: sessionTurnId(input.sessionId, index), userMessageUuid: userUuid, assistantMessageUuid: assistantUuid })
           }
-          // 文件回退一律走工作区历史（与 runtime 无关，Claude/Pi 共用同一份归属记录）。
+          // 文件回退一律走工作区历史（与 runtime 无关，按 Pi 轮次归属记录）。
           // 边界先用会话层的换算函数算一次：对话截断与文件回退必须是同一条线。
           const boundaryIndex = rewindBoundaryIndex(turns, input.target)
           // assistant 下标 ≠ 工作区轮下标（Pi 一轮多条 assistant），按用户轮 uuid 重新定位。
@@ -334,44 +331,19 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
               capability: { runtime, supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: true, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
             }
           }
-          if (runtime === 'pi') {
-            // Pi 的对话边界只由 `session.resolveTarget` 给出（与 Claude 同一套 session-start/message 语义）。
-            // 这里不再重复算一份 messages/nativeResume：resolver 自己算一份只会让计划里的
-            // removedMessageUuids 与真正写入的边界不一致。
-            return {
-              runtime: 'pi', supported: true,
-              capability: {
-                runtime: 'pi',
-                supportsConversation: true,
-                supportsFiles: filesAvailable,
-                supportsBoth: filesAvailable,
-                supportsUndo: true, supportsRefine: true, supportsSubmission: true,
-                ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
-              },
-              ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
-            }
-          }
-          // 文件回退已由工作区历史承担，这里只解对话边界：
-          // 旧证据链（tool_use → 内容引用）既判断不了「用户后来改过」，也不做合并，
-          // 继续让它参与判定只会用「缺少快照」这类理由把可用的回退挡掉。
-          const resolved = resolveClaudeRewind({
-            sessionId: input.sessionId, mode: 'conversation', target: input.target, turns,
-            currentSdkSessionId: meta.sdkSessionId, currentSdkEntries: messages.map(sdkEntry),
-            fileEvidence: [], currentFileSnapshots: {},
-          })
-          // 文件来源只有工作区历史：旧 D4 证据链（tool_use → 内容引用）不再驱动写盘，
-          // 它既不知道「用户后来改过」，也无法做非重合合并。
-          const claudeSupported = resolved.supported && (input.mode === 'conversation' || filesAvailable)
+          // Pi 的对话边界只由 `session.resolveTarget` 给出。
+          // 这里不再重复算一份 messages/nativeResume：resolver 自己算一份只会让计划里的
+          // removedMessageUuids 与真正写入的边界不一致。
           return {
-            runtime: 'claude', supported: claudeSupported,
-            reason: claudeSupported ? resolved.reason : (resolved.reason ?? shadowReason),
+            runtime: 'pi', supported: true,
             capability: {
-              ...resolved.capability,
+              runtime: 'pi',
+              supportsConversation: true,
               supportsFiles: filesAvailable,
-              supportsBoth: resolved.supported && filesAvailable,
-              ...(filesAvailable ? {} : { reasons: { ...resolved.capability.reasons, files: shadowReason } }),
+              supportsBoth: filesAvailable,
+              supportsUndo: true, supportsRefine: true, supportsSubmission: true,
+              ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
             },
-            ...(resolved.conversation ? { conversation: { messages: messages.slice(0, input.target.kind === 'session-start' ? 0 : Math.max(0, messages.findIndex(message => sdkEntry(message).uuid === resolved.conversation?.resumeAt) + 1)).flatMap(message => sdkEntry(message).uuid ? [sdkEntry(message).uuid!] : []), nativeResume: resolved.conversation.resumeAt ?? '' } } : {}),
             ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
           }
         },

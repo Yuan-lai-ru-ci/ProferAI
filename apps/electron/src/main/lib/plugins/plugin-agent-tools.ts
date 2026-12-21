@@ -5,11 +5,15 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { listInstalledPlugins } from './plugin-manager'
 import { assertPluginPermission, getGrantedPermissions } from './plugin-permissions'
 
-/** 稳定命名避免不同插件撞名；Claude 和 Pi 使用相同完整工具名。 */
+/** 稳定命名避免不同插件撞名；工具全名用 `mcp__<server>__<tool>` 口径。 */
 export function pluginToolServerName(pluginId: string): string { return `plugin_${createHash('sha256').update(pluginId).digest('hex').slice(0, 16)}` }
+/**
+ * 装配已授权插件的 Agent 工具（Pi `ToolDefinition`）。
+ *
+ * 单引擎后不再向 Claude SDK 的 `createSdkMcpServer` 注册，调用方也不再传入 SDK 命名空间；
+ * 外部 MCP 连接与过滤仍由调用方按预设白名单控制。
+ */
 export async function buildPluginAgentTools(
-  sdk: typeof import('@anthropic-ai/claude-agent-sdk'),
-  mcpServers: Record<string, Record<string, unknown>>,
   allowed: (server: string, tool: string) => boolean,
 ): Promise<ToolDefinition[]> {
   const piTools: ToolDefinition[] = []
@@ -17,7 +21,6 @@ export async function buildPluginAgentTools(
     const pluginId = plugin.manifest.id
     if (!plugin.enabled || !getGrantedPermissions(pluginId).includes('agent.tools')) continue
     const serverName = pluginToolServerName(pluginId)
-    const sdkTools = []
     for (const tool of plugin.manifest.contributes.tools ?? []) {
       const name = `mcp__${serverName}__${tool.id}`
       if (!allowed(serverName, tool.id)) continue
@@ -39,7 +42,6 @@ export async function buildPluginAgentTools(
           return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : '插件工具执行失败' }] }
         }
       }
-      sdkTools.push(sdk.tool(tool.id, `[${plugin.manifest.name}] ${tool.description}`, zodProperties, (args, extra) => execute(args, typeof extra === 'object' && extra !== null && 'signal' in extra && extra.signal instanceof AbortSignal ? extra.signal : undefined)))
       piTools.push({
         name, label: `${plugin.manifest.name} · ${tool.title}`, description: `[${plugin.manifest.name}] ${tool.description}`,
         parameters: Type.Object(typeboxProperties, { additionalProperties: false }),
@@ -50,7 +52,6 @@ export async function buildPluginAgentTools(
         },
       })
     }
-    if (sdkTools.length) mcpServers[serverName] = sdk.createSdkMcpServer({ name: serverName, version: plugin.manifest.version, tools: sdkTools }) as unknown as Record<string, unknown>
   }
   return piTools
 }

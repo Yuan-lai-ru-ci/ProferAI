@@ -27,7 +27,6 @@ export const COMPOSER_TOOLBAR_DEFINITIONS: Record<ComposerToolbarSurface, readon
   agent: [
     { key: 'model', label: '模型', description: '选择 Agent 使用的模型。', core: true },
     { key: 'attach', label: '附件', description: '添加文件或目录到当前任务。', core: true },
-    { key: 'runtime', label: '运行时', description: '切换 Agent 运行时。' },
     { key: 'permission-mode', label: '权限模式', description: '调整当前会话的权限策略。' },
     { key: 'preset', label: '预设', description: '切换当前会话使用的 Agent 预设。' },
     { key: 'speech', label: '语音输入', description: '从语音输入浮窗插入文字。' },

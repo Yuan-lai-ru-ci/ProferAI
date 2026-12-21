@@ -137,6 +137,30 @@ test('重启时结果不明、错过时刻和目标忙都不可静默换会话�
   }
 })
 
+test('缺 agentRuntime 的旧排期与 Claude 目标在 prepare 前被拒绝，不新建会话也不派发', async () => {
+  for (const agentRuntime of ['claude', undefined] as const) {
+    const f = fixture()
+    f.plan.target = { ...f.plan.target, agentRuntime }
+    f.time(2_000); f.scheduler.start(); f.scheduler.tick()
+    await Promise.resolve(); await Promise.resolve()
+    expect(f.sent).toHaveLength(0)
+    expect(f.plan.status).toBe('blocked')
+    expect(f.plan.error).toContain('AgentExecutionRejectedError')
+    expect(f.plan.error).toContain('仅可查看或导出')
+    f.scheduler.dispose()
+  }
+})
+
+test('Pi 排期仍按 Pi 提示词派发（到点日志与 prompt 一致）', async () => {
+  const f = fixture()
+  f.time(2_000); f.scheduler.start(); f.scheduler.tick()
+  await Promise.resolve()
+  expect(f.sent).toHaveLength(1)
+  expect(f.sent[0]).toContain('mcp__planning__get_todo')
+  expect(f.plan.status).toBe('succeeded')
+  f.scheduler.dispose()
+})
+
 test('到点运行不是直接用户消息，也没有伪造 Automation 身份', () => {
   const input = { sessionId: 's', taskId: 'todo:item', initiator: 'todo' as const, triggerId: 'plan' }
   const context = createAgentRunContext(input, () => 'unused')

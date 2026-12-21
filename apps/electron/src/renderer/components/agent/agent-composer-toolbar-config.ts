@@ -5,7 +5,6 @@ import { applyComposerToolbarPreferences } from '@/lib/composer-toolbar-preferen
 
 export interface AgentComposerToolbarNodes {
   model: ReactNode
-  runtime: ReactNode
   permissionMode: ReactNode
   preset: ReactNode
   speech?: ReactNode
@@ -25,7 +24,6 @@ export function createAgentComposerToolbarItems(input: AgentComposerToolbarNodes
   }
   return applyComposerToolbarPreferences('agent', [
     { key: 'model', canOverflow: false, node: input.model },
-    { key: 'runtime', node: input.runtime },
     { key: 'permission-mode', node: input.permissionMode },
     { key: 'preset', node: input.preset },
     ...(input.speech ? [{ key: 'speech', node: input.speech }] : []),

@@ -72,18 +72,35 @@ export async function assertCoreEntryModule(module: Record<string, unknown>, lab
 
   const core = module as CoreEntryModule
   const router = new core.RuntimeRoutingAgentAdapter({})
-  for (const runtime of ['pi', 'claude']) {
+  // Pi 未注册：明确的不可用错误，且不产生任何消息。
+  {
     let outcome: string
     try {
-      for await (const _message of router.query({ sessionId: `s-${runtime}`, prompt: 'fixture', agentRuntime: runtime })) {
-        fail(label, `未注册的 ${runtime} provider 不应产生任何消息`)
+      for await (const _message of router.query({ sessionId: 's-pi', prompt: 'fixture', agentRuntime: 'pi' })) {
+        fail(label, '未注册的 pi provider 不应产生任何消息')
       }
       outcome = 'no-error'
     } catch (error) {
       outcome = error instanceof Error ? error.message : String(error)
     }
     if (!outcome.includes('当前不可用')) {
-      fail(label, `未注册的 ${runtime} provider 未返回明确不可用错误，而是：${outcome}`)
+      fail(label, `未注册的 pi provider 未返回明确不可用错误，而是：${outcome}`)
+    }
+  }
+  // Claude 是退役标记：显式请求先被 Pi 执行准入拒绝（AGENT_EXECUTION_REJECTED），不是“可用”也不是回退到 Claude。
+  {
+    let rejected: unknown
+    try {
+      for await (const _message of router.query({ sessionId: 's-claude', prompt: 'fixture', agentRuntime: 'claude' })) {
+        fail(label, '显式 claude 请求不应产生任何消息')
+      }
+    } catch (error) {
+      rejected = error
+    }
+    const code = (rejected as { code?: unknown } | undefined)?.code
+    const message = rejected instanceof Error ? rejected.message : String(rejected)
+    if (code !== 'AGENT_EXECUTION_REJECTED') {
+      fail(label, `显式 claude 请求应以 AGENT_EXECUTION_REJECTED 拒绝，实际：${message}`)
     }
   }
 

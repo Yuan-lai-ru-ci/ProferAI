@@ -7,30 +7,30 @@ export interface ToolValidationFailure {
   message: string
 }
 
+/** 被守卫约束的「写入且不隐式创建父目录」工具名：Claude canonical 与 Pi 原生小写名。 */
+const WRITE_TARGET_TOOL_NAMES: ReadonlySet<string> = new Set(['Write', 'write'])
+
+/** 判定工具是否受父目录前置校验约束；非写工具一律放行。 */
+export function isWriteTargetGuardedTool(toolName: string): boolean {
+  return WRITE_TARGET_TOOL_NAMES.has(toolName)
+}
+
 /**
- * Write 工具父目录前置校验：**唯一实现**（GAP-7 E2 去重后）。
- *
- * 为什么落在这里（而不是 runtime 核心或 apps/electron）：
- * 1. 该函数用 `node:fs.statSync` 与 `process.cwd()`，**不是纯函数**，把它塞进
- *    `@profer/agent-runtime` 的根入口会把文件系统行为带进宿主无关的 runtime 契约；
- * 2. `packages/*` 不得反向导入 `apps/*`（check-boundaries R2），因此实现只能在包里；
- * 3. 包内已有 `@profer/agent-provider-claude/background-task-manager`、`agent-sdk-auth-env`
- *    这类「宿主共用、由 provider 包持有并被宿主兼容转发」的先例。
- *
- * 消费方：
- * - Claude SDK 的 PreToolUse hook（本包 `claude-agent-adapter.ts`）；
- * - Electron 宿主的两套 runtime 共享权限边界：
- *   `apps/electron/src/main/lib/agent-tool-input-validator.ts` 直接转发本模块，不再保留副本。
+ * Write 工具父目录前置校验（Electron 宿主 Node 层唯一实现）。
  *
  * 语义：Write 工具不能隐式创建父目录。Pi SDK 默认会对父目录执行 mkdir({ recursive: true })，
- * 所以必须在共享权限边界先拒绝不存在的父目录。
+ * 所以必须在共享权限边界先拒绝不存在的父目录；旧引擎包自带副本用于其 SDK hook，
+ * 宿主侧只引用本模块，不再从旧引擎包转发。
+ *
+ * 注意：该函数使用 `node:fs.statSync` 与 `process.cwd()`，**不是纯函数**，因此不放进
+ * `@profer/agent-runtime` 的宿主无关契约；宿主两个 runtime 的 canUseTool 统一调用本函数。
  */
 export function validateWriteTargetParent(
   input: Record<string, unknown>,
   cwd: string | undefined,
   toolName = 'Write',
 ): ToolValidationFailure | null {
-  if (toolName !== 'Write') return null
+  if (!isWriteTargetGuardedTool(toolName)) return null
 
   const rawPath = input.file_path ?? input.path
   if (typeof rawPath !== 'string' || !rawPath.trim()) return null

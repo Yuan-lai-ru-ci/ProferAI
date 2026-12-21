@@ -2,14 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { GlobalMcpDefinition, WorkspaceGlobalMcpSummary, WorkspaceMcpConfig } from '@profer/shared'
-import { BUILTIN_MCP_INJECTION_ORDER } from './agent-runtime-mcp-injection'
-import { PRODUCT_MCP_INJECTION_ORDER } from './agent-runtime-product-mcp-injection'
+import { PI_BUILTIN_TOOL_SERVERS } from './pi-tool-servers'
 import { getConfigDir } from './config-root'
 
 const defaultPath = () => join(getConfigDir(), 'global-mcp.json')
 const reserved = new Set<string>([
-  ...BUILTIN_MCP_INJECTION_ORDER, ...PRODUCT_MCP_INJECTION_ORDER,
-  'global-memory', 'lark-mcp', 'memos-cloud',
+  ...PI_BUILTIN_TOOL_SERVERS, 'lark-mcp', 'memos-cloud',
 ])
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(v))
 const keysOnly = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).every(k => keys.includes(k))

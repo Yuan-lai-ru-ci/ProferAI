@@ -37,7 +37,7 @@ let resolvedPreset: {
   reference: { presetId: string; presetScope: 'workspace'; workspaceSlug: string }
   preset: { id: string; name: string; permissionMode: string; channelId?: string; modelId?: string }
 } = { reference: { presetId: 'code', presetScope: 'workspace', workspaceSlug: 'project' }, preset: { id: 'code', name: '代码', permissionMode: 'auto', modelId: 'bound-model' } }
-const { buildPiCollaborationTools, injectAgentCollaborationMcpServer, stopDelegationsForParent, registerCollaborationEventBus, hasRunningDelegations } = await import('./agent-collaboration-tools')
+const { buildPiCollaborationTools, stopDelegationsForParent, registerCollaborationEventBus, hasRunningDelegations } = await import('./agent-collaboration-tools')
 
 interface Tool { name: string; description: string; parameters: Record<string, unknown>; execute: (id: string, args: unknown) => Promise<{ content: Array<{ text: string }> }> }
 let sequence = 0
@@ -81,6 +81,15 @@ describe('真实会话派工', () => {
     expect((await invoke('get_delegation_results', { delegationIds: ['taste-result'] })).behaviorSteer).toContain('最终交付责任')
     sessions.get(source)!.delegationRelation = 'independent'
     expect((await invoke('get_delegation_results', { delegationIds: ['taste-result'] })).behaviorSteer).toBeUndefined()
+  })
+
+  test('父会话未标注引擎时委派仍按产品默认 Pi 建子会话，不会回落 Claude', async () => {
+    const { invoke } = setup()
+    const { delegation } = await invoke('delegate_agent', { task: '缺省引擎委派' })
+    // createAgentSession 的入参来自 inheritedRuntime，缺省是产品默认 Pi
+    expect(sessions.get(delegation.childSessionId)?.agentRuntime).toBe('pi')
+    // 续跑入口用同一缺省判定（child.agentRuntime ?? ctx.agentRuntime ?? DEFAULT_AGENT_RUNTIME）
+    expect(sessions.get(delegation.childSessionId)?.agentRuntime).not.toBe('claude')
   })
 
   test('预设绑定模型时优先于父会话模型，显式 modelId 仍可覆盖', async () => {
@@ -216,35 +225,23 @@ describe('真实会话派工', () => {
     bus.emit(source, { kind: 'profer_event', event: { type: 'run_idle', sessionId: source } } as AgentStreamPayload)
     expect(runs).toHaveLength(1)
   })
-  test('taskKey 在 Claude/Pi 中只定位原 Worker，forceNew 显式换绑且不重复执行', async () => {
-    for (const runtime of ['pi', 'claude'] as const) {
-      const { source, invoke: piInvoke } = setup()
-      let invoke = piInvoke
-      if (runtime === 'claude') {
-        const tools = new Map<string, (args: unknown) => Promise<{ content: Array<{ text: string }> }>>()
-        const sdk = {
-          tool: (name: string, _description: string, _schema: unknown, execute: (args: unknown) => Promise<{ content: Array<{ text: string }> }>) => { tools.set(name, execute); return { name } },
-          createSdkMcpServer: () => ({}),
-        }
-        await injectAgentCollaborationMcpServer(sdk as never, {}, { sessionId: source, channelId: 'channel', workspaceId: 'project' })
-        invoke = async (name, args) => JSON.parse((await tools.get(name)!(args)).content[0]!.text)
-      }
-      const before = runs.length
-      const first = await invoke('delegate_agent', { task: '首次', taskKey: ' ticket-1 ' })
-      expect(first.reused).toBe(false)
-      const repeated = await invoke('delegate_agent', { task: '不能自动执行的追加', taskKey: 'ticket-1' })
-      expect(repeated.reused).toBe(true)
-      expect(repeated.delegation.childSessionId).toBe(first.delegation.childSessionId)
-      expect(repeated.note).toContain('task 未执行')
-      expect(runs).toHaveLength(before + 1)
-      await expect(invoke('delegate_agent', { task: '错误模型', taskKey: 'ticket-1', modelId: 'different' })).rejects.toThrow('forceNew')
-      const replacement = await invoke('delegate_agent', { task: '明确另建', taskKey: 'ticket-1', forceNew: true })
-      expect(replacement.delegation.childSessionId).not.toBe(first.delegation.childSessionId)
-      expect((await invoke('delegate_agent', { task: '再定位', taskKey: 'ticket-1' })).delegation.childSessionId).toBe(replacement.delegation.childSessionId)
-      expect(sessions.get(first.delegation.childSessionId)?.delegationTaskKey).toBeUndefined()
-      const other = setup()
-      expect((await other.invoke('delegate_agent', { task: '不同来源', taskKey: 'ticket-1' })).reused).toBe(false)
-    }
+  test('taskKey 只定位原 Worker，forceNew 显式换绑且不重复执行', async () => {
+    const { invoke } = setup()
+    const before = runs.length
+    const first = await invoke('delegate_agent', { task: '首次', taskKey: ' ticket-1 ' })
+    expect(first.reused).toBe(false)
+    const repeated = await invoke('delegate_agent', { task: '不能自动执行的追加', taskKey: 'ticket-1' })
+    expect(repeated.reused).toBe(true)
+    expect(repeated.delegation.childSessionId).toBe(first.delegation.childSessionId)
+    expect(repeated.note).toContain('task 未执行')
+    expect(runs).toHaveLength(before + 1)
+    await expect(invoke('delegate_agent', { task: '错误模型', taskKey: 'ticket-1', modelId: 'different' })).rejects.toThrow('forceNew')
+    const replacement = await invoke('delegate_agent', { task: '明确另建', taskKey: 'ticket-1', forceNew: true })
+    expect(replacement.delegation.childSessionId).not.toBe(first.delegation.childSessionId)
+    expect((await invoke('delegate_agent', { task: '再定位', taskKey: 'ticket-1' })).delegation.childSessionId).toBe(replacement.delegation.childSessionId)
+    expect(sessions.get(first.delegation.childSessionId)?.delegationTaskKey).toBeUndefined()
+    const other = setup()
+    expect((await other.invoke('delegate_agent', { task: '不同来源', taskKey: 'ticket-1' })).reused).toBe(false)
   })
   test('taskKey 并发查重与工作区隔离，无键调用仍独立新建', async () => {
     const { source, invoke } = setup()
@@ -463,24 +460,20 @@ describe('真实会话派工', () => {
     expect(pending[0].escalatedAt).toBeTruthy()
   })
 
-  test('Claude/Pi schema 和禁用单工具保持对等', async () => {
-    const { source, tools } = setup()
-    const captured: Array<{ name: string; description: string; schema: Record<string, unknown>; execute: (args: unknown) => Promise<{ content: Array<{ text: string }> }> }> = []
-    let registered: typeof captured = []
-    const sdk = { tool: (name: string, description: string, schema: Record<string, unknown>, execute: typeof captured[number]['execute']) => { const tool = { name, description, schema, execute }; captured.push(tool); return tool }, createSdkMcpServer: ({ tools: value }: { tools: typeof captured }) => { registered = value; return {} } }
-    await injectAgentCollaborationMcpServer(sdk as never, {}, { sessionId: source, channelId: 'channel', workspaceId: 'project' }, ['delegate_agents'])
-    const claude = captured.find(tool => tool.name === 'delegate_agent')!.schema
-    expect(Object.keys(claude)).toContain('placement')
-    expect(Object.keys(claude)).toContain('relation')
-    expect(Object.keys((tools.find(tool => tool.name.endsWith('__delegate_agent'))!.parameters.properties as object))).toEqual(Object.keys(claude))
-    expect(registered.some(tool => tool.name === 'delegate_agents')).toBe(false)
+  test('Pi 派工 schema、禁用单工具与独立工作所有权', async () => {
+    const { source, tools, invoke } = setup()
+    const schema = tools.find(tool => tool.name.endsWith('__delegate_agent'))!.parameters.properties as object
+    expect(Object.keys(schema)).toContain('placement')
+    expect(Object.keys(schema)).toContain('relation')
+    const { filterDisabledTools } = await import('@profer/shared')
+    const enabled = filterDisabledTools(tools, ['delegate_agents'])
+    expect(enabled.some(tool => tool.name.endsWith('__delegate_agents'))).toBe(false)
     for (const name of ['delegate_agent', 'delegate_agents', 'continue_delegation']) {
-      const description = captured.find(tool => tool.name === name)!.description
-      expect(tools.find(tool => tool.name.endsWith(`__${name}`))!.description).toBe(description)
+      const description = tools.find(tool => tool.name.endsWith(`__${name}`))!.description
       expect(description).toContain('原 Worker')
       expect(description).not.toContain('保留完整上下文')
     }
-    const { delegation } = JSON.parse((await captured.find(tool => tool.name === 'delegate_agent')!.execute({ task: 'Claude 独立工作', placement: 'independent' })).content[0]!.text)
+    const { delegation } = await invoke('delegate_agent', { task: 'Pi 独立工作', placement: 'independent' })
     expect(delegation).toMatchObject({ sourceSessionId: source, relation: 'independent', placement: 'independent', taskId: delegation.delegationId })
     expect(runs[0]!.input.messageAuthor).toEqual({ type: 'agent', id: source })
     expect(stopDelegationsForParent(source)).toBe(0)

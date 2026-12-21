@@ -1,10 +1,9 @@
 import { createAgentRunContext, goalTurnId } from '@profer/agent-runtime'
 import { GoalController } from '@profer/agent-runtime/goal-controller'
 import { buildGoalIterationPrompt, DEFAULT_GOAL_LIMITS } from '@profer/agent-runtime/goal-loop'
-import type { AgentGoalContract, AgentGoalLimits, AgentGoalState, AgentGoalIterationResult, AgentGoalUsage } from '@profer/shared'
+import { applyGoalTransition, assertPiExecution, classifyAgentHistory, isGoalResumableByMessage, type SDKMessage, type AgentRunInitiator, type AgentGoalContract, type AgentGoalLimits, type AgentGoalState, type AgentGoalIterationResult, type AgentGoalUsage } from '@profer/shared'
 import type { AgentRuntimeRunHandle } from '@profer/agent-runtime'
 import type { CoreAgentRuntime } from './runtime'
-import { isGoalResumableByMessage, type SDKMessage, type AgentRunInitiator } from '@profer/shared'
 import { buildGoalVisibleResult, goalResultKey, stableGoalUuid } from '@profer/agent-runtime/goal-projection'
 import { assessGoalTurnProgress, collectGoalRunUsage } from '@profer/agent-runtime/goal-progress'
 import { CoreGoalStore } from './goal-store'
@@ -38,9 +37,22 @@ export class CoreGoalService {
       },
     })
   }
+  /** 旧引擎/未知来源历史只读：Goal 创建、恢复、改写与续跑均拒绝，且早于任何 Goal 状态写入。 */
+  private assertExecutableSession(sessionId: string): void {
+    const meta = this.runtime?.sessions.getMeta(sessionId)
+    assertPiExecution(undefined, classifyAgentHistory(meta?.agentRuntime))
+  }
   bindRuntime(runtime: CoreAgentRuntime): void {
     this.runtime = runtime
-    this.controller.restore(this.store.load())
+    // 存量旧引擎/未知来源历史的 Goal 不可恢复执行：恢复时只保留为暂停待辨认，不自动续跑，也不删原记录。
+    const loaded = this.store.load().map(state => {
+      const meta = runtime.sessions.getMeta(state.sessionId)
+      let executable = true
+      try { assertPiExecution(undefined, classifyAgentHistory(meta?.agentRuntime)) } catch { executable = false }
+      if (executable || !['active', 'stopping'].includes(state.status)) return state
+      return { ...applyGoalTransition(state, 'paused', { at: state.updatedAt, reason: 'app_restart', detail: 'legacy_history_readonly', runId: state.activeRunId }), activeRunId: undefined }
+    })
+    this.controller.restore(loaded)
     this.store.save(this.controller.list())
     for (const state of this.controller.list()) this.project(state)
   }
@@ -81,6 +93,10 @@ export class CoreGoalService {
   }
   async onRunFinished(sessionId: string, initiator?: AgentRunInitiator): Promise<void> {
     if (this.disposed || this.persistenceError || (initiator !== 'user' && initiator !== 'external')) return
+    // 旧引擎/未知来源历史不得经“用户回来”自动续跑 Goal。
+    const meta = this.runtime?.sessions.getMeta(sessionId)
+    if (!meta) return
+    try { assertPiExecution(undefined, classifyAgentHistory(meta.agentRuntime)) } catch { return }
     this.controller.noteUserActivity(sessionId)
     const state = this.controller.get(sessionId)
     if (state && !state.activeRunId && isGoalResumableByMessage(state)) await this.controller.resume(sessionId)
@@ -92,19 +108,36 @@ export class CoreGoalService {
     if (this.disposed) throw new Error('Core Goal服务已关闭')
     const session = this.runtime?.sessions.getMeta(sessionId)
     if (!session) throw new Error('Goal会话不存在')
+    this.assertExecutableSession(sessionId)
     return this.controller.start(sessionId, goal, contract, Date.now(), limits)
   }
   pause(goalId: string): Promise<AgentGoalState> { return this.controller.pause(this.get(goalId).sessionId) }
   stop(goalId: string): Promise<AgentGoalState> { return this.controller.stop(this.get(goalId).sessionId) }
-  resume(goalId: string): Promise<AgentGoalState> { this.assertAvailable(); return this.controller.resume(this.get(goalId).sessionId) }
-  update(goalId: string, patch: Parameters<GoalController['update']>[1]): AgentGoalState { this.assertAvailable(); return this.controller.update(this.get(goalId).sessionId, patch) }
+  resume(goalId: string): Promise<AgentGoalState> {
+    this.assertAvailable()
+    const goal = this.get(goalId)
+    this.assertExecutableSession(goal.sessionId)
+    return this.controller.resume(goal.sessionId)
+  }
+  update(goalId: string, patch: Parameters<GoalController['update']>[1]): AgentGoalState {
+    this.assertAvailable()
+    const goal = this.get(goalId)
+    this.assertExecutableSession(goal.sessionId)
+    return this.controller.update(goal.sessionId, patch)
+  }
   clear(goalId: string): void { this.controller.clear(this.get(goalId).sessionId) }
   history(sessionId?: string): AgentGoalState[] { return this.store.history(sessionId) }
   pauseSessionForInterrupt(sessionId: string): Promise<AgentGoalState> | undefined {
     const state = this.controller.get(sessionId)
     return state && ['active', 'stopping'].includes(state.status) ? this.controller.pauseForInterrupt(sessionId) : undefined
   }
-  nudge(sessionId: string): void { if (!this.disposed && !this.persistenceError) this.controller.nudge(sessionId) }
+  nudge(sessionId: string): void {
+    if (this.disposed || this.persistenceError) return
+    // 旧引擎/未知来源历史不可被唤醒续跑；其他异常语义保持原样。
+    const meta = this.runtime?.sessions.getMeta(sessionId)
+    try { assertPiExecution(undefined, classifyAgentHistory(meta?.agentRuntime)) } catch { return }
+    this.controller.nudge(sessionId)
+  }
   private assertAvailable(): void {
     if (this.disposed) throw new Error('Core Goal服务已关闭')
     if (this.persistenceError) throw new Error(`Core Goal持久化失败，请修复存储后重启：${String(this.persistenceError)}`)
@@ -122,6 +155,12 @@ export class CoreGoalService {
     const runtime = this.runtime
     const session = runtime?.sessions.getMeta(input.sessionId)
     if (!runtime || !session) return { status: 'continue', summary: 'Goal会话不存在', evidence: [], outcome: 'failed', error: 'Goal会话不存在', errorKind: 'fatal' }
+    // 恢复续跑前再次校验历史来源：旧引擎/未知来源历史不得起轮。
+    try { assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime)) }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '此历史会话仅可查看或导出。'
+      return { status: 'continue', summary: message, evidence: [], outcome: 'failed', error: message, errorKind: 'fatal' }
+    }
     let report: AgentGoalIterationResult | undefined
     let usage: AgentGoalUsage | undefined
     const messages: SDKMessage[] = []

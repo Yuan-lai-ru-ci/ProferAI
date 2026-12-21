@@ -2,6 +2,21 @@ import { describe, expect, test } from 'bun:test'
 import type { RuntimeStatus } from '@profer/shared'
 import { buildAgentRuntimeEnv, mergeRuntimeEnv, resolvePosixShellPath } from './agent-runtime-env'
 
+function runtimeStatusWithGitBash(path = 'C:\\Program Files\\Git\\bin\\bash.exe'): RuntimeStatus {
+  return {
+    node: { available: false, path: null, version: null, error: null },
+    bun: { available: false, path: null, version: null, source: null, error: null },
+    git: { available: false, path: null, version: null, error: null },
+    shell: {
+      gitBash: { available: true, path, version: null, error: null },
+      wsl: { available: false, version: 2, defaultDistro: null, distros: [], error: null },
+      recommended: 'git-bash',
+    },
+    envLoaded: true,
+    initializedAt: 1,
+  }
+}
+
 describe('Agent runtime CLI PATH', () => {
   test('Given packaged CLI on Windows When building Agent env Then only CLI directory is prepended', () => {
     const result = buildAgentRuntimeEnv({
@@ -88,5 +103,23 @@ describe('Agent runtime CLI PATH', () => {
       ':',
       () => false,
     )).toBeUndefined()
+  })
+})
+
+describe('中性 Shell 事实（W2 2R）', () => {
+  test('Given Windows Git Bash When building env Then shell facts stay neutral and no SDK-only CLAUDE_CODE_SHELL is written', () => {
+    const result = buildAgentRuntimeEnv({
+      platform: 'win32',
+      pathDelimiter: ';',
+      processEnv: { Path: 'C:\\Windows\\System32' },
+      pathExists: () => false,
+      runtimeStatus: runtimeStatusWithGitBash(),
+    })
+
+    expect(result.shellKind).toBe('git-bash')
+    expect(result.shellPath).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(result.env.PROFER_WINDOWS_SHELL).toBe('git-bash')
+    expect(result.env.SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(result.env.CLAUDE_CODE_SHELL).toBeUndefined()
   })
 })

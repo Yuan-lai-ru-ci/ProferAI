@@ -96,13 +96,46 @@ describe('Agent 模型渠道校验', () => {
     expect(() => assertEnabledModelForChannel({ ...input, delegation: { continuing: true } })).toThrow('保留原会话')
   })
 
-  test('Given 渠道同时开放 Pi 与 Claude When 按 Claude 校验 Then 允许使用', () => {
+  test('Given 渠道同时开放 Pi 与 Claude When 按 Claude 校验 Then 拒绝且 Pi 仍可用', () => {
     writeChannels(['pi', 'claude'])
-    expect(assertEnabledModelForChannel({
+    expect(() => assertEnabledModelForChannel({
       channelId: 'pi-only-channel',
       modelId: 'enabled-model',
       runtime: 'claude',
       purpose: '测试 Claude 委派',
+    })).toThrow('未开放 Agent')
+    expect(() => listEnabledAgentModelsForChannel('pi-only-channel', '测试 Claude 模型', 'claude'))
+      .toThrow('未开放 Agent')
+    expect(assertEnabledModelForChannel({
+      channelId: 'pi-only-channel',
+      modelId: 'enabled-model',
+      runtime: 'pi',
+      purpose: '测试 Pi 委派',
     })).toBe('enabled-model')
+  })
+
+  test('Given 渠道仅留旧 Claude 勾选 When 按 Pi 校验 Then 放行；按 Claude 校验仍拒绝', () => {
+    writeChannels(['claude'])
+    expect(assertEnabledModelForChannel({
+      channelId: 'pi-only-channel', modelId: 'enabled-model', runtime: 'pi', purpose: '测试 Pi 委派',
+    })).toBe('enabled-model')
+    expect(listEnabledAgentModelsForChannel('pi-only-channel', '测试 Pi 模型')).toMatchObject({ channelId: 'pi-only-channel' })
+    expect(() => assertEnabledModelForChannel({
+      channelId: 'pi-only-channel', modelId: 'enabled-model', runtime: 'claude', purpose: '测试 Claude 委派',
+    })).toThrow('未开放 Agent')
+  })
+
+  test('Given 渠道未明确记录内核 Then 启用即可用于 Pi（含 xAI），Claude 仍拒绝', () => {
+    process.env.PROFER_CONFIG_DIR = configDir
+    writeFileSync(join(configDir, 'channels.json'), JSON.stringify({
+      version: 1,
+      channels: [
+        { id: 'legacy-default', name: 'Legacy', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'test-secret', enabled: true, createdAt: 1, updatedAt: 1, models: [{ id: 'enabled-model', name: 'Enabled model', enabled: true }] },
+        { id: 'legacy-xai', name: 'Legacy xAI', provider: 'xai', baseUrl: 'https://api.x.ai/v1', apiKey: 'test-secret', enabled: true, createdAt: 1, updatedAt: 1, models: [{ id: 'enabled-model', name: 'Enabled model', enabled: true }] },
+      ],
+    }))
+    expect(assertEnabledModelForChannel({ channelId: 'legacy-default', modelId: 'enabled-model', purpose: '缺省内核推导' })).toBe('enabled-model')
+    expect(assertEnabledModelForChannel({ channelId: 'legacy-xai', modelId: 'enabled-model', runtime: 'pi', purpose: '缺省内核推导' })).toBe('enabled-model')
+    expect(() => assertEnabledModelForChannel({ channelId: 'legacy-xai', modelId: 'enabled-model', runtime: 'claude', purpose: '缺省内核推导' })).toThrow('未开放 Agent')
   })
 })

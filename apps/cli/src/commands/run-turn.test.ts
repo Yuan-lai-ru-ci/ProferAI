@@ -28,6 +28,11 @@ function fixture() {
       return new Response(body)
     },
     json: async <T>(path: string, input?: object) => {
+      if (path === `${base}/detail`) {
+        expect(input).toBeUndefined()
+        calls.push('GET detail')
+        return { session: { id: sessionId, agentRuntime: 'pi' } } as T
+      }
       expect(path).toBe(`${base}/messages`)
       if (input === undefined) {
         calls.push('GET messages')
@@ -86,7 +91,7 @@ for (const format of ['text', 'json', 'stream-json'] as const) {
       f.close()
     }
     const result = await output(() => runTurn(f.core, sessionId, 'hello', format))
-    expect(f.calls).toEqual(['GET events', 'POST messages'])
+    expect(f.calls).toEqual(['GET detail', 'GET events', 'POST messages'])
     expect(result.code).toBe(0)
     const final = { sessionId, runId, status: 'completed', text: 'final reply' }
     if (format === 'text') expect(result.stdout).toBe('final reply\n')
@@ -127,7 +132,7 @@ for (const wire of ['kind', 'legacy'] as const) {
         expect(JSON.parse(result.stdout)).toEqual({ sessionId, runId, status, text: 'reply text', ...(reason ? { error: reason } : {}) })
         if (reason) expect(result.stderr).toContain(reason)
       }
-      expect(f.calls).toEqual(['GET events', 'POST messages'])
+      expect(f.calls).toEqual(['GET detail', 'GET events', 'POST messages'])
     })
   }
 }
@@ -158,6 +163,6 @@ for (const mode of ['eof', 'error'] as const) {
     const f = fixture()
     f.scenario.afterSubmit = () => mode === 'error' ? f.interrupt() : f.close()
     await expect(output(() => runTurn(f.core, sessionId, 'hello', 'json'))).rejects.toThrow(`--resume ${sessionId} 接续，不会自动重发`)
-    expect(f.calls).toEqual(['GET events', 'POST messages'])
+    expect(f.calls).toEqual(['GET detail', 'GET events', 'POST messages'])
   })
 }

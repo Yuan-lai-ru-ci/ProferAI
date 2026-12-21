@@ -27,7 +27,7 @@ describe('pickSmokeModelId', () => {
       { id: 'm-1', name: 'M1', enabled: true },
       { id: 'm-2', name: 'M2', enabled: true },
     ] })
-    expect(pickSmokeModelId(target, 'pi', 'm-2')).toBe('m-2')
+    expect(pickSmokeModelId(target, false, 'm-2')).toBe('m-2')
   })
 
   test('Given 已选模型被禁用 When 挑选 Then 回退到启用模型而不是用禁用项', () => {
@@ -35,20 +35,20 @@ describe('pickSmokeModelId', () => {
       { id: 'm-1', name: 'M1', enabled: false },
       { id: 'm-2', name: 'M2', enabled: true },
     ] })
-    expect(pickSmokeModelId(target, 'pi', 'm-1')).toBe('m-2')
+    expect(pickSmokeModelId(target, false, 'm-1')).toBe('m-2')
   })
 
   test('Given 全部模型被禁用 When 挑选 Then 无候选（不猜模型）', () => {
     const target = channel({ id: 'c1', models: [{ id: 'm-1', name: 'M1', enabled: false }] })
-    expect(pickSmokeModelId(target, 'pi')).toBeUndefined()
+    expect(pickSmokeModelId(target, false)).toBeUndefined()
   })
 
-  test('Given Claude 内核 When 挑选 Then 优先 Claude 协议模型', () => {
+  test('Given Claude 模型偏好 When 挑选 Then 优先 Claude 协议模型', () => {
     const target = channel({ id: 'c1', models: [
       { id: 'deepseek-fixture', name: 'DS', enabled: true },
       { id: 'claude-fixture-4', name: 'Claude', enabled: true },
     ] })
-    expect(pickSmokeModelId(target, 'claude')).toBe('claude-fixture-4')
+    expect(pickSmokeModelId(target, true)).toBe('claude-fixture-4')
   })
 
   test('Given Pi 内核 When 挑选 Then 优先非 Claude 模型', () => {
@@ -56,7 +56,7 @@ describe('pickSmokeModelId', () => {
       { id: 'claude-fixture-4', name: 'Claude', enabled: true },
       { id: 'gpt-fixture', name: 'GPT', enabled: true },
     ] })
-    expect(pickSmokeModelId(target, 'pi')).toBe('gpt-fixture')
+    expect(pickSmokeModelId(target, false)).toBe('gpt-fixture')
   })
 })
 
@@ -77,7 +77,7 @@ describe('discoverSmokeCandidates', () => {
     expect(candidates[0]?.runtime).toBe('pi')
   })
 
-  test('Given 渠道被禁用或只支持 Claude When 发现 Then 禁用的跳过，仅 Claude 的按 claude 运行', () => {
+  test('Given 渠道被禁用或旧勾选只写了 Claude When 发现 Then 停用的跳过，启用渠道按 Pi 参与', () => {
     const candidates = discoverSmokeCandidates([
       channel({ id: 'disabled', enabled: false }),
       channel({ id: 'claude-only', agentRuntimes: ['claude'], models: [{ id: 'claude-fixture-4', name: 'Claude', enabled: true }] }),
@@ -85,7 +85,7 @@ describe('discoverSmokeCandidates', () => {
     ], { agentChannelId: undefined }, false)
 
     expect(candidates).toEqual([
-      { label: 'claude-only(claude-only)', channelId: 'claude-only', runtime: 'claude', modelId: 'claude-fixture-4' },
+      { label: 'claude-only(claude-only)', channelId: 'claude-only', runtime: 'pi', modelId: 'claude-fixture-4' },
       { label: 'usable(usable)', channelId: 'usable', runtime: 'pi', modelId: 'gpt-fixture' },
     ])
   })
@@ -95,7 +95,7 @@ describe('discoverSmokeCandidates', () => {
     expect(discoverSmokeCandidates([channel({ id: 'off', enabled: false })], {}, false)).toEqual([])
   })
 
-  test('Given --claude 偏好 When 渠道同时支持两个内核 Then 选 Claude；只支持 Pi 时仍选 Pi', () => {
+  test('Given --claude 偏好 When 渠道同时支持两个内核 Then 只让 Pi 优先选择 Claude 模型', () => {
     const candidates = discoverSmokeCandidates([
       channel({ id: 'both', agentRuntimes: ['pi', 'claude'], models: [
         { id: 'gpt-fixture', name: 'GPT', enabled: true },
@@ -105,7 +105,7 @@ describe('discoverSmokeCandidates', () => {
     ], {}, true)
 
     expect(candidates).toEqual([
-      { label: 'both(both)', channelId: 'both', runtime: 'claude', modelId: 'claude-fixture-4' },
+      { label: 'both(both)', channelId: 'both', runtime: 'pi', modelId: 'claude-fixture-4' },
       { label: 'pi-only(pi-only)', channelId: 'pi-only', runtime: 'pi', modelId: 'gpt-fixture' },
     ])
   })

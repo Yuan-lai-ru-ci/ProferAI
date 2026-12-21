@@ -7,7 +7,7 @@ import WebSocket from 'ws'
 import { CHAT_IPC_CHANNELS as C } from '@profer/shared'
 import { createCoreAgentRuntime } from './runtime'
 import { createCoreServer, listenCoreServer, closeCoreServer } from './server'
-import { createClaudeSdkDouble } from '../../../packages/agent-provider-claude/test-hosts/claude-sdk-double'
+import { capturePiQueries, importClaudeHistory } from './pi-query-fixture'
 
 const waitFor = async (predicate: () => boolean, timeout = 15000) => {
   const end = Date.now() + timeout
@@ -38,9 +38,11 @@ test('Core owner HTTP登录/默认会话→真实Pi ModelRuntime回环请求，C
     }
     return Response.json({})
   } })
-  const sdk = createClaudeSdkDouble()
+  // 真实 Pi ModelRuntime 回环用于登录后的默认会话；仅对最后「captureNext」那段捕获装配参数。
+  let captureNext = false
+  const capture = capturePiQueries({ passthrough: () => !captureNext })
   const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), accountServerUrl: `http://127.0.0.1:${upstream.port}` }
-  const dependencies = { independent: true, claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } }
+  const dependencies = { independent: true }
   let runtime = createCoreAgentRuntime(config, dependencies)
   const server = createCoreServer({ version: 'test', runtime, apiKey: owner })
   await listenCoreServer(server, '127.0.0.1', 0)
@@ -76,13 +78,28 @@ test('Core owner HTTP登录/默认会话→真实Pi ModelRuntime回环请求，C
     await waitFor(() => runtime.chat!.snapshot().activeRuns.length === 0)
     expect(requests.at(-1)?.auth).toBe(`Bearer ${relay}`)
     expect(JSON.stringify(await runtime.chat!.operation(C.GET_MESSAGES, [conversation.id]))).toContain('synthetic success')
-    const claude = runtime.createConfiguredSession({ workspaceId, runtime: 'claude' })
-    const handle = runtime.coordinator.run(runtime.createQuery(claude, 'double only'))
-    await waitFor(() => Boolean(sdk.state.options))
-    // 官方 anthropic 渠道 + claude-sonnet-4 代际属于已验证 1M 组合：Core 与桌面一样下发 `[1m]` 变体和 beta。
-    expect(sdk.state.options).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: relay }, model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] })
-    await runtime.coordinator.stopAndWait(claude.id)
-    await handle.promise
+    // 反例：单引擎下显式 Claude 配置会话在创建层即拒绝，不产生会话、不发请求。
+    expect(() => runtime.createConfiguredSession({ workspaceId, runtime: 'claude' })).toThrow('不支持指定的执行引擎')
+    expect(runtime.sessions.list(true).some(item => item.title === '新 Agent 会话' && item.agentRuntime === 'claude')).toBe(false)
+    // 账号托管渠道的 1M 组合仍由 Pi 真实装配下发：模型、1M 偏好、账号凭据与端点一致。
+    const beforeManaged = requests.length
+    const managed = runtime.sessions.create({ workspaceId, title: 'managed', runtime: 'pi', channelId: 'account:same', modelId: 'claude-sonnet-4-5' })
+    const beforeCapture = capture.calls.length
+    captureNext = true
+    const managedHandle = runtime.coordinator.run(runtime.createQuery(managed, 'managed 1m fixture'))
+    expect(await managedHandle.promise).toEqual({ status: 'completed' })
+    captureNext = false
+    expect(capture.calls.length).toBeGreaterThan(beforeCapture)
+    // 渠道模型未声明 1M 偏好：Core 下发 null（Pi 按模型目录自行判定窗口）；账号凭据随真实装配下发。
+    expect(capture.calls.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', context1m: null, agentRuntime: 'pi', provider: 'anthropic', channelId: 'account:same' })
+    expect(capture.calls.at(-1)?.apiKey).toBeTruthy()
+    expect(capture.calls.at(-1)?.baseUrl).toContain('/v1/proxy')
+    // 账号凭据经真实 Pi ModelRuntime/HTTP 层回传到同一中继（本轮用脚本化 provider 截断网络，只验证装配值）。
+    expect(requests.length).toBe(beforeManaged)
+    // 显式 Claude 历史会话不得执行。
+    const claudeHistory = await importClaudeHistory(runtime, workspaceId, { title: 'claude history' })
+    expect(claudeHistory.agentRuntime).toBe('claude')
+    expect(() => runtime.createQuery(claudeHistory, 'must not run')).toThrow('请新建 Pi 会话')
     socket.terminate()
     await closeCoreServer(server)
     await runtime.shutdown()
@@ -93,6 +110,6 @@ test('Core owner HTTP登录/默认会话→真实Pi ModelRuntime回环请求，C
     expect(runtime.channels.map(channel => channel.id)).toEqual(['same'])
     expect(runtime.listChannelConfigs()[0]?.name).toBe('still-owned')
   } finally {
-    socket.terminate(); await closeCoreServer(server); await runtime.shutdown(); sdk.dispose(); upstream.stop(true); await rm(root, { recursive: true, force: true })
+    socket.terminate(); await closeCoreServer(server); await runtime.shutdown(); capture.restore(); upstream.stop(true); await rm(root, { recursive: true, force: true })
   }
 }, 45000)

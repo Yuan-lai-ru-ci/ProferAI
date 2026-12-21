@@ -1,5 +1,5 @@
 export const CORE_HOST_CAPABILITIES = {
-  execution: { location: 'core', providers: ['claude', 'pi'] },
+  execution: { location: 'core', providers: ['pi'] },
   files: { status: 'supported', location: 'core', note: '文件读写及命令在所属Core工作区执行。' },
   skills: { status: 'supported', location: 'core', note: '工作区及全局来源从所属Core配置装配。' },
   mcp: { status: 'supported', location: 'core', note: '所属Core配置、预设白名单及连接生命周期。' },

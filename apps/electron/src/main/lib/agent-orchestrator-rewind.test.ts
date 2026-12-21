@@ -66,8 +66,49 @@ const userMsg = (text: string) => ({ type: 'user', uuid: `u-${text}`, message: {
 const assistantMsg = (uuid: string) => ({ type: 'assistant', uuid, message: { content: [{ type: 'text', text: '回复' }] } })
 
 describe('AgentOrchestrator.rewindSession', () => {
-  test('带锚点且没有 SDK session：仍然截断对话，只把文件恢复降级', async () => {
-    const meta = sessions.createAgentSession('无 SDK session', undefined, undefined, undefined, 'claude')
+  test('旧 Claude 引擎会话：回退前按执行准入拒绝，不改写历史', async () => {
+    const meta = sessions.createAgentSession('旧引擎回退', undefined, undefined, undefined, 'pi')
+    // 模拟存量旧引擎元数据（createAgentSession/updateMeta 已拒绝写入 claude）。
+    const indexFile = join(root, 'agent-sessions.json')
+    const index = JSON.parse(readFileSync(indexFile, 'utf-8')) as { sessions: Array<Record<string, unknown>> }
+    const row = index.sessions.find((item) => item.id === meta.id)
+    if (!row) throw new Error('fixture session missing')
+    row.agentRuntime = 'claude'
+    writeFileSync(indexFile, JSON.stringify(index), 'utf-8')
+    seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
+
+    await expect(orchestrator.rewindSession(meta.id, 'a1')).rejects.toThrow('此历史会话仅可查看或导出')
+    expect(sessions.getAgentSessionSDKMessages(meta.id)).toHaveLength(4)
+  })
+
+  test('历史身份缺失（unknown）：拒绝回退，不默认当 Pi 截断', async () => {
+    const meta = sessions.createAgentSession('未知历史', undefined, undefined, undefined, 'pi')
+    const indexFile = join(root, 'agent-sessions.json')
+    const index = JSON.parse(readFileSync(indexFile, 'utf-8')) as { sessions: Array<Record<string, unknown>> }
+    const row = index.sessions.find((item) => item.id === meta.id)
+    if (!row) throw new Error('fixture session missing')
+    delete row.agentRuntime
+    writeFileSync(indexFile, JSON.stringify(index), 'utf-8')
+    seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1')])
+
+    await expect(orchestrator.rewindSession(meta.id, 'a1')).rejects.toThrow('此历史会话仅可查看或导出')
+    expect(sessions.getAgentSessionSDKMessages(meta.id)).toHaveLength(2)
+  })
+
+  test('Pi 会话带锚点：截断对话与Pi transcript，无文件检查点时明确降级', async () => {
+    const meta = sessions.createAgentSession('Pi 带锚点', undefined, undefined, undefined, 'pi')
+    const piDir = join(configPaths.getSdkConfigDir(), 'sessions', 'pi')
+    mkdirSync(piDir, { recursive: true })
+    const piSessionFile = join(piDir, `2026-07-20T00-00-00-000Z_${meta.id}.jsonl`)
+    const piLines = [
+      { type: 'session', version: 3, id: meta.id, cwd: root },
+      { id: 'entry-0', parentId: null, type: 'message', message: { role: 'user', content: '一问' } },
+      { id: 'entry-1', parentId: 'entry-0', type: 'message', message: { role: 'assistant', content: 'a1' } },
+      { id: 'entry-2', parentId: 'entry-1', type: 'message', message: { role: 'user', content: '二问' } },
+      { id: 'entry-3', parentId: 'entry-2', type: 'message', message: { role: 'assistant', content: 'a2' } },
+    ]
+    writeFileSync(piSessionFile, piLines.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf-8')
+    sessions.updateAgentSessionMeta(meta.id, { piSessionFile, piEntryBindings: { a1: 'entry-1', a2: 'entry-3' } })
     seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
 
     const result = await orchestrator.rewindSession(meta.id, 'a1')
@@ -75,41 +116,14 @@ describe('AgentOrchestrator.rewindSession', () => {
     // 对话确实被截断到锚点（含锚点）
     expect(result.remainingMessages).toBe(2)
     expect(sessions.getAgentSessionSDKMessages(meta.id).map((m) => (m as { uuid?: string }).uuid)).toEqual(['u-一问', 'a1'])
-    // 没有 sdkSessionId 就没有可 resume 的 SDK 会话，残留值必须清掉（下一轮按已截断历史回填）
-    expect(sessions.getAgentSessionMeta(meta.id)?.resumeAtMessageUuid).toBeUndefined()
-    // 文件恢复明确降级，而不是整体拒绝
+    // Pi transcript 也截断到锚点 entry（header + entry-0 + entry-1）
+    const keptIds = readFileSync(piSessionFile, 'utf-8').split('\n').filter(Boolean).map((line) => (JSON.parse(line) as { id?: string }).id)
+    expect(keptIds).toEqual([meta.id, 'entry-0', 'entry-1'])
+    // 没有文件检查点：明确降级，不静默假成功，也不整体拒绝
     expect(result.fileRewind?.canRewind).toBe(false)
-    expect(result.fileRewind?.error).toBe('会话没有 SDK session ID，文件未回退')
-  })
-
-  test('带锚点且有 SDK session：记录 resume 截断点，文件无快照时降级', async () => {
-    const meta = sessions.createAgentSession('有 SDK session', undefined, undefined, undefined, 'claude')
-    const sdkSessionId = 'sdk-anchor-1'
-    sessions.updateAgentSessionMeta(meta.id, { sdkSessionId })
-    seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
-    writeSdkJsonl(sdkSessionId, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
-
-    const result = await orchestrator.rewindSession(meta.id, 'a1')
-
-    expect(result.remainingMessages).toBe(2)
-    expect(sessions.getAgentSessionMeta(meta.id)?.resumeAtMessageUuid).toBe('a1')
-    expect(result.fileRewind?.canRewind).toBe(false)
-    expect(result.fileRewind?.error).toBeString()
-  })
-
-  test('没有锚点（首轮就失败）：清空整段对话并清掉 sdkSessionId', async () => {
-    const meta = sessions.createAgentSession('首轮失败', undefined, undefined, undefined, 'claude')
-    const sdkSessionId = 'sdk-reset-orch'
-    sessions.updateAgentSessionMeta(meta.id, { sdkSessionId, resumeAtMessageUuid: 'a-old' })
-    seedMessages(meta.id, [userMsg('第一条就失败'), assistantMsg('a-err')])
-    writeSdkJsonl(sdkSessionId, [userMsg('第一条就失败'), assistantMsg('a-err')])
-
-    const result = await orchestrator.rewindSession(meta.id)
-
-    expect(result.remainingMessages).toBe(0)
-    expect(sessions.getAgentSessionSDKMessages(meta.id)).toEqual([])
+    expect(result.fileRewind?.error).toBe('该 Pi turn 没有文件检查点（旧会话或检查点创建失败）')
     const after = sessions.getAgentSessionMeta(meta.id)
-    expect(after?.sdkSessionId).toBeUndefined()
+    expect(after?.piEntryBindings).toEqual({ a1: 'entry-1' })
     expect(after?.resumeAtMessageUuid).toBeUndefined()
   })
 

@@ -145,42 +145,55 @@ test('可信手动权限仍不能越过委派父级模式或父级禁用工具',
 })
 
 test('活跃运行保持已准入预设快照；管理更新只改变下一Run，禁用后新Run在provider前拒绝', async () => {
-  const { createClaudeSdkDouble } = await import('../../../packages/agent-provider-claude/test-hosts/claude-sdk-double')
+  const { capturePiQueries, importClaudeHistory } = await import('./pi-query-fixture')
   const { writeCoreChannelStore } = await import('./channel-store')
   const { executeCorePresetOperation } = await import('./resource-presets')
   const root = await mkdtemp(join(tmpdir(), 'profer-core-preset-frozen-'))
   const config = { host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces') }
-  const sdk = createClaudeSdkDouble()
-  writeCoreChannelStore(root, [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'fixture-only-key', agentRuntimes: ['claude'], models: [{ id: 'claude-sonnet-4-5', name: 'fixture', enabled: true }] }])
-  const runtime = createCoreAgentRuntime(config, { independent: true, claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } })
+  // Pi 真实装配 + 脚本化 provider 入口（无 SDK double、无网络）。
+  const capture = capturePiQueries()
+  writeCoreChannelStore(root, [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'fixture-only-key', agentRuntimes: ['pi'], models: [{ id: 'claude-sonnet-4-5', name: 'fixture', enabled: true }] }])
+  const runtime = createCoreAgentRuntime(config, { independent: true })
   const workspace = runtime.workspaces.createManaged('frozen fixture')
   const context = { config, workspaces: runtime.workspaces, sessions: runtime.sessions, automations: { list: () => [] } }
   const call = (operation: string, ...args: unknown[]) => executeCorePresetOperation(context, operation, args)
   try {
     const preset = await call('createAgentPreset', workspace.slug, { name: 'frozen', description: '', permissionMode: 'bypassPermissions' }) as import('@profer/shared').AgentPreset
-    const session = runtime.createConfiguredSession({ workspaceId: workspace.id, title: 'frozen', runtime: 'claude', channelId: 'offline', presetReference: { presetId: preset.id, presetScope: 'workspace', workspaceSlug: workspace.slug } })
-    const handle = runtime.coordinator.run(runtime.createQuery(session, 'offline fixture'))
-    const deadline = Date.now() + 3000
-    while (!sdk.state.options && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
-    expect(sdk.state.options).toBeDefined()
-    expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
-    await call('updateAgentPreset', workspace.slug, preset.id, { expectedVersion: '1.0.0', permissionMode: 'plan', disabledTools: ['Write'] })
-    expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
-    await expect(runtime.updateSessionMeta(session.id, { presetReference: { presetId: 'standard', presetScope: 'builtin-meta' } }, runtime.sessions.getMeta(session.id)?.revision)).rejects.toThrow('正在运行')
-    await expect(call('deleteAgentPreset', workspace.slug, preset.id)).rejects.toThrow('引用')
-    await call('setWorkspacePresetEnabled', workspace.slug, preset.id, false)
-    expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
-    sdk.push({ type: 'result', subtype: 'success', session_id: 'frozen-sdk', terminal_reason: 'completed' })
+    const session = runtime.createConfiguredSession({ workspaceId: workspace.id, title: 'frozen', runtime: 'pi', channelId: 'offline', presetReference: { presetId: preset.id, presetScope: 'workspace', workspaceSlug: workspace.slug } })
+    // provider 入口阻塞到账本推进，确保运行保持活跃时做管理更新。
+    const { promise: release, resolve: releaseProvider } = Promise.withResolvers<void>()
+    const { promise: entered, resolve: markEntered } = Promise.withResolvers<void>()
+    let hold = true
+    capture.onCall = async () => { if (hold) { markEntered(); await release } }
+    let handle
+    try {
+      handle = runtime.coordinator.run(runtime.createQuery(session, 'offline fixture'))
+      await entered
+      expect(capture.calls).toHaveLength(1)
+      expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
+      await call('updateAgentPreset', workspace.slug, preset.id, { expectedVersion: '1.0.0', permissionMode: 'plan', disabledTools: ['Write'] })
+      expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
+      await expect(runtime.updateSessionMeta(session.id, { presetReference: { presetId: 'standard', presetScope: 'builtin-meta' } }, runtime.sessions.getMeta(session.id)?.revision)).rejects.toThrow('正在运行')
+      await expect(call('deleteAgentPreset', workspace.slug, preset.id)).rejects.toThrow('引用')
+      await call('setWorkspacePresetEnabled', workspace.slug, preset.id, false)
+      expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
+    } finally { hold = false; releaseProvider() }
     expect((await handle.promise).status).toBe('completed')
     const second = runtime.coordinator.run(runtime.createQuery(runtime.sessions.getMeta(session.id)!, 'must reject disabled'))
     expect(await second.promise).toMatchObject({ status: 'failed', error: expect.stringContaining('禁用') })
+    expect(capture.calls).toHaveLength(1)
     await call('setWorkspacePresetEnabled', workspace.slug, preset.id, true)
     expect(runtime.permissions.getMode(session.id)).toBe('plan')
     const gate = runtime.permissions.createCanUseTool({ sessionId: session.id, sendPermissionRequest: () => {} })
     expect((await gate('Write', { file_path: join(root, 'not-written.txt') }, { signal: new AbortController().signal })).behavior).toBe('deny')
+    // 反例：显式 Claude 历史会话不进入 provider。
+    const claudeHistory = await importClaudeHistory(runtime, workspace.id, { title: 'claude history' })
+    expect(claudeHistory.agentRuntime).toBe('claude')
+    expect(() => runtime.createQuery(claudeHistory, 'must not run')).toThrow('请新建 Pi 会话')
+    expect(capture.calls).toHaveLength(1)
   } finally {
-    for (const session of runtime.sessions.list()) if (runtime.coordinator.isRunning(session.id)) await runtime.coordinator.stopAndWait(session.id)
-    runtime.dispose(); sdk.dispose(); await rm(root, { recursive: true, force: true })
+    for (const item of runtime.sessions.list()) if (runtime.coordinator.isRunning(item.id)) await runtime.coordinator.stopAndWait(item.id)
+    runtime.dispose(); capture.restore(); await rm(root, { recursive: true, force: true })
   }
 })
 

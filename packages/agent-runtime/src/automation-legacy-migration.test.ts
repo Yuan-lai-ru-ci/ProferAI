@@ -16,6 +16,19 @@ test('共享历史字段迁移只改副本字段、不重算ID/时区/nextRunAt/
   expect(JSON.stringify(source)).toBe(before)
 })
 
+test('共享 manager 新建与更新保留显式引擎；更新省略 agentRuntime 时不改写历史值', () => {
+  let index: AutomationsIndex = { version: 4, automations: [], triggers: [] }
+  const manager = createAutomationManager({ readIndex: () => structuredClone(index), writeIndex: next => { index = structuredClone(next) }, now: () => 1000,
+    presetReferenceForAutomation: () => ({ presetId: 'code', presetScope: 'builtin-meta' }), assertValidBoundAutomation() {} })
+  const created = manager.createAutomation({ name: 'explicit', prompt: 'fixture', channelId: 'fixture', scheduleType: 'interval', intervalMinutes: 60, agentRuntime: 'pi' })
+  expect(created.agentRuntime).toBe('pi')
+  const legacy = manager.createAutomation({ name: 'legacy', prompt: 'fixture', channelId: 'fixture', scheduleType: 'interval', intervalMinutes: 60 })
+  expect(legacy.agentRuntime).toBeUndefined()
+  expect(manager.updateAutomation({ id: legacy.id, name: 'renamed' })?.agentRuntime).toBeUndefined()
+  expect(manager.updateAutomation({ id: legacy.id, agentRuntime: 'pi' })).toMatchObject({ name: 'renamed', agentRuntime: 'pi' })
+  expect(manager.updateAutomation({ id: created.id, name: 'changed' })?.agentRuntime).toBe('pi')
+})
+
 test('交接暂停原因在LIST保持可见，显式重新启用清除原因', () => {
   let index: AutomationsIndex = { version: 4, automations: [{ id: 'old', name: 'old', prompt: 'old', active: false, scheduleType: 'interval', intervalMinutes: 60,
     channelId: 'channel', workspaceId: 'workspace', nextRunAt: 123, createdAt: 1, updatedAt: 2, runHistory: [], dispatchBlockReason: '旧版本缺少trigger账本' }], triggers: [] }

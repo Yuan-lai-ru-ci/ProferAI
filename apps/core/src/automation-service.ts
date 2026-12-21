@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createAutomationManager, type AutomationManager } from '@profer/agent-runtime/automation-manager'
 import { resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution, buildAutomationDispatchMetadata, createAutomationTriggerId, validateBoundAutomationSession } from '@profer/agent-runtime/automation-dispatch'
 import { createAgentRunContext, type AgentRunLedger, type AgentRun, type AgentRuntimeRunHandle } from '@profer/agent-runtime'
-import { calculateContextUsageRatio, resolveContextWindowFromModelUsage, inferContextWindow, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type Automation, type AutomationTriggerRecord, type CreateAutomationInput, type UpdateAutomationInput, type AgentSessionMeta, type AutomationDesktopTerminal, type AutomationOutboxEntry } from '@profer/shared'
+import { assertPiExecution, isChannelEnabledForRuntime, calculateContextUsageRatio, classifyAgentHistory, resolveContextWindowFromModelUsage, inferContextWindow, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type Automation, type AutomationTriggerRecord, type CreateAutomationInput, type UpdateAutomationInput, type AgentSessionMeta, type AutomationDesktopTerminal, type AutomationOutboxEntry } from '@profer/shared'
 import type { CoreConfig } from './config'
 import type { CoreAgentRuntime } from './runtime'
 import { resolveCorePreset } from './preset-resources'
@@ -19,6 +19,11 @@ import { listCoreAutomationFeishuDestinations, projectAutomationNotificationOutb
 
 export interface CoreAutomationNotificationPort {
   deliver(notification: Readonly<CoreAutomationNotification>): Promise<void>
+}
+
+/** 只有已核实为 Pi 的任务可以新建会话或派发；缺来源字段、未知值或 Claude 一律拒绝。 */
+function assertAutomationEngine(automation: Pick<Automation, 'agentRuntime'>): 'pi' {
+  return assertPiExecution(automation.agentRuntime, classifyAgentHistory(automation.agentRuntime))
 }
 
 /** Core单写者调度适配：共享manager管理事实，Coordinator独占执行；不委托桌面调度。 */
@@ -158,7 +163,11 @@ export class CoreAutomationService {
     this.changed()
   }
   create(input: CreateAutomationInput): Automation {
-    this.assertAvailable(); input = this.normalizePresetInput(input, input.workspaceId); this.validateInput(input)
+    this.assertAvailable()
+    // 只在新建时赋默认值，已存任务在执行前仍按历史来源判断。
+    if (input.agentRuntime === undefined) input = { ...input, agentRuntime: 'pi' }
+    input = this.normalizePresetInput(input, input.workspaceId)
+    this.validateInput(input)
     validateCoreAutomationNotificationTargets(this.config.configDir, input.notificationTargets)
     if (input.workspaceId && this.deletingWorkspaces.has(input.workspaceId)) throw new Error('工作区正在删除，不能创建Automation')
     const result = this.manager.createAutomation(input); this.changed(); return result
@@ -228,6 +237,8 @@ export class CoreAutomationService {
       automation = this.effectiveRoute(automation)
       assertAutomationTarget(automation, trigger)
       this.checkLinkedTodo(automation)
+      // Pi 单引擎：缺 agentRuntime 的旧任务、Claude 或未知来源不新建、不复用、不派发，也不套用当前默认引擎。
+      assertAutomationEngine(automation)
       this.validateRoute(automation)
       const target = trigger.lockedSessionId ?? automation.boundSessionId
       const last = automation.lastSessionId ? runtime.sessions.getMeta(automation.lastSessionId) : undefined
@@ -241,7 +252,7 @@ export class CoreAutomationService {
       }
       if (!session) {
         const preset = this.resolvePreset(automation)
-        session = runtime.sessions.create({ title: automation.name, workspaceId: automation.workspaceId, channelId: automation.channelId, modelId: automation.modelId, runtime: automation.agentRuntime ?? 'claude', presetId: preset.preset.id, presetReference: preset.reference, permissionMode: 'bypassPermissions' })
+        session = runtime.sessions.create({ title: automation.name, workspaceId: automation.workspaceId, channelId: automation.channelId, modelId: automation.modelId, runtime: assertAutomationEngine(automation), presetId: preset.preset.id, presetReference: preset.reference, permissionMode: 'bypassPermissions' })
         runtime.sessions.updateMeta(session.id, { sourceAutomationId: automation.id })
       }
       this.validateSession(automation, session)
@@ -340,13 +351,16 @@ export class CoreAutomationService {
     const store = this.runtime?.workspaces
     return resolveAutomationRoute(task, store?.list().find(w => w.id === task.workspaceId), () => store?.getGlobalExecutionPreferences?.()?.preferences)
   }
+  /** 校验路由：新建、启用、改绑与派发一律要求已核实 Pi；只读旧记录不经过这里写盘。 */
   private validateRoute(automation: Pick<Automation, 'workspaceId' | 'channelId' | 'agentRuntime' | 'modelId' | 'presetId'>): void {
     const runtime = this.runtime
     if (!runtime) throw new Error('Core Automation尚未装配')
     const workspace = runtime.workspaces.list().find(item => item.id === automation.workspaceId)
     if (!workspace || (workspace.storageMode === 'project' && (!workspace.rootPath || !existsSync(workspace.rootPath)))) throw new Error('Automation所属工作区不存在或路径不可用')
     const channel = runtime.listChannelConfigs().find(item => item.id === automation.channelId)
-    if (!channel || channel.enabled === false || (channel.agentRuntimes && !channel.agentRuntimes.includes(automation.agentRuntime ?? 'claude'))) throw new Error('Automation渠道不可用或runtime被禁用')
+    // 旧记录（缺 agentRuntime / claude）在改为 Pi 之前不能启用、改绑或派发。
+    const engine = assertAutomationEngine(automation)
+    if (!channel || !isChannelEnabledForRuntime({ ...channel, enabled: channel.enabled !== false }, engine)) throw new Error('Automation渠道不可用或runtime被禁用')
     if (channel.models && automation.modelId && !channel.models.some(model => model.id === automation.modelId && model.enabled)) throw new Error('Automation模型不可用')
     this.resolvePreset(automation)
   }
@@ -395,6 +409,7 @@ export class CoreAutomationService {
     if (input.scheduleType === 'once' && (!input.scheduledAt || !Number.isFinite(input.scheduledAt) || input.scheduledAt < 1)) throw new Error('Automation一次性触发时间无效')
     if (input.timeZone) new Intl.DateTimeFormat('en', { timeZone: input.timeZone }).format()
     if (input.active !== false) this.checkLinkedTodo(input)
+    // 单独停用已由 update 的 pauseOnly 分支处理，其余变更不得隐式提升历史任务。
     this.validateRoute(this.effectiveRoute(input))
     if (input.boundSessionId) this.validateSession(input, this.runtime?.sessions.getMeta(input.boundSessionId))
   }

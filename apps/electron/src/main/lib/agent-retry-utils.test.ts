@@ -24,7 +24,7 @@ import {
   getMaxAutoRetries,
 } from './agent-retry-utils'
 import type { TypedError } from '@profer/shared'
-import { mapSDKErrorToTypedError } from './adapters/claude-agent-adapter'
+import { mapSDKErrorToTypedError } from '@profer/agent-provider-pi/pi-agent-adapter'
 // 额度识别已改为宿主按发行版注入：这里显式注入，表示“商业版行为”。
 import { detectInsufficientCredits } from '@profer/core/providers/insufficient-credits'
 

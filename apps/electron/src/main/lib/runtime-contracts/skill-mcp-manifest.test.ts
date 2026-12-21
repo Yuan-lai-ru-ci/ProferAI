@@ -85,7 +85,7 @@ for (const prefilled of [false, true]) test(`host preparation preserves deferred
   const host = createElectronAgentHost({ toolAssembly: { build: async input => {
     builds++
     expect(input).toEqual({ sdk, context: { fixture: 'deferred' } })
-    return { tools: [{ name: 'collaboration' }, { name: 'forbidden' }, { name: 'mcp__blocked__injected' }], collaborationAvailable: true }
+    return { tools: [{ name: 'collaboration' }, { name: 'mcp__planning__list_todos' }, { name: 'mcp__global-memory__search_global_memory' }, { name: 'mcp__feishu_chat__fetch_group_chat_history' }, { name: 'forbidden' }, { name: 'mcp__blocked__injected' }], collaborationAvailable: true }
   } } })
   const prepared = await host.ports.queryPreparation!.prepare({ sessionId, runtime: 'pi', prompt: 'fixture', deferredToolAssemblyContext: { fixture: 'deferred' }, prepared: {
     canUseTool: async () => ({ behavior: 'deny', message: 'fixture' }),
@@ -97,7 +97,7 @@ for (const prefilled of [false, true]) test(`host preparation preserves deferred
   if (!prefilled) expect(prepared.tools).toBeUndefined()
   const resolved = await resolvePiPreparedToolAssembly({ prepared } as never, sdk as never)
   expect(builds).toBe(prefilled ? 0 : 1)
-  expect(resolved.prepared?.tools?.map(tool => (tool as { name: string }).name)).toEqual([prefilled ? 'preset' : 'collaboration', 'mcp__allowed__inspect'])
+  expect(resolved.prepared?.tools?.map(tool => (tool as { name: string }).name)).toEqual([...(prefilled ? ['preset'] : ['collaboration', 'mcp__planning__list_todos', 'mcp__global-memory__search_global_memory', 'mcp__feishu_chat__fetch_group_chat_history']), 'mcp__allowed__inspect'])
   if (!prefilled) expect(resolved.prepared?.collaborationAvailable).toBe(true)
   await resolvePiPreparedToolAssembly(resolved, sdk as never)
   expect(builds).toBe(prefilled ? 0 : 1)

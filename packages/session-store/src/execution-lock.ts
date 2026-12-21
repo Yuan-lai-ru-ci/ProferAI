@@ -178,7 +178,8 @@ export async function shutdownIndependentCore(configDir: string, options: LocalC
 
 /** 本机 Core 两种启动方式共用环境白名单；不把桌面的业务配置隐式传入。 */
 export function pickLocalCoreEnvironment(source: NodeJS.ProcessEnv, platform = process.platform, foldCase = platform === 'win32'): NodeJS.ProcessEnv {
-  const windowsShell = ['CLAUDE_CODE_SHELL', 'PROFER_WINDOWS_SHELL', 'PROFER_WSL_DISTRO']
+  // 中性 Shell 事实；旧 CLAUDE_CODE_SHELL 只读兼容（旧桌面写入方仍可能传递）。
+  const windowsShell = ['PROFER_WINDOWS_SHELL', 'PROFER_WSL_DISTRO', 'CLAUDE_CODE_SHELL']
   // 数据位置（工作区根 / 桌面工作区索引 / 自动化时区）不是业务配置：独立 Core 必须与桌面指向同一份数据。
   const dataLocation = ['PROFER_CORE_WORKSPACE_ROOT', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX', 'PROFER_CORE_DESKTOP_WORKSPACE_INDEX_WRITABLE', 'PROFER_CORE_DESKTOP_AUTOMATION_TIME_ZONE', 'PROFER_CORE_PDF_TEXT_EXECUTABLE',
     // 盲中继是连接部署配置，不是业务数据：桌面拉起的 Core 与独立 Core 都要能读到。

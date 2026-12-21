@@ -41,16 +41,18 @@ export function initializeAgentSettings(
       const channelId = store.get(agentChannelIdAtom)
       const modelId = store.get(agentModelIdAtom)
       const runtime = store.get(agentRuntimeAtom)
-      // 当前内核没有可用渠道时回退到渠道支持的内核（配一个渠道就该能用）。
+      // 有首选（含缺一个字段）时只校验它：失效就保留旧 ID 供修复，不改选其它模型。
+      // 只有完全没有任何首选（全新默认）时才按可用渠道提议默认模型。
+      const hasPreference = channelId !== null || modelId !== null
       const selection = resolveAgentRuntimeSelection(store.get(channelsAtom), runtime,
-        store.get(agentChannelIdsAtom), channelId && modelId ? { channelId, modelId } : null)
-      if (selection && selection.runtime !== runtime) {
-        store.set(agentRuntimeAtom, selection.runtime)
-        const persist = deps.updateSettings
-        if (persist) void persist({ agentRuntime: selection.runtime }).catch(deps.onFailure)
+        store.get(agentChannelIdsAtom), hasPreference ? { channelId: channelId ?? undefined, modelId: modelId ?? undefined } : null)
+      // 初始化只做内存投影，目录刷新不是用户修改设置的授权。
+      if (selection) {
+        if (selection.runtime !== runtime) store.set(agentRuntimeAtom, selection.runtime)
+        if (channelId !== selection.channelId) store.set(agentChannelIdAtom, selection.channelId)
+        if (modelId !== selection.modelId) store.set(agentModelIdAtom, selection.modelId)
       }
-      if (channelId !== (selection?.channelId ?? null)) store.set(agentChannelIdAtom, selection?.channelId ?? null)
-      if (modelId !== (selection?.modelId ?? null)) store.set(agentModelIdAtom, selection?.modelId ?? null)
+      // selection 为 null：首选失效（或目录无可用渠道），保留旧 ID，不写回设置。
       store.set(agentSettingsReadyAtom, true)
     } finally { reconciling = false }
   }

@@ -35,7 +35,7 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
     meta(id)
     const token = Symbol('native-operation')
     if (nativePorts.busy(id) || runtime.delegations.snapshot().some(record => record.parentSessionId === id && record.status === 'running')) throw new Error('会话被占用，不能修改历史')
-    if (!runtime.coordinator.ownership.claim({ sessionId: id, runtime: meta(id).agentRuntime ?? 'claude', token }).ok) throw new Error('会话已被占用')
+    if (!runtime.coordinator.ownership.claim({ sessionId: id, runtime: meta(id).agentRuntime ?? 'pi', token }).ok) throw new Error('会话已被占用')
     tokens.set(id, token)
     try { return await action() } finally { runtime.coordinator.ownership.release(id, token); tokens.delete(id) }
   }
@@ -188,9 +188,11 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       if (operation === 'fork') {
         const target = typeof input.upToMessageUuid === 'string' ? input.upToMessageUuid : (runtime.sessions.readMessages(id).at(-1) as { uuid?: string } | undefined)?.uuid
         if (!target) throw new Error('会话没有可分叉的原生锚点')
-        return m.agentRuntime === 'pi' ? runtime.nativeSessions.forkPi(id, target, String(input.revision), nativePorts.locate(m).sessionDir) : runtime.nativeSessions.forkClaude(id, target, String(input.revision))
+        if (m.agentRuntime !== 'pi') throw new Error('Claude 历史只读，不支持原生分叉；请另开 Pi 会话')
+        return runtime.nativeSessions.forkPi(id, target, String(input.revision), nativePorts.locate(m).sessionDir)
       }
       if (operation === 'rewind') {
+        if (m.agentRuntime !== 'pi') throw new Error('Claude 历史只读，不支持原生回退；请另开 Pi 会话')
         const result = await rewind.prepare({ sessionId: id, mode: 'conversation', target: typeof input.assistantMessageUuid === 'string' ? { kind: 'message', messageUuid: input.assistantMessageUuid } : { kind: 'session-start' } })
         const executed = await rewind.execute({ sessionId: id, planId: result.plan.planId, expectedRevision: result.plan.revision })
         return { remainingMessages: executed.conversation?.remainingMessages ?? runtime.sessions.readMessages(id).length }

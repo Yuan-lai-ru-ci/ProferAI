@@ -1,4 +1,4 @@
-import { buildTodoAgentPrompt, resolveTodoWrapUp, type Todo, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
+import { assertPiExecution, buildTodoAgentPrompt, classifyAgentHistory, resolveTodoWrapUp, type Todo, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 
 interface ExecutionStore {
   getTodo(id: string): Todo | undefined
@@ -79,6 +79,8 @@ export function createTodoScheduler(options: TodoSchedulerOptions) {
     }
     let sessionId: string
     try {
+      // Pi 单引擎：排期目标必须显式核实为 Pi。缺来源的旧记录、Claude 与未知值一律不新建、不派发。
+      assertPiExecution(execution.target.agentRuntime, classifyAgentHistory(execution.target.agentRuntime))
       sessionId = prepare(todo, execution)
       store.bindTodoExecution(plan.id, sessionId)
     } catch (error) {
@@ -87,7 +89,7 @@ export function createTodoScheduler(options: TodoSchedulerOptions) {
     }
     active.add(plan.id)
     try {
-      let prompt = buildTodoAgentPrompt(todo.id, execution.target.agentRuntime ?? 'pi', todo)
+      let prompt = buildTodoAgentPrompt(todo.id, 'pi', todo)
       const budget = resolveTodoWrapUp(at, todo.arrangement?.endAt, todo.dueAt)
       if (budget) prompt += `\n本次建议收尾时间为 ${formatTime(budget.at)}，以最新安排为准。到点不强制停止。`
 

@@ -5,7 +5,6 @@
  * 读盘、缓存与回写仍由各自的调用方负责。
  */
 import type { AgentSessionMeta } from '@profer/shared'
-import { normalizeAgentRuntime } from '@profer/shared'
 
 export interface SessionIndexData {
   version: number
@@ -19,14 +18,10 @@ export interface NormalizedSessionIndex {
 /** 索引文件缺失或损坏时的空索引版本号 */
 const EMPTY_INDEX_VERSION = 1
 
-function normalizeSessionRuntime(session: AgentSessionMeta): AgentSessionMeta {
-  const agentRuntime = normalizeAgentRuntime(session.agentRuntime)
-  return session.agentRuntime === agentRuntime ? session : { ...session, agentRuntime }
-}
-
 /**
  * 归一一份已解析的索引数据。
  * `data` 为 null 表示文件缺失或损坏，返回空索引。
+ * `agentRuntime` 只做保留：缺省/未知/冲突原样留给只读辨认，绝不套用新建默认值。
  * 未涉及的会话对象保持同一引用，便于调用方用 `===` 判断是否变化。
  */
 export function normalizeSessionIndexData(data: SessionIndexData | null): NormalizedSessionIndex {
@@ -34,7 +29,7 @@ export function normalizeSessionIndexData(data: SessionIndexData | null): Normal
     return { index: { version: EMPTY_INDEX_VERSION, sessions: [] } }
   }
 
-  const sessions = Array.isArray(data.sessions) ? data.sessions.map(normalizeSessionRuntime) : []
+  const sessions = Array.isArray(data.sessions) ? data.sessions.slice() : []
 
   return { index: { ...data, sessions } }
 }

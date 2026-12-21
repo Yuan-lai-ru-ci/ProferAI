@@ -41,11 +41,10 @@ describe('xAI 凭据模式与 Agent 内核资格', () => {
 
   // isAgentEnabledForChannel 现在只是「该渠道是否勾选了 Claude 内核」的兼容别名，
   // Agent 资格完全以内核勾选（agentRuntimes）为准，不再看渠道类型或实验开关。
-  test('Given 渠道没有任何勾选信息 When 判断 Claude 内核资格 Then 按 provider 推导等价结果', () => {
-    // xAI 无 Anthropic 端点，推导结果里没有 claude
+  // r2：Claude 已退役，任何渠道都不再获得 Claude 资格（含缺省推导）。
+  test('Given 渠道没有任何勾选信息 When 判断 Claude 内核资格 Then 一律拒绝', () => {
     expect(isAgentEnabledForChannel(channel())).toBe(false)
-    // 既有兼容渠道推导结果含 claude，保持原有语义
-    expect(isAgentEnabledForChannel(channel({ provider: 'anthropic' }))).toBe(true)
+    expect(isAgentEnabledForChannel(channel({ provider: 'anthropic' }))).toBe(false)
   })
 
   test('Given xAI 勾选 Claude When 判断资格 Then 与真实发送守卫一致拒绝', () => {
@@ -63,12 +62,11 @@ describe('xAI 凭据模式与 Agent 内核资格', () => {
     expect(isAgentEnabledForChannel(channel({ agentExperimentalEnabled: true, agentRuntimes: ['pi'] }))).toBe(false)
   })
 
-  test('Given xAI 只勾选 Pi 内核 When 判断能否用于任一 Agent 内核 Then 可用', () => {
-    // 回归锁：主推 Pi 后，渠道列表/默认 Agent 渠道派生不得再用 Claude-only 判据，
-    // 否则只勾 Pi 的 xAI 会被静默移出 agentChannelIds。
+  test('Given xAI 渠道配置并启用 When 判断能否用于 Agent Then 可用，不再依赖旧勾选或实验开关', () => {
+    // Pi 是唯一执行内核：渠道列表/默认 Agent 渠道派生不再看旧 agentRuntimes / 实验开关。
     expect(isChannelEnabledForAnyRuntime(channel({ agentRuntimes: ['pi'] }))).toBe(true)
     expect(isChannelEnabledForAnyRuntime(channel({ agentExperimentalEnabled: true }))).toBe(true)
-    expect(isChannelEnabledForAnyRuntime(channel({ agentRuntimes: [] }))).toBe(false)
+    expect(isChannelEnabledForAnyRuntime(channel({ agentRuntimes: [] }))).toBe(true)
     expect(isChannelEnabledForAnyRuntime(channel({ enabled: false, agentRuntimes: ['pi'] }))).toBe(false)
   })
 })

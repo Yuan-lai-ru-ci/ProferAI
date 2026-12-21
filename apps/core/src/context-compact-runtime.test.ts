@@ -18,7 +18,7 @@ test('compact boolean survives the strict message parser and Core query (false s
 })
 test('Claude explicit manual compact is rejected rather than silently becoming a normal prompt', () => {
   expect(() => createRuntimeQuery({ ...session, agentRuntime: 'claude' }, '/compact', undefined,
-    parseCoreMessageOptions({ compactRequest: true }, true))).toThrow('compact_not_supported:claude')
+    parseCoreMessageOptions({ compactRequest: true }, true))).toThrow('仅可查看或导出')
 })
 
 test('Core usage survives restart, rejects stale/wrong identity, and invalidates at real compact boundary only', async () => {
@@ -57,7 +57,8 @@ test('Core runtime native context usage read never requires a desktop store', as
 
 test('legacy Pi /compact command is recognized by Core without requiring a renderer-only extra field', () => {
   expect(createRuntimeQuery(session, ' /compact ').providerInput).toMatchObject({ compactRequest: true })
-  expect(createRuntimeQuery({ ...session, agentRuntime: 'claude' }, '/compact').providerInput).toBeUndefined()
+  // 旧记录的斜线命令同样不可降级为普通消息。
+  expect(() => createRuntimeQuery({ ...session, agentRuntime: 'claude' }, '/compact')).toThrow('仅可查看或导出')
   expect(createRuntimeQuery(session, 'explain /compact').providerInput).toBeUndefined()
   expect(createRuntimeQuery(session, '/compact', undefined, { compactRequest: false }).providerInput).toMatchObject({ compactRequest: false })
 })

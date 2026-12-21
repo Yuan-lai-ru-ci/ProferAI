@@ -32,7 +32,31 @@ const preset: AgentPreset = {
   createdAt: 0, updatedAt: 0, permissionMode: 'auto',
 }
 
-for (const runtime of ['claude', 'pi'] as const) {
+test('旧引擎请求和只读历史在申请执行权、准备上下文及产生终态前拒绝', async () => {
+  const ownership = createAgentRunOwnershipRegistry()
+  const sessionId = 'read-only'
+  const unexpected = (): never => { throw new Error('拒绝前不应有副作用') }
+  const beforeShadow = shadowStarts
+  for (const source of ['pi', 'claude', undefined] as const) {
+    const deps: Parameters<typeof runRuntimeHeadlessEntry>[2] = {
+      execution: { ownership, isRunning: unexpected },
+      sessions: {
+        getMeta: () => ({ id: sessionId, title: '历史', agentRuntime: source, createdAt: 1, updatedAt: 1 }),
+        appendMessages: unexpected, updateMeta: unexpected,
+      },
+      resolveRunContext: unexpected, run: unexpected, messages: unexpected,
+      emitPlanModeEvent: unexpected, onRunStarted: unexpected, applyCompletionUnread: unexpected,
+      sink: { onError: unexpected, onComplete: unexpected },
+    }
+    const input: AgentSendInput = { sessionId, agentRuntime: source === 'pi' ? 'claude' : 'pi', channelId: 'fixture', userMessage: 'test' }
+    await expect(runRuntimeHeadlessEntry(input, { onEvent: unexpected }, deps)).rejects.toMatchObject({ code: 'AGENT_EXECUTION_REJECTED' })
+    expect(ownership.ownerCount()).toBe(0)
+    expect(shadowStarts).toBe(beforeShadow)
+  }
+})
+
+describe('Pi headless', () => {
+  const runtime = 'pi' as const
   test('仅本轮最终答复交付，不依赖保存时序，也不读取上一轮历史', async () => {
     const sessionId = `result-handoff-${runtime}`
     let turn = 0
@@ -136,4 +160,4 @@ for (const runtime of ['claude', 'pi'] as const) {
       expect(ownership.ownerCount()).toBe(0)
     })
   })
-}
+})

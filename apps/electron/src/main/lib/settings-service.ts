@@ -9,11 +9,13 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { getSettingsPath } from './config-paths'
 import { normalizeGoalProposalPolicy } from './goal-proposal-service'
 import { DEFAULT_AGENT_RUNTIME, DEFAULT_HANDOFF_SUGGEST_TURN_COUNT, MAX_HANDOFF_SUGGEST_TURN_COUNT, DEFAULT_CHAT_CONTENT_WIDTH, DEFAULT_INTERFACE_VARIANT, DEFAULT_PREVIEW_OPEN_MODE, DEFAULT_THEME_MODE, DEFAULT_USER_MESSAGE_POSITION, normalizeChatContentWidth } from '../../types'
-import { normalizeAgentRuntime } from '@profer/shared'
+import { assertPiExecution } from '@profer/shared'
 import type { AppSettings } from '../../types'
 
 /** 内存缓存：避免启动时多次 IPC 调用反复读磁盘 */
 let _settingsCache: AppSettings | null = null
+// 旧偏好不再决定新建引擎。无关设置写入时保留磁盘原值（含缺字段）。
+let storedRuntime: unknown
 
 /** 已废弃的设置键（2026-09 Tablet* → Pocket* 改名前的写入形式），仅供读取时归一，不再写入 */
 interface LegacyTabletModeSettings {
@@ -78,6 +80,7 @@ export function getSettings(): AppSettings {
   try {
     const raw = readFileSync(filePath, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<AppSettings> & LegacyTabletModeSettings
+    storedRuntime = parsed.agentRuntime
     // 2026-09 命名收敛（Tablet* → Pocket*）：旧版写入的 tabletMode* 键归一为 pocketMode*，
     // 归一后旧键不再写回文件，老用户的「移动模式」开关与自定义端口保持不变。
     const { tabletModeEnabled, tabletModePort, pluginSystemEnabled, openEpistemicModeEnabled: _openEpistemicModeEnabled, ...data } = parsed
@@ -99,7 +102,7 @@ export function getSettings(): AppSettings {
       // 旧 settings.json 无该键时归一为 false；只有字面 true 才视为开启
       manualReadConfirmEnabled: data.manualReadConfirmEnabled === true,
       feishuSessionMirror: data.feishuSessionMirror ?? { mode: 'off' },
-      agentRuntime: normalizeAgentRuntime(data.agentRuntime),
+      agentRuntime: DEFAULT_AGENT_RUNTIME,
       handoffSuggestTurnCount: normalizeHandoffSuggestTurnCount(data.handoffSuggestTurnCount),
       // 旧配置没有该键时默认开启；只有字面 false 才视为关闭。
       turnSuggestionsEnabled: data.turnSuggestionsEnabled !== false,
@@ -123,13 +126,12 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   // 确保缓存已初始化
   if (!_settingsCache) getSettings()
 
+  assertPiExecution(updates.agentRuntime)
   const supportedUpdates = { ...updates }
+  delete supportedUpdates.agentRuntime
   delete (supportedUpdates as Partial<AppSettings> & { openEpistemicModeEnabled?: boolean }).openEpistemicModeEnabled
   const normalizedUpdates: Partial<AppSettings> = {
     ...supportedUpdates,
-    ...(updates.agentRuntime !== undefined
-      ? { agentRuntime: normalizeAgentRuntime(updates.agentRuntime) }
-      : {}),
     ...(updates.developerModeEnabled === undefined && updates.pluginSystemEnabled !== undefined
       ? { developerModeEnabled: updates.pluginSystemEnabled }
       : {}),
@@ -159,7 +161,7 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   const filePath = getSettingsPath()
 
   try {
-    writeFileSync(filePath, JSON.stringify(updated, null, 2), 'utf-8')
+    writeFileSync(filePath, JSON.stringify({ ...updated, agentRuntime: storedRuntime }, null, 2), 'utf-8')
     _settingsCache = updated
     console.log('[设置] 已更新 keys:', Object.keys(normalizedUpdates).join(', '))
   } catch (error) {
@@ -176,6 +178,7 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
 /** 清除内存缓存（测试用） */
 export function clearSettingsCache(): void {
   _settingsCache = null
+  storedRuntime = undefined
 }
 
 /** 宿主外观变化同步给隔离的插件页面。 */

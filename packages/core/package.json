@@ -1,6 +1,6 @@
 {
   "name": "@profer/core",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "license": "AGPL-3.0-only",
   "description": "profer core types,storage and core logic with agents",
   "type": "module",
@@ -18,7 +18,6 @@
     "shiki": "^3.22.0"
   },
   "peerDependencies": {
-    "@anthropic-ai/claude-agent-sdk": ">=0.2.123",
     "@anthropic-ai/sdk": ">=0.70.0",
     "@modelcontextprotocol/sdk": ">=1.0.0"
   },

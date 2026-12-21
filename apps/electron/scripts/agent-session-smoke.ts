@@ -8,13 +8,13 @@
  *
  * 可选参数：
  *   --probe-only  只跑解密环境自检，不发起模型调用
- *   --claude      把 Claude runtime 候选排在前面
+ *   --claude      把 Claude 模型排在前面
  *   --runtime-coordinator 仅使用 runtime coordinator + Pi provider bridge 跑真实 headless smoke
  *
  * 用法（apps/electron 目录下）：
  *   bunx esbuild scripts/agent-session-smoke.ts --bundle --platform=node --format=cjs \
  *     --outfile=scripts/.smoke/agent-session-smoke.cjs \
- *     --external:electron --external:@anthropic-ai/claude-agent-sdk \
+ *     --external:electron \
  *     --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core \
  *     --external:@earendil-works/pi-ai
  *   .\node_modules\electron\dist\electron.exe --disable-gpu --no-sandbox scripts\.smoke\agent-session-smoke.cjs
@@ -167,20 +167,12 @@ function readTranscript(sessionId: string): string {
       if (content.includes(sdkSessionId)) return content
     }
   } catch { /* 目录不存在等场景忽略 */ }
-  // 兜底 2：Claude SDK JSONL 在 <sdkConfigDir>/projects/<project-hash>/<sdkSessionId>.jsonl
-  const projectsDir = join(getSdkConfigDir(), 'projects')
-  try {
-    for (const dir of readdirSync(projectsDir)) {
-      const candidate = join(projectsDir, dir, `${sdkSessionId}.jsonl`)
-      if (existsSync(candidate)) return readFileSync(candidate, 'utf-8')
-    }
-  } catch { /* 目录不存在等场景忽略 */ }
   return ''
 }
 
-const presetTurnPrompt = (runtime: 'claude' | 'pi'): string => {
-  const list = runtime === 'pi' ? 'mcp__agent-presets__preset_list' : 'preset_list'
-  const create = runtime === 'pi' ? 'mcp__agent-presets__preset_create' : 'preset_create'
+const presetTurnPrompt = (): string => {
+  const list = 'mcp__agent-presets__preset_list'
+  const create = 'mcp__agent-presets__preset_create'
   return `先调用 ${list} 列出当前全部预设；再调用 ${create} 创建一个名为「冒烟验证」的预设（description 写"端到端冒烟"）。完成后只回复：预设总数和新建预设的 id。`
 }
 
@@ -238,7 +230,7 @@ async function main(): Promise<void> {
   const workspaceSlug = workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined
   console.log(`[冒烟] 工作区=${workspaceSlug ?? '(无)'}，默认渠道=${settings.agentChannelId} 模型=${settings.agentModelId} runtime=${settings.agentRuntime}`)
 
-  // 候选队列：默认渠道优先，其余按当前配置动态发现；--claude 强制优先 Claude runtime 候选。
+  // 候选队列：默认渠道优先，其余按当前配置动态发现；--claude 强制优先 Claude 模型。
   const candidates = discoverCandidates(process.argv.includes('--claude'))
   console.log(`[冒烟] 候选渠道（来自当前配置）: ${candidates.map((c) => `${c.label}/${c.runtime}/${c.modelId}`).join(' | ') || '（无）'}`)
 
@@ -386,7 +378,7 @@ async function main(): Promise<void> {
       triggeredBy: 'automation' as const,
     }
 
-    run1 = await runTurn({ ...baseInput, userMessage: presetTurnPrompt(candidate.runtime) }, '第一轮（preset 工具）')
+    run1 = await runTurn({ ...baseInput, userMessage: presetTurnPrompt() }, '第一轮（preset 工具）')
     // 成功判定以 onError 为准：headless 的 onComplete 消息里不一定含最终文本（deepseek 走 result 事件）
     const success = !run1.error
     if (!success) {
@@ -398,8 +390,8 @@ async function main(): Promise<void> {
 
     // ③ 工具调用证据（严格解析 transcript）
     const counts = countToolUses(readTranscript(session.id))
-    const listName = candidate.runtime === 'pi' ? 'mcp__agent-presets__preset_list' : 'preset_list'
-    const createName = candidate.runtime === 'pi' ? 'mcp__agent-presets__preset_create' : 'preset_create'
+    const listName = 'mcp__agent-presets__preset_list'
+    const createName = 'mcp__agent-presets__preset_create'
     console.log(`[冒烟] 第一轮工具调用统计: ${JSON.stringify(counts)}`)
     console.log(`[冒烟] 证据: ${listName}=${counts[listName] ?? 0} 次, ${createName}=${counts[createName] ?? 0} 次`)
 

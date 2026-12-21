@@ -38,7 +38,7 @@ import type {
   AgentStreamCompletePayload,
   BackgroundCommandSnapshot,
 } from '@profer/shared'
-import { createEffectiveAgentPresetPolicy, normalizeAgentRuntime, projectWorkPolicy, type WorkPolicySummary } from '@profer/shared'
+import { createEffectiveAgentPresetPolicy, assertPiExecution, classifyAgentHistory, AgentExecutionRejectedError, normalizeAgentRuntime, projectWorkPolicy, type WorkPolicySummary } from '@profer/shared'
 import type { AgentRuntime, AgentRuntimeCallbacks, AgentRuntimeQuery, AgentRunOutcome, AgentRuntimePreparedContext } from '@profer/agent-runtime'
 import { AgentRuntimeCoordinator, createAgentRunOwnershipRegistry, createAgentRunRejectionError, createAgentRuntimeProviderAdapter, peekAgentRunClaimFailure } from '@profer/agent-runtime'
 import { fileWriteChips } from './agent-file-write-chips'
@@ -50,7 +50,6 @@ import { queueRuntimeUserMessage } from './agent-runtime-queue'
 import { buildReferencedSessionsPrompt } from './agent-prompt-utils'
 import { appendAgentBehaviorUserSteer, resolveAgentBehaviorRole } from './agent-behavior-recipe'
 import type { AgentRunClaimFailure } from '@profer/agent-runtime'
-import { ClaudeAgentAdapter, scanAndKillOrphanedClaudeSubprocesses } from './adapters/claude-agent-adapter'
 import { PiAgentAdapter } from './adapters/pi-agent-adapter'
 import { buildBackgroundCommandResultPrompt } from './adapters/pi-agent-adapter'
 import { piBackgroundTaskManager } from './pi-background-task-manager'
@@ -106,12 +105,9 @@ import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPrese
 import { DEFAULT_MODEL_ID, DEFAULT_SESSION_TITLE } from './agent-prompt-utils'
 import { evaluatePptCapability } from './ppt-capability-gate'
 import { sdkPermissionModeForProferMode } from './agent-retry-utils'
-import { createElectronClaudeProcessLifecyclePort } from './claude-process-lifecycle-port'
 import { createElectronPiImageTranscoder } from './agent-image-compression'
 import { createElectronPiToolResultPersist } from './agent-tool-result-store'
-import { resolveSDKCliPath } from './agent-sdk-cli-path'
 import { buildPiRuntimeCredentialOptions } from './agent-runtime-credentials'
-import { applyAgentSdkAuthEnv } from './agent-sdk-auth-env'
 
 // ===== 实例创建 =====
 
@@ -162,14 +158,7 @@ const toolAssemblyBuild = async (sdk: unknown, context: unknown) => {
   return { tools: result.tools, collaborationAvailable: result.collaborationAvailable }
 }
 /** Runtime ports 的 Electron 组合根；旧 orchestrator 通过显式 ports 逐步脱离宿主 service。 */
-const claudeProcessLifecycle = createElectronClaudeProcessLifecyclePort()
-export const agentRuntimeHost = createElectronAgentHost({ eventBus, execution: executionService, toolAssemblyBuild, processLifecycle: claudeProcessLifecycle })
-const claudeAdapter = new ClaudeAgentAdapter({
-  processLifecycle: agentRuntimeHost.ports.processLifecycle,
-  backgroundWaitMs: 3 * 60 * 1000,
-  beforeBackgroundWake: (sessionId) => runOwnership.resumeParked(sessionId),
-  onDetachedResult: (sessionId, text) => writeDetachedBackgroundNotice(sessionId, text),
-})
+export const agentRuntimeHost = createElectronAgentHost({ eventBus, execution: executionService, toolAssemblyBuild })
 const piAdapter = new PiAgentAdapter({
   commands: agentRuntimeHost.ports.commands,
   backgroundTasks: agentRuntimeHost.ports.backgroundTasks,
@@ -180,8 +169,8 @@ const piAdapter = new PiAgentAdapter({
   imageTranscoder: createElectronPiImageTranscoder(),
   toolResultPersist: createElectronPiToolResultPersist(),
 })
-// 两个内核共用编排器和宿主权限，Pi 命令执行使用组合根注入的端口。
-const adapter = new RuntimeRoutingAgentAdapter({ claude: claudeAdapter, pi: piAdapter })
+// 两个编排入口共用宿主权限，Pi 命令执行使用组合根注入的端口。
+const adapter = new RuntimeRoutingAgentAdapter({ pi: piAdapter })
 /**
  * 新旧两条执行链共用的唯一执行权登记表（跨引擎互斥的唯一事实源）。
  *
@@ -217,10 +206,6 @@ const orchestrator = new AgentOrchestrator(adapter, eventBus, {
 const runtimeCoordinator = new AgentRuntimeCoordinator({
   adapters: {
     // 出口装饰：把本轮受控写入挂到 tool_result 上（消息气泡里的文件改动 chip）。
-    // Claude 没有受控写回调，表里永远无命中，装饰器原样返回消息。
-    claude: createAgentRuntimeProviderAdapter('claude', claudeAdapter, {
-      mapMessage: (message, input) => fileWriteChips.attach(input.sessionId, message),
-    }),
     pi: createAgentRuntimeProviderAdapter('pi', piAdapter, {
       mapMessage: (message, input) => fileWriteChips.attach(input.sessionId, message),
     }),
@@ -269,8 +254,9 @@ export { eventBus as agentEventBus }
 export async function withAgentSessionExclusive<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
   const meta = getAgentSessionMeta(sessionId)
   if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
+  const runtime = assertPiExecution('pi', classifyAgentHistory(meta.agentRuntime))
   await detachParkedAgentSession(sessionId)
-  const claim = runOwnership.claim({ sessionId, runtime: normalizeAgentRuntime(meta.agentRuntime) })
+  const claim = runOwnership.claim({ sessionId, runtime })
   if (!claim.ok) throw new Error('会话正在运行中，请停止后再回退')
   try {
     return await operation()
@@ -553,7 +539,7 @@ export function getMainRendererWebContents(): WebContents | null {
 // ===== EventBus IPC 转发中间件 =====
 
 // 运行时上下文窗口是会话级状态，不应只依赖 Pocket 恰好在线时收到的瞬时事件。
-// 在事件总线统一记录，覆盖桌面、远程、headless、Claude 与 Pi 的全部 Agent 入口。
+// 在事件总线统一记录，覆盖桌面、远程和 headless 的 Agent 入口。
 eventBus.use((sessionId, payload, next) => {
   if (payload.kind === 'profer_event') {
     if (payload.event.type === 'context_window') {
@@ -916,6 +902,8 @@ export async function runAgent(
   webContents: WebContents,
   onDraftPromoted?: (session: import('@profer/shared').AgentSessionMeta) => void | Promise<void>,
 ): Promise<void> {
+  const boundSession = getAgentSessionMeta(input.sessionId)
+  assertPiExecution(input.agentRuntime, boundSession && classifyAgentHistory(boundSession.agentRuntime))
   if (runOwnership.isParked(input.sessionId)) {
     await queueAgentMessage({
       sessionId: input.sessionId,
@@ -1077,7 +1065,7 @@ export async function runAgent(
   } catch (err) {
     // 请求没有获得 run ownership：不要向同 session 的 owner run 广播假的错误/终态。
     // 让 ipcRenderer.invoke 直接 reject，renderer 会恢复发送前状态和用户草稿。
-    if (err instanceof AgentRunAlreadyActiveError || err instanceof AgentSessionRuntimeMismatchError) {
+    if (err instanceof AgentRunAlreadyActiveError || err instanceof AgentSessionRuntimeMismatchError || err instanceof AgentExecutionRejectedError) {
       outcomeReporter.rejectBeforeStart()
       throw err
     }
@@ -1132,6 +1120,8 @@ export async function runAgentRuntimeHeadless(
   input: AgentSendInput,
   callbacks: HeadlessAgentRunCallbacks & Pick<AgentRuntimeQuery, 'takeTodoWrapUp'>,
 ): Promise<void> {
+  const boundSession = getAgentSessionMeta(input.sessionId)
+  assertPiExecution(input.agentRuntime, boundSession && classifyAgentHistory(boundSession.agentRuntime))
   input = normalizeHeadlessSendInput(input, callbacks.source)
   if (runOwnership.isParked(input.sessionId)) {
     const owner = runOwnership.getReservation(input.sessionId)
@@ -1300,7 +1290,7 @@ export function buildRuntimeHeadlessRunContext(
   input: AgentSendInput,
 ): RuntimeEntryRunContext {
   const sessionMeta = getAgentSessionMeta(input.sessionId)
-  const runtime = normalizeAgentRuntime(input.agentRuntime ?? sessionMeta?.agentRuntime)
+  const runtime = assertPiExecution(input.agentRuntime, sessionMeta && classifyAgentHistory(sessionMeta.agentRuntime))
   // 工作区归属的权威事实在会话元数据里：headless 调用方可能只带 sessionId。两条来源都看。
   const workspace = requireAgentRunWorkspace({
     sessionId: input.sessionId,
@@ -1318,11 +1308,7 @@ export function buildRuntimeHeadlessRunContext(
     cwd,
     toolAssemblyContext: {
       sessionId: input.sessionId,
-      // 委派子会话的内核继承：旧链把本会话的 `agentRuntime` 传进 Pi 装配 context。
-      // 缺它时子会话的内核选择会回落到 'claude'
-      // （agent-collaboration-tools.ts 的 `ctx.agentRuntime ?? 'claude'`、
-      //   pi-builtin-tools.ts 的 `a.agentRuntime ?? 'claude'`、automation-agent-tools.ts），
-      // 于是 Pi 会话派生出的子会话 / 自动化会话会变成 Claude 会话。
+      // 派生任务和委派继承已通过准入的运行时。
       agentRuntime: runtime,
       channelId: input.channelId,
       modelId: input.modelId,
@@ -1382,6 +1368,8 @@ export async function runAgentHeadless(
   input: AgentSendInput,
   callbacks: HeadlessAgentRunCallbacks,
 ): Promise<void> {
+  const boundSession = getAgentSessionMeta(input.sessionId)
+  assertPiExecution(input.agentRuntime, boundSession && classifyAgentHistory(boundSession.agentRuntime))
   input = normalizeHeadlessSendInput(input, callbacks.source)
   if (isIndependentLocalCore() || isLocalCorePiInput(input)) {
     const initiator = input.initiator ?? (callbacks.source ? resolveRunInitiator(input.triggeredBy, callbacks.source) : 'external')
@@ -1501,7 +1489,7 @@ export async function runAgentHeadless(
     })
   } catch (err) {
     // 并发或内核不匹配的请求从未取得 owner；不得广播终态破坏已有运行。
-    if (err instanceof AgentRunAlreadyActiveError || err instanceof AgentSessionRuntimeMismatchError) throw err
+    if (err instanceof AgentRunAlreadyActiveError || err instanceof AgentSessionRuntimeMismatchError || err instanceof AgentExecutionRejectedError) throw err
     console.error(`[Agent 服务] ══════════ runAgentHeadless 未处理异常 ══════════`)
     console.error(`[Agent 服务] sessionId: ${runInput.sessionId}`)
     console.error(`[Agent 服务] raw error 详细诊断:\n${serializeErrorDetail(err)}`)
@@ -1714,16 +1702,6 @@ export function stopAllAgents(): void {
 }
 
 /**
- * 退出前最后兜底：扫描并强杀所有孤儿 claude-agent-sdk 子进程
- *
- * 必须在 stopAllAgents() 之后调用。针对 pidMap 未覆盖、dispose 漏杀等极端场景。
- * 同步执行，不 await，确保 before-quit 能在 Electron 超时前完成。
- */
-export function killOrphanedClaudeSubprocesses(): void {
-  scanAndKillOrphanedClaudeSubprocesses()
-}
-
-/**
  * 运行中动态切换会话的权限模式
  *
  * 同时更新 Profer 侧（canUseTool 动态读取）和 SDK 侧（query.setPermissionMode）。
@@ -1783,7 +1761,7 @@ export async function queueAgentMessage(
   const parkedRuntimeOwner = parkedOwner !== undefined && typeof parkedOwner.token === 'symbol'
   if (runtimeCoordinator.isRunning(input.sessionId) || parkedRuntimeOwner) {
     return queueRuntimeUserMessage(input, {
-      runtime: normalizeAgentRuntime(getAgentSessionMeta(input.sessionId)?.agentRuntime),
+      runtime: assertPiExecution('pi', classifyAgentHistory(getAgentSessionMeta(input.sessionId)?.agentRuntime)),
       queue: queued => runtimeCoordinator.queueMessage(queued),
       send: (sessionId, message, options) => {
         if (!adapter.sendQueuedMessage) return Promise.reject(new Error('当前适配器不支持流式追加消息'))
@@ -1956,7 +1934,7 @@ async function wakeAgentAfterBackgroundCommand(
   if (backgroundWakeSessions.has(sessionId)) return
   const meta = getAgentSessionMeta(sessionId)
   if (!meta?.channelId || meta.stoppedByUser) return
-  if (normalizeAgentRuntime(meta.agentRuntime) !== 'pi') return
+  if (classifyAgentHistory(meta.agentRuntime) !== 'pi') return
   // 运行仍活着：由 provider 的轮内续跑交付结果，这里再开一轮会双跑。
   if (isAgentSessionActive(sessionId)) return
   const rounds = backgroundWakeCounts.get(sessionId) ?? 0

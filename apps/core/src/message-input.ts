@@ -1,5 +1,5 @@
 import type { TurnResourcePolicy } from '@profer/shared'
-import { WORK_CONTRACT_KEYS, turnResourceOptions } from '@profer/shared'
+import { WORK_CONTRACT_KEYS, assertPiExecution, turnResourceOptions } from '@profer/shared'
 import { PROVIDER_CAPABILITIES, parseCodexCredentials, parseXaiCredentials, type ProviderType } from '@profer/shared'
 import type { AgentRunContext, RuntimeCredential } from '@profer/agent-runtime'
 
@@ -9,6 +9,8 @@ export interface CoreMessageOptions extends TurnResourcePolicy {
   modelId?: string
   uuid?: string
   rawUserMessage?: string
+  /** 旧客户端兼容的显式引擎声明：只接受 pi，外部旧引擎/未知值拒绝，不归一。 */
+  runtime?: 'pi'
   /** Pi 手动压缩；Claude 显式 true 会拒绝，普通 /compact 仍交 SDK。 */
   compactRequest?: boolean
   /** 渲染进程生成的流式开始时间戳；Core 原样回传到 runtime_started/finished。 */
@@ -97,6 +99,8 @@ function credentials(value: unknown): RuntimeCredential {
 
 /** context/credentials 是已鉴权宿主信息，不接收匿名身份声明或任意 prepared/providerInput。 */
 export function parseCoreMessageOptions(body: Record<string, unknown>, authenticated: boolean, pairedUserContext?: AgentRunContext): CoreMessageOptions {
+  // 外部传来的引擎字段先过统一准入：显式旧引擎/未知值拒绝，不能在后续任何副作用前被归一。
+  assertPiExecution(body.runtime)
   if (!authenticated && (body.credentials !== undefined || body.context !== undefined)) throw new Error('authenticated_host_required')
   const channelId = text(body.channelId)
   if (body.credentials !== undefined && !channelId) throw new Error('channel_required')
@@ -116,6 +120,7 @@ export function parseCoreMessageOptions(body: Record<string, unknown>, authentic
     ...(body.compactRequest !== undefined ? { compactRequest: body.compactRequest } : {}),
     ...(channelId !== undefined ? { channelId } : {}),
     ...(body.modelId !== undefined ? { modelId: text(body.modelId) } : {}),
+    ...(body.runtime !== undefined ? { runtime: 'pi' as const } : {}),
     ...(body.uuid !== undefined ? { uuid: text(body.uuid) } : {}),
     ...(body.rawUserMessage !== undefined ? { rawUserMessage: text(body.rawUserMessage) } : {}),
     ...(typeof body.startedAt === 'number' && Number.isFinite(body.startedAt) && body.startedAt > 0 ? { startedAt: body.startedAt } : {}),

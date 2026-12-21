@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 /** 原生宿主构建；整个输出目录必须一起复制，不能只取可执行文件。 */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { buildWindowsOwnerHelper, OWNER_HELPER } from './windows-owner-build'
+import { assertNoClaudeCode } from '../../electron/scripts/verify-engine-boundary.cjs'
 import { syncRuntimeDeps } from '../../electron/scripts/sync-runtime-deps'
 
 const coreDir = resolve(import.meta.dir, '..')
@@ -21,8 +22,8 @@ export function coreBuildPlan(output: string, platform: string = process.platfor
   // zod 必须 external：MCP SDK 顶层就调用 z.custom()，把 zod 和它一起打进同一个 bundle 会让
   // classic 模块的类在初始化前被引用（TypeError: undefined is not a constructor），成品 Core 起不来。
   // 运行时从 node_modules 解析，保证只有一份 ESM 实例。
-  const external = ['@anthropic-ai/claude-agent-sdk', '@anthropic-ai/sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai', 'zod', 'zod/*']
-  return { outDir, executable: join(outDir, platform === 'win32' ? 'profer-core.exe' : 'profer-core'), nativeClaudePackage: `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`, external, platform, arch, edition }
+  const external = ['@anthropic-ai/sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai', 'zod', 'zod/*']
+  return { outDir, executable: join(outDir, platform === 'win32' ? 'profer-core.exe' : 'profer-core'), external, platform, arch, edition }
 }
 
 export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 'oss' | 'commercial' = 'commercial') {
@@ -34,13 +35,7 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   if (!bundled.success) throw new AggregateError(bundled.logs, 'Core bundle 失败')
   const result = await Bun.build({ entrypoints: [join(import.meta.dir, 'compiled-launcher.ts')], target: 'bun', compile: { outfile: plan.executable } })
   if (!result.success) throw new AggregateError(result.logs, 'Core 编译失败')
-  const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: [...plan.external.filter(name => !name.includes('*')), plan.nativeClaudePackage] })
-  // Linux 的 glibc 与 musl 平台包会同时被安装；发行目标是 Ubuntu glibc，删除 musl 变体避免 Core 运行目录里多带一份约 300MB 的二进制。
-  if (plan.platform === 'linux') {
-    rmSync(join(plan.outDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${plan.arch}-musl`), { recursive: true, force: true })
-  }
-  const native = join(plan.outDir, 'node_modules', plan.nativeClaudePackage, process.platform === 'win32' ? 'claude.exe' : 'claude')
-  if (!existsSync(native)) throw new Error(`缺少 Claude native: ${native}`)
+  const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: plan.external.filter(name => !name.includes('*')) })
   if (process.platform === 'darwin') {
     for (const args of [['--force', '--sign', '-', plan.executable], ['--verify', '--strict', plan.executable]]) {
       const signed = Bun.spawnSync(['/usr/bin/codesign', ...args])
@@ -56,6 +51,7 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   cpSync(join(repoRoot, 'LICENSE'), join(plan.outDir, 'LICENSE'))
   // 无头 Core 必须自带内置 Skill 模板：桌面不在场时也要能播种 global-skills/builtin。
   cpSync(join(repoRoot, 'apps/electron/default-skills'), join(plan.outDir, 'default-skills'), { recursive: true })
+  assertNoClaudeCode(plan.outDir)
   writeFileSync(join(plan.outDir, marker), JSON.stringify({ format: 1, edition, ...(plan.platform === 'win32' ? { ownerHelper: OWNER_HELPER } : {}), coreVersion, platform: plan.platform, arch: plan.arch, bun: Bun.version, executable: 'profer-core' + (process.platform === 'win32' ? '.exe' : ''), copiedPackages: deps.copiedPackageCount }, null, 2) + '\n')
   return plan
 }

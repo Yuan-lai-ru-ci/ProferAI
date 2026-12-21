@@ -5,7 +5,6 @@ describe('Agent composer toolbar descriptor', () => {
   test('keeps the model as a fixed primary action and conditionally includes optional nodes', () => {
     const items = createAgentComposerToolbarItems({
       model: 'model',
-      runtime: 'runtime',
       permissionMode: 'permission',
       preset: 'preset',
       attach: 'attach',
@@ -14,7 +13,6 @@ describe('Agent composer toolbar descriptor', () => {
     expect(items.map((item) => item.key)).toEqual([
       'model',
       'attach',
-      'runtime',
       'permission-mode',
       'preset',
       'context-usage',
@@ -24,6 +22,6 @@ describe('Agent composer toolbar descriptor', () => {
 })
 
 test('无用量时不创建工具栏项目，包括溢出菜单候选', () => {
-  const items = createAgentComposerToolbarItems({ model: 'm', runtime: 'r', permissionMode: 'p', preset: 's', attach: 'a' })
+  const items = createAgentComposerToolbarItems({ model: 'm', permissionMode: 'p', preset: 's', attach: 'a' })
   expect(items.some(item => item.key === 'context-usage')).toBe(false)
 })

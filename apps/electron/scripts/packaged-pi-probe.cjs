@@ -14,6 +14,7 @@ const { tmpdir } = require('node:os')
 const { extname, join, resolve, sep } = require('node:path')
 const { pathToFileURL } = require('node:url')
 
+const { assertNoClaudeCode } = require('./verify-engine-boundary.cjs')
 const PI_PACKAGES = [
   '@earendil-works/pi-agent-core',
   '@earendil-works/pi-ai',
@@ -71,6 +72,9 @@ async function importFromArchive(appArchive, packageName) {
 
 async function runProbe(resourcesDir) {
   const resources = resolve(resourcesDir)
+  assertNoClaudeCode(resources)
+  // Electron exposes the archive as a directory; host Node cannot inspect its members.
+  assertNoClaudeCode(join(resources, 'app.asar'))
   const appArchive = join(resources, 'app.asar')
   const unpackedNodeModules = join(resources, 'app.asar.unpacked', 'node_modules')
   assert(existsSync(appArchive), `缺少 packaged app.asar: ${appArchive}`)

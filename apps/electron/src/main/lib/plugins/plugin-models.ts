@@ -14,7 +14,8 @@ export function listPluginModels(): ProferPluginModel[] {
     channelId: channel.id, channelName: channel.name, modelId: model.id, name: model.name,
     provider: channel.provider, available: channel.enabled && model.enabled,
     supportsChat: supportsPluginModel(channel, 'chat'),
-    supportsAgent: supportsPluginModel(channel, 'agent', 'pi') || supportsPluginModel(channel, 'agent', 'claude'),
+    // 插件 Agent 会话只能新建 Pi；Claude Code 执行器已退役，不能再以「任一引擎可用」宣告 Agent 支持。
+    supportsAgent: supportsPluginModel(channel, 'agent', 'pi'),
   })))
 }
 export async function generatePluginModel(raw: unknown, signal: AbortSignal): Promise<ProferPluginGenerateResult> {

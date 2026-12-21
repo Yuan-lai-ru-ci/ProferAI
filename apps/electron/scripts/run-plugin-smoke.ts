@@ -6,7 +6,7 @@ const output = resolve(root, 'dist/plugin-smoke')
 await build({
   entryPoints: [resolve(root, 'scripts/plugin-smoke.ts')], outfile: resolve(output, 'main.cjs'), bundle: true,
   platform: 'node', format: 'cjs',
-  external: ['electron', '@anthropic-ai/claude-agent-sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai'],
+  external: ['electron', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai'],
   define: { __PROFER_BUILD_TARGET__: '"oss"' },
 })
 await build({ entryPoints: [resolve(root, 'src/plugin-preload/index.ts')], outfile: resolve(output, 'plugin-preload.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })

@@ -12,7 +12,7 @@
  * 不将无人值守、任务正文或外部 metadata 当作扩大权限的依据。
  */
 
-import { DEFAULT_AGENT_RUNTIME, isChannelEnabledForRuntime, readMessageProvenance, type AgentMessage, type AgentRuntime } from '@profer/shared'
+import { isChannelEnabledForRuntime, readMessageProvenance, type AgentMessage } from '@profer/shared'
 import {
   ArtifactKind,
   type TaskExecution,
@@ -153,9 +153,8 @@ export function createHeadlessTaskExecutor(deps: HeadlessExecutorDeps): TaskExec
             return
           }
           const workspaceId = execution.task.request.workspaceId || deps.config.defaultWorkspaceId
-          // 内核跟随全局默认（主推 Pi）。写死 'claude' 会让 Pi-only 渠道上的 Fabric 任务必然失败，
-          // 且失败原因埋在 SDK 层，因此这里先按渠道能力校验再建会话。
-          const agentRuntime: AgentRuntime = settings.agentRuntime ?? DEFAULT_AGENT_RUNTIME
+          // 新 Fabric 任务仅使用 Pi，不继承旧设置中的引擎。
+          const agentRuntime = 'pi'
           const channel = getVisibleChannelById(channelId)
           if (!channel) {
             finish({ error: `Fabric 任务无法执行：渠道不存在（${channelId}）` })
@@ -164,7 +163,7 @@ export function createHeadlessTaskExecutor(deps: HeadlessExecutorDeps): TaskExec
           if (!isChannelEnabledForRuntime(channel, agentRuntime)) {
             finish({ error:
               `Fabric 任务无法执行：渠道「${channel.name}」未启用或未开放 ${agentRuntime} 内核；`
-              + `请在该渠道设置中勾选 ${agentRuntime}，或在设置中切换默认 Agent 内核`,
+              + `请在渠道设置中启用 Pi 或选择其他可用渠道`,
             })
             return
           }

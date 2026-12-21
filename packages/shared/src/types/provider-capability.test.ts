@@ -89,3 +89,24 @@ describe('resolveProviderNativeProtocol：官方厂商端点切原生协议', ()
     expect(resolveProviderNativeProtocol('custom', 'api.mistral.ai/v1')).toBe('mistral-conversations')
   })
 })
+
+describe('W1 目的地址与协议：双协议/远程/官方端点保持既有判定（T3）', () => {
+  test('DeepSeek 两协议：官方根默认 OpenAI，/anthropic 端点为 Anthropic，第三方网关跟随路径', () => {
+    expect(resolveProviderNativeProtocol('deepseek', 'https://api.deepseek.com')).toBe('openai-completions')
+    expect(resolveProviderNativeProtocol('deepseek', 'https://api.deepseek.com/anthropic')).toBe('anthropic-messages')
+    expect(resolveProviderNativeProtocol('deepseek', 'https://gateway.example.com/v1')).toBe('openai-completions')
+    expect(resolveProviderNativeProtocol('deepseek', 'https://gateway.example.com/anthropic')).toBe('anthropic-messages')
+  })
+
+  test('Ollama 本机/远程：本机走 Anthropic 兼容，远程网关走 OpenAI 兼容', () => {
+    expect(resolveProviderNativeProtocol('ollama', 'http://127.0.0.1:11434')).toBe('anthropic-messages')
+    expect(resolveProviderNativeProtocol('ollama', 'http://localhost:11434/v1')).toBe('anthropic-messages')
+    expect(resolveProviderNativeProtocol('ollama', 'https://ollama.remote.example/v1')).toBe('openai-completions')
+  })
+
+  test('xAI 两种 API Key 协议按用户选择区分，缺省 Responses', () => {
+    expect(resolveProviderNativeProtocol('xai', 'https://api.x.ai/v1', 'responses')).toBe('openai-responses')
+    expect(resolveProviderNativeProtocol('xai', 'https://api.x.ai/v1', 'chat-completions')).toBe('openai-completions')
+    expect(resolveProviderNativeProtocol('xai', 'https://api.x.ai/v1')).toBe('openai-responses')
+  })
+})

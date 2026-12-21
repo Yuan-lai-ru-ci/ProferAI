@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Channel } from '@profer/shared'
+import { isChannelEnabledForRuntime } from '@profer/shared'
 import { inferAgentBaseUrl, normalizeChannelForCurrentSchema } from './channel-url-routing'
 
 function channel(overrides: Partial<Channel>): Channel {
@@ -214,5 +215,96 @@ describe('渠道 Chat/Agent URL 路由', () => {
     ['custom', 'https://gateway.example.com/v1/chat/completions'],
   ] as const)('Given %s Pi 原生渠道 When 推导 Agent URL Then 复用用户填写的 Base URL', (provider, baseUrl) => {
     expect(inferAgentBaseUrl(provider, baseUrl)).toBe(baseUrl)
+  })
+})
+
+describe('W1 r2 渠道归一化：不静默迁移缺省，原值不丢、不自动启用（T3）', () => {
+  test('Given 旧配置缺字段 When 归一化 Then 不写回 agentRuntimes（缺省保持缺省）', () => {
+    const legacy = channel({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com' })
+    const result = normalizeChannelForCurrentSchema(legacy)
+    expect(result.channel.agentRuntimes).toBeUndefined()
+    expect('agentRuntimes' in result.channel).toBe(false)
+    // 身份判定的缺省推导仍在（只是不落盘）。
+    expect(isChannelEnabledForRuntime(result.channel, 'pi')).toBe(true)
+    expect(isChannelEnabledForRuntime(result.channel, 'claude')).toBe(false)
+    expect(normalizeChannelForCurrentSchema(result.channel).changed).toBe(false)
+  })
+
+  test('Given 旧配置缺字段的 xAI 渠道 When 归一化 Then 不写回 agentRuntimes，配置并启用即可用于 Pi', () => {
+    const off = normalizeChannelForCurrentSchema(channel({ provider: 'xai', baseUrl: 'https://api.x.ai/v1', agentExperimentalEnabled: false }))
+    expect(off.channel.agentRuntimes).toBeUndefined()
+    expect(isChannelEnabledForRuntime(off.channel, 'pi')).toBe(true)
+    const on = normalizeChannelForCurrentSchema(channel({ provider: 'xai', baseUrl: 'https://api.x.ai/v1', agentExperimentalEnabled: true }))
+    expect(on.channel.agentRuntimes).toBeUndefined()
+    expect(isChannelEnabledForRuntime(on.channel, 'pi')).toBe(true)
+  })
+
+  test('Given agentRuntimes=[] When 归一化 Then 保持空集，但启用渠道仍可用于 Pi', () => {
+    for (const provider of ['anthropic', 'openai', 'deepseek', 'xai'] as const) {
+      const result = normalizeChannelForCurrentSchema(channel({
+        provider,
+        baseUrl: provider === 'xai' ? 'https://api.x.ai/v1' : 'https://gateway.example.com/v1',
+        agentRuntimes: [],
+        agentExperimentalEnabled: true,
+      }))
+      expect(result.channel.agentRuntimes).toEqual([])
+      expect(isChannelEnabledForRuntime(result.channel, 'pi')).toBe(true)
+      expect(isChannelEnabledForRuntime({ ...result.channel, enabled: false }, 'pi')).toBe(false)
+    }
+  })
+
+  test('Given agentRuntimes=[claude] When 归一化 Then 保留原值、不自动启用 Pi、独立 agentBaseUrl 不丢', () => {
+    const result = normalizeChannelForCurrentSchema(channel({
+      provider: 'anthropic-compatible',
+      baseUrl: '',
+      agentBaseUrl: 'https://relay.example.com',
+      agentRuntimes: ['claude'],
+    }))
+    expect(result.channel.agentRuntimes).toEqual(['claude'])
+    expect(result.channel.agentBaseUrl).toBe('https://relay.example.com')
+    // 独立 Agent 地址不是 Chat 地址：Chat Base URL 仍为空。
+    expect(result.channel.baseUrl).toBe('')
+    // 旧原值保留；渠道已启用，配置即用于 Pi，Claude 仍不可用。
+    expect(isChannelEnabledForRuntime(result.channel, 'pi')).toBe(true)
+    expect(isChannelEnabledForRuntime(result.channel, 'claude')).toBe(false)
+  })
+
+  test('Given agentRuntimes=[pi,claude] When 归一化 Then 混合保留原值与已授权的 Pi', () => {
+    const result = normalizeChannelForCurrentSchema(channel({ agentRuntimes: ['pi', 'claude'] }))
+    expect(result.channel.agentRuntimes).toEqual(['pi', 'claude'])
+    expect(isChannelEnabledForRuntime(result.channel, 'pi')).toBe(true)
+    expect(isChannelEnabledForRuntime(result.channel, 'claude')).toBe(false)
+  })
+
+  test('Given 同一 provider 同名模型跨渠道 When 归一化 Then 两个渠道互不影响', () => {
+    const deepseekA = normalizeChannelForCurrentSchema(channel({ id: 'a', provider: 'deepseek', baseUrl: 'https://api.deepseek.com' }))
+    const deepseekB = normalizeChannelForCurrentSchema(channel({ id: 'b', provider: 'deepseek', baseUrl: 'https://gateway.example.com/v1' }))
+    expect(deepseekA.channel.agentRuntimes).toBeUndefined()
+    expect(deepseekB.channel.agentRuntimes).toBeUndefined()
+    expect(inferAgentBaseUrl(deepseekA.channel.provider, deepseekA.channel.baseUrl)).toBe('https://api.deepseek.com/anthropic')
+    expect(inferAgentBaseUrl(deepseekB.channel.provider, deepseekB.channel.baseUrl)).toBe('https://gateway.example.com/v1')
+  })
+
+  test('Given 模型带 context1m 三态与手动 source When 归一化 Then 三态与来源原样保留', () => {
+    const result = normalizeChannelForCurrentSchema(channel({
+      models: [
+        { id: 'auto', name: 'Auto', enabled: true },
+        { id: 'force-on', name: 'Force on', enabled: true, context1m: true, source: 'manual' },
+        { id: 'force-off', name: 'Force off', enabled: true, context1m: false, source: 'fetched' },
+      ],
+    }))
+    expect(result.channel.models).toEqual([
+      { id: 'auto', name: 'Auto', enabled: true },
+      { id: 'force-on', name: 'Force on', enabled: true, context1m: true, source: 'manual' },
+      { id: 'force-off', name: 'Force off', enabled: true, context1m: false, source: 'fetched' },
+    ])
+    expect('context1m' in result.channel.models[0]!).toBe(false)
+  })
+
+  test('Given 渠道保留 agentRuntimes=[claude] When 二次归一化 Then 幂等且不改写原值', () => {
+    const first = normalizeChannelForCurrentSchema(channel({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com', agentRuntimes: ['claude'] }))
+    const second = normalizeChannelForCurrentSchema(first.channel)
+    expect(second.changed).toBe(false)
+    expect(second.channel.agentRuntimes).toEqual(['claude'])
   })
 })

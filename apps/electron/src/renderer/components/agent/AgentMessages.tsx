@@ -183,6 +183,15 @@ interface AgentMessagesProps {
   /** 嵌入在右侧探索分支时关闭探索入口，避免无限嵌套。 */
   explorationEnabled?: boolean
   /**
+   * 当前历史只读（旧 Claude 历史 / 身份未辨认）：只能查看或导出，不展示执行类操作入口。
+   * 真实保护在宿主执行准入；这里只是让界面与之一致，不靠隐藏代替服务端拒绝。
+   */
+  historyReadOnly?: boolean
+  /** 只读时展示的提示文案；缺失时用通用说明。 */
+  historyReadOnlyNotice?: string
+  /** 只读历史的唯一动作：另开一个全新 Pi 会话（旧会话原样保留，不迁移、不改写）。 */
+  onOpenPiSession?: () => void
+  /**
    * 空会话时隐藏整个消息区（欢迎语与输入框由外层居中容器承载）。
    * 仅隐藏不卸载：滚动位置、回调与实时消息订阅保持存活。
    */
@@ -579,7 +588,7 @@ function stampStableKey(message: SDKMessage): SDKMessage {
   return { ...message, _proferStableKey: key } as SDKMessage
 }
 
-export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agentRuntime, messagesLoaded, persistedSDKMessages, streaming, observedActivity, runStartedAtFallback, streamState, runningDelegationCount = 0, liveMessages, sessionPath, draftRoot, attachedDirs, stoppedByUser, streamError, onRetry, onRetryInNewSession, onRegenerateLastTurn, onEditUserMessage, onSubmitEditUserMessage, onCancelEditUserMessage, editingUserMessageUuid, onFork, onExplore, onRewind, onCompact, imageGenerations, onLoadEarlierHistory, historyMoreAvailable, historyLoadingEarlier, explorationEnabled = true, hidden = false }: AgentMessagesProps): React.ReactElement {
+export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agentRuntime, messagesLoaded, persistedSDKMessages, streaming, observedActivity, runStartedAtFallback, streamState, runningDelegationCount = 0, liveMessages, sessionPath, draftRoot, attachedDirs, stoppedByUser, streamError, onRetry, onRetryInNewSession, onRegenerateLastTurn, onEditUserMessage, onSubmitEditUserMessage, onCancelEditUserMessage, editingUserMessageUuid, onFork, onExplore, onRewind, onCompact, imageGenerations, onLoadEarlierHistory, historyMoreAvailable, historyLoadingEarlier, explorationEnabled = true, historyReadOnly = false, historyReadOnlyNotice, onOpenPiSession, hidden = false }: AgentMessagesProps): React.ReactElement {
   const store = useStore()
   const isRemoteSession = sessionId.startsWith('core:')
   // 草稿区基准（storageDir）：显式传入优先，否则按会话所属工作区只读解析。
@@ -1039,6 +1048,22 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
           不渐隐就会把内容一刀切在圆角处（看起来像圆角穿帮）。底部内边距必须 ≥ 渐隐高度，
           否则滚到底时最后一行会落在渐隐区里发虚。 */}
       <ConversationContent className="agent-message-column px-2 pb-8" scrollClassName="mask-fade-bottom" style={{ maxWidth: `min(${chatContentWidth}px, 100%)`, marginInline: 'auto' }}>
+        {historyReadOnly && (
+          <div role="status" data-agent-history-readonly="true" className="mx-auto mb-2 flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1">{historyReadOnlyNotice ?? '此历史会话仅可查看或导出；请新建会话继续。'}</span>
+            {onOpenPiSession && (
+              <button
+                type="button"
+                className="shrink-0 rounded-md border border-border/60 bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                aria-label="新建会话"
+                data-agent-open-pi-session="true"
+                onClick={() => onOpenPiSession()}
+              >
+                新建会话
+              </button>
+            )}
+          </div>
+        )}
         {onLoadEarlierHistory && hasContent && (
           <div className="flex justify-center py-3">
             <ConversationHistoryButton
@@ -1083,7 +1108,8 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
               if (item.kind === 'image') return <AgentImageGenerationCardView key={`generation:${item.id}`} card={item.card} />
               const group = item.group
               const isLive = liveGroupSet.has(group) || group === streamingTurnGroup
-              const shouldDisableActions = isLive
+              // 只读历史：所有执行类操作入口都不暴露（真实拒绝在宿主，这里仅与之一致）。
+              const shouldDisableActions = isLive || historyReadOnly
               // 会话活跃态（streaming）时禁用压缩/重试操作，
               // 防止用户误操作触发与正在运行的 agent session 冲突
               const isSessionActive = streaming || observedActivity === 'active' || activityUnconfirmed || runningDelegationCount > 0
@@ -1215,7 +1241,7 @@ export function AgentMessages({ minimapHostRef, sessionId, sessionModelId, agent
         <StickyUserMessage userMessages={allUserMessagesData} />
       )}
     </Conversation>
-      <AgentHistorySelectionLayer sessionId={sessionId} rootRef={historySelectionRootRef} explorationEnabled={explorationEnabled && agentRuntime === 'pi'} />
+      <AgentHistorySelectionLayer sessionId={sessionId} rootRef={historySelectionRootRef} explorationEnabled={!historyReadOnly && explorationEnabled && agentRuntime === 'pi'} />
     </div>
     {preview.lightbox}
     </BasePathsProvider>

@@ -96,7 +96,8 @@ describe('resolveHostAgentRuntimeEnv（新链 Pi runtimeEnv 与旧链同源）',
     expect(result.shellKind).toBe('git-bash')
     expect(result.shellPath).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
     expect(result.env.PROFER_WINDOWS_SHELL).toBe('git-bash')
-    expect(result.env.CLAUDE_CODE_SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    // 中性 Shell 事实落在 shellKind/shellPath/PROFER_WINDOWS_SHELL/SHELL；不再写 SDK 专属键。
+    expect(result.env.CLAUDE_CODE_SHELL).toBeUndefined()
     expect(result.env.SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
     expect(result.env.PROFER_CLI).toBe('C:\\Program Files\\Profer\\resources\\bin\\profer.exe')
     expect(result.env.HTTP_PROXY).toBe('http://127.0.0.1:7890')
@@ -125,7 +126,8 @@ describe('resolveHostAgentRuntimeEnv（新链 Pi runtimeEnv 与旧链同源）',
     expect(result.wslDistro).toBe('Ubuntu-22.04')
     expect(result.env.PROFER_WINDOWS_SHELL).toBe('wsl')
     expect(result.env.PROFER_WSL_DISTRO).toBe('Ubuntu-22.04')
-    expect(result.env.CLAUDE_CODE_SHELL).toBe(result.wslCommand)
+    expect(result.env.CLAUDE_CODE_SHELL).toBeUndefined()
+    expect(result.env.SHELL).toBe(result.wslCommand)
   })
 
   test('Given Windows 未检测到任何 shell Then 不伪造 shellKind（保持旧链的缺失语义）', async () => {

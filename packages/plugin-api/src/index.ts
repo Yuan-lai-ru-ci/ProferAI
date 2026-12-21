@@ -423,14 +423,14 @@ export interface PluginSessionApi {
   getPreset(input: { workspaceId: string; presetId: string }): Promise<PluginPresetMetadata>
   list(input: { workspaceId: string }): Promise<{ items: PluginSessionMetadata[]; revision: number }>
   get(input: { workspaceId: string; sessionId: string }): Promise<PluginSessionMetadata>
-  create(input: { workspaceId: string; presetId?: string; title?: string; runtime?: 'claude' | 'pi'; expectedRevision: number; confirmationId?: string }): Promise<PluginSessionMetadata>
+  create(input: { workspaceId: string; presetId?: string; title?: string; runtime?: 'pi'; expectedRevision: number; confirmationId?: string }): Promise<PluginSessionMetadata>
   configure(input: { workspaceId: string; sessionId: string; title?: string; modelId?: string; expectedRevision: number; confirmationId?: string }): Promise<PluginSessionMetadata>
   requestPreset(input: { workspaceId: string; sessionId: string; presetId: string; expectedRevision: number; confirmationId?: string }): Promise<{ sessionId: string; presetId: string; effectiveFrom: 'next_turn'; revision: number; auditEventId: string }>
   cancel(input: { workspaceId: string; sessionId: string; expectedRevision: number; confirmationId?: string }): Promise<PluginSessionMetadata>
 }
 export interface PluginRuntimeApi {
-  resolve(input: { workspaceId: string; sessionId?: string; declaration: PluginCapabilityDeclaration; runtime: 'claude' | 'pi' }): Promise<PluginRuntimeCapabilityView>
-  inject(input: { workspaceId: string; sessionId?: string; declaration: PluginCapabilityDeclaration; runtime: 'claude' | 'pi'; expectedRevision: number; confirmationId?: string }): Promise<PluginRuntimeCapabilityView>
+  resolve(input: { workspaceId: string; sessionId?: string; declaration: PluginCapabilityDeclaration; runtime?: 'pi' }): Promise<PluginRuntimeCapabilityView>
+  inject(input: { workspaceId: string; sessionId?: string; declaration: PluginCapabilityDeclaration; runtime?: 'pi'; expectedRevision: number; confirmationId?: string }): Promise<PluginRuntimeCapabilityView>
 }
 export interface PluginSecretApi {
   listMetadata(input?: { providerId?: string }): Promise<{ items: PluginSecretMetadata[]; revision: number }>

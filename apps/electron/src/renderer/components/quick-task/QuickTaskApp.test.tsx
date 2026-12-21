@@ -148,7 +148,7 @@ describe('QuickTask 真实组件事件（fixture IPC）', () => {
     expect(scope.writesAfterUnmount()).toBe(0)
   })
   test('失效绑定/解析失败只清空展示，不替换；submit 契约仍为 text/mode/files', async () => {
-    const scope = mount(); scope.resolve(0, { ...settings, agentRuntime: 'pi' }, [{ ...fixture, agentRuntimes: ['claude'] }]); await scope.flush()
+    const scope = mount(); scope.resolve(0, { ...settings, agentRuntime: 'pi' }, [{ ...fixture, enabled: false }]); await scope.flush()
     expect(scope.modelInfo()).toBeNull()
     scope.switchMode('Chat'); scope.rawSelection('{invalid'); scope.resolve(1); await scope.flush()
     expect(scope.modelInfo()).toBeNull()

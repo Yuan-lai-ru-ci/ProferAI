@@ -44,12 +44,15 @@ describe('core server', () => {
       const workspace = runtime.workspaces.createManaged('binding')
       const preset = { id: 'strict', name: 'strict', description: 'Strict preset fixture', version: '1', basePresetId: 'code', permissionMode: 'plan', createdAt: 1, updatedAt: 1 }
       await writeFile(join(config.workspaceRoot, workspace.slug, 'agent-presets.json'), JSON.stringify({ presets: [preset] }))
-      const session = runtime.sessions.create({ title: 'empty', runtime: 'claude', workspaceId: workspace.id, permissionMode: 'bypassPermissions' })
+      // 单引擎：新建会话即 Pi；显式 claude 不再可建、对已有 Pi 会话的引擎改绑也被拒绝。
+      const session = runtime.sessions.create({ title: 'empty', runtime: 'pi', workspaceId: workspace.id, permissionMode: 'bypassPermissions' })
       const patch = (body: object, authenticated = true) => requestJson(port, `/sessions/${session.id}`, { method: 'PATCH', body, ...(authenticated ? { apiKey: 'fixture-only' } : {}) })
       expect((await patch({ agentRuntime: 'pi' }, false)).statusCode).toBe(401)
       expect(await patch({ agentRuntime: 'unknown' })).toMatchObject({ statusCode: 400 })
-      expect(await patch({ agentRuntime: 'pi', expectedRevision: 0 })).toMatchObject({ statusCode: 200, body: { agentRuntime: 'pi', revision: 1, agentRuntimeLocked: false } })
-      expect(await patch({ agentRuntime: 'pi', expectedRevision: 1 })).toMatchObject({ statusCode: 200, body: { revision: 1 } })
+      // 重复声明显式 pi 是幂等 no-op：不推进 revision。
+      expect(await patch({ agentRuntime: 'pi', expectedRevision: 0 })).toMatchObject({ statusCode: 200, body: { agentRuntime: 'pi', agentRuntimeLocked: false } })
+      expect(runtime.sessions.getMeta(session.id)?.revision).toBeUndefined()
+      expect(await patch({ agentRuntime: 'pi', expectedRevision: 1 })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('REVISION_CONFLICT') } })
       const owner = runtime.coordinator.ownership.claim({ sessionId: session.id, runtime: 'pi' })
       if (!owner.ok) throw new Error('fixture claim failed')
       expect(await patch({ agentRuntime: 'claude' })).toMatchObject({ statusCode: 400 })
@@ -61,30 +64,33 @@ describe('core server', () => {
         { presetId: 'code', presetReference: strict }, { presetReference: { ...strict, workspaceSlug: 'another' } },
         { presetReference: { ...strict, presetVersion: 'old' } },
       ]) expect((await patch(body)).statusCode).toBe(400)
-      expect(runtime.sessions.getMeta(session.id)?.revision).toBe(1)
-      expect(await patch({ presetReference: strict, expectedRevision: 1 })).toMatchObject({ statusCode: 200, body: { presetId: 'strict', presetReference: strict, permissionMode: 'plan', revision: 2 } })
+      expect(runtime.sessions.getMeta(session.id)?.revision).toBeUndefined()
+      expect(await patch({ presetReference: strict, expectedRevision: 0 })).toMatchObject({ statusCode: 200, body: { presetId: 'strict', presetReference: strict, permissionMode: 'plan', revision: 1 } })
       expect(await patch({ permissionModeSource: 'user', permissionMode: 'bypassPermissions' })).toMatchObject({ statusCode: 400 })
       expect(await patch({ userPermissionMode: 'bypassPermissions' })).toMatchObject({ statusCode: 400 })
-      expect(runtime.sessions.getMeta(session.id)).toMatchObject({ permissionMode: 'plan', permissionModeSource: 'preset', revision: 2 })
-      expect(await patch({ presetId: 'code', expectedRevision: 1 })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('REVISION_CONFLICT') } })
+      expect(runtime.sessions.getMeta(session.id)).toMatchObject({ permissionMode: 'plan', permissionModeSource: 'preset', revision: 1 })
+      expect(await patch({ presetId: 'code', expectedRevision: 0 })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('REVISION_CONFLICT') } })
       // 换岗采用新预设默认；裸ID由Core解析成稳定引用。
-      expect(await patch({ presetId: 'code', expectedRevision: 2 })).toMatchObject({ statusCode: 200, body: { presetId: 'code', presetReference: { presetId: 'code', presetScope: 'builtin-meta' }, permissionMode: 'bypassPermissions', permissionModeSource: 'preset', revision: 3 } })
+      expect(await patch({ presetId: 'code', expectedRevision: 1 })).toMatchObject({ statusCode: 200, body: { presetId: 'code', presetReference: { presetId: 'code', presetScope: 'builtin-meta' }, permissionMode: 'bypassPermissions', permissionModeSource: 'preset', revision: 2 } })
       await writeFile(join(config.workspaceRoot, workspace.slug, 'agent-presets.json'), JSON.stringify({ presets: [preset], disabledWorkspacePresetIds: ['strict'] }))
       expect((await patch({ presetReference: strict })).statusCode).toBe(400)
       runtime.sessions.appendMessages(session.id, [{ type: 'user', uuid: 'fixture-user', session_id: session.id, parent_tool_use_id: null, message: { role: 'user', content: 'history' } }])
-      expect(await patch({ agentRuntime: 'claude' })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('内核已固定') } })
+      // 显式 claude 引擎改绑被拒绝（单引擎准入），不再是旧行为里的“内核已固定”。
+      expect(await patch({ agentRuntime: 'claude' })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('不支持指定的执行引擎') } })
       const native = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'native', runtime: 'pi' })
       runtime.sessions.updateMeta(native.id, { sdkSessionId: 'existing-native' })
       const nativeChange = await requestJson(port, `/sessions/${native.id}`, { method: 'PATCH', apiKey: 'fixture-only', body: { agentRuntime: 'claude' } })
       expect(nativeChange).toMatchObject({ statusCode: 400 })
-      const racing = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'racing', runtime: 'claude' })
-      const results = await Promise.all(['pi', 'claude'].map(agentRuntime => requestJson(port, `/sessions/${racing.id}`, { method: 'PATCH', apiKey: 'fixture-only', body: { agentRuntime, presetId: 'code', expectedRevision: 0 } })))
-      expect(results.filter(result => result.statusCode === 200)).toHaveLength(1)
-      expect(results.filter(result => result.statusCode === 400)).toHaveLength(1)
+      const racing = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'racing', runtime: 'pi' })
+      // 引擎不可改：显式 claude 在副作用前拒绝（不计 revision），显式 pi 是幂等声名；另一路换岗仍按 revision 竞争。
+      const engineRace = await Promise.all(['pi', 'claude'].map(agentRuntime => requestJson(port, `/sessions/${racing.id}`, { method: 'PATCH', apiKey: 'fixture-only', body: { agentRuntime, presetId: 'code', expectedRevision: 0 } })))
+      expect(engineRace.map(result => result.statusCode).sort()).toEqual([200, 400])
+      expect(engineRace.find(result => result.statusCode === 200)?.body).toMatchObject({ agentRuntime: 'pi', presetId: 'code', revision: 1 })
+      expect(engineRace.find(result => result.statusCode === 400)?.body).toMatchObject({ error: expect.stringContaining('不支持指定的执行引擎') })
       await closeCoreServer(server)
       await runtime.shutdown()
       runtime = createCoreAgentRuntime(config)
-      expect(runtime.sessions.getMeta(session.id)).toMatchObject({ agentRuntime: 'pi', presetId: 'code', permissionMode: 'bypassPermissions', permissionModeSource: 'preset', revision: 3 })
+      expect(runtime.sessions.getMeta(session.id)).toMatchObject({ agentRuntime: 'pi', presetId: 'code', permissionMode: 'bypassPermissions', permissionModeSource: 'preset', revision: 2 })
     } finally { await closeCoreServer(server); await runtime.shutdown(); await rm(configDir, { recursive: true, force: true }) }
   }, 20000)
 
@@ -106,7 +112,7 @@ describe('core server', () => {
         .toMatchObject({ statusCode: 200, body: { codexFastMode: true, openAIThinkingLevel: 'xhigh', agentEffort: 'max', title: 'Core title', titleLockedAt: expect.any(Number), revision: 1 } })
       expect(await patch({ openAIThinkingLevel: null, agentEffort: null, expectedRevision: 1 }))
         .toMatchObject({ statusCode: 200, body: { openAIThinkingLevel: null, agentEffort: null, revision: 2 } })
-      const owner = runtime.coordinator.ownership.claim({ sessionId: session.id, runtime: 'claude' })
+      const owner = runtime.coordinator.ownership.claim({ sessionId: session.id, runtime: 'pi' })
       if (!owner.ok) throw new Error('fixture claim failed')
       try {
         for (const body of [{ codexFastMode: false }, { openAIThinkingLevel: 'low' }, { agentEffort: 'low' }]) {
@@ -156,8 +162,11 @@ describe('core server', () => {
         protocolVersion: 1, coreId: 'ubuntu-staging', version: 'identity-test', platform: process.platform,
         ...(osId ? { osId } : {}),
         hostCapabilities: (await import('./host-capabilities')).CORE_HOST_CAPABILITIES,
-        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'desktop.host', 'agent.turn-skills.v1', 'agent.work-contract.v1', 'agent.turn-user-mcp.v1', 'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'planning.todo-execution.v1', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), 'channels.oauth', ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1', 'chat.requests.v1'],
+        capabilities: ['sessions.read', 'sessions.write', 'workspaces.read', 'workspaces.write', 'desktop.host', 'agent.turn-skills.v1', 'agent.work-contract.v1', 'agent.turn-user-mcp.v1', 'agent.pi', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1', 'planning', 'planning.todo-execution.v1', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume', 'resources.manage', 'resources.operations.v1', ...(await import('./resource-operations')).CORE_RESOURCE_OPERATIONS.map(operation => `resource:${operation}`), 'channels.oauth', ...(await import('./domain-operations')).coreDomainCapabilities('owner', { retention: true, managedMove: true, transcriptTransfer: true, chatWorkspaceBinding: true, chatArchive: true, chatMigration: true, handoff: true }), 'chat', 'chat.stop.run.v1', 'chat.tools.v1', 'chat.tools.configure.v1', 'chat.tools.credentials.v1', 'chat.requests.v1'],
       } })
+      // 单引擎：身份与宿主能力不再向任何客户端宣告已退役的 Claude Code 执行引擎。
+      expect(JSON.stringify(response)).not.toContain('agent.claude')
+      expect(JSON.stringify(response)).not.toContain('"claude"')
     } finally {
       await closeCoreServer(server)
       runtime.dispose()
@@ -192,6 +201,9 @@ describe('core server', () => {
       expect(pairedCapabilities).toContain('resources.operations.v1')
       expect(pairedCapabilities.filter(value => value.startsWith('resource:'))).toEqual(operations.map(value => `resource:${value}`))
       expect(pairedCapabilities).not.toContain('desktop.host')
+      expect(pairedCapabilities).toContain('agent.pi')
+      // 已退役执行引擎不再对 owner/paired 任何一方宣告。
+      expect(pairedCapabilities).not.toContain('agent.claude')
       expect(pairedCapabilities).not.toContain('channels.oauth')
       // 凭据写入/测试仅 owner（/chat/operations 会 403）：能力广告必须同口径，否则设置页出现死按钮。
       expect(pairedCapabilities).toContain('chat.tools.v1')
@@ -641,8 +653,8 @@ test('会话列表默认只下发活动会话，归档视图按需单独取', as
     await listenCoreServer(server, '127.0.0.1', 0)
     const port = (server.address() as AddressInfo).port
     const workspace = runtime.workspaces.createManaged('session-filter')
-    const active = runtime.sessions.create({ title: 'active', runtime: 'claude', workspaceId: workspace.id })
-    const archived = runtime.sessions.create({ title: 'archived', runtime: 'claude', workspaceId: workspace.id })
+    const active = runtime.sessions.create({ title: 'active', runtime: 'pi', workspaceId: workspace.id })
+    const archived = runtime.sessions.create({ title: 'archived', runtime: 'pi', workspaceId: workspace.id })
     runtime.sessions.updateMeta(archived.id, { archived: true })
     const ids = (body: unknown): string[] => ((body as { sessions?: Array<{ id: string }> }).sessions ?? []).map(session => session.id)
     expect(ids((await requestJson(port, '/sessions', { apiKey: 'fixture-owner' })).body)).toEqual(expect.arrayContaining([active.id, archived.id]))
@@ -689,4 +701,77 @@ test('联网搜索凭据只允许 owner 写入，paired 被拒且不回显明文
     runtime.dispose()
     await rm(configDir, { recursive: true, force: true })
   }
+})
+
+describe('单引擎外部入口：旧引擎拒绝且确认地址可显式保存', () => {
+  test('HTTP 创建与 PATCH 拒绝显式旧引擎/未知值，历史只读不换引擎，确认地址仅接受与 agentBaseUrl 相等的显式值', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'profer-core-3x-run-'))
+    const root = join(configDir, 'workspaces')
+    const channel = { id: 'dual', name: 'Dual', provider: 'anthropic' as const, apiKey: 'fixture-key', enabled: true, baseUrl: 'https://chat.invalid', agentBaseUrl: 'https://agent.invalid', models: [{ id: 'fixture-model', name: 'Fixture', enabled: true }] }
+    const legacyOnly = { id: 'legacy', name: 'Legacy', provider: 'anthropic' as const, apiKey: 'fixture-key', enabled: true, agentRuntimes: ['claude' as const], models: [{ id: 'claude-model', name: 'Claude', enabled: true }] }
+    const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir, workspaceRoot: root, channels: [channel, legacyOnly] })
+    const server = createCoreServer({ version: 'test-3x', runtime, apiKey: 'fixture-only' })
+    await listenCoreServer(server, '127.0.0.1', 0)
+    const port = (server.address() as AddressInfo).port
+    const post = (path: string, body: unknown) => requestJson(port, path, { method: 'POST', apiKey: 'fixture-only', body })
+    const patch = (path: string, body: unknown) => requestJson(port, path, { method: 'PATCH', apiKey: 'fixture-only', body })
+    try {
+      const workspace = runtime.workspaces.createManaged('3X 外部入口')
+      for (const runtimeValue of ['claude', 'unknown', null, '', 42]) {
+        expect(await post('/sessions', { workspaceId: workspace.id, runtime: runtimeValue, channelId: 'dual', modelId: 'fixture-model' })).toMatchObject({ statusCode: 400 })
+        expect(await post('/sessions/configured', { workspaceId: workspace.id, runtime: runtimeValue })).toMatchObject({ statusCode: 400 })
+      }
+      // 旧 Claude-only 勾选的启用渠道配置即用于 Pi Agent。
+      expect(await post('/sessions/configured', { workspaceId: workspace.id, channelId: 'legacy' })).toMatchObject({ statusCode: 201, body: { agentRuntime: 'pi', channelId: 'legacy', modelId: 'claude-model' } })
+      expect(runtime.sessions.list()).toHaveLength(1)
+      // 省略 engine 的新建回退到全新 Pi 会话，不套用旧设置。
+      const created = await post('/sessions', { workspaceId: workspace.id, channelId: 'dual', modelId: 'fixture-model' })
+      expect(created).toMatchObject({ statusCode: 201, body: { agentRuntime: 'pi' } })
+      const sessionId = (created.body as { id: string }).id
+      // 显式 pi 是幂等声明；显式 claude/未知拒绝；历史只读不换引擎、不改任何字段。
+      expect(await patch(`/sessions/${sessionId}`, { agentRuntime: 'pi' })).toMatchObject({ statusCode: 200, body: { agentRuntime: 'pi' } })
+      expect(await patch(`/sessions/${sessionId}`, { agentRuntime: 'claude' })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('不支持指定的执行引擎') } })
+      expect(await patch(`/sessions/${sessionId}`, { agentRuntime: 'unknown' })).toMatchObject({ statusCode: 400 })
+      const before = runtime.sessions.getMeta(sessionId)!
+      runtime.sessions.updateMeta(sessionId, { agentRuntime: 'claude' })
+      expect(await patch(`/sessions/${sessionId}`, { agentRuntime: 'pi', title: '被拒绝的标题' })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('仅可查看或导出') } })
+      expect(runtime.sessions.getMeta(sessionId)).toMatchObject({ agentRuntime: 'claude', title: before.title })
+      runtime.sessions.updateMeta(sessionId, { agentRuntime: undefined })
+      expect(await patch(`/sessions/${sessionId}`, { agentRuntime: 'pi' })).toMatchObject({ statusCode: 400, body: { error: expect.stringContaining('仅可查看或导出') } })
+      expect(runtime.sessions.getMeta(sessionId)?.agentRuntime).toBeUndefined()
+      // 渠道确认：只接受与 agentBaseUrl 完全相等的显式值；不符/旧值/清空拒绝，数据不被修改。
+      expect(await patch('/channels/dual', { confirmedPiAgentBaseUrl: 'https://agent.invalid' })).toMatchObject({ statusCode: 200, body: { confirmedPiAgentBaseUrl: 'https://agent.invalid' } })
+      const storedAfterConfirm = runtime.listChannelConfigs().find(item => item.id === 'dual')!
+      expect(storedAfterConfirm.confirmedPiAgentBaseUrl).toBe('https://agent.invalid')
+      for (const bad of [{ confirmedPiAgentBaseUrl: 'https://other.invalid' }, { confirmedPiAgentBaseUrl: null }, { confirmedPiAgentBaseUrl: '' }, { confirmedPiAgentBaseUrl: 'https://agent.invalid', agentBaseUrl: 'https://changed.invalid' }, { confirmedPiAgentBaseUrl: 'https://legacy.invalid', apiKey: 'should-not-write' }]) {
+        expect((await patch('/channels/dual', bad)).statusCode).toBe(400)
+      }
+      expect(runtime.listChannelConfigs().find(item => item.id === 'dual')).toEqual(storedAfterConfirm)
+      expect(await patch('/channels/dual', { agentBaseUrl: 'https://changed.invalid' })).toMatchObject({ statusCode: 200 })
+      expect(runtime.listChannelConfigs().find(item => item.id === 'dual')?.confirmedPiAgentBaseUrl).toBeUndefined()
+      expect(await patch('/channels/dual', { agentBaseUrl: 'https://changed.invalid', confirmedPiAgentBaseUrl: 'https://changed.invalid' })).toMatchObject({ statusCode: 200, body: { confirmedPiAgentBaseUrl: 'https://changed.invalid' } })
+      expect(runtime.listChannelConfigs().find(item => item.id === 'dual')?.confirmedPiAgentBaseUrl).toBe('https://changed.invalid')
+      // POST /channels 同样保存显式且与 agentBaseUrl 完全相等的确认值，并拒绝不匹配/空值/清空（不创建渠道、不改已确认数据）。
+      const newChannel = { name: 'Created', provider: 'anthropic', apiKey: 'fixture-key', enabled: true, baseUrl: 'https://chat.invalid', agentBaseUrl: 'https://agent.invalid', models: [{ id: 'fixture-model', name: 'Fixture', enabled: true }] }
+      const countBeforeCreate = runtime.listChannelConfigs().length
+      for (const bad of [
+        { confirmedPiAgentBaseUrl: 'https://other.invalid' },
+        { confirmedPiAgentBaseUrl: '' },
+        { confirmedPiAgentBaseUrl: null },
+        { agentBaseUrl: undefined, confirmedPiAgentBaseUrl: 'https://agent.invalid' },
+      ]) expect((await post('/channels', { ...newChannel, ...bad })).statusCode).toBe(400)
+      expect(runtime.listChannelConfigs()).toHaveLength(countBeforeCreate)
+      const createdChannel = await post('/channels', { ...newChannel, confirmedPiAgentBaseUrl: 'https://agent.invalid' })
+      expect(createdChannel).toMatchObject({ statusCode: 201, body: { agentBaseUrl: 'https://agent.invalid', confirmedPiAgentBaseUrl: 'https://agent.invalid' } })
+      const createdChannelId = (createdChannel.body as { id: string }).id
+      expect(runtime.listChannelConfigs().find(item => item.id === createdChannelId)?.confirmedPiAgentBaseUrl).toBe('https://agent.invalid')
+      // POST→GET：已保存的确认经 GET /channels 可读到（不因创建后丢失）。
+      const listed = await requestJson(port, '/channels', { apiKey: 'fixture-only' })
+      expect((listed.body as { channels: Array<{ id: string; confirmedPiAgentBaseUrl?: string }> }).channels.find(item => item.id === createdChannelId)?.confirmedPiAgentBaseUrl).toBe('https://agent.invalid')
+      // 省略确认时新建渠道不写确认值（未被确认的独立地址不自动获得授权）。
+      const plain = await post('/channels', newChannel)
+      expect(plain).toMatchObject({ statusCode: 201 })
+      expect((plain.body as { confirmedPiAgentBaseUrl?: string }).confirmedPiAgentBaseUrl).toBeUndefined()
+    } finally { await closeCoreServer(server); await runtime.shutdown(); await rm(configDir, { recursive: true, force: true }) }
+  }, 20000)
 })

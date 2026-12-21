@@ -38,7 +38,7 @@ import WebSocket, { WebSocketServer, type RawData } from 'ws'
 import type { AddressInfo } from 'node:net'
 import { app, BrowserWindow } from 'electron'
 
-import { AGENT_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, DEFAULT_AGENT_RUNTIME, normalizeAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, type AgentSessionMeta } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, DEFAULT_AGENT_RUNTIME, normalizeAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, isAgentRuntime, assertPiExecution, classifyAgentHistory, type AgentSessionMeta } from '@profer/shared'
 import type { AgentRuntime, AgentSendInput } from '@profer/shared'
 import { agentEventBus, runAgentHeadless, runAgentRuntimeHeadless, peekAgentRunClaimFailureForSession, describeAgentRunRejection, stopAgent, isAgentSessionActive, getAgentSessionActivity, prepareAgentSessionConfigurationChange, listActiveAgentRuntimeContexts, updateAgentPermissionMode, queueAgentMessage, regenerateAgentTitle, saveFilesToAgentSession } from './agent-service'
 import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, undoAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './agent-rewind-gateway'
@@ -1387,6 +1387,10 @@ export async function handleRemoteCommand(
       if (modelId && !channelId) return { ok: false, error: '模型必须绑定到有效渠道' }
       const modelRevisionError = validateExpectedRevision(parsed, sessionId)
       if (modelRevisionError) return modelRevisionError
+      // 坏绑定不自动换模型/渠道：旧引擎/未知来源历史与损坏会话只读拒绑。
+      const boundSession = getAgentSessionMeta(sessionId)
+      if (!boundSession) return { ok: false, error: '会话不存在' }
+      if (classifyAgentHistory(boundSession.agentRuntime) !== 'pi') return { ok: false, error: '此历史会话仅可查看或导出，不能修改模型或渠道。' }
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换模型' }
       await prepareAgentSessionConfigurationChange(sessionId)
       const session = getAgentSessionMeta(sessionId)
@@ -1394,8 +1398,8 @@ export async function handleRemoteCommand(
       if (channelId) {
         const channel = listSwitchableChannels().find((item) => item.id === channelId)
         if (!channel) return { ok: false, error: '渠道不可用或不存在' }
-        if (!isChannelEnabledForRuntime(channel, session.agentRuntime ?? DEFAULT_AGENT_RUNTIME)) {
-          return { ok: false, error: `当前会话内核不支持该渠道: ${session.agentRuntime ?? DEFAULT_AGENT_RUNTIME}` }
+        if (!isChannelEnabledForRuntime({ ...channel, enabled: channel.enabled !== false }, 'pi')) {
+          return { ok: false, error: '当前会话内核不支持该渠道' }
         }
         if (modelId && !getEnabledModels(channel).some((model) => model.id === modelId)) return { ok: false, error: '模型不属于当前渠道或未启用' }
       }
@@ -1414,18 +1418,16 @@ export async function handleRemoteCommand(
 
     case 'update_session_runtime': {
       const sessionId = parsed.sessionId as string
-      const runtime = parsed.runtime === 'pi' ? 'pi' : parsed.runtime === 'claude' ? 'claude' : null
-      if (!sessionId || !runtime) return { ok: false, error: '缺少有效 sessionId 或 runtime' }
+      if (!sessionId) return { ok: false, error: '缺少有效 sessionId 或 runtime' }
+      // 单引擎：旧 update_session_runtime 只接受与当前一致的显式 Pi；旧引擎、未知值不归一不写入。
+      if (!isAgentRuntime(parsed.runtime) || parsed.runtime !== 'pi') return { ok: false, error: '不支持指定的执行引擎，请使用 Pi 或新建 Pi 会话。' }
       const runtimeRevisionError = validateExpectedRevision(parsed, sessionId)
       if (runtimeRevisionError) return runtimeRevisionError
       const meta = getAgentSessionMeta(sessionId)
       if (!meta) return { ok: false, error: '会话不存在' }
-      if (normalizeAgentRuntime(meta.agentRuntime) === runtime) return { ok: true, data: buildSessionItem(meta) }
-      if (!canSelectAgentSessionRuntime(meta)) return { ok: false, error: AGENT_SESSION_RUNTIME_LOCKED_MESSAGE }
-      if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 已开始运行，内核选择已固定' }
-      await prepareAgentSessionConfigurationChange(sessionId)
-      const updated = updateAgentSessionUiMeta(sessionId, { agentRuntime: runtime })
-      return { ok: true, data: buildSessionItem(updated) }
+      // 仅已是 Pi 的会话可幂等重声明；旧引擎/未知来源历史只读，不改记录不换会话。
+      if (classifyAgentHistory(meta.agentRuntime) !== 'pi') return { ok: false, error: '此历史会话仅可查看或导出，不能修改引擎。' }
+      return { ok: true, data: buildSessionItem(meta) }
     }
 
     case 'update_permission_mode': {
@@ -1488,6 +1490,8 @@ export async function handleRemoteCommand(
       if (!session) return { ok: false, error: '会话不存在' }
       const presetRevisionError = validateExpectedRevision(parsed, sessionId)
       if (presetRevisionError) return presetRevisionError
+      // 旧引擎/未知来源历史只读：不改预设等执行元数据。
+      if (classifyAgentHistory(session.agentRuntime) !== 'pi') return { ok: false, error: '此历史会话仅可查看或导出。' }
       if (isAgentSessionActive(sessionId)) return { ok: false, error: 'Agent 正在运行，完成后再切换预设' }
       await prepareAgentSessionConfigurationChange(sessionId)
       // 按会话所属工作区解析；存在性校验：未知 ID 报错而非静默回退 standard（与桌面 UPDATE_SESSION_PRESET 同语义）
@@ -1600,6 +1604,8 @@ export async function handleRemoteCommand(
       if (!sessionId) return { ok: false, error: '缺少 sessionId' }
       const meta = getAgentSessionMeta(sessionId)
       if (!meta) return { ok: false, error: '会话不存在' }
+      // 旧引擎/未知来源历史只读：不为其发起标题生成。
+      if (classifyAgentHistory(meta.agentRuntime) !== 'pi') return { ok: false, error: '此历史会话仅可查看或导出。' }
       const channelId = typeof parsed.channelId === 'string' ? parsed.channelId : meta.channelId
       const modelId = typeof parsed.modelId === 'string' ? parsed.modelId : meta.modelId
       if (!channelId) return { ok: false, error: '重新生成标题失败：当前会话没有可用渠道，请先选择模型' }
@@ -1651,8 +1657,11 @@ export async function handleRemoteCommand(
       const requestedPresetId = typeof parsed.presetId === 'string' ? parsed.presetId : undefined
       const workspaceSlug = workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined
       const presetId = requestedPresetId ?? getDefaultPresetId(workspaceSlug)
-      // 缺省渠道/模型时继承桌面「上次使用」：手机只发 title 也能建出可发消息的会话。
-      const agentRuntime = normalizeAgentRuntime(getSettings().agentRuntime)
+      // 新会话一律 Pi：不套用旧设置里的引擎偏好；外部显式传来的旧引擎/未知值在创建前拒绝。
+      if (parsed.runtime !== undefined) {
+        try { assertPiExecution(parsed.runtime) } catch (error) { return { ok: false, error: error instanceof Error ? error.message : '不支持指定的执行引擎' } }
+      }
+      const agentRuntime = 'pi' as const
       const selection = resolveRemoteAgentSelection(
         typeof parsed.channelId === 'string' ? parsed.channelId : undefined,
         typeof parsed.modelId === 'string' ? parsed.modelId : undefined,
@@ -1699,7 +1708,11 @@ export async function handleRemoteCommand(
     case 'ensure_project_draft_session': {
       const workspaceId = parsed.workspaceId as string
       if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
-      const agentRuntime = normalizeAgentRuntime(getSettings().agentRuntime)
+      // 新草稿一律 Pi：不套用旧设置里的引擎偏好；外部显式旧引擎/未知值拒绝。
+      if (parsed.runtime !== undefined) {
+        try { assertPiExecution(parsed.runtime) } catch (error) { return { ok: false, error: error instanceof Error ? error.message : '不支持指定的执行引擎' } }
+      }
+      const agentRuntime = 'pi' as const
       const selection = resolveRemoteAgentSelection(
         typeof parsed.channelId === 'string' ? parsed.channelId : undefined,
         typeof parsed.modelId === 'string' ? parsed.modelId : undefined,
@@ -1764,11 +1777,19 @@ export async function handleRemoteCommand(
         ...(uuid ? { uuid } : {}),
         ...(clientPermissionMode ? { permissionModeOverride: clientPermissionMode } : {}),
       }
+      // 历史来源在执行权评估前定：旧引擎/未知来源只读，不入队列、不启动 run、不写消息。
+      const boundSession = getAgentSessionMeta(sessionId)
+      try {
+        assertPiExecution(headlessInput.agentRuntime, boundSession ? classifyAgentHistory(boundSession.agentRuntime) : 'unknown')
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : '此历史会话仅可查看或导出。' }
+      }
       // 取得执行权之前不做任何副作用：被拒绝的请求不是一次运行，失败必须同步返回，
       // 否则客户端已经收到 `accepted: true` 却永远等不到 `run_completed`。
       // 预检与 runAgentRuntimeHeadless 之间全是同步语句，互斥由 coordinator 的 claim 最终保证。
+      // 传递身份不可依赖：缺字段/未知不归一成默认引擎，按上文的来源分类已拒绝。
       const remoteBlocked = useRuntimeRemote
-        ? peekAgentRunClaimFailureForSession(sessionId, normalizeAgentRuntime(getAgentSessionMeta(sessionId)?.agentRuntime))
+        ? peekAgentRunClaimFailureForSession(sessionId, 'pi')
         : undefined
       if (remoteBlocked) return { ok: false, error: describeAgentRunRejection(remoteBlocked) }
       // cwd 不再由入口覆写：统一 host/context 按 `getAgentSessionWorkspacePath(workspaceSlug, sessionId)`

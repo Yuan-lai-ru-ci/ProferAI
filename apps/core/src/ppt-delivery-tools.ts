@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { Type } from 'typebox'
-import type { AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { auditPptDelivery as auditPptEntries, planPptVisuals, type PptDeliveryAudit, type PptVisualPlan } from '@profer/shared'
 import { OoxmlZipReader } from '../../../packages/office-engine/src/node'
@@ -84,7 +83,7 @@ async function execute(context: CorePptToolContext, name: CorePptToolName, input
   return result(await auditPptDeliveryFile(context, args.filePath, args.visualPlan))
 }
 
-/** Pi 与 Claude 共用同一执行结果；两个入口都只暴露未被预设禁用的工具。 */
+/** Pi 唯一注册入口；只暴露未被预设禁用的工具。 */
 export async function loadCorePiPptTools(context: CorePptToolContext): Promise<ToolDefinition[]> {
   const sdk = await import('@earendil-works/pi-coding-agent')
   return CORE_PPT_TOOL_NAMES.filter(name => enabled(context, name)).map(name => sdk.defineTool({
@@ -94,19 +93,4 @@ export async function loadCorePiPptTools(context: CorePptToolContext): Promise<T
       return await execute(context, name, input)
     },
   }))
-}
-
-export async function createCoreClaudePptMcpServer(
-  sdk: Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'tool' | 'createSdkMcpServer'>,
-  context: CorePptToolContext,
-) {
-  return sdk.createSdkMcpServer({
-    name: CORE_PPT_MCP_SERVER_NAME,
-    version: '1.0.0',
-    tools: CORE_PPT_TOOL_NAMES.filter(name => enabled(context, name)).map(name => sdk.tool(
-      name, descriptions[name], schemas[name].shape as AnyZodRawShape,
-      async input => await execute(context, name, input),
-      { annotations: { readOnlyHint: true } },
-    )),
-  })
 }

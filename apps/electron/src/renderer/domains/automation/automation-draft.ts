@@ -27,7 +27,8 @@ export interface AutomationDraft {
   dayOfMonth: number[]
   channelId: string
   modelId?: string
-  agentRuntime: AgentRuntime
+  /** 持久化的引擎标记；旧任务缺省时保持 undefined，不归一为 pi，保存前需显式修复。 */
+  agentRuntime?: AgentRuntime
   workspaceId?: string
   presetId?: string
   permissionMode: AutomationPermissionMode
@@ -77,7 +78,8 @@ export function automationToDraft(a: Automation): AutomationDraft {
     dayOfMonth: Array.isArray(a.dayOfMonth) ? a.dayOfMonth : (a.dayOfMonth !== undefined ? [a.dayOfMonth] : [1]),
     channelId: a.channelId,
     modelId: a.modelId,
-    agentRuntime: a.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
+    // 旧任务缺省时保真为 undefined：缺省旧任务不可派发，保存需显式修复，不能读入时归一为 pi。
+    agentRuntime: a.agentRuntime,
     workspaceId: a.workspaceId,
     presetId: a.presetId,
     permissionMode: a.permissionMode ?? AUTOMATION_DEFAULT_PERMISSION_MODE,

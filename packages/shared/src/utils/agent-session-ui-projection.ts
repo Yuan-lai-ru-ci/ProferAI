@@ -1,5 +1,5 @@
 import { PROFER_DEFAULT_PERMISSION_MODE, type AgentSessionMeta, type AgentSessionUiProjection } from '../types/agent'
-import { normalizeAgentRuntime } from '../types/agent-provider'
+import { isAgentRuntime } from '../types/agent-provider'
 import { canSelectAgentSessionRuntime } from './agent-session-runtime'
 
 /** Convert private session metadata into the safe cross-device UI snapshot. */
@@ -22,7 +22,7 @@ export function buildAgentSessionUiProjection(meta: AgentSessionMeta): AgentSess
     updatedAt: meta.updatedAt,
     channelId: meta.channelId ?? null,
     modelId: meta.modelId ?? null,
-    agentRuntime: normalizeAgentRuntime(meta.agentRuntime),
+    ...(isAgentRuntime(meta.agentRuntime) ? { agentRuntime: meta.agentRuntime } : {}),
     agentRuntimeLocked: !canSelectAgentSessionRuntime(meta),
     permissionMode: meta.permissionMode ?? PROFER_DEFAULT_PERMISSION_MODE,
     ...(meta.permissionModeSource ? { permissionModeSource: meta.permissionModeSource } : {}),

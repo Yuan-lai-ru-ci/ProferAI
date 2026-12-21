@@ -101,13 +101,13 @@ function writeChannels(): void {
         updatedAt: 1,
       },
       {
-        id: 'claude-only-channel',
-        name: '仅 Claude 渠道',
+        id: 'disabled-channel',
+        name: '停用渠道',
         provider: 'anthropic',
         baseUrl: 'https://example.com/v1',
         apiKey: 'test-secret',
         models: [{ id: 'claude-model', name: 'Claude 模型', enabled: true }],
-        enabled: true,
+        enabled: false,
         agentRuntimes: ['claude'],
         createdAt: 1,
         updatedAt: 1,
@@ -229,7 +229,7 @@ describe('Fabric headless 执行器内核选择', () => {
     expect(runnerCalls[0]?.sessionId).toBe('session-1')
   })
 
-  test('全局默认 Claude 但渠道只开放 Pi 时，明确失败且不建会话', async () => {
+  test('旧全局 Claude 偏好不会影响新建 Pi 会话', async () => {
     settingsState.agentRuntime = 'claude'
     const executor = executorModule.createHeadlessTaskExecutor({ config: fabricConfig('pi-only-channel') })
     const { execution, done } = createExecution('task-runtime-mismatch')
@@ -237,10 +237,9 @@ describe('Fabric headless 执行器内核选择', () => {
     executor.start(execution)
     const outcome = await done
 
-    expect(outcome.failed).toContain('仅 Pi 渠道')
-    expect(outcome.failed).toContain('claude 内核')
-    expect(createdSessions).toHaveLength(0)
-    expect(runnerCalls).toHaveLength(0)
+    expect(outcome.failed).toBeUndefined()
+    expect(createdSessions).toEqual([{ channelId: 'pi-only-channel', modelId: 'pi-model', runtime: 'pi' }])
+    expect(runnerCalls).toHaveLength(1)
   })
 
   test('渠道 ID 不存在时，给出可定位的失败原因', async () => {
@@ -256,24 +255,24 @@ describe('Fabric headless 执行器内核选择', () => {
     expect(createdSessions).toHaveLength(0)
   })
 
-  test('全局默认 Pi 与仅 Claude 渠道组合时同样拒绝执行', async () => {
-    settingsState.agentChannelId = 'claude-only-channel'
-    const executor = executorModule.createHeadlessTaskExecutor({ config: fabricConfig('claude-only-channel') })
-    const { execution, done } = createExecution('task-claude-only')
+  test('全局默认 Pi 与停用渠道组合时同样拒绝执行', async () => {
+    settingsState.agentChannelId = 'disabled-channel'
+    const executor = executorModule.createHeadlessTaskExecutor({ config: fabricConfig('disabled-channel') })
+    const { execution, done } = createExecution('task-disabled-channel')
 
     executor.start(execution)
     const outcome = await done
 
-    expect(outcome.failed).toContain('pi 内核')
+    expect(outcome.failed).toContain('未启用或未开放 pi 内核')
     expect(createdSessions).toHaveLength(0)
   })
 })
 
 
 describe('Fabric executor 的真实 Run 和终态', () => {
-  test.each(['pi', 'claude'] as const)('%s 从实际 provenance 关联 run，不从正文解析或接收其他任务引用', async (runtime) => {
+  test.each(['pi', 'claude'] as const)('旧设置 %s 下 Pi 从实际 provenance 关联 run，不从正文解析或接收其他任务引用', async (runtime) => {
     settingsState.agentRuntime = runtime
-    const channelId = runtime === 'pi' ? 'pi-only-channel' : 'claude-only-channel'
+    const channelId = 'pi-only-channel'
     const executor = executorModule.createHeadlessTaskExecutor({ config: fabricConfig(channelId) })
     const probe = createExecution(`provenance-${runtime}`)
     runner = async (input, handlers) => {

@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils'
 import { ChannelPlanQuotaBadge } from './ChannelPlanQuotaBadge'
 import { AgentComposerToolTooltip, getAgentComposerToolTriggerClass } from '@/components/ai-elements/composer/ComposerTool'
 import { updateChatComposerModel } from '@/domains/composer/composer-api'
-import { isChannelEnabledForChat, isChannelEnabledForRuntime, runtimeDisplayName, type AgentRuntime, type Channel, type ModelOption } from '@profer/shared'
+import { isChannelEnabledForChat, isChannelEnabledForRuntime, type AgentRuntime, type Channel, type ModelOption } from '@profer/shared'
 import { getChannelProtocol, getChannelSource, getOfficialChannelDisplayName, isOfficialChannel, isModelFamilyChannel, supportsChannelProtocol, type ChannelProtocol } from '@/lib/channel-model-groups'
 
 /** 紧凑模式 Context — 窄面板中 ModelSelector 只显示圆形 logo */
@@ -74,9 +74,10 @@ function buildModelOptions(
     // 让用户看得见「为什么这个模型不能选」，而不是以为模型被删了。
     if (strictProtocolFilter && !supportsChannelProtocol(channel, preferredProtocol) && runtime === undefined) continue
     const runtimeCompatible = runtime === undefined ? true : isChannelEnabledForRuntime(channel, runtime)
+    // Pi 是唯一可执行内核：Claude 渠道只留历史记录，不再可选；Claude 会话（只读历史）下全部模型不可选。
     const runtimeUnavailableReason = runtimeCompatible || runtime === undefined
       ? undefined
-      : (`仅支持 ${runtimeDisplayName(runtime === 'pi' ? 'claude' : 'pi')} 引擎` as const)
+      : (`此渠道未启用 Agent` as const)
     // 同分时保留旧行为（协议优先的已有项胜出，否则后出现者胜）；额外规则：
     // 「本内核可用」的代表渠道必须赢过「不可用」的，否则模型明明有可用渠道却被置灰。
     const score = (option: ModelOption): number =>

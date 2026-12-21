@@ -1,6 +1,5 @@
 import type { AgentSessionMeta, SDKMessage } from '@profer/shared'
 import type { NativeSessionArtifactAdapter } from '@profer/session-store'
-import { forkClaudeNativeSession, validateClaudeNativeAnchor, restoreClaudeNativeFiles } from '@profer/agent-provider-claude'
 import { forkPiNativeSession, preparePiNativeRewind, replacePiNativeTranscript, loadPiFileCheckpoint, restorePiFileCheckpoint } from '@profer/agent-provider-pi'
 import { readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -26,6 +25,8 @@ export interface NativeSessionPorts {
   createFork(source: AgentSessionMeta, messages: SDKMessage[], patch: Partial<AgentSessionMeta>): AgentSessionMeta
 }
 function uuid(message: SDKMessage): string | undefined { return (message as { uuid?: string }).uuid }
+/** 旧 Claude 历史只读：分叉/回退等执行性原生操作一律拒绝。 */
+const CLAUDE_HISTORY_READONLY = 'Claude 历史只读，不再提供原生分叉或回退；请另开 Pi 会话'
 export function nativeSessionRevision(state: NativeSessionState): string {
   return createHash('sha256').update(JSON.stringify([state.meta, state.messages])).digest('hex')
 }
@@ -107,49 +108,23 @@ export class CoreNativeSessionService {
       runtime,
       fork: async input => {
         if (!input.upToMessageUuid) throw new Error('原生分叉必须提供消息锚点')
+        // 旧 Claude 历史只读：不接受原生分叉，源路径与原生文件保持原样。
+        if (runtime !== 'pi') throw new Error(CLAUDE_HISTORY_READONLY)
         const location = this.ports.locate(input.sourceMeta)
-        if (runtime === 'pi') {
-          const anchor = this.anchor(this.ports.read(input.sessionId), input.upToMessageUuid)
-          const destination = this.ports.locate(input.destinationMeta)
-          const artifact = await forkPiNativeSession({ ...location, entryId: anchor.entryId, destinationDir: destination.cwd })
-          return { nativeSessionId: artifact.sessionId, nativeSessionFile: artifact.file }
-        }
-        if (!this.ports.sdkConfigDir || !input.sourceMeta.sdkSessionId) throw new Error('Claude 原生会话缺失')
-        const artifact = await forkClaudeNativeSession({ sdkConfigDir: this.ports.sdkConfigDir,
-          sessionId: input.sourceMeta.sdkSessionId, messageId: input.upToMessageUuid, cwd: location.cwd })
+        const anchor = this.anchor(this.ports.read(input.sessionId), input.upToMessageUuid)
+        const destination = this.ports.locate(input.destinationMeta)
+        const artifact = await forkPiNativeSession({ ...location, entryId: anchor.entryId, destinationDir: destination.cwd })
         return { nativeSessionId: artifact.sessionId, nativeSessionFile: artifact.file }
       },
     }
   }
-  forkClaude(id: string, target: string, revision: string) {
-    return this.execute(id, revision, async state => {
-      if ((state.meta.agentRuntime ?? 'claude') !== 'claude' || !state.meta.sdkSessionId || !this.ports.sdkConfigDir) throw new Error('Claude 原生会话或 SDK 根目录缺失')
-      const index = state.messages.findIndex(message => uuid(message) === target)
-      if (index < 0) throw new Error('未找到分叉目标消息')
-      const location = this.ports.locate(state.meta)
-      const artifact = await forkClaudeNativeSession({ sdkConfigDir: this.ports.sdkConfigDir, sessionId: state.meta.sdkSessionId, messageId: target, cwd: location.cwd })
-      if (this.ports.busy(id) || nativeSessionRevision(this.ports.read(id)) !== revision) throw new Error('REVISION_CONFLICT: 分叉期间源会话已变化')
-      return this.ports.createFork(state.meta, state.messages.slice(0, index + 1), {
-        sdkSessionId: artifact.sessionId, forkSourceSdkSessionId: state.meta.sdkSessionId,
-        resumeAtMessageUuid: undefined, parentSessionId: undefined,
-      })
-    })
+  /** 旧 Claude 会话没有可执行的原生分叉入口；调用方应按 runtime 拒绝，不改源历史。 */
+  async forkClaude(): Promise<never> {
+    throw new Error(CLAUDE_HISTORY_READONLY)
   }
-  rewindClaude(id: string, target: string, revision: string) {
-    return this.execute(id, revision, async state => {
-      if ((state.meta.agentRuntime ?? 'claude') !== 'claude' || !state.meta.sdkSessionId) throw new Error('Claude 原生会话缺失')
-      const index = state.messages.findIndex(message => uuid(message) === target)
-      if (index < 0) throw new Error('未找到回退目标消息')
-      if (!this.ports.sdkConfigDir) throw new Error('Claude SDK 根目录缺失')
-      validateClaudeNativeAnchor(this.ports.sdkConfigDir, state.meta.sdkSessionId, target)
-      const location = this.ports.locate(state.meta)
-      const fileRewind = this.ports.projectMode(state.meta)
-        ? { canRewind: false, error: '项目模式下文件回退由 git 负责，本次仅回退对话' }
-        : restoreClaudeNativeFiles({ sdkConfigDir: this.ports.sdkConfigDir, sessionId: state.meta.sdkSessionId, messageId: target, cwd: location.cwd })
-      // 与桌面 Claude 对话回退一致，由下一轮 SDK resumeSessionAt 消费锚点。
-      this.ports.commit(id, revision, state.messages.slice(0, index + 1), { resumeAtMessageUuid: target })
-      return { ...this.snapshot(id), fileRewind }
-    })
+  /** 旧 Claude 会话没有可执行的原生回退入口；调用方应按 runtime 拒绝，不改源历史。 */
+  async rewindClaude(): Promise<never> {
+    throw new Error(CLAUDE_HISTORY_READONLY)
   }
   forkPi(id: string, target: string, revision: string, destinationDir: string) {
     return this.execute(id, revision, async state => {

@@ -1,8 +1,7 @@
 import { resolveSessionPermissionOptions, resolveSessionDelegationPermissionCap } from './agent-session-permission-policy'
 import { routePluginModel } from './plugins/plugin-routing'
+import { buildPiSkillToolNames } from './skill-tool-inventory'
 import { buildPluginAgentTools } from './plugins/plugin-agent-tools'
-import { injectGoalMcpServer } from './goal-tools'
-import { injectGoalProposalMcpServer } from './goal-proposal-tools'
 /**
  * AgentOrchestrator — Agent 编排层
  *
@@ -45,19 +44,16 @@ import type {
   SDKAssistantMessage,
   AgentStreamPayload,
   RewindSessionResult,
-  SdkBeta,
   ProviderType,
   AgentThinkingLevel,
   ErrorCode,
 } from '@profer/shared'
-import { isInternalChipPath, normalizeAgentRuntime, AgentSessionRuntimeMismatchError, resolveAgentRuntimeChannelConflict } from '@profer/shared'
+import { isInternalChipPath, normalizeAgentRuntime, assertPiExecution, classifyAgentHistory, AgentExecutionRejectedError, resolveAgentRuntimeChannelConflict } from '@profer/shared'
 import {
   SAFE_TOOLS,
   THINKING_SIGNATURE_ERROR_CODE,
   THINKING_SIGNATURE_ERROR_MESSAGE,
   THINKING_SIGNATURE_ERROR_TITLE,
-  resolveAgentSdk1MSelection,
-  inferAgentSdkContextWindow,
   strip1MContextSuffix,
   AGENT_PRESET_CAPABILITY_GROUPS,
   applyTurnResourcePolicy,
@@ -68,7 +64,6 @@ import {
 } from '@profer/shared'
 import type { PermissionRequest, ProferPermissionMode, AskUserRequest, ExitPlanModeRequest, EffectiveAgentPresetPolicy } from '@profer/shared'
 import { buildPiRuntimeCredentialOptions, resolveRuntimeCredentials } from './agent-runtime-credentials'
-import { buildClaudeInlineSdkSettings } from './agent-claude-inline-sdk-settings'
 import {
   decryptApiKey,
   getChannelById,
@@ -82,7 +77,6 @@ import { AgentEventBus } from './agent-event-bus'
 import { appendRunOriginPrompt, createRunTriggerMessage, createAgentRunContext, resolveAgentInputOperationSource, stampRunMessage, createAgentQueryPreparationPort, createAgentRunOwnershipRegistry, createAgentRunOwnershipView, createAgentRunRejectionError, createAgentStreamDrainController, readAgentStreamNext, waitForRetryDelay } from '@profer/agent-runtime'
 import type { AgentRunOwnershipRegistry, AgentRunOwnershipView, AgentRuntimeQuery, AgentRuntimeQueryPreparationPort, AgentStreamDrainState } from '@profer/agent-runtime'
 import type { AgentRunLedger, AgentRunContext, AgentRun, AgentRuntimePorts, CredentialPort, EventPort, PermissionPort, PreviewPort, ResourcePort, RuntimeCanUseTool, RuntimePermissionResult, SessionPort, ToolAssemblyPort } from '@profer/agent-runtime'
-import type { ClaudeAgentQueryOptions } from '@profer/agent-provider-claude'
 function relativeWorkspacePath(sessionId: string, path: string): { rootId: string; relativePath: string; coverage: 'managed' | 'project' } | undefined {
   const meta = getAgentSessionMeta(sessionId)
   const workspace = meta?.workspaceId ? getAgentWorkspace(meta.workspaceId) : undefined
@@ -96,12 +90,6 @@ function relativeWorkspacePath(sessionId: string, path: string): { rootId: strin
   return { rootId: workspace.id, relativePath, coverage: workspace.storageMode === 'project' ? 'project' : 'managed' }
 }
 
-import { injectAutomationMcpServer } from './automation-agent-tools'
-import { injectMemoryArchiveMcpServer } from './memory-archive-agent-tools'
-import { injectGlobalMemoryTools } from './global-memory-agent-tools'
-import { createElectronClaudeRewindEvidencePort } from './agent-rewind-claude-evidence'
-import { injectTaskGraphMcpServer } from './task-graph-agent-tools'
-import { injectAgentPresetMcpServer } from './agent-preset-tools'
 import {
   clearPendingPresetChange,
   evaluateAgentPresetOperationIntents,
@@ -121,7 +109,7 @@ import {
 } from './task-graph-event-converter'
 import { appendGraphEvent } from './project-graph-service'
 import { taskGraphToolKind } from '@profer/project-core'
-import { injectAgentCollaborationMcpServer, registerCollaborationEventBus, stopDelegationsForParent } from './agent-collaboration-tools'
+import { registerCollaborationEventBus, stopDelegationsForParent } from './agent-collaboration-tools'
 import { setHeadlessAgentRunner, getAgentStopCompletionOptions, type AgentStopSource } from './agent-headless-runner-registry'
 import { getAdapter, resolveTitleBaseUrl, fetchTitleWithRetry } from '@profer/core'
 import { resolveEditionBearerToken } from '@profer/edition-contract'
@@ -141,10 +129,6 @@ import {
   getAgentSessionMessages,
   getAgentSessionSDKMessages,
   isAgentSessionForking,
-  truncateSDKMessages,
-  resetClaudeSession,
-  resolveUserUuidFromSDK,
-  rewindFilesFromSnapshot,
   rewindPiSession,
   resetPiSession,
   resolveAgentSessionCwd,
@@ -155,7 +139,6 @@ import { normalizeAgentEndReason } from './agent-end-reason'
 import {
   getAgentWorkspace,
   getEffectiveWorkspaceMcpConfig,
-  getWorkspaceAutoMemoryDir,
   getWorkspaceMemoryArchivePath,
   ensurePluginManifest,
 } from './agent-workspace-manager'
@@ -166,7 +149,6 @@ import { buildRewindNoticePrompt } from './agent-rewind-notice'
 import { prepareRuntimeSkillsSafe } from './global-skill-manager'
 import { buildSkillRoutingNotice, routeSkillsForTask, type SkillRoutingResult, type SkillRoutingSnapshot } from './skill-routing'
 import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
-import { captureSkillToolInventory } from './skill-tool-inventory'
 import { getRuntimeStatus } from './runtime-init'
 import { shouldStartPiHarness } from './pi-harness/feature-gate'
 import { pauseActivePiHarnessRun, settlePiHarnessRun, startPiHarnessRun } from './pi-harness/orchestrator-bridge'
@@ -178,13 +160,12 @@ import { selectAgentPromptMode, type AgentPromptMode } from './agent-prompt-mode
 import { assembleAgentSystemPrompt, appendAgentTaskPrompt } from './agent-prompt-assembly'
 import { resolveAgentSystemPromptPolicy } from './agent-system-prompt-policy'
 import { appendAgentBehaviorUserSteer, resolveAgentBehaviorRole } from './agent-behavior-recipe'
-import { injectPlanningMcpServer } from './planning-agent-tools'
 import { ensurePresetSystemReady, getAgentPresetByReference, resolveSessionPresetReference } from './agent-preset-manager'
 import type { PermissionResult, CanUseToolOptions } from './agent-permission-service'
 import type { ExitPlanPermissionResult } from './agent-exit-plan-service'
 import { createElectronPermissionPort } from './agent-runtime-permission-port'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
-import { applyAgentModelRoutingToEnv, resolveAgentModelRouting } from './agent-model-routing'
+import { resolveAgentModelRouting } from './agent-model-routing'
 
 import { validateToolInput, validateToolPathPlatform, validateWriteTargetParent } from './agent-tool-input-validator'
 import { estimateTokenCount, WRITE_CONTENT_TOKEN_THRESHOLD } from './agent-tool-token-estimator'
@@ -213,35 +194,22 @@ import {
   escapeContextAttr,
   buildReferencedSessionsPrompt,
   DEFAULT_SESSION_TITLE,
-  DEFAULT_MODEL_ID,
   MAX_CONTEXT_MESSAGES,
 } from './agent-prompt-utils'
-import { resolveSDKCliPath } from './agent-sdk-cli-path'
 import { collectAttachedDirectories, collectProductArtifactDirectories, isPathInsideDirectory } from './agent-directory-utils'
 import { resolveHostAgentRuntimeEnv } from './agent-runtime-env-host'
-import { buildAgentSdkEnv } from './agent-sdk-env'
 import type { PiAgentQueryOptions } from './adapters/pi-agent-adapter'
 import type { PiRetryUpdate } from './adapters/pi-retry-control'
-import { buildPiBuiltinTools } from './adapters/pi-builtin-tools'
 import type { PiBuiltinToolsContext, PiBuiltinToolsResult } from './adapters/pi-builtin-tools'
 import { buildPreparedPiTools, preparedPiToolsCollaborationAvailable } from './agent-prepared-pi-tools'
 import { buildPiMcpTools, getMcpPolicyToolName } from './adapters/pi-mcp-tools'
-import { injectClaudeBrowserMcpServer } from './claude-browser-tools'
-import { injectClaudeClipboardMcpServer } from './claude-clipboard-tools'
 import { evaluatePptCapability } from './ppt-capability-gate'
-import { injectAgentImageOutputMcpServer } from './agent-image-output-tools'
-import { injectAgentGptImageMcpServer, isAgentGptImageAvailable } from './agent-gpt-image-tools'
-import { injectAgentSkinMcpServer } from './agent-skin-tools'
 // 授权根组合规则的唯一真相源（与新 runtime 链共用）：project 下图片授权根必须包含会话 storageDir。
 import { composeImageOutputAllowedRoots } from './agent-runtime-product-mcp-injection'
-import { injectAgentPreviewMcpServer } from './agent-preview-tools'
-import { injectVisualizationMcpServer } from './agent-visualization-tools'
 import { agentFilePreviewSessionManager } from './agent-file-preview-session'
-import { injectPptDeliveryMcpServer } from './ppt-delivery-agent-tools'
 import { browserController } from './browser-controller'
 import {
   AgentRunAlreadyActiveError,
-  ensureAgentSessionSdkSettings,
   isBrowserToolName,
   isPartialSDKMessage,
   isXaiChannelAvailableForRuntime,
@@ -416,16 +384,6 @@ export function requireAgentRunWorkspace(input: {
   return workspace
 }
 
-/**
- * project 模式下需要内联下发的 SDK 设置（flag settings 层）。
- *
- * 实现已抽到 `agent-claude-inline-sdk-settings.ts`：runtime 链的 provider preparation（headless /
- * 自动化 / remote / 桌面新链）与旧编排链必须共用同一份对象；放在本文件里会让 preparation 直接
- * import 编排器，经 `agent-service.ts` 的加载期 `new AgentOrchestrator(...)` 形成循环（TDZ）。
- * 这里保留同名导出，调用点与既有引用无需改动。
- */
-export { buildClaudeInlineSdkSettings } from './agent-claude-inline-sdk-settings'
-
 // ===== Shadow Git turn 归属（Phase 2） =====
 
 /**
@@ -436,6 +394,12 @@ export { buildClaudeInlineSdkSettings } from './agent-claude-inline-sdk-settings
  * 否则同一个写入在两条链里会被判成不同来源，回退合并方向会反过来。
  */
 // ===== AgentOrchestrator =====
+
+// 仅无宿主端口时才加载默认实现，其调度器会反向引用 agent-service。
+async function buildPiBuiltinTools(sdk: typeof import('@earendil-works/pi-coding-agent'), context: PiBuiltinToolsContext): Promise<PiBuiltinToolsResult> {
+  const builtin = await import('./adapters/pi-builtin-tools')
+  return builtin.buildPiBuiltinTools(sdk, context)
+}
 
 /**
  * Shadow 采集是旁路事实记录，不能阻塞首字。
@@ -762,23 +726,6 @@ export class AgentOrchestrator {
     const stoppedByUser = this.stoppedBySessions.has(sessionId)
     this.stoppedBySessions.delete(sessionId)
     return stoppedByUser
-  }
-
-  /**
-   * 构建 SDK 环境变量
-   *
-   * 注入 API Key、Base URL、代理、Shell 配置等。
-   * 对 Kimi Coding Plan / MiniMax Coding Plan：使用 Bearer 认证（ANTHROPIC_AUTH_TOKEN）。
-   */
-  private async buildSdkEnv(credentials: {
-    apiKey: string
-    baseUrl: string | undefined
-    provider: ProviderType
-    forceBearerAuth: boolean
-  }): Promise<Record<string, string | undefined>> {
-    // 实现已抽到 `agent-sdk-env.ts`：新链的 provider preparation 与旧链共用同一份完整 SDK env
-    // （PATH / 代理 / 配置隔离目录 / 随包 CLI / Windows shell / ANTHROPIC_* 回流加固）。
-    return buildAgentSdkEnv(credentials)
   }
 
   /**
@@ -1210,10 +1157,13 @@ export class AgentOrchestrator {
   async sendMessage(input: AgentSendInput, callbacks: SessionCallbacks): Promise<void> {
     const credentialPort = this.credentialPort
     const boundSession = this.sessionPort.getMeta(input.sessionId)
-    const agentRuntime = normalizeAgentRuntime(boundSession ? boundSession.agentRuntime : input.agentRuntime)
-    // 内部/headless 入口也不能用请求覆盖已存在会话的内核。拒绝发生在取得 owner 之前。
-    if (boundSession && input.agentRuntime !== undefined && input.agentRuntime !== agentRuntime) {
-      throw new AgentSessionRuntimeMismatchError(agentRuntime, input.agentRuntime)
+    // 必须先判原始来源；不能让旧会话借新建默认值取得执行权。
+    const agentRuntime = assertPiExecution(input.agentRuntime, boundSession && classifyAgentHistory(boundSession.agentRuntime))
+    if (!input.modelId?.trim()) {
+      if (!boundSession?.modelId?.trim() || (input.channelId && input.channelId !== boundSession.channelId)) {
+        throw new AgentExecutionRejectedError('当前会话没有可用的模型绑定，请重新选择渠道和模型。')
+      }
+      input = { ...input, modelId: boundSession.modelId }
     }
     const {
       sessionId,
@@ -1276,7 +1226,6 @@ export class AgentOrchestrator {
     }
     if (input.goalRunId) this.goalRunOwners.set(sessionId, input.goalRunId)
     if (goalIsolated) this.nonPersistingGoalSessions.add(sessionId)
-    ;({ channelId, modelId } = input)
     let resolveCompletion!: () => void
     const completion = new Promise<void>((resolve) => {
       resolveCompletion = resolve
@@ -1375,6 +1324,7 @@ export class AgentOrchestrator {
     // 0.5 清除上一轮中断标记
       input = routePluginModel(`agent:${sessionId}`, input, agentRuntime)
       ;({ channelId, modelId } = input)
+      if (!modelId) throw new Error('路由未返回模型，请重新选择渠道和模型。')
       try {
         this.sessionPort.updateMeta(sessionId, { stoppedByUser: false })
       } catch {
@@ -1469,10 +1419,10 @@ export class AgentOrchestrator {
     if (!isXaiChannelAvailableForRuntime(channel, agentRuntime)) {
       reportPreflightError({
         code: 'invalid_request',
-        title: agentRuntime !== 'pi' ? 'xAI 仅支持 Pi Agent' : 'xAI Agent 尚未开启',
+        title: agentRuntime !== 'pi' ? 'xAI 仅支持 Pi Agent' : 'xAI 渠道已停用',
         message: agentRuntime !== 'pi'
           ? 'xAI 当前仅支持 Pi Agent 运行时，请新建 Pi 会话使用该渠道。'
-          : 'xAI Agent 仍处于实验阶段，请先在 xAI 渠道设置中开启“启用实验性 Agent”。',
+          : '该 xAI 渠道当前已停用，请在渠道设置中启用后再试。',
         actions: [{ key: 's', label: '打开渠道设置', action: 'open_channel_settings' }],
         canRetry: false,
       })
@@ -1502,7 +1452,7 @@ export class AgentOrchestrator {
       sessionId,
       requestSource: 'agent-message',
       channelId,
-      modelId: modelId || DEFAULT_MODEL_ID,
+      modelId,
       provider: channel.provider,
     })
 
@@ -1591,8 +1541,7 @@ export class AgentOrchestrator {
       completeRun(messages, opts)
     }
 
-    // 3. 构建本轮专属 SDK 环境。绝不修改主进程 process.env，避免并发 session 串扰凭证。
-    const configuredModelId = modelId || DEFAULT_MODEL_ID
+    const configuredModelId = modelId
     // 渠道模型上的「1M」勾选决定本轮是否按 1M 上下文处理：
     // true 强开（未验证的网关也允许）、false 强关、缺省按模型 + provider 自动判定。
     // 模型 ID 比较不区分大小写（历史配置里存在 MiniMax-M3 这类写法差异）。
@@ -1604,21 +1553,6 @@ export class AgentOrchestrator {
         provider: channel.provider,
         context1m: context1mPreference,
       })
-    // 模型 ID 变体与 1M beta 必须一起决定，否则会出现「有后缀无 beta」的伪 1M。
-    const sdk1MSelection = resolveAgentSdk1MSelection(configuredModelId, channel.provider, context1mPreference)
-    const oneMillionContextEnabled = sdk1MSelection.oneMillionContextEnabled
-    const effectiveSdkModelId = sdk1MSelection.modelId
-    const initialContextWindow = inferAgentSdkContextWindow(configuredModelId, channel.provider, context1mPreference)
-    if (agentRuntime === 'claude' && initialContextWindow != null) {
-      // 兼容网关可能剥掉 [1m] 后缀或不返回 modelUsage；启动时先同步本轮最终窗口。
-      this.eventPort.emit(sessionId, {
-        kind: 'profer_event',
-        event: { type: 'context_window', contextWindow: initialContextWindow },
-      })
-    }
-    let sdkEnv = await this.buildSdkEnv(runtimeCredentials)
-    applyAgentModelRoutingToEnv(sdkEnv, modelRouting)
-
     // 4. 读取已有的 SDK session ID（用于 resume）
     const sessionMeta = this.sessionPort.getMeta(sessionId)
     // Goal 只使用自己的 runtime session；普通会话的 SDK session 不得作为 resume 来源。
@@ -1640,49 +1574,12 @@ export class AgentOrchestrator {
 
     // 6. 状态初始化
     const accumulatedMessages: SDKMessage[] = []
-    let resolvedModel = modelId || DEFAULT_MODEL_ID
+    let resolvedModel = modelId
     let agentCwd: string | undefined
     /** 会话私有数据目录（storageDir）：project 下在中央目录，永不等于 cwd。 */
     let agentStorageDir: string | undefined
     let workspaceSlug: string | undefined
     let workspace: import('@profer/shared').AgentWorkspace | undefined
-
-      // 8. Claude runtime 才需要验证其 bundled CLI；Pi 是 in-process runtime。
-      const skillToolInventory = captureSkillToolInventory(await import('@anthropic-ai/claude-agent-sdk'))
-      const sdk = skillToolInventory.sdk
-      const cliPath = agentRuntime === 'claude' ? resolveSDKCliPath() : undefined
-
-      if (agentRuntime === 'claude' && (!cliPath || !existsSync(cliPath))) {
-        const subpkg = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`
-        console.error(`[Agent 编排] SDK native binary 不存在: ${cliPath}`)
-        reportPreflightError({
-          code: 'claude_binary_not_found',
-          title: 'Claude 核心未就绪',
-          message:
-            '应用安装包里缺少 Claude Agent SDK 的核心可执行文件（claude.exe）。这通常是打包时未包含当前平台的 SDK 组件导致。请重新下载最新安装包，或提交 issue 告知我们。',
-          details: [`缺失文件: ${cliPath}`, `需要的子包: ${subpkg}`],
-          actions: [
-            {
-              key: 'd',
-              label: '下载最新安装包',
-              action: 'open_external',
-              payload: 'https://profer.cn/download',
-            },
-            {
-              key: 'i',
-              label: '报告问题',
-              action: 'open_external',
-              payload: 'https://github.com/Yuan-lai-ru-ci/Profer/issues/new',
-            },
-          ],
-          canRetry: false,
-        })
-        return
-      }
-
-      console.log(
-        `[Agent 编排] 启动 ${agentRuntime} runtime — ${agentRuntime === 'claude' ? `binary: ${cliPath}` : 'in-process Pi'}，模型: ${modelId || DEFAULT_MODEL_ID}, resume: ${existingSdkSessionId ?? '无'}`,
-      )
 
       // 确定 Agent 工作目录（cwd 与 storageDir 是两种语义，统一由 session-manager 解析）
       // 无工作区的历史会话仍按既有语义回落 `homedir()`；有工作区但解析不到已在入口拒绝（不会走到这里）。
@@ -1716,36 +1613,6 @@ export class AgentOrchestrator {
       const sessionWriteLayout = workspaceSlug ? resolveAgentSessionWriteLayout(workspaceSlug, sessionId) : undefined
       const agentSessionStorageDir = sessionWriteLayout?.storageDir ?? agentStorageDir
 
-      // 9.5 确保 SDK 项目设置（plansDirectory → 会话存储目录内的 .context）
-      // project 下 cwd 是用户项目根：写 `<root>/.claude/settings.json` 会覆盖用户自己的 Claude
-      // 配置并把 `.claude/` 留在仓库里，因此目标改成 storageDir（managed 下两者相同，行为不变）。
-      // 但 SDK 只从 **cwd** 读 `.claude/settings.json`，所以 project 下必须把同一组设置以内联对象
-      // （`queryOptions.settings` → flag settings 层）交给 provider，否则 plansDirectory /
-      // autoMemoryDirectory / skipWebFetchPreflight 全部对 SDK 惰性（P1-8）。
-      let claudeInlineSdkSettings: ClaudeAgentQueryOptions['settings'] | undefined
-      {
-        // project 用「相对项目根」的合法相对路径；managed / 无工作区仍是 `.context`。
-        const plansDirectory = sessionWriteLayout ? sessionWriteLayout.plansDirectory : '.context'
-        const autoMemoryDirectory = workspaceSlug ? getWorkspaceAutoMemoryDir(workspaceSlug) : undefined
-        const { settingsPath, wrote } = ensureAgentSessionSdkSettings({
-          storageDir: agentSessionStorageDir ?? agentCwd,
-          plansDirectory,
-          autoMemoryDirectory,
-        })
-        claudeInlineSdkSettings = buildClaudeInlineSdkSettings({
-          projectMode: workspace?.storageMode === 'project',
-          plansDirectory,
-          autoMemoryDirectory,
-        })
-        if (wrote) {
-          console.log(`[Agent 编排] 已设置 SDK settings (${settingsPath}): plansDirectory, skipWebFetchPreflight, autoMemoryDirectory`)
-        }
-        if (claudeInlineSdkSettings) {
-          console.log(`[Agent 编排] SDK settings 内联透传（project 下的 cwd 不是 storageDir）: ${Object.keys(claudeInlineSdkSettings).join(', ')}`)
-        }
-      }
-
-      // Pi/Claude 都要求 Write 不能隐式创建父目录；计划目录同样建在会话存储目录内。
       // 注意：project 下 plansDir 不在 cwd 之内，不能再用 join(agentCwd, '.context', 'plan')。
       const agentPlansDir = sessionWriteLayout?.plansDir
       if (agentPlansDir && !existsSync(agentPlansDir)) mkdirSync(agentPlansDir, { recursive: true })
@@ -1830,99 +1697,17 @@ export class AgentOrchestrator {
       const disabledToolGroups = new Set(presetPolicy.disabledToolGroups)
       const disabledTools = presetPolicy.disabledTools ? [...presetPolicy.disabledTools] : undefined
       const goalProposal = manualTurn && !disabledTools?.includes('propose_goal') ? input.goalProposal : undefined
-      if (presetPolicy.skipMemoryReadOnce || disabledToolGroups.has('memory')) {
-        claudeInlineSdkSettings = { ...claudeInlineSdkSettings, autoMemoryEnabled: false }
-      }
-      // Claude 原生工具不经过 in-process MCP，必须通过 SDK disallowedTools 同步硬禁用。
-      const disabledClaudeTools: string[] = [
+      const disallowedTools: string[] = [
         ...AGENT_PRESET_CAPABILITY_GROUPS
           .filter((group) => presetPolicy.disabledToolGroups.includes(group.id))
           .flatMap((group) => group.toolNames),
         ...(disabledTools ?? []),
       ].filter((name) => name === 'WebSearch' || name === 'WebFetch')
         .filter((name, index, names) => names.indexOf(name) === index)
-      if (presetPolicy.skipDelegationOnce) disabledClaudeTools.push('Agent', 'Task')
+      if (presetPolicy.skipDelegationOnce) disallowedTools.push('Agent', 'Task')
       const mcpServers = promptMode === 'light' ? {} : this.buildMcpServers(sessionId, workspaceSlug, presetPolicy.allowedMcpServerNames ? [...presetPolicy.allowedMcpServerNames] : undefined)
       // 先建立运行策略快照，再执行异步 MCP 注入，避免初始化期间的队列消息失去预设过滤。
       this.activePresetPolicies.set(sessionId, withLoadedMcpServerNames(presetPolicy, Object.keys(mcpServers)))
-      if (promptMode === 'standard') {
-        if (!disabledToolGroups.has('automation')) {
-          await injectAutomationMcpServer(
-            sdk,
-            mcpServers,
-            {
-            ...runToolContext,
-            sessionId,
-            channelId,
-            modelId,
-            workspaceId,
-            triggeredBy: input.triggeredBy as 'user' | 'automation' | undefined,
-            },
-            disabledTools,
-          )
-        }
-        if (!disabledToolGroups.has('memory')) {
-          await injectGlobalMemoryTools(sdk, mcpServers, disabledTools)
-          await injectMemoryArchiveMcpServer(
-            sdk,
-            mcpServers,
-            {
-            ...runToolContext,
-            memoryArchivePath: workspaceSlug ? getWorkspaceMemoryArchivePath(workspaceSlug) : undefined,
-            workspaceSlug,
-            },
-            disabledTools,
-          )
-        }
-        if (!disabledToolGroups.has('collaboration')) {
-          await injectAgentCollaborationMcpServer(
-            sdk,
-            mcpServers,
-            {
-            ...runToolContext,
-            sessionId,
-            channelId,
-            modelId,
-            workspaceId,
-            permissionMode: presetPolicy.permissionMode,
-            triggeredBy: input.triggeredBy,
-            },
-            disabledTools,
-          )
-        }
-        if (!disabledToolGroups.has('task-graph')) {
-          await injectTaskGraphMcpServer(sdk, mcpServers, { ...runToolContext, sessionId }, disabledTools)
-        }
-        if (agentRuntime === 'claude' && input.reportGoalResult) {
-          await injectGoalMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            iteration: input.goalIteration ?? 0,
-            report: input.reportGoalResult,
-          })
-        }
-        // 非 Goal 轮次：允许模型提议「这件事值得开一个 Goal」，用户确认后才创建。
-        if (agentRuntime === 'claude' && goalProposal) {
-          await injectGoalProposalMcpServer(sdk, mcpServers, { sessionId, ...goalProposal })
-        }
-        await injectAgentPresetMcpServer(sdk, mcpServers, {
-          ...runToolContext,
-          sessionId,
-          workspaceSlug,
-          source: presetOperationSource,
-          allowedOperations: allowedPresetOperations,
-          currentPresetReference,
-          userMessage,
-          pendingChange: userConfirmedPresetChange ? pendingPresetChange : undefined,
-        })
-        if (agentRuntime === 'claude' && !disabledToolGroups.has('automation')) {
-          await injectPlanningMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            sessionId,
-            workspaceId,
-            disabledTools,
-          })
-        }
-      }
       // 本地图片输出只在受工作区授权的会话注册；没有 workspace 的 cwd 是 homedir，不能默认授权整个用户目录。
       const attachedPreviewRoots = collectAttachedDirectories({
         extraDirs: additionalDirectories,
@@ -1962,88 +1747,7 @@ export class AgentOrchestrator {
       const emitVisualizationUpdate = (record: import('@profer/shared').VisualizationRecord): void => {
         this.eventPort.emit(sessionId, { kind: 'profer_event', event: { type: 'visualization_updated', sessionId, record } })
       }
-      if (promptMode === 'standard') {
-        if (agentRuntime === 'claude' && workspaceSlug && agentCwd && !disabledToolGroups.has('preview')) {
-          await injectVisualizationMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            sessionId, agentCwd, storageDir: agentSessionVisualizationsDir(sessionId), allowedRoots: previewAllowedRoots, onUpdate: emitVisualizationUpdate, assertCanPresent: assertCanPresentVisualization,
-          }, disabledTools)
-        }
-        if (agentRuntime === 'claude' && !disabledToolGroups.has('preview')) {
-          await injectAgentPreviewMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            sessionId,
-            agentCwd: workspaceSlug ? agentCwd : '',
-            allowedRoots: previewAllowedRoots,
-            onRequest: (event) => this.previewPort.open(event),
-            onInspectRequest: (request) => this.previewPort.inspect(request),
-          }, disabledTools)
-        }
-        if (agentCwd && imageOutputAllowedRoots.length > 0 && !disabledToolGroups.has('image')) {
-          await injectAgentImageOutputMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            agentCwd,
-            storageDir: agentSessionStorageDir,
-            allowedRoots: imageOutputAllowedRoots,
-          }, disabledTools)
-          if (agentRuntime === 'claude' && isAgentGptImageAvailable()) {
-            await injectAgentGptImageMcpServer(sdk, mcpServers, {
-              ...runToolContext,
-              sessionId,
-              agentCwd,
-              storageDir: agentSessionStorageDir,
-              allowedRoots: imageOutputAllowedRoots,
-              onGenerationUpdate: emitImageGenerationUpdate,
-            }, disabledTools)
-          }
-        }
-        if (skinInstallAllowed && agentCwd && imageOutputAllowedRoots.length > 0) {
-          const skinContext = buildLegacySkinToolContext({
-            agentCwd,
-            // 生成图在 storageDir：skin 参考图授权必须带上它，否则 project 下判越权。
-            storageDir: agentSessionStorageDir,
-            allowedRoots: imageOutputAllowedRoots,
-            workspaceSlug,
-          })
-          if (agentRuntime === 'claude' && skinContext) {
-            await injectAgentSkinMcpServer(sdk, mcpServers, { ...runToolContext, ...skinContext }, disabledTools)
-          }
-        }
-        if (pptCapabilityActive) {
-          await injectPptDeliveryMcpServer(sdk, mcpServers, disabledTools)
-        }
-
-        // Claude 通过 in-process MCP 使用与 Pi 相同的受管浏览器 controller；Pi 在后续分支注册 customTools。
-        if (agentRuntime === 'claude' && !disabledToolGroups.has('clipboard')) {
-          await injectClaudeClipboardMcpServer(sdk, mcpServers, disabledTools)
-        }
-        if (agentRuntime === 'claude' && !disabledToolGroups.has('browser')) {
-          await injectClaudeBrowserMcpServer(sdk, mcpServers, {
-            ...runToolContext,
-            sessionId,
-            workspaceId,
-            agentCwd,
-            allowedRoots: [
-              ...new Set(
-                [
-              workspaceId ? agentCwd : undefined,
-                  ...collectAttachedDirectories({
-                    extraDirs: additionalDirectories,
-                    sessionMeta,
-                    workspaceSlug,
-                  }),
-                  ...collectProductArtifactDirectories(),
-                ].filter((root): root is string => typeof root === 'string' && root.length > 0),
-              ),
-            ],
-            executionSource: input.triggeredBy ?? 'user',
-            disabledTools,
-          })
-        }
-
-      }
-
-      const pluginTools = promptMode === 'light' ? [] : await buildPluginAgentTools(sdk, mcpServers, (server, tool) =>
+      const pluginTools = promptMode === 'light' ? [] : await buildPluginAgentTools((server, tool) =>
         isEffectiveAgentPresetMcpServerAllowed(presetPolicy, server)
         && !disabledTools?.includes(tool)
         && !disabledTools?.includes(`mcp__${server}__${tool}`),
@@ -2169,8 +1873,7 @@ export class AgentOrchestrator {
           ].filter((root): root is string => typeof root === 'string' && root.length > 0),
         ),
       ]
-      // Claude SDK 原生接收 mcpServers；Pi 必须将同一配置连接后转换为 customTools。
-      // 在这里复用已完成的 Profer MCP 注入和过滤流程，避免两套配置来源漂移。
+      // 将预设允许的外部 MCP 与 Pi 内置工具装配到同一份最终工具集。
       let piCollaborationAvailable: boolean | undefined
       const piCustomTools =
         agentRuntime === 'pi' && promptMode === 'standard'
@@ -2427,10 +2130,10 @@ export class AgentOrchestrator {
 
       // 13. 构建 Adapter 查询选项
       // 检测用户选用的模型是否为 Claude 系列，决定 SubAgent 是否使用独立模型分层
-      const claudeAvailable = (modelId || DEFAULT_MODEL_ID).toLowerCase().includes('claude')
+      const claudeAvailable = modelId.toLowerCase().includes('claude')
       const maxTurns = appSettings.agentMaxTurns && appSettings.agentMaxTurns > 0 ? appSettings.agentMaxTurns : undefined
       const promptPolicy = resolveAgentSystemPromptPolicy(appSettings)
-      const selectedModelId = modelId || DEFAULT_MODEL_ID
+      const selectedModelId = modelId
       const allAdditionalDirectories = collectAttachedDirectories({
         extraDirs: additionalDirectories,
         sessionMeta,
@@ -2441,9 +2144,7 @@ export class AgentOrchestrator {
       const skillRouting = await prepareAgentSkillRouting({
         projection: runtimeSkills,
         policy: skillRoutingPolicy,
-        toolNames: agentRuntime === 'pi'
-          ? ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', ...(piCustomTools?.map(getMcpPolicyToolName) ?? [])]
-          : await skillToolInventory.getToolNames(mcpServers, skillRoutingPolicy),
+        toolNames: buildPiSkillToolNames(piCustomTools?.map(tool => ({ name: getMcpPolicyToolName(tool) })), skillRoutingPolicy),
       })
       resolveSkillRouting(skillRouting.snapshot)
       const routedSkills: SkillRoutingResult = promptMode === 'light'
@@ -2468,13 +2169,8 @@ export class AgentOrchestrator {
         : buildPiAdditionalDirectoriesPrompt(allAdditionalDirectories, projectCandidates, { projectRoot })
       // Pi runtimeEnv 与旧链同源：宿主状态 / 登录 shell 快照 / 平台判定的唯一实现在
       // `agent-runtime-env-host.ts`（新链 provider preparation 调用同一个函数）。
-      const piRuntimeEnv = agentRuntime === 'pi'
-        ? await resolveHostAgentRuntimeEnv({ sessionId, cwd: agentCwd })
-        : undefined
-      const promptShellPath = agentRuntime === 'pi'
-        ? piRuntimeEnv?.shellPath
-        : process.env.SHELL
-          ?? (process.platform === 'win32' ? undefined : process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh')
+      const piRuntimeEnv = await resolveHostAgentRuntimeEnv({ sessionId, cwd: agentCwd })
+      const promptShellPath = piRuntimeEnv.shellPath
       const promptAssembly = assembleAgentSystemPrompt({
         mode: promptMode,
         runtime: agentRuntime,
@@ -2552,12 +2248,9 @@ export class AgentOrchestrator {
         agentRuntime,
         prompt: finalPrompt,
         // Pi must receive the channel model unchanged: Claude's `[1m]` suffix is not a provider model ID.
-        model: agentRuntime === 'pi' ? selectedModelId : effectiveSdkModelId,
+        model: selectedModelId,
         cwd: agentCwd,
         onFileChangeObserved,
-        ...(agentRuntime === 'claude' && { sdkCliPath: cliPath, env: sdkEnv, rewindEvidence: createElectronClaudeRewindEvidencePort() }),
-        // project 下把 storageDir 那份设置内联给 SDK（flag settings 层）；managed 不传，走 cwd 文件。
-        ...(agentRuntime === 'claude' && claudeInlineSdkSettings && { settings: claudeInlineSdkSettings }),
         ...(agentRuntime === 'pi' && {
           ...buildPiRuntimeCredentialOptions(channelId, runtimeCredentials),
           channelId,
@@ -2666,8 +2359,7 @@ export class AgentOrchestrator {
         allowDangerouslySkipPermissions: !canUseTool,
         canUseTool,
         ...sdkAllowedTools,
-        ...(disabledClaudeTools.length > 0 && { disallowedTools: disabledClaudeTools }),
-        // Claude 默认沿用 claude_code preset；Profer 只追加本轮按能力与策略组装的 prompt。
+        ...(disallowedTools.length > 0 && { disallowedTools }),
         systemPrompt: promptAssembly.systemPrompt,
         resumeSessionId: existingSdkSessionId,
         onRuntimeMessage: runFacts && input.onRuntimeMessage
@@ -2695,11 +2387,6 @@ export class AgentOrchestrator {
         ...(appSettings.agentMaxBudgetUsd != null &&
           appSettings.agentMaxBudgetUsd > 0 && {
           maxBudgetUsd: appSettings.agentMaxBudgetUsd,
-        }),
-        // 按本轮最终 1M 选择注入 beta；用户显式开启未知模型时同样生效。
-        ...(agentRuntime === 'claude' &&
-          oneMillionContextEnabled && {
-          betas: ['context-1m-2025-08-07'] as SdkBeta[],
         }),
         onStderr: (data: string) => {
           stderrChunks.push(data)
@@ -2825,13 +2512,10 @@ export class AgentOrchestrator {
         channelId,
         provider: channel.provider,
         configuredModelId,
-        effectiveSdkModelId,
-        oneMillionContextEnabled,
-        betaCount: oneMillionContextEnabled ? 1 : 0,
+        context1m: context1mPreference,
         authMode: runtimeCredentials.forceBearerAuth ? 'bearer' : 'api-key',
         agentUrlOrigin: agentUrlForLog?.origin ?? 'invalid',
         agentUrlPathname: agentUrlForLog?.pathname ?? '',
-        appProxyEnabled: Boolean(sdkEnv.HTTP_PROXY || sdkEnv.HTTPS_PROXY),
       })
 
       let relayTokenRecoveryAttempted = false
@@ -2858,11 +2542,7 @@ export class AgentOrchestrator {
         if (!nextCredentials.ok) return false
 
         runtimeCredentials = nextCredentials.credentials
-        sdkEnv = await this.buildSdkEnv(runtimeCredentials)
-        if (agentRuntime === 'claude') queryOptions.env = sdkEnv
-        if (agentRuntime === 'pi') {
-          Object.assign(queryOptions, buildPiRuntimeCredentialOptions(channelId, runtimeCredentials))
-        }
+        Object.assign(queryOptions, buildPiRuntimeCredentialOptions(channelId, runtimeCredentials))
         console.warn('[Agent 编排] 模型数据面失败，已切换到 Relay 重试')
         return true
       }
@@ -2978,7 +2658,7 @@ export class AgentOrchestrator {
               plugins: skillRuntimeOptions.plugins,
               skills: skillRuntimeOptions.skills,
               allowedTools: sdkAllowedTools.allowedTools,
-              disallowedTools: disabledClaudeTools,
+              disallowedTools,
             },
           }, queryOptions)
           // preparation 返回到调用方也有一次 await；此间的 stop 不能让 lazy adapter 重新启动。
@@ -3448,7 +3128,7 @@ export class AgentOrchestrator {
                   console.log(`[Agent 编排] 自动重试决策:`, {
                     sessionId,
                     channelId,
-                    modelId: modelId || DEFAULT_MODEL_ID,
+                    modelId,
                     provider: channel.provider,
                     httpStatus: originalError.match(/\b(?:API Error:|HTTP)\s*(\d{3})/i)?.[1] ?? 'unknown',
                     typedErrorCode: typedError.code,
@@ -4284,17 +3964,7 @@ export class AgentOrchestrator {
 
   // ===== 快照回退 =====
 
-  /**
-   * 回退会话到指定消息点
-   *
-   * 1. 直接从 SDK JSONL 的 file-history-snapshot 恢复文件到目标时刻的状态
-   * 2. 截断 Profer JSONL 到 assistantMessageUuid（inclusive）
-   * 3. 记录 resumeAtMessageUuid，下次发消息时 SDK 从该点分支继续
-   *
-   * 文件恢复通过解析 SDK JSONL 中的快照完成，无需运行中的 Query。
-   * 文件恢复失败时仍然截断对话（优雅降级）。
-   * 省略 `assistantMessageUuid` 时清空整段对话（见 `resetClaudeSession`）。
-   */
+  /** 仅回退已确认归属的 Pi 会话，省略锚点时回到会话起点。 */
   async rewindSession(sessionId: string, assistantMessageUuid?: string): Promise<RewindSessionResult> {
     if (this.ownership.isParked(sessionId)) await this.ownership.detachParkedChannel(sessionId)
     // 0. 阻止运行中会话回退（JSONL 并发写入会损坏文件）
@@ -4306,119 +3976,10 @@ export class AgentOrchestrator {
     if (!sessionMeta) {
       throw new Error(`Agent 会话不存在: ${sessionId}`)
     }
-    const isPiSession = normalizeAgentRuntime(sessionMeta.agentRuntime) === 'pi'
-    // Pi 使用自己的 session artifact + entry binding，不依赖 Claude SDK session ID。
-    // 旧会话若尚未生成映射，会在 rewindPiSession 内返回可操作的恢复提示。
-    if (isPiSession) {
-      return assistantMessageUuid
-        ? rewindPiSession(sessionId, assistantMessageUuid, sessionMeta)
-        : resetPiSession(sessionId, sessionMeta)
-    }
-    // 没有锚点（首轮就失败）：清空整段对话，回到会话起点
-    if (!assistantMessageUuid) {
-      return resetClaudeSession(sessionId, sessionMeta)
-    }
-    // sdkSessionId 只影响「文件恢复」和「resume 截断点」：对话截断本身只看 Profer JSONL。
-    // 所以缺失时降级为「只截断对话」而不是直接拒绝（例如 session-not-found 恢复过它的会话）。
-    const sdkSessionId = sessionMeta.sdkSessionId
-    // 0.5 从 SDK session JSONL 解析对应的 user message UUID（rewindFiles 需要）
-    // 两种路径语义不能混用：storageDir 只用于定位会话私有数据（SDK JSONL / 备份目录），
-    // cwd 是快照里相对路径的基准与允许写入根。project 下 cwd = 项目根，storageDir = 中央会话目录；
-    // 把 storageDir 当 cwd 会让「回退到此处」把文件恢复到中央目录（P1-1）。
-    let storageDir: string | undefined
-    let rewindCwd: string | undefined
-    let workspaceSlug: string | undefined
-    if (sessionMeta.workspaceId) {
-      const ws = getAgentWorkspace(sessionMeta.workspaceId)
-      if (ws) {
-        workspaceSlug = ws.slug
-        storageDir = getAgentSessionWorkspacePath(ws.slug, sessionMeta.id)
-        try {
-          rewindCwd = resolveAgentSessionCwd(ws.slug, sessionMeta.id)
-        } catch (error) {
-          // 项目目录已不可用：绝不让文件恢复回落到用户主目录执行，只降级文件恢复。
-          console.warn(`[Agent 编排] 回退: 无法解析会话 cwd，将跳过文件恢复: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
-    }
-    const userMessageUuid = sdkSessionId
-      ? resolveUserUuidFromSDK(sdkSessionId, assistantMessageUuid, storageDir, sessionMeta.forkSourceSdkSessionId)
-      : undefined
-    console.log(
-      `[Agent 编排] 回退: 解析 user uuid=${userMessageUuid || '未找到'} (assistant uuid=${assistantMessageUuid}, forkSource=${sessionMeta.forkSourceSdkSessionId ?? 'none'})`,
-    )
-
-    // 1. 文件恢复：直接从 SDK JSONL 的 file-history-snapshot 恢复，无需临时 Query
-    let fileRewindResult:
-      | {
-          canRewind: boolean
-          error?: string
-          filesChanged?: string[]
-          insertions?: number
-          deletions?: number
-        }
-      | undefined
-    if (!sdkSessionId) {
-      // 没有 SDK session 就没有 file-history-snapshot，只能降级；对话仍按下方完整截断
-      console.log(`[Agent 编排] 回退: 会话没有 SDK session ID，跳过文件恢复`)
-      fileRewindResult = { canRewind: false, error: '会话没有 SDK session ID，文件未回退' }
-    } else if (userMessageUuid === '__LAST_TURN__') {
-      // 最后一个 turn：当前文件系统已是该 turn 完成后的状态，无需回退文件
-      console.log(`[Agent 编排] 回退: 最后一个 turn，跳过文件恢复`)
-      fileRewindResult = { canRewind: true, filesChanged: [] }
-    } else if (userMessageUuid) {
-      try {
-        // 确定 cwd（快照相对路径的基准 + 允许写入根）：project 下是项目根，managed 下是会话目录。
-        // 会话有 workspaceId 但解析不到（工作区被移除 / 项目目录被移走）时明确降级，
-        // 绝不回落到用户主目录当 cwd —— 否则快照恢复会去改 ~ 下的同名相对路径。
-        const cwd = rewindCwd ?? (sessionMeta.workspaceId ? undefined : homedir())
-        if (!cwd) throw new Error('项目目录不可用，文件未回退')
-        // 收集附加目录（必须与 sendMessage 中传给 SDK 的 additionalDirectories 一致，
-        // 否则会话级 attachedDirectories 内的文件会因路径越界检查被静默跳过）
-        const rewindAttachedDirs = collectAttachedDirectories({
-          sessionMeta,
-          workspaceSlug,
-        })
-        console.log(
-          `[Agent 编排] 回退: 直接从 snapshot 恢复文件 (cwd=${cwd}, forkSource=${sessionMeta.forkSourceSdkSessionId ?? 'none'}, attachedDirs=${rewindAttachedDirs.length})`,
-        )
-        fileRewindResult = rewindFilesFromSnapshot(
-          sdkSessionId,
-          userMessageUuid,
-          cwd,
-          storageDir,
-          sessionMeta.forkSourceSdkSessionId,
-          rewindAttachedDirs,
-        )
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err)
-        console.warn('[Agent 编排] 文件恢复失败，继续截断对话:', errMsg)
-        if (err instanceof Error && err.stack) console.warn('[Agent 编排] 文件恢复错误堆栈:', err.stack)
-        fileRewindResult = { canRewind: false, error: errMsg }
-      }
-    } else {
-      fileRewindResult = {
-        canRewind: false,
-        error: '无法从 SDK session 中解析 user message UUID',
-      }
-    }
-
-    // 2. 截断 Profer JSONL
-    const kept = truncateSDKMessages(sessionId, assistantMessageUuid)
-
-    // 3. 记录 resumeAtMessageUuid，下次发消息时 SDK 从此点继续。
-    //    没有 sdkSessionId 时不存在可 resume 的 SDK 会话（清掉残留值），
-    //    下一轮会作为新 SDK 会话按已截断的 Profer 历史回填上下文。
-    this.sessionPort.updateMeta(sessionId, {
-      resumeAtMessageUuid: sdkSessionId ? assistantMessageUuid : undefined,
-    })
-
-    console.log(`[Agent 编排] 回退完成: sessionId=${sessionId}, 保留 ${kept.length} 条消息, 文件恢复=${fileRewindResult?.canRewind ?? '跳过'}`)
-
-    return {
-      remainingMessages: kept.length,
-      fileRewind: fileRewindResult,
-    }
+    assertPiExecution('pi', classifyAgentHistory(sessionMeta.agentRuntime))
+    return assistantMessageUuid
+      ? rewindPiSession(sessionId, assistantMessageUuid, sessionMeta)
+      : resetPiSession(sessionId, sessionMeta)
   }
 
   /** 中止所有活跃的 Agent 会话（应用退出时调用） */

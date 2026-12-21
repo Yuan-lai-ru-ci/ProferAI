@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Type } from 'typebox'
-import type { AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import {
   INSPECT_VISUALIZATION_DESCRIPTION,
@@ -85,7 +84,7 @@ async function execute(context: CoreVisualizationToolContext, name: CoreVisualiz
   return { content: [{ type: 'text' as const, text: JSON.stringify(content) }], details: { visualization: content.record } }
 }
 
-/** Pi 与 Claude 共用同一执行与结果契约；预设禁用时不注入。 */
+/** Pi 唯一注册入口；预设禁用时不注入。 */
 export async function loadCorePiVisualizationTools(context: CoreVisualizationToolContext): Promise<ToolDefinition[]> {
   const sdk = await import('@earendil-works/pi-coding-agent')
   return CORE_VISUALIZATION_TOOL_NAMES.filter(name => enabled(context, name)).map(name => sdk.defineTool({
@@ -96,18 +95,4 @@ export async function loadCorePiVisualizationTools(context: CoreVisualizationToo
       return await execute(context, name, input, typeof toolCallId === 'string' && toolCallId ? toolCallId : randomUUID())
     },
   }))
-}
-
-export async function createCoreClaudeVisualizationMcpServer(
-  sdk: Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'tool' | 'createSdkMcpServer'>,
-  context: CoreVisualizationToolContext,
-) {
-  return sdk.createSdkMcpServer({
-    name: CORE_VISUALIZATION_MCP_SERVER_NAME,
-    version: '1.0.0',
-    tools: CORE_VISUALIZATION_TOOL_NAMES.filter(name => enabled(context, name)).map(name => sdk.tool(
-      name, descriptions[name], schemas[name].shape as AnyZodRawShape,
-      async input => await execute(context, name, input, randomUUID()),
-    )),
-  })
 }

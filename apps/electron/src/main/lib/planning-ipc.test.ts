@@ -37,6 +37,14 @@ describe('Planning IPC 注册（结构检查）', () => {
     expect(windowSource).not.toContain('http://127.0.0.1:5173')
   })
 
+  test('START_TODO_AGENT 显式拒绝非 Pi 引擎，不默认套用 claude/设置', () => {
+    const start = source.slice(source.indexOf("handle(PLANNING_IPC_CHANNELS.START_TODO_AGENT"), source.indexOf("handle(PLANNING_IPC_CHANNELS.UPDATE_TODO"))
+    expect(start).toContain('assertPiExecution(input.agentRuntime)')
+    expect(start).toContain('assertPiExecution(input.agentRuntime, classifyAgentHistory(target?.agentRuntime))')
+    expect(start).not.toContain("agentRuntime !== 'claude'")
+    expect(start).not.toContain('getSettings()')
+  })
+
   test('ipc.ts 只保留注册入口', () => {
     expect(source).toContain('export function registerPlanningIpc(): void')
     expect(ipc).toContain('registerPlanningIpc()')

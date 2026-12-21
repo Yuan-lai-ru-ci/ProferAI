@@ -1301,8 +1301,7 @@ export function getAgentSessionWorkspacePath(workspaceSlug: string, sessionId: s
 /**
  * 获取 SDK 隔离配置目录路径
  *
- * 用于设置 CLAUDE_CONFIG_DIR 环境变量，让 SDK 读取独立的配置文件，
- * 而不是用户的 ~/.claude.json，实现 Profer 与 Claude Code CLI 的配置隔离。
+ * 保持既有 sdk-config 路径，供 Pi 会话存储和历史数据读取使用。
  *
  * 如果目录不存在则自动创建。
  *

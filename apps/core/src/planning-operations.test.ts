@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { Database } from 'bun:sqlite'
 import { createCoreAgentRuntime } from './runtime'
 import { closeCoreServer, createCoreServer, listenCoreServer } from './server'
 
@@ -89,6 +90,80 @@ describe('Core-owned Planning protocol', () => {
       expect(saved?.reminders.map(r => r.triggerAt).sort()).toEqual([startAt, draft.dueAt])
       expect(f.runtime.planning.listTodoExecutions('pending')).toHaveLength(1)
       expect(f.runtime.sessions.list()).toHaveLength(0)
+    } finally { await f.close() }
+  })
+
+  test('startTodoAgent 显式 claude/无效引擎在写入前拒绝，省略引擎新建 Pi 会话', async () => {
+    const f = await fixture()
+    try {
+      const workspace = f.runtime.workspaces.createManaged('engine')
+      f.runtime.createChannel({ id: 'planning-channel', name: 'fixture', provider: 'openai', apiKey: 'fixture', models: [{ id: 'model', name: 'model', enabled: true }] })
+      const session = f.runtime.sessions.create({ title: 'Planning fixture', workspaceId: workspace.id, runtime: 'pi' })
+      const created = await f.call('createTodo', [{ title: 'Engine task', workspaceId: workspace.id, sessionId: session.id, reminders: [] }])
+      const todo = created.body.result as { id: string; updatedAt: number }
+      const base = { todoId: todo.id, workspaceId: workspace.id, channelId: 'planning-channel', modelId: 'model', expectedUpdatedAt: todo.updatedAt }
+      const before = f.runtime.sessions.list().length
+      for (const agentRuntime of ['claude', 'bogus'] as const) {
+        const rejected = await f.call('startTodoAgent', [{ ...base, agentRuntime }])
+        expect(rejected.status).toBe(400)
+      }
+      expect(f.runtime.sessions.list()).toHaveLength(before)
+      expect(f.runtime.planning.getTodo(todo.id)?.lastExecutionSessionId).toBeUndefined()
+      // 非 Pi 目标会话同样拒绝，不新建会话
+      const claude = f.runtime.sessions.create({ title: 'legacy', workspaceId: workspace.id, runtime: 'pi' })
+      f.runtime.sessions.updateMeta(claude.id, { agentRuntime: 'claude' as never })
+      const target = await f.call('startTodoAgent', [{ ...base, targetSessionId: claude.id }])
+      expect(target.status).toBe(400)
+      expect(f.runtime.sessions.list()).toHaveLength(before + 1)
+      // 省略引擎：新建的会话是 Pi
+      const started = await f.call('startTodoAgent', [base])
+      expect(started.status).toBe(200)
+      const result = started.body.result as { session: { id: string } }
+      expect(f.runtime.sessions.getMeta(result.session.id)?.agentRuntime).toBe('pi')
+    } finally { await f.close() }
+  })
+
+  test('有效的新 Todo 预约省略引擎时按 Pi 落盘；旧目标缺失时不把预约升级或派发', async () => {
+    const f = await fixture()
+    try {
+      const workspace = f.runtime.workspaces.createManaged('todo-legacy')
+      f.runtime.createChannel({ id: 'todo', name: 'fixture', provider: 'openai', apiKey: 'fixture', models: [{ id: 'model', name: 'model', enabled: true }] })
+      const first = await f.call('createTodo', [{ title: '旧目标', workspaceId: workspace.id, reminders: [] }])
+      expect(first.status).toBe(200)
+      const todo = first.body.result as { id: string; updatedAt: number }
+      const startAt = Date.now() + 1_000
+      const target = { channelId: 'todo', modelId: 'model' }
+      const retry = await f.call('updateTodo', [{ id: todo.id, expectedUpdatedAt: todo.updatedAt, title: '改动前目标',
+        execution: { startAt, target: { ...target, agentRuntime: 'claude' } } }])
+      expect(retry.status).toBe(400)
+      expect(f.runtime.planning.getTodo(todo.id)).toMatchObject({ title: '旧目标', updatedAt: todo.updatedAt })
+      expect(f.runtime.planning.listTodoExecutions('pending').some(item => item.todoId === todo.id)).toBe(false)
+
+      const scheduled = await f.call('updateTodo', [{ id: todo.id, expectedUpdatedAt: todo.updatedAt, execution: { startAt, target: { ...target, agentRuntime: 'pi' } } }])
+      expect(scheduled.status).toBe(200)
+      expect(f.runtime.planning.getTodo(todo.id)?.execution?.target).toMatchObject({ ...target, agentRuntime: 'pi' })
+      f.runtime.planning.closePlanningDatabase()
+      // 模拟旧记录中已排期但缺 agentRuntime 的目标，仅改临时 SQLite 夹具。
+      const db = new Database(join(f.config.configDir, 'planning.db'))
+      try {
+        const removed = db.query('UPDATE todo_executions SET target = ? WHERE todo_id = ?')
+          .run(JSON.stringify(target), todo.id)
+        expect(Number(removed.changes)).toBeGreaterThan(0)
+      } finally { db.close() }
+      f.runtime.planning.reloadPlanningDatabase()
+      expect(f.runtime.planning.listTodoExecutions('pending').find(item => item.todoId === todo.id)?.target).toEqual(target)
+      await Bun.sleep(1_100)
+      f.runtime.todoScheduler.tick()
+      const after = f.runtime.planning.getTodo(todo.id)?.execution
+      expect(after?.status).toBe('blocked')
+      expect(after?.target).toEqual(target)
+      expect(f.runtime.listRuns()).toHaveLength(0)
+
+      const fresh = await f.call('createTodo', [{ title: '新预约', workspaceId: workspace.id, reminders: [], execution: { startAt, target } }])
+      expect(fresh.status).toBe(200)
+      const created = f.runtime.planning.listTodos().find(item => item.title === '新预约')
+      expect(created?.execution).toMatchObject({ status: 'pending', target: { ...target, agentRuntime: 'pi' } })
+      expect(f.runtime.planning.listTodoExecutions('pending').find(item => item.todoId === created?.id)?.target.agentRuntime).toBe('pi')
     } finally { await f.close() }
   })
 

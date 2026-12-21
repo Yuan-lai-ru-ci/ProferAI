@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { canonicalAgentToolName, isAgentEnabledForChannel, SAFE_TOOLS } from '@profer/shared'
 import {
   AgentRunAlreadyActiveError,
-  applySdkCredentials,
   buildPiSkillMentionOptions,
   isBrowserToolName,
   isPartialSDKMessage,
@@ -71,19 +70,6 @@ describe('AgentOrchestrator P0 guards', () => {
     expect(shouldPreInterruptQueuedMessage('pi', true)).toBe(false)
     expect(shouldPreInterruptQueuedMessage('claude', true)).toBe(true)
     expect(shouldPreInterruptQueuedMessage('pi', false)).toBe(false)
-  })
-
-  test('Given 本轮 SDK env When 注入凭证 Then 仅写入 query env 且 process env 不变', () => {
-    const originalApiKey = process.env.ANTHROPIC_API_KEY
-    const originalBaseUrl = process.env.ANTHROPIC_BASE_URL
-    const sdkEnv: Record<string, string | undefined> = { PATH: process.env.PATH }
-
-    applySdkCredentials(sdkEnv, 'session-only-secret', 'https://gateway.example/v1', 'anthropic')
-
-    expect(sdkEnv.ANTHROPIC_API_KEY).toBe('session-only-secret')
-    expect(sdkEnv.ANTHROPIC_BASE_URL).toBe('https://gateway.example')
-    expect(process.env.ANTHROPIC_API_KEY).toBe(originalApiKey)
-    expect(process.env.ANTHROPIC_BASE_URL).toBe(originalBaseUrl)
   })
 
   test('Given Pi partial preview When checking persistence eligibility Then identifies it as non-persistable', () => {
@@ -180,11 +166,11 @@ describe('xAI Agent 预检', () => {
     expect(isXaiChannelAvailableForRuntime(xaiChannel, 'pi')).toBe(true)
   })
 
-  test('Given xAI 渠道未开启实验开关 When Pi 运行时预检 Then 拦截并提示开启实验模式', () => {
+  test('Given xAI 渠道未开启旧实验开关 When Pi 运行时预检 Then 配置并启用即放行', () => {
     expect(isXaiChannelAvailableForRuntime(
       { ...xaiChannel, agentExperimentalEnabled: false, agentRuntimes: undefined },
       'pi',
-    )).toBe(false)
+    )).toBe(true)
   })
 
   test('Given xAI 渠道被停用 When Pi 运行时预检 Then 拦截', () => {

@@ -56,7 +56,7 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     expect(scope.store.get(agentModelIdAtom)).toBe('model')
     expect(scope.store.get(agentChannelIdsAtom)).toEqual([])
   })
-  test('Given 目录先更新 When 迟到设置指向删除模型 Then 使用最新目录，历史会话metadata引用不变', async () => {
+  test('Given 目录先更新 When 迟到设置指向删除模型 Then 保留旧绑定ID待修复，不改选其它模型，历史会话metadata引用不变', async () => {
     const scope = setup()
     const sessions = scope.store.get(agentSessionsAtom)
     const newer = { ...fixture, models: [{ id: 'new-model', name: 'New', enabled: true }] }
@@ -65,13 +65,17 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     scope.resolve(0)
     await scope.flush()
     expect(scope.store.get(channelsAtom)).toBe(catalog)
-    expect(scope.store.get(agentModelIdAtom)).toBe('new-model')
+    // 设置里的旧模型已不在目录里：不静默换成 new-model，保留旧 ID 供用户修复
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
     expect(scope.store.get(agentSessionsAtom)).toBe(sessions)
     // 目录刷新只校验状态，绝不重发 getSettings/LIST 造成请求 loop。
     for (let i = 0; i < 5; i += 1) scope.catalog([{ ...newer }])
     expect(scope.requests).toHaveLength(1)
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
   })
-  test('Given 默认内核 Claude 但渠道只勾了 Pi When 初始化 Then 自动回退 Pi 并落盘，配一个渠道即可用', async () => {
+  test('Given 默认内核 Claude 但渠道只勾了 Pi When 初始化 Then 只在内存提议 Pi，配一个渠道即可用', async () => {
     const scope = setup()
     scope.catalog([fixture])
     scope.resolve(0, { agentRuntime: 'claude', agentChannelIds: ['fixture'] })
@@ -79,30 +83,48 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     expect(scope.store.get(agentRuntimeAtom)).toBe('pi')
     expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
     expect(scope.store.get(agentModelIdAtom)).toBe('model')
-    expect(scope.persisted).toEqual([{ agentRuntime: 'pi' }])
-    // 回退只发生一次：再次触发目录刷新不重复写设置
+    expect(scope.persisted).toEqual([])
+    // 再次触发目录刷新也不写设置
     scope.catalog([{ ...fixture }])
     await scope.flush()
-    expect(scope.persisted).toEqual([{ agentRuntime: 'pi' }])
+    expect(scope.persisted).toEqual([])
   })
-  test('Given 渠道无可用模型 When 初始化 Then 默认保持空且不改写内核', async () => {
+  test('Given 设置已有首选但渠道模型全停用 When 初始化 Then 保留旧绑定ID且不改写内核', async () => {
     const scope = setup()
     scope.catalog([{ ...fixture, models: [{ id: 'model', name: 'Model', enabled: false }] }])
     scope.resolve(0, { agentRuntime: 'claude', agentChannelIds: ['fixture'] })
+    await scope.flush()
+    // 首选渠道还在、只是模型停用：保留旧 ID 待用户修复，不清空也不改写内核
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    expect(scope.store.get(agentRuntimeAtom)).toBe('claude')
+    expect(scope.persisted).toEqual([])
+  })
+  test('Given 全新无首选 When 目录渠道模型全停用 Then 默认保持空且不改写内核', async () => {
+    const scope = setup()
+    scope.catalog([{ ...fixture, models: [{ id: 'model', name: 'Model', enabled: false }] }])
+    scope.resolve(0, { agentRuntime: 'claude', agentChannelId: undefined, agentModelId: undefined })
     await scope.flush()
     expect(scope.store.get(agentChannelIdAtom)).toBeNull()
     expect(scope.store.get(agentModelIdAtom)).toBeNull()
     expect(scope.store.get(agentRuntimeAtom)).toBe('claude')
     expect(scope.persisted).toEqual([])
   })
-  test('Given 已水合默认 When 目录禁用/删除模型 Then 默认只选择enabled模型或清空，不写历史', async () => {
+  test('Given 已水合默认 When 目录禁用/删除模型 Then 保留旧绑定ID不落到其它模型，不写历史', async () => {
     const scope = setup()
     scope.catalog([fixture]); scope.resolve(0); await scope.flush()
+    // 绑定的 model 被停用、渠道里还有第二个 enabled 模型：不得改选 second
     scope.catalog([{ ...fixture, models: [{ ...fixture.models[0]!, enabled: false }, { id: 'second', name: 'Second', enabled: true }] }])
-    expect(scope.store.get(agentModelIdAtom)).toBe('second')
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    // 渠道整个被删除：保留旧 ID 供修复，不能清空后落到别的渠道
     scope.catalog([])
-    expect(scope.store.get(agentChannelIdAtom)).toBeNull()
-    expect(scope.store.get(agentModelIdAtom)).toBeNull()
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    // 重复刷新目录不改变结论（不因多次刷新换模型）
+    for (let i = 0; i < 3; i += 1) scope.catalog([{ ...fixture, models: [{ id: 'second', name: 'Second', enabled: true }] }])
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
   })
   test('Given 启动请求未返回 When 用户已选择新默认和effort Then 旧设置不能覆盖', async () => {
     const scope = setup()
@@ -117,15 +139,46 @@ describe('启动默认模型水合（真实 Jotai store，本地 fixture）', ()
     expect(scope.store.get(agentModelIdAtom)).toBe('model')
     expect(scope.store.get(agentEffortAtom)).toBe('low')
   })
-  test('Given Pi默认 When 内核改为Claude Then 默认按新内核解析且不修改会话', async () => {
+  test('Given 历史默认仍为 claude When 目录只有 Pi 渠道 Then 只在内存选择 Pi，不修改会话', async () => {
     const scope = setup()
-    const claude = { ...fixture, id: 'claude', provider: 'anthropic' as const, agentRuntimes: ['claude' as const] }
-    scope.catalog([fixture, claude]); scope.resolve(0); await scope.flush()
+    scope.catalog([fixture]); scope.resolve(0, { agentRuntime: 'claude' }); await scope.flush()
     const sessions = scope.store.get(agentSessionsAtom)
-    scope.store.set(agentRuntimeAtom, 'claude')
-    expect(scope.store.get(agentChannelIdAtom)).toBe('claude')
+    expect(scope.store.get(agentRuntimeAtom)).toBe('pi')
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    expect(scope.persisted).toEqual([])
     expect(scope.store.get(agentSessionsAtom)).toBe(sessions)
     expect(scope.requests).toHaveLength(1)
+  })
+  test('Given 历史默认 claude 且渠道只记录 Claude Then 保留旧绑定ID且不改写内核', async () => {
+    const scope = setup()
+    const claudeOnly = { ...fixture, id: 'claude-only', provider: 'anthropic' as const, agentRuntimes: ['claude' as const] }
+    scope.catalog([claudeOnly]); scope.resolve(0, { agentRuntime: 'claude' }); await scope.flush()
+    // 首选 fixture 已不在目录里（只剩 claude 记录渠道）：保留旧 ID，不落到 claude-only，也不改内核
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    expect(scope.store.get(agentRuntimeAtom)).toBe('claude')
+    expect(scope.persisted).toEqual([])
+  })
+  test('Given 历史默认 claude 且设置指向已删除渠道 When 目录只有混合勾选渠道 Then 保留旧绑定ID，不自动改绑到其它渠道', async () => {
+    const scope = setup()
+    const mixed = { ...fixture, id: 'mixed', provider: 'anthropic' as const, agentRuntimes: ['pi' as const, 'claude' as const] }
+    scope.catalog([mixed]); scope.resolve(0, { agentRuntime: 'claude' }); await scope.flush()
+    // fixture 不在目录中：绑定失效，保留旧 ID 待用户重新选择，不能落到 mixed
+    expect(scope.store.get(agentChannelIdAtom)).toBe('fixture')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    expect(scope.store.get(agentRuntimeAtom)).toBe('claude')
+    expect(scope.persisted).toEqual([])
+  })
+  test('Given 历史默认 claude 且设置为空 When 目录有混合勾选渠道 Then 无首选时按 Pi 提议默认但不写回', async () => {
+    const scope = setup()
+    const mixed = { ...fixture, id: 'mixed', provider: 'anthropic' as const, agentRuntimes: ['pi' as const, 'claude' as const] }
+    scope.catalog([mixed])
+    scope.resolve(0, { agentRuntime: 'claude', agentChannelId: undefined, agentModelId: undefined }); await scope.flush()
+    expect(scope.store.get(agentRuntimeAtom)).toBe('pi')
+    expect(scope.store.get(agentChannelIdAtom)).toBe('mixed')
+    expect(scope.store.get(agentModelIdAtom)).toBe('model')
+    expect(scope.persisted).toEqual([])
   })
   test('Given A启动请求 When A→B→A Then 只有最后代际设置水合', async () => {
     const scope = setup()

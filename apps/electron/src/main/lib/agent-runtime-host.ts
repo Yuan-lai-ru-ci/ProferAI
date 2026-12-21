@@ -22,7 +22,9 @@ import type {
   ProcessRegistrationPort,
 } from '@profer/agent-runtime'
 import type { AgentRuntime, AgentSessionMeta, AgentSendInput, SDKMessage, AgentStreamPayload, ProferPermissionMode } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, isEffectiveAgentPresetToolDisabled, resolveAgentRuntimeChannelConflict } from '@profer/shared'
+import { PI_BUILTIN_TOOL_SERVERS } from './pi-tool-servers'
+import { buildPiSkillToolNames } from './skill-tool-inventory'
+import { isEffectiveAgentPresetMcpServerAllowed, isEffectiveAgentPresetToolDisabled, resolveAgentRuntimeChannelConflict } from '@profer/shared'
 import type { SessionStore } from '@profer/session-store'
 import { createElectronSessionStore } from './session-store-host'
 import { appendSDKMessages, enqueueSDKMessages, getAgentSessionMessages, getAgentSessionMeta, getAgentSessionSDKMessages, updateAgentSessionMeta, lockAgentSessionRuntime, resolveAgentSessionWriteLayout } from './agent-session-manager'
@@ -43,33 +45,17 @@ import { agentRuntimePolicyRuns, filterPolicyMcpResources, filterPolicySkills, r
 import { buildRuntimeTurnUserPrompt } from './agent-runtime-turn-prompt'
 import { selectAgentPromptMode, type AgentPromptMode } from './agent-prompt-mode'
 import {
-  BUILTIN_MCP_UNAVAILABLE_LOG_PREFIX,
-  builtinMcpPlanInputFromContext,
-  createElectronBuiltinMcpInjectionPort,
-  runBuiltinMcpInjection,
-  type BuiltinMcpInjectionContext,
-} from './agent-runtime-mcp-injection'
-import { injectGlobalMemoryTools } from './global-memory-agent-tools'
-import {
-  PRODUCT_MCP_UNAVAILABLE_LOG_PREFIX,
   composeBrowserAllowedRoots,
   composeImageOutputAllowedRoots,
   composePreviewAllowedRoots,
-  createElectronProductMcpInjectionPort,
-  productMcpPlanInputFromContext,
-  runProductMcpInjection,
   type ProductMcpHostCapabilities,
-  type ProductMcpInjectionContext,
   type ProductRootInputs,
 } from './agent-runtime-product-mcp-injection'
 import {
   clearPendingPresetChange,
-  evaluateAgentPresetOperationIntents,
   getPendingPresetChange,
   isPresetChangeCancellation,
-  isPresetChangeConfirmation,
   type AgentPresetOperationSource,
-  type PendingPresetChange,
 } from './agent-preset-operations'
 import {
   hasAgentSessionProjectionPublisher,
@@ -106,9 +92,8 @@ export interface ElectronAgentHostOptions {
   queryPreparation?: import('@profer/agent-runtime').AgentRuntimeQueryPreparationPort
   providerQueryPreparation?: import('@profer/agent-runtime').AgentRuntimeProviderQueryPreparationPort
   /**
-   * 覆盖产品 MCP 服务器（B8）所需的宿主资源（测试 / 特殊宿主）。
+   * 覆盖产品能力表（Pi 工具装配 context 投影）所需的宿主资源（测试 / 特殊宿主）。
    *
-   * 只覆盖**资源**，不覆盖规则：服务器启用条件仍由 `planProductMcpServers` 唯一决定。
    * 缺省使用 Electron 默认实现（预览端口 / 事件广播 / 真实生图探测 / 真实计划模式注册表）。
    */
   productCapabilityDeps?: ElectronProductMcpCapabilityDeps
@@ -131,7 +116,7 @@ function toRuntimeCredentialResult(result: Awaited<ReturnType<typeof resolveRunt
 /** Pi 工具装配端口的宿主资源注入点（B8-Pi）。 */
 export interface ElectronToolAssemblyPortOptions {
   /**
-   * 产品能力提供器（与 `createElectronResourcePort` 用**同一个**）：提供时把 Pi 装配 context 缺的
+   * 产品能力提供器（与 `createElectronToolAssemblyPort` 用**同一个**）：提供时把 Pi 装配 context 缺的
    * 产品字段补齐（授权根 / 可视化回调 / 预览回调）。不提供则原样透传（不猜宿主资源）。
    */
   productCapabilities?: ElectronProductMcpCapabilityProvider
@@ -314,96 +299,6 @@ export function clearAgentRuntimeRunFacts(sessionId: string): void {
   agentRuntimeRunFacts.delete(sessionId)
 }
 
-/** 内置 MCP 注入端口（注入器懒加载，工厂本身零副作用）。 */
-const builtinMcpInjectionPort = createElectronBuiltinMcpInjectionPort()
-
-/** 产品 MCP 注入端口（B8；注入器懒加载，工厂本身零副作用）。 */
-const productMcpInjectionPort = createElectronProductMcpInjectionPort()
-
-/** 资源端口的宿主资源注入点（缺省 = 不提供产品能力，逐条记为 `capability-missing`）。 */
-export interface ElectronResourcePortOptions {
-  /**
-   * 产品 MCP 服务器所需的宿主能力提供器（按运行解析）。
-   *
-   * 由**宿主**决定提供哪些资源：`createElectronAgentHost` 会注入 Electron 实现；
-   * 不传则所有产品服务器按「该能力不可用」处理（既不静默跳过也不伪装成已注入）。
-   */
-  productCapabilities?: ElectronProductMcpCapabilityProvider
-}
-
-/**
- * 产品内置 MCP 注入（GAP-4）。
- *
- * 仅在**本轮有冻结策略快照**时执行：没有快照就不猜（不注册任何内置服务器），
- * 与「策略缺失不得静默放行」同一原则。单条注入失败按「能力不可用」记录，不阻断本轮。
- *
- * 行为差异（已记录）：新路径目前没有提示词模式概念，一律按 `standard` 注入；旧链在 `light`
- * （无上下文的新会话短问候）下整块跳过。二者都不放宽权限（工具仍受权限端口管辖）。
- */
-export async function loadBuiltinMcpResources(
-  sessionId: string,
-  meta: AgentSessionMeta | undefined,
-  workspaceSlug: string | undefined,
-  port: import('./agent-runtime-mcp-injection').BuiltinMcpInjectionPort = builtinMcpInjectionPort,
-): Promise<Array<Record<string, unknown>>> {
-  const snapshot = agentRuntimePolicyRuns.getForRun(sessionId)
-  if (!snapshot) return []
-
-  const facts = agentRuntimeRunFacts.get(sessionId) ?? {}
-  const userMessage = facts.userMessage ?? ''
-  const presetOperationSource: AgentPresetOperationSource = facts.triggeredBy ?? 'user'
-  const pendingPresetChange = getPendingPresetChange(sessionId)
-  const userConfirmedPresetChange = presetOperationSource === 'user'
-    && pendingPresetChange !== undefined
-    && isPresetChangeConfirmation(userMessage)
-  if (presetOperationSource === 'user' && pendingPresetChange && isPresetChangeCancellation(userMessage)) {
-    clearPendingPresetChange(sessionId)
-  }
-
-  const context: BuiltinMcpInjectionContext = {
-    sessionId,
-    channelId: meta?.channelId ?? '',
-    ...(meta?.modelId ? { modelId: meta.modelId } : {}),
-    ...(meta?.workspaceId ? { workspaceId: meta.workspaceId } : {}),
-    ...(workspaceSlug ? { workspaceSlug } : {}),
-    runtime: meta?.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
-    ...(facts.sourceRunId ? { sourceRunId: facts.sourceRunId } : {}),
-    triggeredBy: presetOperationSource,
-    // 委派继承本轮冻结的有效权限模式，下一轮的预设修改不影响当前输入。
-    permissionModeOverride: snapshot.policy.permissionMode,
-    ...(snapshot.policy.disabledTools ? { disabledTools: [...snapshot.policy.disabledTools] } : {}),
-    preset: {
-      source: presetOperationSource,
-      allowedOperations: presetOperationSource === 'user'
-        ? [...evaluateAgentPresetOperationIntents(userMessage), ...(userConfirmedPresetChange ? ['commit_change' as const] : [])]
-        : [],
-      currentPresetReference: snapshot.presetReference,
-      ...(userMessage ? { userMessage } : {}),
-      ...(userConfirmedPresetChange && pendingPresetChange ? { pendingChange: pendingPresetChange } : {}),
-    },
-    // GAP-6：Goal 回调面未下沉，新路径不注入 goal（缺省即不注入，语义与旧链一致）。
-  }
-
-  const builtinMcpServers: Record<string, Record<string, unknown>> = {}
-  const sdk = await import('@anthropic-ai/claude-agent-sdk')
-  const outcome = await runBuiltinMcpInjection(port, {
-    context,
-    mcpServers: builtinMcpServers,
-    sdk,
-    planInput: builtinMcpPlanInputFromContext(context, 'standard', snapshot.policy.disabledToolGroups),
-  })
-  if (!snapshot.policy.disabledToolGroups.includes('memory')) {
-    try {
-      await injectGlobalMemoryTools(sdk, builtinMcpServers, snapshot.policy.disabledTools ? [...snapshot.policy.disabledTools] : undefined)
-    } catch (error) {
-      console.warn(`${BUILTIN_MCP_UNAVAILABLE_LOG_PREFIX}: ${JSON.stringify({ id: 'global-memory', reason: 'injector-failed', detail: error instanceof Error ? error.message : String(error) })}`)
-    }
-  }
-  if (outcome.unavailable.length > 0) {
-    console.warn(`${BUILTIN_MCP_UNAVAILABLE_LOG_PREFIX}: ${JSON.stringify(outcome.unavailable)}`)
-  }
-  return Object.entries(builtinMcpServers).map(([name, config]) => ({ name, ...config }))
-}
 
 /**
  * 新 runtime 链的会话写入布局解析（唯一入口）。
@@ -445,14 +340,12 @@ export function resolveRuntimeSessionWriteLayout(
 }
 
 /**
- * 产品 MCP 服务器（B8）需要的宿主资源。
+ * Pi 产品工具装配 context 投影（B8-Pi）需要的宿主资源。
  *
- * 定位：`createElectronResourcePort` 只负责「读一轮资源并组装」，**「本机到底能提供哪些产品能力」
- * 由这里唯一决定**（与内置 7 服务器端口分开，因为两者需要的资源类型不同：前者只要策略事实，
- * 后者要预览端口 / 可视化目录 / 受授权图片根 / 剪贴板 / 受管浏览器）。
+ * `createElectronProductMcpCapabilities` 产出能力表，`withPiProductToolAssemblyFields` 把它投影为
+ * `buildPiBuiltinTools` 的装配字段（授权根 / 可视化回调 / 预览回调 / 生图存储根）。
  *
- * 缺省原则：拿不到的能力就是**不提供**（键缺失）。执行器会把该服务器逐条记为 `capability-missing`，
- * 既不会静默跳过，也不会把「没有能力」当成「已注入」。
+ * 缺省原则：拿不到的能力就是**不提供**（键缺失）；Pi 侧对应字段保持缺失。
  */
 export interface ElectronProductMcpCapabilityInput {
   sessionId: string
@@ -681,56 +574,6 @@ export async function withPiProductToolAssemblyFields(
 }
 
 /**
- * 产品 MCP 注入（B8）。
- *
- * 与内置注入同样的保守原则：**没有冻结策略快照就不猜**。
- * 没有快照意味着不知道预设禁用了哪些工具组，注入就等于放宽门禁，所以直接不注入。
- *
- * 已记录的行为差异：新路径目前没有 `light` 提示词模式，一律按 `standard`；
- * 旧链在 `light`（无上下文的新会话短问候）下整块跳过。两者都不放宽权限。
- */
-export async function loadProductMcpResources(
-  sessionId: string,
-  meta: AgentSessionMeta | undefined,
-  cwd: string | undefined,
-  workspaceSlug: string | undefined,
-  capabilities: ProductMcpHostCapabilities,
-  port: import('./agent-runtime-product-mcp-injection').ProductMcpInjectionPort = productMcpInjectionPort,
-): Promise<Array<Record<string, unknown>>> {
-  const snapshot = agentRuntimePolicyRuns.getForRun(sessionId)
-  if (!snapshot) return []
-
-  const facts = agentRuntimeRunFacts.get(sessionId) ?? {}
-  const context: ProductMcpInjectionContext = {
-    sessionId,
-    ...(meta?.workspaceId ? { workspaceId: meta.workspaceId } : {}),
-    ...(workspaceSlug ? { workspaceSlug } : {}),
-    ...(cwd ? { agentCwd: cwd } : {}),
-    ...(facts.triggeredBy ? { triggeredBy: facts.triggeredBy } : {}),
-    ...(snapshot.policy.disabledTools ? { disabledTools: [...snapshot.policy.disabledTools] } : {}),
-  }
-
-  const productMcpServers: Record<string, Record<string, unknown>> = {}
-  const sdk = await import('@anthropic-ai/claude-agent-sdk')
-  const runtime = meta?.agentRuntime ?? DEFAULT_AGENT_RUNTIME
-  const planInput = productMcpPlanInputFromContext(context, runtime, 'standard', snapshot.policy.disabledToolGroups, snapshot.policy.pptCapabilityActive)
-  if (runtime === 'claude' && workspaceSlug && cwd && capabilities['image-output-roots']) {
-    planInput.skinInstallAllowed = await canInstallSkin(snapshot.policy, prepareRuntimeSkillsSafe(workspaceSlug))
-  }
-  const outcome = await runProductMcpInjection(port, {
-    context,
-    mcpServers: productMcpServers,
-    sdk,
-    planInput,
-    capabilities,
-  })
-  if (outcome.unavailable.length > 0) {
-    console.warn(`${PRODUCT_MCP_UNAVAILABLE_LOG_PREFIX}: ${JSON.stringify(outcome.unavailable)}`)
-  }
-  return Object.entries(productMcpServers).map(([name, config]) => ({ name, ...config }))
-}
-
-/**
  * 读取「可降级的工作区增强资源」。
  *
  * 三处调用（项目说明 / Skill 清单 / 工作区 MCP 配置）都只是给模型补充上下文：
@@ -750,8 +593,7 @@ function safeWorkspaceRead<T>(workspaceSlug: string, label: string, read: () => 
   }
 }
 
-export function createElectronResourcePort(options: ElectronResourcePortOptions = {}): ResourcePort {
-  const capabilityProvider = options.productCapabilities
+export function createElectronResourcePort(): ResourcePort {
   return {
     async load(input): Promise<RuntimeResources> {
       // light：无上下文的新会话短问候不加载任何 MCP / Skill（旧链同一判据）。
@@ -761,31 +603,19 @@ export function createElectronResourcePort(options: ElectronResourcePortOptions 
       const workspaceSlug = input.workspaceSlug
         ?? (meta?.workspaceId ? getAgentWorkspace(meta.workspaceId)?.slug : undefined)
       const facts = agentRuntimeRunFacts.get(input.sessionId) ?? {}
-      // 会话写入布局：project 下产品能力（生图产物/记录、皮肤参考图）必须拿 storageDir，
-      // 不能只给 cwd（项目根），否则一旦生图就污染用户仓库。
-      const sessionWriteLayout = resolveRuntimeSessionWriteLayout({
-        sessionId: input.sessionId,
-        ...(workspaceSlug ? { workspaceSlug } : {}),
-      })
-      // GAP-4 / B8：内置与产品 MCP 注入都与「有没有工作区」无关（旧链同样无条件跑），
-      // 因此先于「无工作区」的早退执行；外部 MCP 才依赖工作区配置。
-      const builtinMcpResources = await loadBuiltinMcpResources(input.sessionId, meta, workspaceSlug)
-      const capabilities = capabilityProvider
-        ? await capabilityProvider({
-            sessionId: input.sessionId,
-            ...(input.workspaceId ?? meta?.workspaceId ? { workspaceId: input.workspaceId ?? meta?.workspaceId } : {}),
-            ...(workspaceSlug ? { workspaceSlug } : {}),
-            ...(input.cwd ? { cwd: input.cwd } : {}),
-            ...(sessionWriteLayout ? { storageDir: sessionWriteLayout.storageDir } : {}),
-            ...(facts.triggeredBy ? { triggeredBy: facts.triggeredBy } : {}),
-            ...(facts.additionalDirectories ? { additionalDirectories: facts.additionalDirectories } : {}),
-          })
-        : undefined
-      const productMcpResources = capabilities
-        ? await loadProductMcpResources(input.sessionId, meta, input.cwd, workspaceSlug, capabilities)
-        : []
-      const injectedMcpResources = [...builtinMcpResources, ...productMcpResources]
-      if (!workspaceSlug) return injectedMcpResources.length > 0 ? { mcpResources: injectedMcpResources } : {}
+      const snapshot = agentRuntimePolicyRuns.getForRun(input.sessionId)
+      // 用户取消待确认的预设提案：与本轮资源组装无关的会话状态，但只在有冻结快照时处理（原样保留）。
+      if (snapshot) {
+        const userMessage = facts.userMessage ?? ''
+        const presetOperationSource: AgentPresetOperationSource = facts.triggeredBy ?? 'user'
+        const pendingPresetChange = getPendingPresetChange(input.sessionId)
+        if (presetOperationSource === 'user' && pendingPresetChange && isPresetChangeCancellation(userMessage)) {
+          clearPendingPresetChange(input.sessionId)
+        }
+      }
+      // 外部（工作区）MCP 是唯一由资源端口读取的 MCP：内置 7 服务器与产品服务器已由 Pi 原生工具链装配，
+      // 不再有 Claude SDK 的 in-process MCP 注入。
+      if (!workspaceSlug) return {}
 
       // 这三项都是「给模型补充上下文」的增强资源：单个工作区读不出来（项目属性/技能目录/MCP 配置
       // 损坏，或项目卷临时不可用）时只降级本轮增强，不能让会话发不出消息。
@@ -796,11 +626,6 @@ export function createElectronResourcePort(options: ElectronResourcePortOptions 
       const enabledMcpResources = Object.entries(mcpConfig.servers ?? {})
         .filter(([, value]) => value.enabled)
         .map(([name, value]) => ({ name, ...value }))
-      // 预设策略裁剪：与本轮已冻结的策略快照同一份规则。
-      // Legacy orchestrator also reads this configuration port before publishing a run snapshot.
-      // Keep that configuration-only compatibility; the new runtime finalizer below fails closed
-      // without a snapshot and never treats these configured names as executable authorization.
-      const snapshot = agentRuntimePolicyRuns.getForRun(input.sessionId)
       // Pi 没有 SDK 侧 Skill 发现：catalog 必须由 Profer 提供（与旧链同一 builder）。
       // Claude 由 SDK 自己发现，旧链同样不注入 catalog。
       let skillCatalog: string | undefined
@@ -820,10 +645,7 @@ export function createElectronResourcePort(options: ElectronResourcePortOptions 
       return {
         projectInstructions: profile.content ? [profile.content] : [],
         skills: snapshot ? [...filterPolicySkills(snapshot, enabledSkills)] : enabledSkills,
-        mcpResources: [
-          ...(snapshot ? [...filterPolicyMcpResources(snapshot, enabledMcpResources)] : enabledMcpResources),
-          ...injectedMcpResources,
-        ],
+        mcpResources: snapshot ? [...filterPolicyMcpResources(snapshot, enabledMcpResources)] : enabledMcpResources,
         ...(skillCatalog ? { skillCatalog } : {}),
       }
     },
@@ -879,20 +701,22 @@ export async function finalizeRuntimeResourcePreparation(
   // 只有它能判断常驻连接是否还在用旧值，并在每轮准备时淘汰。
   const externalStatePaths = resolveExternalStatePaths(workspaceSlug, Object.keys(external))
   const piTools = input.runtime === 'pi' ? await buildPiMcpTools(external, snapshot.policy, { workspaceSlug, externalStatePaths }) : []
-  const filterTools = (candidates: readonly unknown[]) => candidates.filter(tool => {
+  const filterTools = (candidates: readonly unknown[], fromHost = false) => candidates.filter(tool => {
     if (!tool || typeof tool !== 'object' || !('name' in tool) || typeof tool.name !== 'string') return false
     const name = tool.name
-    if (isEffectiveAgentPresetToolDisabled(snapshot.policy, name)) return false
-    return !name.startsWith('mcp__') || loaded.some(resource => resource.type === 'sdk' && name.startsWith(mcpToolName(resource.name, '').replace(/unnamed$/, '')))
+    if (isEffectiveAgentPresetToolDisabled(snapshot.policy, name) || snapshot.policy.disabledTools?.includes(name)) return false
+    if (!name.startsWith('mcp__')) return true
+    // 仅允许宿主真实装配的产品工具。外部服务必须由 buildPiMcpTools 发现，不接受预填冒名。
+    const server = name.split('__')[1]
+    return fromHost && Boolean(server && PI_BUILTIN_TOOL_SERVERS.has(server))
   })
-  const mergeTools = (candidates: readonly unknown[]) => [...filterTools(candidates), ...piTools]
   const deferred = input.runtime === 'pi' && prepared.tools === undefined ? prepared.deferredToolAssembly : undefined
-  const tools = mergeTools(prepared.tools ?? [])
+  const tools = [...filterTools(prepared.tools ?? []), ...piTools]
   const toolNames = tools.flatMap(tool => tool && typeof tool === 'object' && 'name' in tool && typeof tool.name === 'string' ? [tool.name] : [])
   const routing = await prepareAgentSkillRouting({
     ...(workspaceSlug ? { projection: prepareRuntimeSkillsSafe(workspaceSlug) } : {}),
     policy: snapshot.policy,
-    toolNames: input.runtime === 'pi' ? toolNames : ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash'],
+    toolNames: buildPiSkillToolNames(toolNames.map(name => ({ name })), snapshot.policy),
   })
   const skillOptions = buildSkillRuntimeOptions(routing, input.runtime)
   const executableNames = input.runtime === 'pi'
@@ -908,7 +732,12 @@ export async function finalizeRuntimeResourcePreparation(
       deferredToolAssembly: {
         build: async (sdk: unknown) => {
           const result = await deferred.build(sdk)
-          return { ...result, tools: mergeTools(result.tools) }
+          const { buildPluginAgentTools } = await import('./plugins/plugin-agent-tools')
+          const plugins = await buildPluginAgentTools((server, tool) =>
+            isEffectiveAgentPresetMcpServerAllowed(snapshot.policy, server)
+            && !isEffectiveAgentPresetToolDisabled(snapshot.policy, tool)
+            && !snapshot.policy.disabledTools?.includes(`mcp__${server}__${tool}`))
+          return { ...result, tools: [...filterTools(result.tools, true), ...piTools, ...plugins] }
         },
       },
     } : prepared.tools !== undefined || input.runtime === 'pi' ? { tools } : {}),
@@ -1202,15 +1031,14 @@ export function createElectronAgentHost(options: ElectronAgentHostOptions = {}):
   const events = options.eventBus ? createElectronEventBusPort(options.eventBus) : undefined
   // 预览端口只构造一次：它既是 runtime 的 ports.preview，也是产品预览能力（agent-preview）的资源。
   const preview = options.preview ?? (events ? createElectronPreviewPort(events) : undefined)
-  // B8：产品服务器需要的宿主资源在**这里**决定（而非在 runtime core 或端口默认值里猜）。
-  // 拿不到的能力就是「不提供」，执行器会把对应服务器逐条记为 `capability-missing`。
-  // 同一份能力表同时服务于：产品 MCP 服务器注入（资源端口）与 Pi 工具装配 context 投影（B8-Pi）。
+  // B8-Pi：能力表只服务于 Pi 工具装配 context 投影（授权根 / 可视化回调 / 预览回调）；
+  // 产品 MCP in-process 服务器注入已移除，资源端口不再需要能力表。
   const productCapabilities = createElectronProductMcpCapabilities({
     ...(events ? { events } : {}),
     ...(preview ? { preview } : {}),
     ...options.productCapabilityDeps,
   })
-  const resources = createElectronResourcePort({ productCapabilities })
+  const resources = createElectronResourcePort()
   // B8-Pi：传原始构建器时，宿主用同一份能力把产品字段（授权根 / 可视化回调 / 预览回调）
   // 投影进 Pi 装配 context；传成品端口时原样透传（测试 / 特殊宿主）。
   const toolAssembly = options.toolAssembly

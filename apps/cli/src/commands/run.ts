@@ -3,7 +3,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { clearLine, cursorTo } from 'node:readline'
 import { createInterface } from 'node:readline/promises'
 import { stripVTControlCharacters } from 'node:util'
-import type { AgentSessionMeta, AgentWorkspace, AskUserRequest, ExitPlanModeRequest, PendingRequestsSnapshot, PermissionRequest } from '@profer/shared'
+import { classifyAgentHistory, type AgentSessionMeta, type AgentWorkspace, type AskUserRequest, type ExitPlanModeRequest, type PendingRequestsSnapshot, type PermissionRequest } from '@profer/shared'
 import { boolFlag, strFlag } from '../args'
 import { connectLocalCore } from '../local-core'
 import { emitJson, emitText, EXIT_ERROR, EXIT_OK, info, UsageError } from '../output'
@@ -13,7 +13,7 @@ const PRINTABLE_TTY = /[\x00-\x08\x0B-\x1F\x7F-\x9F]/g
 const terminalText = (text: string) => stripVTControlCharacters(text).replace(PRINTABLE_TTY, '')
 
 type LocalCore = Awaited<ReturnType<typeof connectLocalCore>>
-type Session = Pick<AgentSessionMeta, 'id' | 'workspaceId' | 'updatedAt' | 'archived' | 'draft'>
+type Session = Pick<AgentSessionMeta, 'id' | 'workspaceId' | 'updatedAt' | 'archived' | 'draft' | 'agentRuntime'>
 type Interaction = { type: 'permission_request'; request: PermissionRequest }
   | { type: 'ask_user_request'; request: AskUserRequest }
   | { type: 'exit_plan_mode_request'; request: ExitPlanModeRequest }
@@ -42,6 +42,13 @@ function belongsTo(path: string, root: string): boolean {
   return diff === '' || (!isAbsolute(diff) && diff !== '..' && !diff.startsWith(`..${sep}`))
 }
 
+/** 续接只对可执行的 Pi 历史开放：旧引擎/未知来源只读，不改绑不换会话不落本地。 */
+function assertRunnableHistory(session: Session): void {
+  if (classifyAgentHistory(session.agentRuntime) !== 'pi') {
+    throw new Error('此历史会话仅可查看或导出，不能用终端续接。请新建 Pi 会话。')
+  }
+}
+
 async function selectSession(core: LocalCore, flags: CommandContext['args']['flags']): Promise<Session> {
   const resume = strFlag(flags, 'resume')
   const continueLatest = boolFlag(flags, 'continue')
@@ -50,6 +57,7 @@ async function selectSession(core: LocalCore, flags: CommandContext['args']['fla
   const findWorkspace = (items: AgentWorkspace[]) => items.find(item => item.id === workspaceRef) ?? items.find(item => item.slug === workspaceRef)
   if (resume) {
     const { session } = await core.json<{ session: Session }>(`/sessions/${encodeURIComponent(resume)}/detail`)
+    assertRunnableHistory(session)
     if (workspaceRef && session.workspaceId !== workspaceRef) {
       const workspace = findWorkspace(await listWorkspaces())
       if (!workspace || session.workspaceId !== workspace.id) throw new Error('会话不属于指定工作区')
@@ -69,13 +77,15 @@ async function selectSession(core: LocalCore, flags: CommandContext['args']['fla
     const latest = sessions.filter(item => item.workspaceId === workspace.id && !item.archived && !item.draft)
       .sort((a, b) => b.updatedAt - a.updatedAt)[0]
     if (!latest) throw new Error('当前工作区没有可续接的会话')
+    assertRunnableHistory(latest)
     return latest
   }
+  // 新请求按需显式 Pi，兼容不认识缺省 pi 的旧 Core。
   return core.json<Session>('/sessions/configured', {
     workspaceId: workspace.id,
     channelId: strFlag(flags, 'channel'),
     modelId: strFlag(flags, 'model'),
-    runtime: strFlag(flags, 'runtime'),
+    runtime: strFlag(flags, 'runtime') ?? 'pi',
   })
 }
 
@@ -104,6 +114,11 @@ export async function runTurn(core: Pick<LocalCore, 'json' | 'request' | 'comman
   const attachingSince = Date.now()
   let terminalFromSnapshot: RuntimeFrame | undefined
   const finalText = new Map<string, string>()
+  // 旧引擎/未知来源历史：接续先读权威详情，只读拒绝，不发消息不换会话。
+  if (prompt !== undefined) {
+    const detail = await core.json<{ session?: Session }>(`${path}/detail`)
+    assertRunnableHistory(detail.session as Session)
+  }
   let previewVisible = false
   const clearPreview = () => {
     if (!previewVisible) return
@@ -164,7 +179,8 @@ export async function runTurn(core: Pick<LocalCore, 'json' | 'request' | 'comman
     } else {
       info(`会话：${sessionId}`)
       const submissionSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)])
-      await core.json(`${path}/messages`, { prompt, uuid, context: { trigger: {
+      // 旧 Core 兼容：消息请求显式带 Pi 引擎。
+      await core.json(`${path}/messages`, { prompt, uuid, runtime: 'pi', context: { trigger: {
         schemaVersion: 1, id: triggerId, kind: 'user_message', actor: { type: 'user' }, createdAt: Date.now(),
         authorization: { kind: 'direct', sourceRef: { type: 'message', id: uuid } },
       } } }, submissionSignal)
@@ -313,7 +329,7 @@ async function answerInteraction(core: Pick<LocalCore, 'command'>, interaction: 
 register({
   name: 'run',
   summary: '在当前工作区开始终端会话；--print 运行一轮后退出',
-  usage: 'run [-p PROMPT] [--continue | --resume ID] [--workspace ID|SLUG] [--channel ID] [--model MODEL] [--runtime pi|claude] [--output-format text|json|stream-json]',
+  usage: 'run [-p PROMPT] [--continue | --resume ID] [--workspace ID|SLUG] [--channel ID] [--model MODEL] [--runtime pi] [--output-format text|json|stream-json]',
   async run({ args, pathOpts, json }) {
     const { flags } = args
     const prompt = args.positionals.join(' ').trim() || strFlag(flags, 'print')?.trim() || ''
@@ -331,7 +347,8 @@ register({
       throw new UsageError('续接沿用原会话配置；--channel、--model 和 --runtime 只用于新会话')
     }
     const runtime = strFlag(flags, 'runtime')
-    if (runtime !== undefined && runtime !== 'pi' && runtime !== 'claude') throw new UsageError('--runtime 只支持 pi 或 claude')
+    // 单引擎：仍接受显式 --runtime pi；旧引擎已退役，直接拒绝而不是静默换引擎。
+    if (runtime !== undefined && runtime !== 'pi') throw new UsageError(runtime === 'claude' ? 'Claude Code 执行引擎已退役，--runtime 只支持 pi' : '--runtime 只支持 pi')
     const format = strFlag(flags, 'output-format') ?? (json ? 'json' : 'text')
     if (format !== 'text' && format !== 'json' && format !== 'stream-json') throw new UsageError('无效的 --output-format')
     if (interactive && format !== 'text') throw new UsageError('机器输出格式需要 --print')

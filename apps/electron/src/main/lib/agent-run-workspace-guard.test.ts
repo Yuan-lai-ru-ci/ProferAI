@@ -125,7 +125,7 @@ function sendInput(sessionId: string, workspaceId?: string): AgentSendInput {
 describe('工作区存在：headless cwd 与改造前一致', () => {
   test('managed 工作区 → cwd 是会话目录', () => {
     writeWorkspacesIndex([managedEntry('managed-ws')])
-    const meta = createAgentSession('managed session', 'channel-fixture', 'id-managed-ws', 'model-fixture', 'claude')
+    const meta = createAgentSession('managed session', 'channel-fixture', 'id-managed-ws', 'model-fixture', 'pi')
 
     const context = buildRuntimeHeadlessRunContext(sendInput(meta.id, 'id-managed-ws'))
 
@@ -136,7 +136,7 @@ describe('工作区存在：headless cwd 与改造前一致', () => {
   test('project 工作区 → cwd 是项目根', () => {
     const root = makeProject('live-project')
     writeWorkspacesIndex([projectEntry('project-ws', root)])
-    const meta = createAgentSession('project session', 'channel-fixture', 'id-project-ws', 'model-fixture', 'claude')
+    const meta = createAgentSession('project session', 'channel-fixture', 'id-project-ws', 'model-fixture', 'pi')
 
     const context = buildRuntimeHeadlessRunContext(sendInput(meta.id, 'id-project-ws'))
 
@@ -160,7 +160,7 @@ describe('工作区已删除：拒绝执行，绝不回落 $HOME', () => {
   test('runtime headless 入口：resolveRunContext 阶段拒绝，coordinator run 零调用', async () => {
     const root = makeProject('dead-project')
     writeWorkspacesIndex([projectEntry('dead-ws', root)])
-    const meta = createAgentSession('dead session', 'channel-fixture', 'id-dead-ws', 'model-fixture', 'claude')
+    const meta = createAgentSession('dead session', 'channel-fixture', 'id-dead-ws', 'model-fixture', 'pi')
     // 模拟「移除项目」：只删索引，保留会话历史。
     writeWorkspacesIndex([])
 
@@ -191,7 +191,7 @@ describe('工作区已删除：拒绝执行，绝不回落 $HOME', () => {
   test('runtime headless 入口：调用方没带 workspaceId，但会话属于已删工作区 → 同样拒绝', async () => {
     const root = makeProject('dead-project-meta-only')
     writeWorkspacesIndex([projectEntry('dead-ws-meta', root)])
-    const meta = createAgentSession('dead session meta', 'channel-fixture', 'id-dead-ws-meta', 'model-fixture', 'claude')
+    const meta = createAgentSession('dead session meta', 'channel-fixture', 'id-dead-ws-meta', 'model-fixture', 'pi')
     writeWorkspacesIndex([])
 
     let runCalls = 0
@@ -216,7 +216,7 @@ describe('工作区已删除：拒绝执行，绝不回落 $HOME', () => {
   test('runtime headless 包装（remote / bridge / feishu / 协作必经）：拒绝时投递可见错误终态', async () => {
     const root = makeProject('dead-project-wrapper')
     writeWorkspacesIndex([projectEntry('dead-ws-wrap', root)])
-    const meta = createAgentSession('dead wrapper session', 'channel-fixture', 'id-dead-ws-wrap', 'model-fixture', 'claude')
+    const meta = createAgentSession('dead wrapper session', 'channel-fixture', 'id-dead-ws-wrap', 'model-fixture', 'pi')
     writeWorkspacesIndex([])
 
     const errors: string[] = []
@@ -251,7 +251,7 @@ describe('工作区已删除：拒绝执行，绝不回落 $HOME', () => {
   test('旧链 sendMessage：工作区已删 → 抛具名错误、不启动 provider query、不伪造终态', async () => {
     const root = makeProject('dead-project-legacy')
     writeWorkspacesIndex([projectEntry('dead-ws-legacy', root)])
-    const meta = createAgentSession('dead legacy session', 'channel-fixture', 'id-dead-ws-legacy', 'model-fixture', 'claude')
+    const meta = createAgentSession('dead legacy session', 'channel-fixture', 'id-dead-ws-legacy', 'model-fixture', 'pi')
     writeWorkspacesIndex([])
 
     let providerQueryCalls = 0
@@ -285,10 +285,10 @@ describe('Pocket list_sessions：不再下发已删除工作区的会话', () =>
       { ...managedEntry('archived-ws'), archived: true } as WorkspaceEntry,
       projectEntry('dead-ws', makeProject('dead-list-project')),
     ])
-    const liveSession = createAgentSession('live', 'channel-fixture', 'id-live-ws', 'model-fixture', 'claude')
-    const archivedSession = createAgentSession('archived', 'channel-fixture', 'id-archived-ws', 'model-fixture', 'claude')
-    const deadSession = createAgentSession('dead', 'channel-fixture', 'id-dead-ws', 'model-fixture', 'claude')
-    const standaloneSession = createAgentSession('standalone', 'channel-fixture', undefined, 'model-fixture', 'claude')
+    const liveSession = createAgentSession('live', 'channel-fixture', 'id-live-ws', 'model-fixture', 'pi')
+    const archivedSession = createAgentSession('archived', 'channel-fixture', 'id-archived-ws', 'model-fixture', 'pi')
+    const deadSession = createAgentSession('dead', 'channel-fixture', 'id-dead-ws', 'model-fixture', 'pi')
+    const standaloneSession = createAgentSession('standalone', 'channel-fixture', undefined, 'model-fixture', 'pi')
     // 模拟「移除项目」：只删索引，保留会话历史；archived 工作区仍保留（用来区分两种过滤）。
     writeWorkspacesIndex([
       projectEntry('live-ws', root),

@@ -9,7 +9,7 @@ import { normalizeGoalToolResult } from '@profer/agent-runtime/goal-result'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CommandExecutionPort, BackgroundTaskPort, ProcessRegistrationPort, AgentRuntimePreparedContext } from '@profer/agent-runtime'
 import { createPiCommandBashOperations } from './pi/command-bash'
-import { prependPiCompactionTaskGuidance, canonicalAgentToolName } from '@profer/shared'
+import { assertPiExecution, prependPiCompactionTaskGuidance, canonicalAgentToolName } from '@profer/shared'
 
 import { FileReadTracker, isTruncatedReadOutput, readFileState } from './pi/file-read-tracker'
 import { runWithPiFileMutationEvidence, type PiFileMutationEvidence } from './pi/rewind-evidence'
@@ -812,7 +812,10 @@ function extractHttpStatusFromErrorText(...messages: Array<string | undefined>):
   return null
 }
 
-export function mapSDKErrorToTypedError(errorCode: string, message: string, originalError?: string): TypedError {
+export function mapSDKErrorToTypedError(
+  errorCode: string, message: string, originalError?: string,
+  detectCredits?: (error: unknown, status?: number) => { message?: string } | null,
+): TypedError {
   const diagnosticText = `${errorCode}\n${message}\n${originalError ?? ''}`
 
   // thinking-signature：中途切换模型导致思考标签不互认，需保留专属文案与「在新对话继续」动作
@@ -833,6 +836,15 @@ export function mapSDKErrorToTypedError(errorCode: string, message: string, orig
 
   let code: ErrorCode = 'unknown_error'
   const httpStatus = extractHttpStatusFromErrorText(message, originalError, errorCode)
+  // 发行版宿主可识别额度型 403；不要将其降级为 API Key 错误。
+  const credits = detectCredits?.(originalError ?? message, httpStatus ?? undefined)
+  if (credits) {
+    return {
+      code: 'insufficient_credits', title: '额度不足', message: credits.message || '平台额度不足，请联系管理员充值',
+      actions: [{ key: 'c', label: '查看额度', action: 'open_credits' }, { key: 'r', label: '重试', action: 'retry' }],
+      canRetry: false, originalError,
+    }
+  }
   if (isRuntimeNotFoundError(diagnosticText)) {
     // pi runtime 动态 import 失败（打包遗漏依赖 / 安装损坏），产出定向的「核心未就绪」错误码，
     // 让 UI 给出「请重新安装」引导，而非泛化的 unknown_error
@@ -2351,6 +2363,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
   }
 
   async *query(input: PiAgentQueryOptions): AsyncIterable<SDKMessage> {
+    assertPiExecution(input.agentRuntime)
     input = applyPiPreparedQuery({ ...input, commands: this.ports.commands ?? input.commands, backgroundTasks: this.ports.backgroundTasks ?? input.backgroundTasks, processRegistration: this.ports.processRegistration ?? input.processRegistration })
     const active = createActivePiSession()
     this.activeSessions.set(input.sessionId, active)

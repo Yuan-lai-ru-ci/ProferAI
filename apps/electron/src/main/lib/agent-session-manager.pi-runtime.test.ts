@@ -218,12 +218,11 @@ describe('Pi runtime 会话持久化隔离', () => {
   })
 
   test('Given Claude 原生恢复资产 When 请求 Pi Then 拒绝且索引与历史逐字不变', () => {
-    const meta = sessions.createAgentSession('Claude keep', undefined, undefined, undefined, 'claude')
-    sessions.updateAgentSessionMeta(meta.id, {
+    const meta = { id: 'legacy', title: 'Claude keep', agentRuntime: 'claude', createdAt: 1, updatedAt: 1,
       sdkSessionId: 'claude-session', forkSourceSdkSessionId: 'claude-source',
-      forkSourceDir: '/source', resumeAtMessageUuid: 'assistant-uuid', codexFastMode: true,
-    })
-    sessions.appendSDKMessages(meta.id, [{ type: 'user', uuid: 'keep-user', message: { content: [{ type: 'text', text: 'keep' }] }, parent_tool_use_id: null }])
+      forkSourceDir: '/source', resumeAtMessageUuid: 'assistant-uuid', codexFastMode: true }
+    writeFileSync(configPaths.getAgentSessionsIndexPath(), JSON.stringify({ version: 1, sessions: [meta] }))
+    writeFileSync(configPaths.getAgentSessionMessagesPath(meta.id), JSON.stringify({ type: 'user', uuid: 'keep-user', message: { content: 'keep' } }) + '\n')
     const indexBefore = readFileSync(configPaths.getAgentSessionsIndexPath(), 'utf8')
     const historyBefore = readFileSync(configPaths.getAgentSessionMessagesPath(meta.id), 'utf8')
     expect(() => sessions.updateAgentSessionMeta(meta.id, { agentRuntime: 'pi', sdkSessionId: undefined })).toThrow('内核已固定')
@@ -232,14 +231,14 @@ describe('Pi runtime 会话持久化隔离', () => {
     expect(sessions.getAgentSessionMeta(meta.id)).toMatchObject({ agentRuntime: 'claude', sdkSessionId: 'claude-session', resumeAtMessageUuid: 'assistant-uuid' })
   })
 
-  test('Given 空会话选择 Pi 后设置保存失败 When 回滚 Then 保留空会话可选状态与模型', () => {
-    const meta = sessions.createAgentSession('empty rollback', 'channel', undefined, 'model', 'claude')
-    const snapshot = sessions.snapshotAgentRuntimeMeta(meta)
-    const selected = sessions.updateAgentSessionMeta(meta.id, { agentRuntime: 'pi' })
-    expect(selected.agentRuntimeLocked).toBe(false)
-    const restored = sessions.restoreAgentRuntimeMeta(meta.id, snapshot)
-    expect(restored).toMatchObject({ agentRuntime: 'claude', agentRuntimeLocked: false, channelId: 'channel', modelId: 'model' })
-    expect(restored.revision).toBeGreaterThan(selected.revision!)
+  test('新建拒绝退役引擎且不写索引，Pi 空会话可回滚本身的模型状态', () => {
+    const path = configPaths.getAgentSessionsIndexPath()
+    const before = existsSync(path) ? readFileSync(path, 'utf8') : undefined
+    expect(() => sessions.createAgentSession('retired', undefined, undefined, undefined, 'claude')).toThrow('Pi')
+    expect(existsSync(path) ? readFileSync(path, 'utf8') : undefined).toBe(before)
+    const meta = sessions.createAgentSession('empty rollback', 'channel', undefined, 'model', 'pi')
+    const restored = sessions.restoreAgentRuntimeMeta(meta.id, sessions.snapshotAgentRuntimeMeta(meta))
+    expect(restored).toMatchObject({ agentRuntime: 'pi', agentRuntimeLocked: false, channelId: 'channel', modelId: 'model' })
   })
 
   test('Given Pi 原生 session 与检查点 When 请求 Claude Then 拒绝且文件和绑定保持不变', () => {
@@ -262,9 +261,9 @@ describe('Pi runtime 会话持久化隔离', () => {
     expect(readFileSync(checkpointManifest, 'utf8')).toBe(checkpointBefore)
   })
 
-  test.each(['claude', 'pi'] as const)('Given 新 %s 会话 When 首次请求绑定后停止或重开草稿 Then 永久固定且同内核写入正常', (runtime) => {
+  test.each(['pi'] as const)('Given 新 %s 会话 When 首次请求绑定后停止或重开草稿 Then 永久固定且同内核写入正常', (runtime) => {
     const meta = sessions.createAgentSession('lock', undefined, undefined, undefined, runtime)
-    const other = runtime === 'pi' ? 'claude' : 'pi'
+    const other = 'claude'
     const snapshot = sessions.snapshotAgentRuntimeMeta(meta)
     expect(meta.agentRuntimeLocked).toBe(false)
     sessions.lockAgentSessionRuntime(meta.id, runtime)
@@ -280,27 +279,26 @@ describe('Pi runtime 会话持久化隔离', () => {
     const old = { version: 1, sessions: [{ id: 'legacy', title: 'old', createdAt: 1, updatedAt: 2, sdkSessionId: 'claude-resume' }] }
     const bytes = JSON.stringify(old)
     writeFileSync(indexPath, bytes)
-    expect(sessions.getAgentSessionMeta('legacy')?.agentRuntime).toBe('pi')
+    expect(sessions.getAgentSessionMeta('legacy')?.agentRuntime).toBeUndefined()
     expect(() => sessions.updateAgentSessionMeta('legacy', { agentRuntime: 'claude' })).toThrow('内核已固定')
     expect(readFileSync(indexPath, 'utf8')).toBe(bytes)
   })
 
-  test('Given 旧空草稿 When 选择内核 Then 仍可选择；有用户历史的草稿禁止切换', () => {
+  test('缺标记的旧草稿不能被改绑或分叉，普通元数据更新不补引擎', async () => {
     const path = configPaths.getAgentSessionsIndexPath()
     writeFileSync(path, JSON.stringify({ version: 1, sessions: [{ id: 'draft', title: 'draft', draft: true, createdAt: 1, updatedAt: 2 }] }))
-    expect(sessions.updateAgentSessionMeta('draft', { agentRuntime: 'pi' }).agentRuntimeLocked).toBe(false)
-    sessions.appendSDKMessages('draft', [{ type: 'user', message: { content: [{ type: 'text', text: 'sent' }] }, parent_tool_use_id: null }])
-    expect(sessions.getAgentSessionMeta('draft')?.agentRuntimeLocked).toBe(true)
-    expect(() => sessions.updateAgentSessionMeta('draft', { agentRuntime: 'claude' })).toThrow('内核已固定')
+    expect(() => sessions.updateAgentSessionMeta('draft', { agentRuntime: 'pi' })).toThrow('内核已固定')
+    await expect(sessions.forkAgentSession({ sessionId: 'draft' })).rejects.toThrow('新建 Pi')
+    expect(sessions.updateAgentSessionMeta('draft', { title: '历史' }).agentRuntime).toBeUndefined()
   })
 
   test('Given 新会话处于运行或分叉准备 When 内部写入口切换 Then 拒绝且不改变绑定', () => {
-    const meta = sessions.createAgentSession('active lock', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('active lock', undefined, undefined, undefined, 'pi')
     sessions.setAgentSessionActiveChecker(() => true)
     try {
-      expect(() => sessions.updateAgentSessionMeta(meta.id, { agentRuntime: 'pi' })).toThrow('内核已固定')
+      expect(() => sessions.updateAgentSessionMeta(meta.id, { agentRuntime: 'claude' })).toThrow('内核已固定')
     } finally { sessions.setAgentSessionActiveChecker(undefined) }
-    expect(sessions.getAgentSessionMeta(meta.id)?.agentRuntime).toBe('claude')
+    expect(sessions.getAgentSessionMeta(meta.id)?.agentRuntime).toBe('pi')
   })
 
   test('Given a legacy fork still references source checkpoints When deleting source Then references are migrated before source cleanup', async () => {

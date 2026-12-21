@@ -1,4 +1,4 @@
-import { resolveExecutionPreferences, assertTodoTarget, isExecutionModelRoute, type Todo, type TodoExecutionTarget, PLANNING_CONFLICT_ERROR, type StartTodoAgentInput } from '@profer/shared'
+import { resolveExecutionPreferences, assertTodoTarget, isExecutionModelRoute, assertPiExecution, classifyAgentHistory, type Todo, type TodoExecutionTarget, PLANNING_CONFLICT_ERROR, type StartTodoAgentInput } from '@profer/shared'
 import type { CoreAgentRuntime } from './runtime'
 
 const OPERATIONS = new Set([
@@ -42,24 +42,23 @@ function validateInput(input: Record<string, unknown>): void {
 export function validateTodoTarget(runtime: CoreAgentRuntime, typed: StartTodoAgentInput) {
   id(typed.channelId)
   if (typed.modelId !== undefined) id(typed.modelId)
-  if (typed.agentRuntime !== undefined && typed.agentRuntime !== 'pi' && typed.agentRuntime !== 'claude') throw new Error('无效运行时')
   if (typed.targetSessionId !== undefined) id(typed.targetSessionId)
   if (typed.presetId !== undefined) id(typed.presetId)
   const channel = runtime.listChannelConfigs().find(channel => channel.id === typed.channelId)
   if (!channel || channel.enabled === false) throw new Error('Planning Agent channel not found on this Core')
   if (typed.childModelPolicy !== undefined && typed.childModelPolicy?.mode !== 'parent'
     && (typed.childModelPolicy?.mode !== 'fixed' || !isExecutionModelRoute(typed.childModelPolicy.route))) throw new Error('子代理模型无效')
-  const agentRuntime = typed.agentRuntime ?? 'pi'
-  if (channel.agentRuntimes && !channel.agentRuntimes.includes(agentRuntime)) throw new Error('运行时不支持该渠道')
-  if (channel.models && typed.modelId && !channel.models.some(model => model.id === typed.modelId && model.enabled)) throw new Error('目标模型不可用')
+  // Pi 单引擎：新建请求可省略引擎（默认 Pi）；显式 claude/未知值或非 Pi 目标会话必须在任何写入前拒绝。
   const target = typed.targetSessionId ? runtime.sessions.getMeta(typed.targetSessionId) : undefined
+  assertPiExecution(typed.agentRuntime, typed.targetSessionId ? classifyAgentHistory(target?.agentRuntime) : undefined)
+  if (channel.models && typed.modelId && !channel.models.some(model => model.id === typed.modelId && model.enabled)) throw new Error('目标模型不可用')
   if (typed.targetSessionId) assertTodoTarget(typed, target, runtime.coordinator.isRunning(typed.targetSessionId) || !!runtime.coordinator.ownership.getOwner(typed.targetSessionId))
   return target
 }
 
 export function prepareTodoSession(runtime: CoreAgentRuntime, todo: Todo, typed: StartTodoAgentInput) {
   const target = validateTodoTarget(runtime, typed)
-  const agentRuntime = typed.agentRuntime ?? 'pi'
+  const agentRuntime = assertPiExecution(typed.agentRuntime)
   const session = target ?? runtime.sessions.create({ title: `处理：${todo.title}`, workspaceId: typed.workspaceId, channelId: typed.channelId, modelId: typed.modelId, runtime: agentRuntime, presetId: typed.presetId })
   if (!target && typed.childModelPolicy) runtime.sessions.updateMeta(session.id, { childModelPolicy: typed.childModelPolicy })
   return session
@@ -76,13 +75,14 @@ export function resolveTodoTarget(runtime: CoreAgentRuntime, todo: Todo, request
   if (!target && prefs.todoSession === 'last' && todo.lastExecutionSessionId) {
     const last = runtime.sessions.getMeta(todo.lastExecutionSessionId)
     if (!last?.channelId) throw new Error('上次处理会话不可用，请重新选择')
-    target = { targetSessionId: last.id, channelId: last.channelId, modelId: last.modelId, agentRuntime: last.agentRuntime ?? 'claude', presetId: last.presetId }
+    target = { targetSessionId: last.id, channelId: last.channelId, modelId: last.modelId, agentRuntime: last.agentRuntime, presetId: last.presetId }
   }
   target ??= prefs.todoModel
   if (!target?.modelId) throw new Error('请选择可用的 Todo 模型')
   const { targetSessionId, channelId, modelId, agentRuntime, presetId, childModelPolicy } = target
   const session = validateTodoTarget(runtime, { ...target, workspaceId: workspace.id, todoId: todo.id, expectedUpdatedAt: todo.updatedAt })
-  return { targetSessionId, channelId, modelId, agentRuntime: agentRuntime ?? (session ? session.agentRuntime ?? 'claude' : 'pi'),
+  const verified = assertPiExecution(agentRuntime, session ? classifyAgentHistory(session.agentRuntime) : undefined)
+  return { targetSessionId, channelId, modelId, agentRuntime: verified,
     presetId: presetId ?? session?.presetId, childModelPolicy: session ? undefined : childModelPolicy }
 }
 

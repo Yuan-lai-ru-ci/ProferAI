@@ -1104,7 +1104,7 @@ export interface ElectronAPI {
   onBackgroundCommandsChanged: (callback: (sessionId: string) => void) => () => void
   /** 获取任务输出 */
   getTaskOutput: (input: GetTaskOutputInput) => Promise<GetTaskOutputResult>
-  /** 获取 Claude/Pi runtime 能力快照 */
+  /** 读取引擎能力快照；退役引擎返回不可用 */
   getAgentRuntimeCapabilities: (runtime: import('@profer/shared').AgentRuntime) => Promise<import('@profer/shared').AgentRuntimeCapabilities>
 
   /** 停止任务 */
@@ -1282,7 +1282,7 @@ export interface ElectronAPI {
   /** 查询某 Pi 模型可用的推理档位能力（renderer 思考档位菜单动态展示）。 */
   getPiReasoningCapability: (provider: ProviderType, modelId: string | undefined, baseUrl?: string) => Promise<ReasoningCapability | undefined>
 
-  /** 首次发送前选择 Agent runtime；已运行及历史会话永久绑定。 */
+  /** 旧客户端兼容：仅允许 Pi 会话的同值读取，不执行切换。 */
   updateSessionAgentRuntime: (sessionId: string, runtime: AgentRuntime) => Promise<AgentSessionMeta>
 
   /** 获取工作区记忆摘要 */

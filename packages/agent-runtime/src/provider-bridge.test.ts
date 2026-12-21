@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { AgentProviderAdapter, AgentQueryInput, SDKMessage } from '@profer/shared'
+import { AgentExecutionRejectedError, type AgentProviderAdapter, type AgentQueryInput, type SDKMessage } from '@profer/shared'
 import { AgentRuntimeCoordinator } from './coordinator'
 import { createAgentRuntimeProviderAdapter } from './provider-bridge'
 
@@ -59,18 +59,84 @@ describe('runtime provider bridge', () => {
   test('prepared provider variant model wins over the session model id', async () => {
     // 真实故障：准备阶段按渠道 1M 偏好给出 `[1m]` 变体，被会话模型 ID 覆盖后变成「有 beta 无变体」的伪 1M。
     let received: AgentQueryInput | undefined
-    const adapter = createAgentRuntimeProviderAdapter('claude', provider(input => {
+    const adapter = createAgentRuntimeProviderAdapter('pi', provider(input => {
       received = input
       return (async function* () { yield message })()
     }, () => {}))
-    const coordinator = new AgentRuntimeCoordinator({ adapters: { claude: adapter } })
-    await expect(coordinator.run({ sessionId: 'variant-model', runtime: 'claude', prompt: 'fixture', modelId: 'claude-sonnet-4-5',
+    const coordinator = new AgentRuntimeCoordinator({ adapters: { pi: adapter } })
+    await expect(coordinator.run({ sessionId: 'variant-model', runtime: 'pi', prompt: 'fixture', modelId: 'claude-sonnet-4-5',
       providerInput: { model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] } }).promise)
       .resolves.toEqual({ status: 'completed' })
     expect(received).toMatchObject({ model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] })
   })
 
-  for (const runtime of ['claude', 'pi'] as const) {
+  test('显式 Claude 请求即使提供 Claude 适配器也在执行前被 Pi 准入拒绝', async () => {
+    let called = 0
+    const adapter = createAgentRuntimeProviderAdapter('claude', provider(() => {
+      called += 1
+      return (async function* () { yield message })()
+    }, () => {}))
+    const coordinator = new AgentRuntimeCoordinator({ adapters: { claude: adapter } })
+    await expect(coordinator.run({ sessionId: 'claude-bridge', runtime: 'claude', prompt: 'fixture' }).promise)
+      .rejects.toBeInstanceOf(AgentExecutionRejectedError)
+    expect(called).toBe(0)
+  })
+
+  test('直接 stream/query 入口传入非 Pi runtime 时也不调用旧引擎', async () => {
+    let called = 0
+    const adapter = createAgentRuntimeProviderAdapter('pi', provider(() => {
+      called += 1
+      return (async function* () { yield message })()
+    }, () => {}))
+    for (const runtime of ['claude', '', 'legacy', null] as const) {
+      const input = { sessionId: 'direct-stream', prompt: 'fixture', runtime } as unknown as Parameters<NonNullable<typeof adapter.stream>>[0]
+      // stream 是直接调用入口（不经过 coordinator），准入失败与既有同步抛错语义一致。
+      expect(() => adapter.stream!(input)).toThrow(AgentExecutionRejectedError)
+    }
+    const outcome = await adapter.query!({ sessionId: 'direct-query', prompt: 'fixture', runtime: 'claude' } as never, { onEvent() {} })
+    expect(outcome).toMatchObject({ status: 'failed' })
+    expect(called).toBe(0)
+  })
+
+  test('直接入口省略 runtime 时按 Pi 放行', async () => {
+    let called = 0
+    const adapter = createAgentRuntimeProviderAdapter('pi', provider(() => {
+      called += 1
+      return (async function* () { yield message })()
+    }, () => {}))
+    await expect(adapter.stream!({ sessionId: 'direct-stream-default', prompt: 'fixture' } as never)[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: false })
+    await expect(adapter.query!({ sessionId: 'direct-query-default', prompt: 'fixture' } as never, { onEvent() {} })).resolves.toMatchObject({ status: 'completed' })
+    expect(called).toBe(2)
+  })
+
+  test('mapInput 把 agentRuntime 改成旧引擎时同样拒绝，不调用 provider', async () => {
+    let called = 0
+    const adapter = createAgentRuntimeProviderAdapter('pi', provider(() => {
+      called += 1
+      return (async function* () { yield message })()
+    }, () => {}), {
+      mapInput: (_input, base) => ({ ...base, agentRuntime: 'claude' }) as AgentQueryInput,
+    })
+    expect(() => adapter.stream!({ sessionId: 'map-input', prompt: 'fixture', runtime: 'pi' })).toThrow(AgentExecutionRejectedError)
+    const outcome = await adapter.query!({ sessionId: 'map-input-query', prompt: 'fixture', runtime: 'pi' }, { onEvent() {} })
+    expect(outcome).toMatchObject({ status: 'failed' })
+    expect(called).toBe(0)
+  })
+
+  test('非 Pi 适配器（旧引擎实例）的直接入口与 coordinator 运行也一律拒绝', async () => {
+    let called = 0
+    const adapter = createAgentRuntimeProviderAdapter('claude', provider(() => {
+      called += 1
+      return (async function* () { yield message })()
+    }, () => {}))
+    expect(() => adapter.stream!({ sessionId: 'claude-adapter', prompt: 'fixture', runtime: 'claude' } as never)).toThrow(AgentExecutionRejectedError)
+    expect(() => adapter.stream!({ sessionId: 'claude-adapter', prompt: 'fixture', runtime: 'pi' } as never)).toThrow(AgentExecutionRejectedError)
+    const outcome = await adapter.query!({ sessionId: 'claude-adapter-query', prompt: 'fixture', runtime: 'claude' } as never, { onEvent() {} })
+    expect(outcome).toMatchObject({ status: 'failed' })
+    expect(called).toBe(0)
+  })
+
+  for (const runtime of ['pi'] as const) {
     test(`${runtime}: 只将软截止回调注入 Todo 原运行，中断后不再读取`, async () => {
       const controller = new AbortController()
       let taken = 0
@@ -148,7 +214,7 @@ describe('runtime provider bridge', () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     let aborted = ''
-    const adapter = createAgentRuntimeProviderAdapter('claude', provider(() => ({
+    const adapter = createAgentRuntimeProviderAdapter('pi', provider(() => ({
       async *[Symbol.asyncIterator]() {
         try {
           await pending
@@ -157,8 +223,8 @@ describe('runtime provider bridge', () => {
         }
       },
     }), sessionId => { aborted = sessionId; release() }))
-    const coordinator = new AgentRuntimeCoordinator({ adapters: { claude: adapter } })
-    const handle = coordinator.run({ sessionId: 'stop-session', runtime: 'claude', prompt: 'wait' })
+    const coordinator = new AgentRuntimeCoordinator({ adapters: { pi: adapter } })
+    const handle = coordinator.run({ sessionId: 'stop-session', runtime: 'pi', prompt: 'wait' })
     await new Promise(resolve => setTimeout(resolve, 0))
     await handle.stop()
 

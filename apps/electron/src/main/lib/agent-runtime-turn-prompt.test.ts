@@ -76,7 +76,8 @@ function freezePolicy(sessionId: string, promptSections?: readonly string[]): vo
 
 describe('runtime turn prompt', () => {
   test.each(['claude', 'pi'] as const)('%s 按宿主角色装配，关闭配方后保留执行底线', runtime => {
-    const meta = sessions.createAgentSession('行为角色', undefined, undefined, 'model-1', runtime)
+    // 引擎已统一为 Pi；`runtime` 参数只决定提示词形态（Claude preset / Pi 纯文本）的输入。
+    const meta = sessions.createAgentSession('行为角色', undefined, undefined, 'model-1', 'pi')
     freezePolicy(meta.id)
     sessions.updateAgentSessionMeta(meta.id, { sourceDelegationId: 'taste-role', parentSessionId: 'parent', delegationRelation: 'subtask' })
     const sub = turnPrompt.buildRuntimeTurnPrompt(queryFor(meta.id, { runtime }))!
@@ -116,7 +117,7 @@ describe('runtime turn prompt', () => {
   })
 
   test('Claude 返回 claude_code preset 形态，Pi 返回纯文本', () => {
-    const meta = sessions.createAgentSession('形态', undefined, undefined, 'claude-opus-4-7', 'claude')
+    const meta = sessions.createAgentSession('形态', undefined, undefined, 'claude-opus-4-7', 'pi')
     freezePolicy(meta.id)
 
     const claude = turnPrompt.buildRuntimeTurnPrompt(queryFor(meta.id, { runtime: 'claude' }))

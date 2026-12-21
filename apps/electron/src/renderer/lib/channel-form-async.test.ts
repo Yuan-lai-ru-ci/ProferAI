@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { buildChannelDraftPatch, createSerialDraftQueue, isCurrentAsyncRequest, usesOAuthCredentials, validateChannelCreation } from './channel-form-async'
+import { buildChannelDraftPatch, buildPiAgentConfirmationPatch, createSerialDraftQueue, isCurrentAsyncRequest, isPiAgentConfirmationStale, isPiAgentEndpointConfirmed, piAgentEndpointConfirmation, usesOAuthCredentials, validateChannelCreation } from './channel-form-async'
 import type { ChannelCreateInput } from '@profer/shared'
 
 describe('渠道表单异步控制', () => {
@@ -128,22 +128,63 @@ describe('渠道表单异步控制', () => {
     expect(validateChannelCreation({ ...input, provider: 'local', apiKey: '' })).toBeNull()
     expect(validateChannelCreation({ ...input, provider: 'xai', credentialMode: 'oauth', apiKey: '' })).toBeNull()
     expect(validateChannelCreation({ ...input, provider: 'openai-codex', baseUrl: '', apiKey: '' })).toBeNull()
-    // 只勾 Claude 时由 Anthropic 端点独立满足「有服务端点」；两者都空仍拒绝。
-    expect(validateChannelCreation({ ...input, provider: 'custom', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['claude'] })).toBeNull()
-    expect(validateChannelCreation({ ...input, provider: 'custom', baseUrl: '', agentBaseUrl: '', agentRuntimes: ['claude'] })).not.toBeNull()
-    // P0-1：Pi 走 Anthropic 协议时与 Claude 同规则，Agent 端点可以替代空的 baseUrl。
-    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['pi'] })).toBeNull()
-    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: '', agentRuntimes: ['pi'] })).not.toBeNull()
-    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['pi', 'claude'] })).toBeNull()
-    // Pi 走 OpenAI 协议时必须填主地址；即使同时勾了 Claude 也不能被 Agent 端点掩盖。
-    expect(validateChannelCreation({ ...input, provider: 'openai', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['pi'] })).not.toBeNull()
-    expect(validateChannelCreation({ ...input, provider: 'openai', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['pi', 'claude'] })).not.toBeNull()
-    // 未勾任何内核时主地址仍是 Chat 地址，Agent 端点不能豁免。
-    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: [] })).not.toBeNull()
+    // 非 Anthropic 协议必须有主地址，独立 Agent 端点不能替代。
+    expect(validateChannelCreation({ ...input, provider: 'custom', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })).not.toBeNull()
+    expect(validateChannelCreation({ ...input, provider: 'openai', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })).not.toBeNull()
+    // Anthropic 协议可由独立 Agent 端点满足「有服务端点」；两者都空仍拒绝。旧 agentRuntimes 不再影响校验。
+    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })).toBeNull()
+    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: ['claude'] })).toBeNull()
+    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: 'https://relay.example.com', agentRuntimes: [] })).toBeNull()
+    expect(validateChannelCreation({ ...input, provider: 'anthropic-compatible', baseUrl: '', agentBaseUrl: '' })).not.toBeNull()
   })
   test('旧请求返回时必须同时满足 request id 和配置 key', () => {
     expect(isCurrentAsyncRequest(2, 2, 'provider=b', 'provider=b')).toBe(true)
     expect(isCurrentAsyncRequest(1, 2, 'provider=a', 'provider=b')).toBe(false)
     expect(isCurrentAsyncRequest(2, 2, 'provider=a', 'provider=b')).toBe(false)
+  })
+})
+
+describe('Core 旧 A≠B 的 Anthropic Agent 地址确认', () => {
+  const base = { provider: 'anthropic' as const, baseUrl: 'https://chat.example.com' }
+  const target = 'https://agent.example.com'
+
+  test('Anthropic 协议 A≠B 时需要确认；确认串必须与确切 B 一致才生效', () => {
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: target })).toEqual({ required: true, target, confirmed: false })
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: target, confirmedPiAgentBaseUrl: target })).toEqual({ required: true, target, confirmed: true })
+    // 旧确认、换 B、空白不同都算未确认。
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: target, confirmedPiAgentBaseUrl: 'https://old.example.com' }).confirmed).toBe(false)
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: 'https://other.example.com', confirmedPiAgentBaseUrl: target }).confirmed).toBe(false)
+    // 确认值必须与 B 一致（去首尾空白后）。
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: ` ${target} `, confirmedPiAgentBaseUrl: target }).confirmed).toBe(true)
+  })
+
+  test('同址（A=B）、非 Anthropic 协议、官方托管渠道都不需要确认', () => {
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: 'https://chat.example.com' }).required).toBe(false)
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: 'https://chat.example.com/' }).required).toBe(false)
+    expect(piAgentEndpointConfirmation({ provider: 'openai', baseUrl: 'https://chat.example.com', agentBaseUrl: target }).required).toBe(false)
+    expect(piAgentEndpointConfirmation({ ...base, agentBaseUrl: target, serverManaged: true }).required).toBe(false)
+    // 没有 Independent B 时不需要确认。
+    expect(piAgentEndpointConfirmation({ ...base }).required).toBe(false)
+  })
+
+  test('确认前不得写确认字段，也不自动把旧确认带出；确认只对确切 B 有效', () => {
+    expect(buildPiAgentConfirmationPatch({ confirmed: false, needsConfirmation: true, target })).toBeUndefined()
+    expect(buildPiAgentConfirmationPatch({ confirmed: true, needsConfirmation: false, target })).toBeUndefined()
+    expect(buildPiAgentConfirmationPatch({ confirmed: true, needsConfirmation: true, target })).toBe(target)
+    expect(isPiAgentConfirmationStale({ confirmedTarget: target, agentBaseUrl: 'https://other.example.com' })).toBe(true)
+    expect(isPiAgentConfirmationStale({ confirmedTarget: target, agentBaseUrl: target })).toBe(false)
+    expect(isPiAgentEndpointConfirmed(target, ` ${target} `)).toBe(true)
+    expect(isPiAgentEndpointConfirmed(target, 'https://other.example.com')).toBe(false)
+  })
+
+  test('通用增量补丁不携带确认字段；只带用户实际改动的普通字段', () => {
+    const patch = buildChannelDraftPatch(
+      { name: 'old', confirmedPiAgentBaseUrl: target, agentBaseUrl: target },
+      { name: 'new', confirmedPiAgentBaseUrl: target, agentBaseUrl: target },
+    )
+    expect(patch).toEqual({ name: 'new' })
+    expect('confirmedPiAgentBaseUrl' in patch).toBe(false)
+    // 即使 draft 里塞了确认字段，增量也不会带出。
+    expect(buildChannelDraftPatch({ name: 'old' }, { name: 'old', confirmedPiAgentBaseUrl: target })).toEqual({})
   })
 })

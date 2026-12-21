@@ -14,8 +14,9 @@ import { useCreateSession } from '@/hooks/useCreateSession'
 import { cn } from '@/lib/utils'
 import { getFileBaseName } from '@/lib/file-utils'
 
+// 历史内部 kind 仍叫 'claude'（表示工作区资料 profile），用户可见文件名取自真实落盘路径，不再硬编码 CLAUDE.md。
 type SelectedMemoryFile =
-  | { kind: 'claude'; relativePath: 'CLAUDE.md'; title: string; absolutePath: string }
+  | { kind: 'claude'; relativePath: string; title: string; absolutePath: string }
   | { kind: 'auto'; relativePath: string; title: string; absolutePath: string }
   | { kind: 'archive'; relativePath: string; title: string; absolutePath: string }
 
@@ -35,11 +36,21 @@ const MEMORY_HISTORY_RANGE_OPTIONS: Array<{ value: MemoryHistoryRange; label: st
   { value: 'all', label: '全部', promptLabel: '全部可用历史' },
 ]
 
+/** 工作区资料的真实落盘文件名：managed = workspace-profile.md，project = profile.md；旧 CLAUDE.md 仅只读兼容。 */
+function profileDisplayName(summary: WorkspaceMemorySummary): string {
+  const base = getFileBaseName(summary.workspaceProfile.path).trim()
+  return base || 'workspace-profile.md'
+}
+
 function getMemoryHistoryRangeLabel(value: MemoryHistoryRange): string {
   return MEMORY_HISTORY_RANGE_OPTIONS.find((option) => option.value === value)?.promptLabel ?? '最近 1 个月内'
 }
 
-function buildWorkspaceMemoryInitPrompt(historyRange: MemoryHistoryRange): string {
+function buildWorkspaceMemoryInitPrompt(historyRange: MemoryHistoryRange, paths: {
+  profilePath: string
+  profileName: string
+  autoMemoryDir: string
+}): string {
   const rangeLabel = getMemoryHistoryRangeLabel(historyRange)
   const rangeGuidance = historyRange === 'all'
     ? '用户已授权处理全部可用历史；仍先查看会话元信息，首批只选至多 3 个近期、高信号且与当前工作区直接相关的已完成会话，按需读取局部片段，证据足够即停止。'
@@ -51,9 +62,9 @@ function buildWorkspaceMemoryInitPrompt(historyRange: MemoryHistoryRange): strin
 1. 读取当前工作区${rangeLabel}的 Agent 工作会话，优先关注最新、最有代表性、用户实际完成工作的会话。如果证据不足，请说明而不是编造。
 2. 同时检查会话级 Context（各会话 cwd 下的 .context/）和工作区级 Context（工作区 workspace-files/.context/ 及相关本地文档），区分当前任务临时产物与跨会话长期资料。
 3. 从这些会话和 Context 中提炼工作区级别的稳定知识，包括项目结构、常用命令、架构约定、用户偏好、踩坑经验、重要决策和未来 Agent 必须知道的注意事项。
-4. 更新工作区根目录的 CLAUDE.md：只写稳定、跨会话有价值的项目指令和工作方式，避免写临时过程和聊天流水账。
-5. 更新工作区 .claude/memory/MEMORY.md，必要时创建主题文件：MEMORY.md 只放主题索引和路由，详细内容拆到主题文件；只记录未来 Agent 应长期回忆的经验。更新前先读索引及相关主题，修订旧结论而不是追加冲突版本。
-6. 沉淀并持续迭代一份「用户画像」记忆，写入 .claude/memory/user-profile.md（并在 MEMORY.md 索引中登记）。这份画像用于让未来的 Agent 越来越懂用户，应包含：
+4. 更新 Profer 工作区资料（${paths.profileName}，绝对路径 ${paths.profilePath}）：只写稳定、跨会话有价值的项目指令和工作方式，避免写临时过程和聊天流水账。用户项目中的 CLAUDE.md / AGENTS.md 属于用户资产，不要在本次记忆初始化里改写。
+5. 更新 Profer Memory 索引 ${paths.autoMemoryDir}/MEMORY.md，必要时在该目录创建主题文件：MEMORY.md 只放主题索引和路由，详细内容拆到主题文件；只记录未来 Agent 应长期回忆的经验。更新前先读索引及相关主题，修订旧结论而不是追加冲突版本。
+6. 沉淀并持续迭代一份「用户画像」记忆，写入 ${paths.autoMemoryDir}/user-profile.md（并在 MEMORY.md 索引中登记）。这份画像用于让未来的 Agent 越来越懂用户，应包含：
    - 用户的角色、技术背景与擅长领域
    - 稳定的工作方式与协作偏好（沟通风格、语言、颗粒度、对确认/自动化的偏好等）
    - 反复出现的关注点、常用工具链和技术栈倾向
@@ -297,17 +308,18 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
     try {
       const currentSummary = knownSummary ?? summary ?? await window.electronAPI.getWorkspaceMemorySummary(workspaceSlug)
       const file = await window.electronAPI.readWorkspaceProfile(workspaceSlug)
+      const profileName = profileDisplayName(currentSummary)
       setSelected({
         kind: 'claude',
-        relativePath: 'CLAUDE.md',
-        title: 'CLAUDE.md',
+        relativePath: profileName,
+        title: profileName,
         absolutePath: currentSummary.workspaceProfile.path,
       })
       setEditText(file.content ?? '')
       setIsDirty(false)
     } catch (err) {
-      console.error('[工作区记忆] 读取 CLAUDE.md 失败:', err)
-      toast.error(err instanceof Error ? err.message : '读取 CLAUDE.md 失败')
+      console.error('[工作区记忆] 读取工作区资料失败:', err)
+      toast.error(err instanceof Error ? err.message : '读取工作区资料失败')
     } finally {
       setLoadingFile(false)
     }
@@ -441,10 +453,11 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
         setSummary(nextSummary)
         setAutoFiles(files)
         setArchiveFiles(archive)
+        const profileName = profileDisplayName(nextSummary)
         setSelected({
           kind: 'claude',
-          relativePath: 'CLAUDE.md',
-          title: 'CLAUDE.md',
+          relativePath: profileName,
+          title: profileName,
           absolutePath: nextSummary.workspaceProfile.path,
         })
         setEditText(claudeFile.content ?? '')
@@ -502,7 +515,7 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
   }
 
   const handleInitializeMemory = async (): Promise<void> => {
-    if (initializing) return
+    if (initializing || !summary) return
     setInitializing(true)
     try {
       const sessionId = await createAgent()
@@ -510,9 +523,15 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
         toast.error('创建 Agent 会话失败')
         return
       }
+      // 初始化提示词写入真实落盘目标（Profer 资料 / Profer Memory），不再写死旧 Claude 路径。
+      const profileName = profileDisplayName(summary)
       setPendingPrompt({
         sessionId,
-        message: buildWorkspaceMemoryInitPrompt(historyRange),
+        message: buildWorkspaceMemoryInitPrompt(historyRange, {
+          profilePath: summary.workspaceProfile.path,
+          profileName,
+          autoMemoryDir: summary.autoMemory.directory,
+        }),
       })
       toast.success('已创建工作区记忆初始化会话')
     } catch (err) {
@@ -578,8 +597,8 @@ export function WorkspaceMemoryTab({ workspaceSlug, search }: WorkspaceMemoryTab
               <FileButton
                 active={selected?.kind === 'claude'}
                 icon={<FileText size={14} />}
-                label="CLAUDE.md"
-                meta="工作区项目指令"
+                label={profileDisplayName(summary)}
+                meta="Profer 工作区资料（旧 CLAUDE.md 仅只读兼容）"
                 onClick={() => void openClaude(summary)}
               />
               <div className="mt-4 flex items-center gap-1.5 px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/60">

@@ -1,6 +1,16 @@
 import type { FetchModelsInput, FetchModelsResult, ProviderType } from '@profer/shared'
-import { PROVIDER_CAPABILITIES } from '@profer/shared'
+import { resolveProviderNativeProtocol } from '@profer/shared'
 import { normalizeGoogleBaseUrl, resolveOpenAIModelsUrl, resolveAnthropicModelsUrl } from '../../../packages/core/src/providers/url-utils'
+
+/** 协议判定与桌面同源：按 provider + 端点形态，而非只用静态能力表。 */
+function protocol(input: FetchModelsInput): ReturnType<typeof resolveProviderNativeProtocol> {
+  return resolveProviderNativeProtocol(input.provider, input.baseUrl, input.apiProtocol)
+}
+
+/** 显式请求已退役的 Claude 引擎：探测不把它当 Agent 目的。 */
+function isRetiredRuntime(input: FetchModelsInput): boolean {
+  return input.runtime === 'claude'
+}
 
 function endpoint(input: FetchModelsInput): string {
   const { provider, baseUrl } = input
@@ -9,11 +19,10 @@ function endpoint(input: FetchModelsInput): string {
     const base = normalizeGoogleBaseUrl(baseUrl).replace(/\/+$/, '')
     return `${base}/v1beta/models?key=${encodeURIComponent(input.apiKey)}`
   }
-  if (PROVIDER_CAPABILITIES[provider].isAnthropicProtocol) {
-    const root = input.runtime === 'claude' || input.runtime === 'pi'
-      ? (input.agentBaseUrl || baseUrl)
-      : baseUrl
-    return resolveAnthropicModelsUrl(root, provider, input.runtime === 'claude' || input.runtime === 'pi' ? 'sdk' : 'chat')
+  if (protocol(input) === 'anthropic-messages') {
+    const agentRuntime = input.runtime === 'pi'
+    const root = agentRuntime ? (input.agentBaseUrl || baseUrl) : baseUrl
+    return resolveAnthropicModelsUrl(root, provider, agentRuntime ? 'sdk' : 'chat')
   }
   return resolveOpenAIModelsUrl(baseUrl)
 }
@@ -41,14 +50,24 @@ export async function discoverCoreModels(input: FetchModelsInput, signal?: Abort
   if (input.provider === 'openai-codex') {
     return { success: false, message: '远程 Core 暂不支持 OAuth 模型目录，请使用 API Key 渠道', models: [] }
   }
+  if (isRetiredRuntime(input)) {
+    return { success: false, message: 'Claude 内核已退役，请使用 Pi 或新建 Pi 会话', models: [] }
+  }
   try {
+    if (input.runtime === 'pi' && protocol(input) === 'anthropic-messages') {
+      const target = input.agentBaseUrl?.trim()
+      if (target && input.baseUrl.trim() && target.replace(/\/+$/, '') !== input.baseUrl.trim().replace(/\/+$/, '')
+        && input.confirmedPiAgentBaseUrl !== target) {
+        return { success: false, message: '请先确认独立 Agent 地址', models: [] }
+      }
+    }
     const url = endpoint(input)
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (input.provider === 'ollama') {
       if (input.apiKey) headers.Authorization = `Bearer ${input.apiKey}`
     } else if (input.provider === 'google') {
       // Google API keys are supplied in the query string by its native API.
-    } else if (PROVIDER_CAPABILITIES[input.provider].isAnthropicProtocol) {
+    } else if (protocol(input) === 'anthropic-messages') {
       headers['x-api-key'] = input.apiKey
       headers['anthropic-version'] = '2023-06-01'
     } else {

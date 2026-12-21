@@ -3,30 +3,22 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPlanningStore, createPlanningAgentOperations } from '@profer/session-store'
-import { injectClaudePlanningMcpServer } from '@profer/agent-provider-claude'
-import type * as ClaudeSdk from '@anthropic-ai/claude-agent-sdk'
 import { loadPiPlanningToolDefinitions } from '@profer/agent-provider-pi'
 import { openCorePlanningDatabase } from './planning-database'
 
 describe('Core Planning tools', () => {
-  test('Claude handlers use the same Core-owned operations and version checks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'profer-claude-planning-tools-'))
+  test('Pi handlers use the same Core-owned operations and version checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'profer-pi-planning-tools-'))
     const store = createPlanningStore({ databasePath: () => join(dir, 'planning.db'), openDatabase: openCorePlanningDatabase })
     const operations = createPlanningAgentOperations(store, { broadcastPlanningChanged() {}, broadcastPlanningAgentOperation() {} })
-    const handlers = new Map<string, (input: Record<string, unknown>) => Promise<unknown>>()
-    const sdk: Pick<typeof ClaudeSdk, 'tool' | 'createSdkMcpServer'> = {
-      tool(name, description, schema, handler) {
-        handlers.set(name, input => Reflect.apply(handler, undefined, [input, {}]))
-        return { name, description, inputSchema: schema, handler }
-      },
-      createSdkMcpServer() { return { type: 'sdk', name: 'planning', instance: {} as ReturnType<typeof ClaudeSdk.createSdkMcpServer>['instance'] } },
-    }
     try {
-      await injectClaudePlanningMcpServer(sdk, {}, { sessionId: 'claude-session', workspaceId: 'claude-workspace' }, operations)
+      const tools = await loadPiPlanningToolDefinitions({ sessionId: 'pi-session', workspaceId: 'pi-workspace' }, operations)
+      const handlers = new Map(tools.map(tool => [tool.name.replace('mcp__planning__', ''),
+        (input: Record<string, unknown>) => Reflect.apply(tool.execute, tool, ['test-call', input, undefined, undefined, {}])] as const))
       expect(handlers.size).toBe(9)
-      await handlers.get('create_todo')!({ title: 'Claude Core Todo', reminders: [] })
+      await handlers.get('create_todo')!({ title: 'Pi Core Todo', reminders: [] })
       const todo = store.listTodos()[0]!
-      expect(todo).toMatchObject({ title: 'Claude Core Todo', workspaceId: 'claude-workspace', sessionLinks: [{ sessionId: 'claude-session' }] })
+      expect(todo).toMatchObject({ title: 'Pi Core Todo', workspaceId: 'pi-workspace', sessionLinks: [{ sessionId: 'pi-session' }] })
       const error = await handlers.get('update_todo')!({ id: todo.id, title: 'missing version' })
       expect(JSON.stringify(error)).toContain('expectedUpdatedAt')
       await handlers.get('update_todo')!({ id: todo.id, expectedUpdatedAt: todo.updatedAt, status: 'completed' })

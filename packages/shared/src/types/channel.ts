@@ -176,21 +176,15 @@ export function resolveLocalModelApiKey(provider: ProviderType, apiKey: string):
 export type AgentRuntimeMode = 'pi' | 'claude'
 
 /**
- * 按现有 provider 规则推导渠支持的内核集合（老配置静默迁移用）。
+ * 老配置缺字段时的内核推导。
  *
- * 必须与迁移前的行为等价，否则升级会翻车：
- * - Pi 能用任何启用渠道（历史上 Pi 渠道不受白名单限制）。
- * - Claude 仅能走 Anthropic 协议，沿用历史白名单；xAI 无 Anthropic 端点，
- *   且编排层本身就拒绝 xAI + Claude，因此不给它 claude。
- * - xAI 的 Pi 需要「启用实验性 Agent」开关。
+ * Pi 是唯一执行内核：渠道配置并启用即同时用于 Chat 与 Agent，不再按 provider
+ * 或实验开关收窄资格。保留该函数只为兼容旧数据读取。
  */
 export function inferAgentRuntimeModes(
-  channel: Pick<Channel, 'provider' | 'agentExperimentalEnabled'>,
+  _channel: Pick<Channel, 'provider' | 'agentExperimentalEnabled'>,
 ): AgentRuntimeMode[] {
-  if (channel.provider === 'xai') {
-    return channel.agentExperimentalEnabled === true ? ['pi'] : []
-  }
-  return isAgentCompatibleProvider(channel.provider) ? ['pi', 'claude'] : ['pi']
+  return ['pi']
 }
 
 /** Chat 资格判定只需要这几个字段；代管字段可选，方便未持久化的临时对象复用。 */
@@ -266,30 +260,30 @@ export function isChannelEnabledForChat(channel: ChatEligibilityChannel): boolea
 /**
  * 该渠道在指定 Agent 内核下是否可用。
  *
- * 勾选优先；缺失时回退到 provider 推导，保证未迁移的老配置行为不变。
+ * Pi 是唯一执行内核：渠道配置并启用后同时用于 Chat 与 Agent，不再有单独的
+ * 「用于 Agent」开关。`agentRuntimes` / `agentExperimentalEnabled` 只是旧配置
+ * 保留字段，不参与资格判定；Claude 已退役，恒不可用；Chat 资格仍由
+ * `isChannelEnabledForChat` 按协议与凭据独立判定。
  */
 export function isChannelEnabledForRuntime(
   channel: Pick<Channel, 'provider' | 'enabled' | 'agentExperimentalEnabled' | 'agentRuntimes'>,
   runtime: AgentRuntimeMode,
 ): boolean {
-  if (!channel.enabled) return false
-  const modes = channel.agentRuntimes ?? inferAgentRuntimeModes(channel)
-  // 原生订阅/xAI adapter 只有 Pi 实现，手工勾选不能创造 Claude 协议。
-  if ((channel.provider === 'xai' || channel.provider === 'openai-codex') && runtime === 'claude') return false
-  // 显式内核优先；实验开关仅用于旧配置推导，UI 修改时同步两份字段。
-  return modes.includes(runtime)
+  // 退役引擎：不再有可执行资格，旧记录里的 claude 只是历史数据。
+  if (runtime === 'claude') return false
+  return channel.enabled === true
 }
 
 /**
  * 该渠道是否可用于任一 Agent 内核。
  *
- * 渠道列表、默认 Agent 渠道派生等「有没有 Agent 能力」的场景必须用这个判据：
- * 主推 Pi 之后，渠道是否进入 Agent 列表不能再由 Claude 内核单独决定。
+ * Claude 已退役，因此等价于「该渠道是否可用于 Pi」。渠道列表、默认 Agent 渠道
+ * 派生等「有没有 Agent 能力」的场景必须用这个判据。
  */
 export function isChannelEnabledForAnyRuntime(
   channel: Pick<Channel, 'provider' | 'enabled' | 'agentExperimentalEnabled' | 'agentRuntimes'>,
 ): boolean {
-  return isChannelEnabledForRuntime(channel, 'pi') || isChannelEnabledForRuntime(channel, 'claude')
+  return isChannelEnabledForRuntime(channel, 'pi')
 }
 
 /** 解析 xAI 渠道的认证模式；历史渠道按密文内容兼容识别。 */
@@ -300,10 +294,9 @@ export function resolveXaiCredentialMode(mode: XaiCredentialMode | undefined, se
 }
 
 /**
- * @deprecated 语义上等价于「该渠道是否勾选了 Claude 内核」。
+ * @deprecated 恒为 false（Claude 已退役）。
  *
- * Claude 已不是主推内核，这个别名会把只勾选 Pi 的渠道（典型是 xAI）判成不可用。
- * 判断「能否用于 Agent」请改用 `isChannelEnabledForAnyRuntime`；判断具体内核请用
+ * 判断「能否用于 Agent」请用 `isChannelEnabledForAnyRuntime`；判断具体内核请用
  * `isChannelEnabledForRuntime`。新代码不要再调用本函数。
  */
 export function isAgentEnabledForChannel(
@@ -484,15 +477,16 @@ export interface Channel {
   credentialMode?: XaiCredentialMode
   /** xAI API Key 渠道的请求协议；缺失时按 responses（官方推荐）处理。 */
   apiProtocol?: XaiApiProtocol
-  /** xAI Agent 实验开关；仅对 xAI 渠道生效，默认关闭。 */
+  /** 旧 xAI Agent 实验开关；仅为兼容旧配置保留，不再参与资格判定。 */
   agentExperimentalEnabled?: boolean
   /** Agent 模式 Anthropic 兼容端点（为空则自动推导） */
   agentBaseUrl?: string
+  /** 用户确认用于 Pi 的独立 Agent 地址，变更地址后须重新确认。 */
+  confirmedPiAgentBaseUrl?: string
   /**
-   * 该渠道允许用于哪些 Agent 内核，由用户在配置页勾选。
+   * 旧配置的 Agent 内核勾选记录；仅为兼容旧数据保留，不再参与资格判定。
    *
-   * 目的是取消「按渠道类型推断能不能用」的门禁：能不能用由用户填写的地址与勾选决定。
-   * 缺失（undefined）表示尚未迁移的老配置，读取时按 provider 规则推导后静默写回。
+   * Pi 是唯一执行内核，渠道配置并启用即同时用于 Chat 与 Agent。
    */
   agentRuntimes?: AgentRuntimeMode[]
   /** 加密后的 API Key（base64 编码） */
@@ -533,6 +527,8 @@ export interface ChannelCreateInput {
   apiProtocol?: XaiApiProtocol
   agentExperimentalEnabled?: boolean
   agentBaseUrl?: string
+  /** 用户确认用于 Pi 的独立 Agent 地址，变更地址后须重新确认。 */
+  confirmedPiAgentBaseUrl?: string
   /** 该渠道允许用于哪些 Agent 内核；不传则按 provider 规则推导。 */
   agentRuntimes?: AgentRuntimeMode[]
   /** 明文 API Key，主进程会加密后存储 */
@@ -552,6 +548,8 @@ export interface ChannelUpdateInput {
   apiProtocol?: XaiApiProtocol
   agentExperimentalEnabled?: boolean
   agentBaseUrl?: string
+  /** 用户确认用于 Pi 的独立 Agent 地址，变更地址后须重新确认。 */
+  confirmedPiAgentBaseUrl?: string
   /** 该渠道允许用于哪些 Agent 内核。 */
   agentRuntimes?: AgentRuntimeMode[]
   /** 明文 API Key，为空字符串表示不更新 */
@@ -612,6 +610,8 @@ export interface OfficialChannelHealth {
  * 拉取模型的输入参数（无需已保存的渠道，直接传入凭证）
  */
 export interface FetchModelsInput {
+  /** 跨地址 Pi 探测仅使用用户已确认的目标。 */
+  confirmedPiAgentBaseUrl?: string
   /** 可选请求标识；取消仅作用于发起该请求的窗口。 */
   requestId?: string
   provider: ProviderType

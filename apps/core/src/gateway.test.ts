@@ -7,6 +7,7 @@ import WebSocket from 'ws'
 import type { AgentRunOutcome } from '@profer/agent-runtime'
 import { createCoreAgentRuntime } from './runtime'
 import { closeCoreServer, createCoreServer, listenCoreServer } from './server'
+import { capturePiQueries } from './pi-query-fixture'
 
 describe('Core WebSocket 终态协议', () => {
   test.each([
@@ -315,4 +316,62 @@ test('问答回包先于 Agent 恢复事件，桌面不必等恢复链', async (
     runtime.dispose()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+describe('单引擎 WS 入口：旧历史不可执行、旧引擎创建拒绝且无副作用', () => {
+  test('显式旧引擎 create_session 拒绝；旧 Claude 历史 send_message/queue_message/原生操作全部拒绝，不产生 run 或消息', async () => {
+    const { importClaudeHistory } = await import('./pi-query-fixture')
+    const root = await mkdtemp(join(tmpdir(), 'profer-core-ws-single-engine-'))
+    const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'), mockAgent: true })
+    const server = createCoreServer({ version: '3x', runtime, apiKey: 'test-only' })
+    await listenCoreServer(server, '127.0.0.1', 0)
+    const socket = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`, ['profer.v1'], { headers: { authorization: 'Bearer test-only' } })
+    let sequence = 0
+    const command = (body: Record<string, unknown>) => new Promise<{ ok: boolean; data?: unknown; error?: string }>(resolve => {
+      const id = `3x:${++sequence}`
+      const listener = (raw: WebSocket.RawData) => { const frame = JSON.parse(raw.toString()); if (frame.commandId === id) { socket.off('message', listener); resolve(frame) } }
+      socket.on('message', listener)
+      socket.send(JSON.stringify({ ...body, _cmdId: id }))
+    })
+    const capture = capturePiQueries()
+    try {
+      await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject) })
+      const workspace = runtime.workspaces.createManaged('WS 单引擎')
+      // 先落一次空索引，避免历史导入误判「索引缺失但历史存在」为损坏。
+      runtime.sessions.create({ workspaceId: workspace.id, title: 'Pi 对照' })
+      runtime.sessions.flushSync()
+      const legacy = await importClaudeHistory(runtime, workspace.id, { title: '旧历史', messages: [
+        { type: 'user', uuid: 'ws-legacy-u1', session_id: 'legacy-ws', parent_tool_use_id: null, message: { role: 'user', content: 'old' } } as never,
+      ] })
+      const before = runtime.sessions.getMeta(legacy.id)!
+      const queriesBefore = capture.calls.length
+      // create_session：显式旧引擎或未知值拒绝，不落会话。
+      for (const runtimeValue of ['claude', 'unknown', null]) {
+        expect(await command({ type: 'create_session', workspaceId: workspace.id, runtime: runtimeValue })).toMatchObject({ ok: false })
+      }
+      expect(runtime.sessions.list()).toHaveLength(2)
+      // 旧历史：发消息、追加队列与 fork 类修改/执行申请都拒绝，无副作用；只读查询仍可看。
+      expect(await command({ type: 'send_message', sessionId: legacy.id, userMessage: 'must not run' })).toMatchObject({ ok: false })
+      expect(await command({ type: 'queue_message', sessionId: legacy.id, prompt: 'must not queue' })).toMatchObject({ ok: false })
+      // fork/rewind 的临时申请：旧引擎历史不得创建 Pi 分支（拒绝，不建会话不改归属）。
+      expect(await command({ type: 'delegation_operation', sessionId: legacy.id, operation: 'create', operationId: 'legacy-delegation', input: { prompt: 'legacy must not delegate' } })).toMatchObject({ ok: false })
+      // Goal：旧来源历史不得创建 Goal（前置拒绝，不落 active、不起轮）。
+      expect(await command({ type: 'goal_start', sessionId: legacy.id, goal: 'legacy goal' })).toMatchObject({ ok: false, error: expect.stringContaining('仅可查看或导出') })
+      expect(runtime.goals.list(legacy.id)).toEqual([])
+      expect(runtime.coordinator.isRunning(legacy.id)).toBe(false)
+      expect(runtime.sessions.readMessages(legacy.id)).toHaveLength(1)
+      expect(runtime.sessions.getMeta(legacy.id)).toMatchObject({ agentRuntime: 'claude', title: before.title, updatedAt: before.updatedAt, revision: before.revision })
+      expect(capture.calls.length).toBe(queriesBefore)
+      // 对照：新建 Pi 会话可正常创建并发送（合成回复，无真实模型调用）。
+      const created = await command({ type: 'create_session', workspaceId: workspace.id, title: '新 Pi' })
+      expect(created).toMatchObject({ ok: true })
+      expect(runtime.sessions.getMeta((created.data as { id: string }).id)?.agentRuntime).toBe('pi')
+    } finally {
+      capture.restore()
+      socket.terminate()
+      await closeCoreServer(server)
+      runtime.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 20000)
 })

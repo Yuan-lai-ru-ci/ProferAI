@@ -1,4 +1,4 @@
-import { assertTodoTarget, type AgentMessage, type Todo, type TodoExecution, type TodoExecutionResult, type TodoExecutionTarget } from '@profer/shared'
+import { assertPiExecution, assertTodoTarget, classifyAgentHistory, type AgentMessage, type Todo, type TodoExecution, type TodoExecutionResult, type TodoExecutionTarget } from '@profer/shared'
 import type { HeadlessAgentCompletionOptions } from './agent-headless-runner-registry'
 import type { TodoSchedulerOptions } from '@profer/agent-runtime'
 import { getAgentWorkspace } from './agent-workspace-manager'
@@ -22,7 +22,11 @@ export function resolveDesktopTodoTarget(todo: Todo, requested?: TodoExecutionTa
   const route = requested ?? (targetSessionId ? session : prefs.todoModel)
   if (!route?.channelId || !route.modelId) throw new Error(targetSessionId ? '目标会话或模型已不可用' : '请先选择 Todo 执行模型')
   const { channelId, modelId } = route
-  const agentRuntime = requested?.agentRuntime ?? (session ? session.agentRuntime ?? 'claude' : getSettings().agentRuntime ?? 'pi')
+  // Pi 单引擎：显式请求/目标会话只有核实为 Pi 才能执行；缺字段的旧记录不默认 Claude，也不套用当前默认引擎。
+  const agentRuntime = requested?.agentRuntime !== undefined
+    ? assertPiExecution(requested.agentRuntime, session ? classifyAgentHistory(session.agentRuntime) : undefined)
+    : session ? assertPiExecution(session.agentRuntime, classifyAgentHistory(session.agentRuntime))
+      : assertPiExecution(getSettings().agentRuntime)
   const presets = listAgentPresets(workspace.slug).filter(p => p.enabledInWorkspace !== false)
   const presetId = requested?.presetId ?? (session ? session.presetId : resolveFallbackPresetReference(workspace.slug)?.presetId ?? presets[0]?.id)
   if (!presetId || !presets.some(p => p.id === presetId)) {
@@ -102,7 +106,7 @@ export const desktopTodoExecution: Pick<TodoSchedulerOptions, 'prepare' | 'dispa
         await runAgentRuntimeHeadless({
           sessionId: execution.sessionId, workspaceId: execution.workspaceId, userMessage: prompt,
           runId: execution.runId,
-          channelId: execution.target.channelId, modelId: execution.target.modelId, agentRuntime: execution.target.agentRuntime,
+          channelId: execution.target.channelId, modelId: execution.target.modelId, agentRuntime: assertPiExecution(execution.target.agentRuntime, classifyAgentHistory(execution.target.agentRuntime)),
           initiator: 'todo', taskId: `todo:${todo.id}`, triggerId: execution.id,
           taskOrigin: { actor: { type: 'system', id: 'todo' } }, messageAuthor: { type: 'system', id: 'todo' },
         }, {

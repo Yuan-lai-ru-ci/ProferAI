@@ -73,14 +73,14 @@ test('列表保留隐藏草稿、可选归档并按更新时间排序，不改�
   expect(store.read().sessions.map((s) => s.id)).toEqual(['old', 'archived', 'draft', 'new', 'archived-draft'])
 })
 
-test('旧 runtime 只在内存归一化为 Claude，合法 Pi 保留且不改写原文件', () => {
+test('读取历史保留缺省与未知来源，不能默认授予 Pi 执行权限或改写原文件', () => {
   disk([
     { ...meta('legacy'), agentRuntime: undefined },
     { ...meta('invalid'), agentRuntime: 'unknown-runtime' },
     meta('pi', { agentRuntime: 'pi' }),
   ])
   const before = readFileSync(path, 'utf8')
-  expect(store.list(true).map((s) => s.agentRuntime)).toEqual(['pi', 'pi', 'pi'])
+  expect(store.list(true).map<unknown>((s) => s.agentRuntime)).toEqual([undefined, 'unknown-runtime', 'pi'])
   expect(readFileSync(path, 'utf8')).toBe(before)
 })
 

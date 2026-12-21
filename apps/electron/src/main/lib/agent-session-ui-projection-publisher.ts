@@ -1,5 +1,5 @@
 import type { AgentSessionMeta, AgentStreamPayload } from '@profer/shared'
-import { canSelectAgentSessionRuntime, normalizeAgentRuntime, resolveAgentRuntimeChannelConflict } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, resolveAgentRuntimeChannelConflict } from '@profer/shared'
 import type { AgentEventBus } from './agent-event-bus'
 import { getAgentSessionMeta, updateAgentSessionMeta } from './agent-session-manager'
 import { buildAgentSessionUiProjection } from './agent-session-ui-projection'
@@ -38,17 +38,14 @@ export function updateAgentSessionUiMeta(
   updates: Parameters<typeof updateAgentSessionMeta>[1],
   options?: Parameters<typeof updateAgentSessionMeta>[2],
 ): AgentSessionMeta {
-  // 模型/渠道写入是「跨内核混血」的最后一道门。会话内核一旦固定，就不能再把一个
-  // 只为另一内核开启的渠道写进来（否则历史与原生 transcript 分属两个内核，
-  // 下次发送、回退、续聊全部会错位）。未锁定的新会话不受限：内核会跟随渠道。
-  if (updates.channelId !== undefined) {
+  // 标题与未读等展示字段可更新；换渠道或改模型不能将旧历史变成可执行会话。
+  if (updates.channelId !== undefined || updates.modelId !== undefined) {
     const current = getAgentSessionMeta(id)
-    if (current && !canSelectAgentSessionRuntime(current)) {
-      const conflict = resolveAgentRuntimeChannelConflict({
-        sessionRuntime: normalizeAgentRuntime(current.agentRuntime),
-        channelId: updates.channelId,
-        channel: getVisibleChannelById(updates.channelId),
-      })
+    if (current) {
+      const sessionRuntime = assertPiExecution(updates.agentRuntime, classifyAgentHistory(current.agentRuntime))
+      const channelId = updates.channelId ?? current.channelId
+      const conflict = resolveAgentRuntimeChannelConflict({ sessionRuntime, channelId,
+        channel: channelId ? getVisibleChannelById(channelId) : undefined })
       if (conflict) throw new Error(conflict)
     }
   }

@@ -9,6 +9,7 @@ import {
   validateBoundAutomationSession,
   validateBoundAutomationChannel,
   withTrustedAutomationPromptAuthor,
+  runtimeForAutomation,
 } from './automation-dispatch'
 
 const automation: Automation = {
@@ -67,12 +68,28 @@ describe('automation dispatch contract', () => {
     const channel = {
       provider: 'anthropic' as const,
       enabled: true,
-      agentRuntimes: ['claude' as const],
+      agentRuntimes: ['pi' as const],
       models: [{ id: 'model-1', name: 'Model', enabled: true }],
     }
-    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'claude', modelId: 'model-1' }, { modelId: 'model-1' }, channel)).toEqual({ valid: true })
-    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'claude', modelId: 'model-1' }, { modelId: 'model-1' }, { ...channel, enabled: false })).toMatchObject({ valid: false })
-    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'claude', modelId: 'model-2' }, { modelId: 'model-1' }, channel)).toMatchObject({ valid: false })
+    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'pi', modelId: 'model-1' }, { modelId: 'model-1' }, channel)).toEqual({ valid: true })
+    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'pi', modelId: 'model-1' }, { modelId: 'model-1' }, { ...channel, enabled: false })).toMatchObject({ valid: false })
+    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'pi', modelId: 'model-2' }, { modelId: 'model-1' }, channel)).toMatchObject({ valid: false })
+    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'pi', modelId: 'model-1' }, { modelId: 'model-1' }, { ...channel, agentRuntimes: [] })).toEqual({ valid: true })
+    expect(validateBoundAutomationChannel({ ...automation, agentRuntime: 'pi', modelId: 'model-1' }, { modelId: 'model-1' }, { ...channel, agentRuntimes: ['claude'] })).toEqual({ valid: true })
+  })
+
+  test('已绑定的旧任务不能用同模型的新默认引擎继续执行', () => {
+    const piChannel = { provider: 'anthropic' as const, enabled: true, agentRuntimes: ['pi' as const], models: [{ id: 'model-1', name: 'Model', enabled: true }] }
+    const legacyClaude = { ...automation, boundSessionId: 'session-1', agentRuntime: 'claude' as const, modelId: 'model-1' }
+    const legacyBoundSession = { ...session, agentRuntime: 'claude' as const }
+    expect(validateBoundAutomationSession(legacyClaude, legacyBoundSession)).toMatchObject({ valid: false })
+    expect(validateBoundAutomationChannel(legacyClaude, { modelId: 'model-1' }, piChannel)).toMatchObject({ valid: false })
+    expect(validateBoundAutomationChannel({ ...legacyClaude, agentRuntime: undefined }, { modelId: 'model-1' }, piChannel)).toMatchObject({ valid: false })
+    // 丢失来源字段的旧记录也不能因默认引擎是 Pi 而被视为可用目标
+    expect(validateBoundAutomationSession({ ...automation, agentRuntime: undefined }, { ...session, agentRuntime: undefined })).toMatchObject({ valid: false })
+    // 正向：同一会话作为显式 Pi 绑定时仍可用
+    expect(validateBoundAutomationSession(automation, session, 'code')).toEqual({ valid: true })
+    expect(validateBoundAutomationChannel({ ...automation, modelId: 'model-1' }, { modelId: 'model-1' }, piChannel)).toEqual({ valid: true })
   })
 
   test('queue deduplicates trigger IDs and allows only queued-to-running then terminal transitions', () => {
@@ -105,5 +122,18 @@ describe('automation dispatch contract', () => {
     expect(normalizeAutomationTriggerRecords(records, 3)).toEqual([
       records[0]!, { ...records[1]!, status: 'interrupted', error: '应用重启时运行状态无法恢复', updatedAt: 3 },
     ])
+  })
+
+  test('任务引擎查询：显式 Pi 返回 Pi，缺来源或 Claude 显式拒绝而不回落 claude', () => {
+    expect(runtimeForAutomation({ agentRuntime: 'pi' })).toBe('pi')
+    for (const rejected of ['claude', undefined] as const) {
+      let caught: unknown
+      try {
+        runtimeForAutomation({ agentRuntime: rejected })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({ code: 'AGENT_EXECUTION_REJECTED' })
+    }
   })
 })

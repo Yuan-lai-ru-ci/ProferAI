@@ -28,7 +28,7 @@ import { useAtomValue, useSetAtom } from 'jotai'
 import { channelFormControllerAtom, channelFormDirtyAtom } from '@/atoms/settings-tab'
 import { channelsAtom } from '@/atoms/chat-atoms'
 import { coreChannelsAtom, coreTargetsAtom } from '@/atoms/core-target-atoms'
-import { buildChannelDraftPatch, createSerialDraftQueue, isCurrentAsyncRequest, usesOAuthCredentials, validateChannelCreation } from '@/lib/channel-form-async'
+import { buildChannelDraftPatch, buildPiAgentConfirmationPatch, confirmedPiAgentBaseUrlFor, createSerialDraftQueue, displayedAgentEndpoint, isCurrentAsyncRequest, piAgentEndpointConfirmation, usesOAuthCredentials, validateChannelCreation } from '@/lib/channel-form-async'
 import { cn } from '@/lib/utils'
 import { Button } from '@profer/ui/primitives/button'
 import { Input } from '@profer/ui/primitives/input'
@@ -37,9 +37,7 @@ import {
   PROVIDER_DEFAULT_AGENT_URLS,
   PROVIDER_DEFAULT_URLS,
   PROVIDER_LABELS,
-  inferAgentRuntimeModes,
   isChannelEnabledForAnyRuntime,
-  isChannelEnabledForRuntime,
   isLocalModelProvider,
   resolveProviderNativeProtocol,
 } from '@profer/shared'
@@ -215,7 +213,7 @@ function buildPreviewUrl(baseUrl: string, provider: ProviderType, xaiApiProtocol
 }
 
 /**
- * 生成 Claude / Anthropic 协议端点预览。
+ * 生成 Anthropic 协议端点预览。
  *
  * 与 OpenAI 端点预览同构：必须显示运行时实际请求的完整地址和自动补全的尾缀，
  * 否则用户只能靠猜判断自己填的是协议根地址还是完整端点。
@@ -223,7 +221,7 @@ function buildPreviewUrl(baseUrl: string, provider: ProviderType, xaiApiProtocol
 function buildAnthropicPreviewUrl(endpoint: string, provider: ProviderType): string {
   const trimmed = endpoint.trim().replace(/\/+$/, '')
   if (!trimmed) return ''
-  // 与 Claude/Pi 的 Anthropic 协议路径共用同一份 SDK 推导：SDK 会自行拼接 /v1/messages，
+  // 与 Pi 的 Anthropic 协议路径共用同一份 SDK 推导：SDK 会自行拼接 /v1/messages，
   // 因此预览必须展示「规范化根地址 + /v1/messages」，不能按 Chat 的 /messages 推导。
   let resolved: string
   try {
@@ -369,7 +367,6 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
   // xAI API Key 渠道的请求协议：官方默认 Responses，第三方 Grok 中转可切 Chat Completions。
   const [apiProtocol, setApiProtocol] = React.useState<XaiApiProtocol>(channel?.apiProtocol ?? 'responses')
   const [oauthConfigured, setOauthConfigured] = React.useState(channel?.provider === 'xai' && channel.credentialMode === 'oauth')
-  const [agentExperimentalEnabled, setAgentExperimentalEnabled] = React.useState(channel?.provider === 'xai' && (channel.agentRuntimes ?? inferAgentRuntimeModes(channel)).includes('pi'))
   const [agentBaseUrl, setAgentBaseUrl] = React.useState(channel?.agentBaseUrl ?? '')
   /**
    * 用户是否显式指定过 Anthropic 端点；未显式指定就不回传，交给主进程按主地址推导。
@@ -385,73 +382,61 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
       ),
   )
   /**
-   * Agent 内核勾选。可用性由用户决定，不再按渠道类型加门禁。
-   * 老配置没有该字段时，按 provider 规则推导出初值（与迁移逻辑一致）。
-   */
-  const [agentRuntimes, setAgentRuntimes] = React.useState<AgentRuntimeMode[]>(() =>
-    channel
-      ? channel.agentRuntimes ?? inferAgentRuntimeModes(channel)
-      : inferAgentRuntimeModes({ provider: 'anthropic' }),
-  )
-  const toggleAgentRuntime = React.useCallback((mode: AgentRuntimeMode, enabled: boolean): void => {
-    if (provider === 'xai' && mode === 'pi') setAgentExperimentalEnabled(enabled)
-    setAgentRuntimes((prev) => enabled
-      ? (prev.includes(mode) ? prev : [...prev, mode])
-      : prev.filter((item) => item !== mode))
-  }, [provider])
-  /**
-   * 地址框跟着内核勾选显隐：勾了 Pi 才显示 OpenAI 端点，勾了 Claude 才显示 Anthropic 端点。
+   * 用户明确确认过的独立 Agent 地址（确切 B 字符串）。
    *
-   * 两者都没勾时不隐藏 OpenAI 端点：它兼作 Chat 的请求地址，
-   * 全隐会让不做 Agent 的纯 Chat 渠道没法配地址。
+   * - 初值取自已保存的 confirmedPiAgentBaseUrl；
+   * - 只有点击确认才写入；B 改动 / 换供应商即失效；
+   * - 确认前不写确认字段、不发凭据，也不自动把旧确认带出。
    */
-  const piEnabled = agentRuntimes.includes('pi')
-  const claudeEnabled = provider !== 'xai' && provider !== 'openai-codex' && agentRuntimes.includes('claude')
-  // Pi 实际消费哪个地址由协议决定：Anthropic 协议 provider 在 Pi 下吃 agentBaseUrl
-  // （与主进程 resolveRuntimeBaseUrl 一致），因此勾 Pi 的 Anthropic 协议渠道也必须
-  // 暴露 Anthropic 端点字段——否则它的 Pi 请求地址来自一个 UI 上不可见的字段。
-  const piConsumesAnthropicEndpoint = piEnabled && resolveProviderNativeProtocol(provider, baseUrl) === 'anthropic-messages'
-  const showOpenAIEndpoint = piEnabled || !claudeEnabled
-  const showAnthropicEndpoint = claudeEnabled || piConsumesAnthropicEndpoint
-  // Agent 端点就绪判定：Claude 与「Anthropic 协议的 Pi」都吃 Anthropic/Agent 端点，
-  // 与主进程 resolveAgentRuntimeBaseUrl 同规则；不能再用空的 baseUrl 一刀切拦住它们。
-  const claudeEndpoint = inferAgentBaseUrl(provider, baseUrl, agentBaseUrl)
-  const claudeEndpointReady = Boolean(claudeEndpoint?.trim())
-  const claudeOnly = claudeEnabled && !piEnabled
-  /** 单个内核真正消费的端点是否就绪：Claude / Anthropic 协议 Pi 看 Agent 端点，其余看主地址。 */
-  const runtimeEndpointReady = (runtime?: AgentRuntimeMode): boolean => {
-    if (runtime === 'claude') return claudeEndpointReady
-    if (runtime === 'pi') return piConsumesAnthropicEndpoint ? claudeEndpointReady : Boolean(baseUrl.trim())
-    return Boolean(baseUrl.trim())
-  }
+  const [confirmedAgentBaseUrl, setConfirmedAgentBaseUrl] = React.useState<string>(channel?.confirmedPiAgentBaseUrl ?? '')
+  /** 刚由用户点击确认、尚待随保存补丁发出的确认值。 */
+  const [pendingConfirmedTarget, setPendingConfirmedTarget] = React.useState<string>('')
+  // 地址按真实协议显示：Chat 主地址恒展示（同时是 Chat 请求地址）；
+  // Anthropic 协议的渠道另有「独立 Agent 地址」字段（Anthropic 协议的 Pi 消费它）。
+  const anthropicProtocol = resolveProviderNativeProtocol(provider, baseUrl, apiProtocol) === 'anthropic-messages'
+  const showOpenAIEndpoint = provider !== 'openai-codex'
+  const showAnthropicEndpoint = anthropicProtocol && provider !== 'openai-codex'
+  const piConsumesAnthropicEndpoint = anthropicProtocol
+  // Agent 端点就绪判定：Anthropic 协议的 Pi 吃 Anthropic/Agent 端点，
+  // 与主进程 resolveAgentRuntimeBaseUrl 同规则。
+  const agentEndpoint = inferAgentBaseUrl(provider, baseUrl, agentBaseUrl)
+  const agentEndpointReady = Boolean(agentEndpoint?.trim())
+  /** 当前表单中独立 Agent 地址的确切 B 字符串（输入值优先，输入为空时用推导值）。 */
+  const currentAgentBaseUrl = displayedAgentEndpoint({ provider, baseUrl, agentBaseUrl })
   /**
-   * 模型发现只发一次请求，按「谁消费这个端点」选运行时：
-   * - 只勾 Claude → Claude 的 Agent 端点（与只勾 Claude 的历史行为一致）
-   * - Pi 走 Anthropic 协议（含与 Claude 同时勾选）→ Agent 端点；同时勾选时 Claude/Pi 同址，
-   *   沿用 Claude 探测，避免改变混合渠道的目录来源
-   * - 其余（OpenAI 协议的 Pi / 仅 Chat）→ 主地址
+   * Core 旧 A（Chat 主地址）与 B（独立 Agent 地址）不同的 Anthropic 协议渠道：
+   * 用于 Agent 前必须由用户明确确认目标 B，确认只对那一刻的确切 B 字符串有效。
    */
-  const discoveryRuntime: AgentRuntimeMode | undefined = claudeOnly
-    ? 'claude'
-    : piConsumesAnthropicEndpoint ? (claudeEnabled ? 'claude' : 'pi') : undefined
+  const confirmationState = piAgentEndpointConfirmation({
+    provider, baseUrl, agentBaseUrl, serverManaged: channel?.serverManaged,
+    // 已确认状态只看当前确切 B：旧确认对不上 B 就失效。
+    confirmedPiAgentBaseUrl: confirmedAgentBaseUrl === currentAgentBaseUrl && currentAgentBaseUrl !== '' ? confirmedAgentBaseUrl : undefined,
+  })
+  const agentConfirmationConfirmed = confirmationState.confirmed
+    // 用户刚点击确认、保存尚未返回：本页内也视为已确认，不再禁用发现/测试。
+    || (confirmationState.required && currentAgentBaseUrl !== '' && pendingConfirmedTarget === currentAgentBaseUrl)
+  const pendingConfirmation = confirmationState.required && !agentConfirmationConfirmed
+  /** Pi 真正消费的端点是否就绪：Anthropic 协议看 Agent 端点，其余看主地址。 */
+  const piEndpointReady = (): boolean => piConsumesAnthropicEndpoint ? agentEndpointReady : Boolean(baseUrl.trim())
+  /**
+   * 模型发现/目录探测只在「明确走 Anthropic Agent 端点」时传 runtime=pi：
+   * 其余情况按 Chat 主地址探测；不再请求 runtime=claude。
+   * 未确认独立 Agent 地址（A≠B）前，发现/测试一律只打 Chat 主地址 A，
+   * 不向未确认的 B 自动发送凭据。
+   */
+  const discoveryRuntime: AgentRuntimeMode | undefined = piConsumesAnthropicEndpoint && !pendingConfirmation ? 'pi' : undefined
   /** 目录请求与自动发现去重键使用的地址：Agent 运行时用推导后的 Agent 端点，否则用主地址。 */
-  const discoveryBaseUrl = discoveryRuntime ? claudeEndpoint ?? '' : baseUrl
-  const discoveryEndpointReady = runtimeEndpointReady(discoveryRuntime)
-  const testEndpointReady = agentRuntimes.length
-    ? agentRuntimes.some((runtime) => runtimeEndpointReady(runtime))
-    : Boolean(baseUrl.trim())
-  const claudeEndpointPreview = claudeEndpoint ? buildAnthropicPreviewUrl(claudeEndpoint, provider) : ''
+  const discoveryBaseUrl = discoveryRuntime ? agentEndpoint ?? '' : baseUrl
+  const discoveryEndpointReady = discoveryRuntime ? piEndpointReady() : Boolean(baseUrl.trim())
+  const testEndpointReady = piEndpointReady()
+  const agentEndpointPreview = agentEndpoint ? buildAnthropicPreviewUrl(agentEndpoint, provider) : ''
   // 端点字段标签按协议语义动态化，不再固定叫「OpenAI 端点」：Anthropic 协议渠道
-  // 的主地址其实是 Anthropic 端点，写「OpenAI 端点」是误导（「Pi 必须配 OpenAI 端点」
-  // 这个表象的根源）。
+  // 的主地址其实是 Anthropic 端点，写「OpenAI 端点」是误导。
   const primaryEndpointLabel = PROVIDER_CAPABILITIES[provider].chatProtocol === 'anthropic'
-    ? 'Anthropic 端点'
-    : 'OpenAI 端点'
-  // 主端点本身就是 Anthropic 端点、两个地址字段又同时可见时，Agent 字段必须改名，
-  // 否则表单上出现两个同名「Anthropic 端点」。只显示一个字段时保持原名，避免影响既有布局与测试。
-  const agentEndpointLabel = primaryEndpointLabel === 'Anthropic 端点' && showOpenAIEndpoint && showAnthropicEndpoint
-    ? 'Agent Anthropic 端点'
-    : 'Anthropic 端点'
+    ? 'Chat 地址（Anthropic 协议）'
+    : 'Chat 地址'
+  // 独立 Agent 地址按实际协议命名。
+  const agentEndpointLabel = anthropicProtocol ? '独立 Agent 地址（Anthropic 协议）' : '独立 Agent 地址'
   const [apiKey, setApiKey] = React.useState('')
   const keyEditedRef = React.useRef(false)
   const keyRevisionRef = React.useRef(0)
@@ -546,7 +531,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
   const requestKey = JSON.stringify([provider, baseUrl, agentBaseUrl, apiKey, credentialMode, apiProtocol])
   const requestKeyRef = React.useRef(requestKey)
   requestKeyRef.current = requestKey
-  const testKey = JSON.stringify([requestKey, agentBaseUrl, agentRuntimes, models.find((model) => model.enabled)?.id])
+  const testKey = JSON.stringify([requestKey, agentBaseUrl, models.find((model) => model.enabled)?.id])
   const testKeyRef = React.useRef(testKey)
   testKeyRef.current = testKey
   const discardedRef = React.useRef(false)
@@ -583,15 +568,43 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
   }, [channel?.id])
 
   // 返回和导航读取同一份 latest draft，不依赖防抖闭包。
+  /** 用户在表单里输入的“独立 Agent 地址”字面值；确认与展示都用它，不自动推导、不改写。 */
+  const handleAgentBaseUrlChange = (value: string): void => {
+    agentBaseUrlEditedRef.current = true
+    setAgentBaseUrl(value)
+    if (pendingConfirmedTarget && pendingConfirmedTarget !== value.trim()) { setPendingConfirmedTarget(''); confirmSubmittedRef.current = undefined }
+    if (confirmedAgentBaseUrl && confirmedAgentBaseUrl !== value.trim()) setConfirmedAgentBaseUrl('')
+  }
+  const handleConfirmAgentBaseUrl = (): void => {
+    if (!confirmationState.required) return
+    setPendingConfirmedTarget(confirmationState.target)
+  }
+  /**
+   * 保存补丁里的确认字段：只来自本次用户点击确认、且目标仍是当前 B，
+   * 不来自初始已确认值（避免普通编辑反复重发旧确认）。
+   * 若确认的是推导出的 B（输入框留空），把确切 B 同步写入 agentBaseUrl，
+   * 保证 Core 校验「confirmation === agentBaseUrl」与运行时使用同一端点。
+   */
+  const confirmationPatch = pendingConfirmedTarget
+    ? buildPiAgentConfirmationPatch({
+        confirmed: pendingConfirmedTarget === confirmationState.target,
+        needsConfirmation: confirmationState.required,
+        target: pendingConfirmedTarget,
+      })
+    : undefined
+  /** 已由 effect 触发过保存的确认值：避免同一确认在保存尚未返回时被重复携带、重复请求。 */
+  const confirmSubmittedRef = React.useRef<string | undefined>(undefined)
   const draft = React.useMemo<ChannelUpdateInput>(() => ({
-    name, provider, baseUrl, agentRuntimes, models, enabled,
+    name, provider, baseUrl, models, enabled,
     ...(agentBaseUrlEditedRef.current ? { agentBaseUrl: agentBaseUrl.trim() } : {}),
     ...(provider === 'xai' && (credentialMode !== 'oauth' || oauthConfigured)
-      ? { credentialMode, agentExperimentalEnabled, ...(credentialMode !== 'oauth' ? { apiProtocol } : {}) } : {}),
+      ? { credentialMode, ...(credentialMode !== 'oauth' ? { apiProtocol } : {}) } : {}),
     ...(!oauthCredentials && keyEdited && apiKey.trim() ? { apiKey } : {}),
-  }), [name, provider, baseUrl, agentBaseUrl, agentRuntimes, models, enabled, credentialMode, apiProtocol, agentExperimentalEnabled, oauthConfigured, oauthCredentials, keyEdited, apiKey])
+  }), [name, provider, baseUrl, agentBaseUrl, models, enabled, credentialMode, apiProtocol, oauthConfigured, oauthCredentials, keyEdited, apiKey])
   const draftRef = React.useRef(draft)
   draftRef.current = draft
+  const confirmationPatchRef = React.useRef<ChannelUpdateInput['confirmedPiAgentBaseUrl']>(undefined)
+  confirmationPatchRef.current = confirmationPatch
   const baselineRef = React.useRef<ChannelUpdateInput>(draft)
   const [saveRevision, setSaveRevision] = React.useState(0)
   const [saveError, setSaveError] = React.useState<string | null>(null)
@@ -605,7 +618,16 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
       throw new Error('切换 API Key 认证后请填写新的 API Key')
     }
     const patch = buildChannelDraftPatch(baselineRef.current, next)
+    // 确认字段只随用户显式确认后的保存一次性写出；未确认、改址或同址都不带出。
+    // 确认的 B 就是即将保存的 agentBaseUrl：同时把该确切字符串写进 agentBaseUrl，
+    // 这样 Core 校验「confirmedPiAgentBaseUrl === agentBaseUrl」与运行时用同一个 B。
+    if (confirmationPatchRef.current !== undefined) {
+      patch.confirmedPiAgentBaseUrl = confirmationPatchRef.current
+      patch.agentBaseUrl = confirmationPatchRef.current
+    }
     if (Object.keys(patch).length === 0) return
+    // 确认字段一旦开始发送即销掉待发标记，避免 effect 重跑重复携带与重复请求。
+    if (confirmationPatchRef.current !== undefined) confirmationPatchRef.current = undefined
     if (next.provider !== undefined && next.provider !== channel.provider && !isLocalModelProvider(next.provider) && !next.apiKey && !usesOAuthCredentials(next.provider, next.credentialMode)) {
       throw new Error('更换供应商后请填写新的 API Key')
     }
@@ -619,6 +641,22 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
         lastAgentEligibleRef.current = eligible
       }
       baselineRef.current = next
+      // 确认字段已随本次保存落盘；已落盘的确认保留在表单状态里，
+      // 后续显式保存不会因地址未变而反复重写。
+      if (patch.confirmedPiAgentBaseUrl && savedChannel.confirmedPiAgentBaseUrl === patch.confirmedPiAgentBaseUrl && draftRef.current === next) {
+        setConfirmedAgentBaseUrl(savedChannel.confirmedPiAgentBaseUrl)
+        setPendingConfirmedTarget('')
+        confirmSubmittedRef.current = undefined
+        // 表单输入与基线对齐到实际保存的 B，避免下一次普通编辑重复带出 agentBaseUrl。
+        if (savedChannel.agentBaseUrl) setAgentBaseUrl(savedChannel.agentBaseUrl)
+        agentBaseUrlEditedRef.current = true
+        // 下次增量以已保存结果为基线，不再重复携带确认与地址。
+        baselineRef.current = {
+          ...next,
+          ...(savedChannel.agentBaseUrl ? { agentBaseUrl: savedChannel.agentBaseUrl } : {}),
+          ...(savedChannel.confirmedPiAgentBaseUrl ? { confirmedPiAgentBaseUrl: savedChannel.confirmedPiAgentBaseUrl } : {}),
+        }
+      }
       if (mountedRef.current) {
         setSaveError(null)
         setSaveRevision((revision) => revision + 1)
@@ -648,16 +686,21 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
 
   React.useEffect(() => {
     if (!isEdit || discardedRef.current || oauthLoggingIn) return
-    if (Object.keys(buildChannelDraftPatch(baselineRef.current, draft)).length === 0 && !saving) {
+    const pendingConfirm = confirmationPatch !== undefined && confirmSubmittedRef.current !== confirmationPatch
+    // 正在保存时由在途 drain 收尾：不能把草稿再塞进队列，否则 drain 会立刻重复发送同一确认。
+    if (saving && !pendingConfirm) return
+    if (Object.keys(buildChannelDraftPatch(baselineRef.current, draft)).length === 0 && !pendingConfirm) {
       queue.cancel()
       return
     }
     queue.replace(draft)
     // 失败草稿保持 dirty，由用户重试；不在错误状态循环发请求。
     if (saveError) return
+    // 用户刚点的「确认」是一次显式操作：立即保存，不等防抖。
+    if (pendingConfirm) { confirmSubmittedRef.current = confirmationPatch; void flushEdit(); return }
     autoSaveTimerRef.current = setTimeout(() => { void flushEdit() }, AUTO_SAVE_DELAY)
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current) }
-  }, [isEdit, draft, queue, flushEdit, saveRevision, saveError, saving, oauthLoggingIn])
+  }, [isEdit, draft, confirmationPatch, queue, flushEdit, saveRevision, saveError, saving, oauthLoggingIn])
 
   React.useEffect(() => () => {
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
@@ -708,11 +751,9 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     setCredentialMode('api-key')
     setApiProtocol('responses')
     setOauthConfigured(false)
-    setAgentExperimentalEnabled(false)
-    // 换供应商通常意味着换协议；按新供应商重推内核勾选，用户可再手改
-    setAgentRuntimes(inferAgentRuntimeModes({ provider: p }))
     agentBaseUrlEditedRef.current = false
     setAgentBaseUrl('')
+    setConfirmedAgentBaseUrl('')
     setTestResult(null)
     setFetchResult(null)
     setModelFilter('')
@@ -741,6 +782,12 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     if (!agentBaseUrlEditedRef.current || followsDerivedValue) {
       agentBaseUrlEditedRef.current = false
       setAgentBaseUrl('')
+    }
+    // 主地址变了，旧确认失效（旧 A≠B 必须重新确认）。
+    if (confirmedAgentBaseUrl && confirmedAgentBaseUrl !== confirmedPiAgentBaseUrlFor(value)) {
+      setConfirmedAgentBaseUrl('')
+      setPendingConfirmedTarget('')
+      confirmSubmittedRef.current = undefined
     }
   }
 
@@ -812,9 +859,11 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
    *
    * Ollama 走本机 /api/tags，不需要 Key；其余供应商必须同时有地址与凭证。
    */
+  // 未确认独立 Agent 地址（A≠B）时不能自动发现/手动拉取：确认前不得自动向 B 发出凭据请求。
   const canDiscoverModels = discoveryEndpointReady
     && (isLocalModelProvider(provider) || Boolean(apiKey.trim()))
     && !oauthCredentials
+    && !pendingConfirmation
 
   /**
    * 从供应商 API 拉取可用模型列表（自动发现与手动点击共用）。
@@ -834,14 +883,15 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     if (!options?.keepPreviousResult) setFetchResult(null)
 
     try {
-      // 目录探测跟着内核走：Claude / Anthropic 协议的 Pi 用 Agent 端点，其余用主地址。
+      // 目录探测：Anthropic 协议的 Pi 用 Agent 端点，其余用主地址。
       const result = await fetchModels({
         requestId: networkId,
         provider,
         baseUrl,
         apiKey,
         ...(provider === 'xai' && credentialMode !== 'oauth' ? { apiProtocol } : {}),
-        ...(discoveryRuntime ? { runtime: discoveryRuntime, agentBaseUrl } : {}),
+        ...(discoveryRuntime ? { runtime: discoveryRuntime, agentBaseUrl: agentEndpoint } : {}),
+        ...(discoveryRuntime && agentConfirmationConfirmed ? { confirmedPiAgentBaseUrl: currentAgentBaseUrl } : {}),
       })
 
       if (!mountedRef.current || !isCurrentAsyncRequest(requestId, discoveryRequestRef.current, key, requestKeyRef.current)) return
@@ -858,7 +908,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
       activeNetworkRequestsRef.current.delete(networkId)
       if (mountedRef.current && isCurrentAsyncRequest(requestId, discoveryRequestRef.current, key, requestKeyRef.current)) setFetchingModels(false)
     }
-  }, [canDiscoverModels, provider, baseUrl, apiKey, apiProtocol, credentialMode, discoveryRuntime, agentBaseUrl])
+  }, [canDiscoverModels, provider, baseUrl, apiKey, apiProtocol, credentialMode, discoveryRuntime, agentEndpoint, agentConfirmationConfirmed, currentAgentBaseUrl])
 
   /** 手动「从供应商获取」：覆盖上一次结果提示，并记下尝试键避免与自动发现重复请求 */
   const handleFetchModels = (): void => {
@@ -915,30 +965,22 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
 
     try {
       const selectedModel = models.find((model) => model.enabled)?.id
-      // 只测当前真正填了端点的内核：空 baseUrl 不能连累 Anthropic 协议的 Pi/Claude。
-      const readyRuntimes = agentRuntimes.filter((runtime) => runtimeEndpointReady(runtime))
-      const runtimes: Array<AgentRuntimeMode | undefined> = readyRuntimes.length ? readyRuntimes : [undefined]
-      const results = await Promise.all(runtimes.map(async (runtime) => {
-        const networkId = `${formRequestScopeRef.current}-test-${requestId}-${runtime ?? 'chat'}`
-        networkIds.push(networkId)
-        activeNetworkRequestsRef.current.set(networkId, 'test')
-        // Claude 与 Anthropic 协议的 Pi 都从 agentBaseUrl 推导请求地址，必须一起传下去。
-        const consumesAgentEndpoint = runtime === 'claude' || (runtime === 'pi' && piConsumesAnthropicEndpoint)
-        const result = await testDirect({
-          requestId: networkId,
-          provider, baseUrl, apiKey, runtime,
-          ...(provider === 'xai' && credentialMode !== 'oauth' ? { apiProtocol } : {}),
-          ...(selectedModel ? { modelId: selectedModel } : {}),
-          ...(consumesAgentEndpoint ? { agentBaseUrl } : {}),
-        })
-        return { ...result, message: `${runtime === 'claude' ? 'Claude' : runtime === 'pi' ? 'Pi / Chat' : 'Chat'}：${result.message}` }
-      }))
-      const result = {
-        success: results.every((item) => item.success),
-        cancelled: results.some((item) => item.cancelled),
-        message: results.map((item) => item.message).join('；'),
-      }
-      if (mountedRef.current && isCurrentAsyncRequest(requestId, testRequestRef.current, key, testKeyRef.current)) setTestResult(result)
+      // 只测一次：启用 Agent 且为 Anthropic 协议时测独立 Agent 地址（runtime=pi），
+      // 其余情况测 Chat 主地址（不传 runtime）；不再请求 runtime=claude。
+      const runtime: AgentRuntimeMode | undefined = piConsumesAnthropicEndpoint && !pendingConfirmation ? 'pi' : undefined
+      const networkId = `${formRequestScopeRef.current}-test-${requestId}-${runtime ?? 'chat'}`
+      networkIds.push(networkId)
+      activeNetworkRequestsRef.current.set(networkId, 'test')
+      const result = await testDirect({
+        requestId: networkId,
+        provider, baseUrl, apiKey, ...(runtime ? { runtime } : {}),
+        ...(provider === 'xai' && credentialMode !== 'oauth' ? { apiProtocol } : {}),
+        ...(selectedModel ? { modelId: selectedModel } : {}),
+        ...(runtime ? { agentBaseUrl: agentEndpoint } : {}),
+        ...(runtime && agentConfirmationConfirmed ? { confirmedPiAgentBaseUrl: currentAgentBaseUrl } : {}),
+      })
+      const resultWithLabel = { ...result, message: `${runtime === 'pi' ? 'Pi / Chat' : 'Chat'}：${result.message}` }
+      if (mountedRef.current && isCurrentAsyncRequest(requestId, testRequestRef.current, key, testKeyRef.current)) setTestResult(resultWithLabel)
     } catch (error) {
       // 某一 IPC 异常时也中断同轮尚未结束的其它内核请求，不影响新一轮。
       for (const id of networkIds) {
@@ -1032,10 +1074,11 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
       provider,
       baseUrl,
       agentBaseUrl: agentBaseUrl.trim() || undefined,
-      agentRuntimes,
+      // 创建时同样：只有用户明确确认过独立 Agent 地址才写确认字段。
+      // 确认针对“表单展示的确切 B”：输入为空时按主地址推导，确认串必须与即将保存的地址一致。
+      ...(confirmationPatch !== undefined ? { agentBaseUrl: confirmationPatch, confirmedPiAgentBaseUrl: confirmationPatch } : {}),
       ...(provider === 'xai' && {
         credentialMode,
-        agentExperimentalEnabled,
         ...(credentialMode !== 'oauth' ? { apiProtocol } : {}),
       }),
       apiKey,
@@ -1085,7 +1128,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
     creationRef.current = operation
     try { return await operation }
     finally { if (creationRef.current === operation) creationRef.current = null }
-  }, [name, provider, baseUrl, agentBaseUrl, agentRuntimes, credentialMode, apiProtocol, agentExperimentalEnabled, apiKey, models, enabled, saving, oauthCredentials, onAgentEligibilityChange, loginCodex, loginXai, createChannel])
+  }, [name, provider, baseUrl, agentBaseUrl, credentialMode, apiProtocol, apiKey, models, enabled, saving, oauthCredentials, onAgentEligibilityChange, loginCodex, loginXai, createChannel, confirmationPatch])
 
   /** 创建渠道（仅新建模式） */
   const handleCreate = async (): Promise<void> => {
@@ -1096,7 +1139,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
   /** 检测表单是否有未保存内容 */
   const isDirty = isEdit
     ? saving || pendingOAuth || saveError !== null || Object.keys(buildChannelDraftPatch(baselineRef.current, draft)).length > 0
-    : name.trim() !== '' || apiKey.trim() !== '' || models.length > 0 || provider !== 'anthropic' || baseUrl !== PROVIDER_DEFAULT_URLS.anthropic || agentBaseUrl.trim() !== '' || !enabled || JSON.stringify(agentRuntimes) !== JSON.stringify(inferAgentRuntimeModes({ provider: 'anthropic' }))
+    : name.trim() !== '' || apiKey.trim() !== '' || models.length > 0 || provider !== 'anthropic' || baseUrl !== PROVIDER_DEFAULT_URLS.anthropic || agentBaseUrl.trim() !== '' || !enabled
   const hasNoModels = !isEdit && !models.some((model) => model.enabled)
 
   /** 返回按钮：创建模式下有未保存内容时拦截 */
@@ -1266,8 +1309,8 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
               value={credentialMode}
               onValueChange={handleCredentialModeChange}
               options={[
-                { value: 'api-key', label: 'xAI API Key（Chat + Pi Agent 实验）' },
-                { value: 'oauth', label: 'Grok/X 订阅 OAuth（Pi Agent 实验）' },
+                { value: 'api-key', label: 'xAI API Key（Chat + Agent）' },
+                { value: 'oauth', label: 'Grok/X 订阅 OAuth（仅 Agent）' },
               ]}
               description="API Key 由 xAI API 计费；订阅 OAuth 使用 SuperGrok 或 X Premium。"
             />
@@ -1285,22 +1328,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
               description="官方 API 与支持 Responses 的中转选第一项；只实现 /chat/completions 的 Grok 中转选第二项。"
             />
           )}
-          {/* Agent 内核勾选：能不能用由用户决定，不按渠道类型加门禁 */}
-          <SettingsToggle
-            label="Pi 模式"
-            description={provider === 'xai' ? '启用实验性 Pi Agent；订阅渠道仅用于 Pi' : 'Pi 内核可用'}
-            disabled={oauthLoggingIn || saving}
-            checked={agentRuntimes.includes('pi')}
-            onCheckedChange={(checked) => toggleAgentRuntime('pi', checked)}
-          />
-          <SettingsToggle
-            label="Claude 模式"
-            description={provider === 'xai' || provider === 'openai-codex' ? '此供应商仅支持 Pi 内核' : 'Claude 内核需要 Anthropic 兼容端点'}
-            disabled={oauthLoggingIn || saving || provider === 'xai' || provider === 'openai-codex'}
-            checked={provider !== 'xai' && provider !== 'openai-codex' && agentRuntimes.includes('claude')}
-            onCheckedChange={(checked) => toggleAgentRuntime('claude', checked)}
-          />
-          {showOpenAIEndpoint && provider !== 'openai-codex' && (
+          {showOpenAIEndpoint && (
             <SettingsInput
               label={primaryEndpointLabel}
               value={baseUrl}
@@ -1324,19 +1352,42 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
             <SettingsInput
               label={agentEndpointLabel}
               value={agentBaseUrl}
-              onChange={(value) => { agentBaseUrlEditedRef.current = true; setAgentBaseUrl(value) }}
+              onChange={handleAgentBaseUrlChange}
               placeholder={PROVIDER_DEFAULT_AGENT_URLS[provider]}
               description={(() => {
-                // 只勾 Claude 时不要写成「Claude/Pi」，否则仍像被 Pi 绑定。
-                const audience = claudeEnabled && piEnabled ? 'Claude/Pi 内核使用' : claudeEnabled ? 'Claude 内核使用' : 'Pi 内核使用'
                 const guidance = provider === 'deepseek'
-                  ? `${audience}；留空自动推导：官方地址用官方入口，第三方地址沿用主地址`
+                  ? 'Agent 使用；留空自动推导：官方地址用官方入口，第三方地址沿用主地址'
                   : PROVIDER_DEFAULT_AGENT_URLS[provider]
-                    ? `${audience}；留空用官方默认入口`
-                    : `${audience}；留空沿用主地址`
-                return claudeEndpointPreview ? `预览：${claudeEndpointPreview}；${guidance}` : guidance
+                    ? 'Agent 使用；留空用官方默认入口'
+                    : 'Agent 使用；留空沿用主地址'
+                return agentEndpointPreview ? `预览：${agentEndpointPreview}；${guidance}` : guidance
               })()}
             />
+          )}
+          {showAnthropicEndpoint && confirmationState.required && (
+            <div className="px-4 py-3 space-y-2" role="group" aria-label="确认 Agent 地址">
+              {agentConfirmationConfirmed ? (
+                <div role="status" className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">已确认 Agent 使用此地址</p>
+                    <p className="break-all text-xs text-muted-foreground">{confirmationState.target}</p>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" disabled={oauthLoggingIn || saving} onClick={handleConfirmAgentBaseUrl}>
+                    重新确认
+                  </Button>
+                </div>
+              ) : (
+                <div role="alert" className="space-y-2">
+                  <p className="text-sm font-medium text-foreground">Agent 使用与 Chat 不同的地址，请确认目标</p>
+                  <p className="break-all text-xs text-muted-foreground">{confirmationState.target}</p>
+                  <div className="flex items-center gap-2">
+                    <Button type="button" size="sm" disabled={oauthLoggingIn || saving || !name.trim()} onClick={handleConfirmAgentBaseUrl}>
+                      仅将此地址用于 Agent
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
           {/* API Key + 测试连接同行 */}
           <div className="px-4 py-3 space-y-2">
@@ -1445,14 +1496,6 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
               </div>
             )}
           </div>
-          {provider === 'xai' && (
-            <SettingsToggle
-              label="启用实验性 Agent"
-              description="开启后该 xAI 渠道才会出现在 Agent 模型选择中，默认关闭。"
-              checked={agentExperimentalEnabled}
-              onCheckedChange={setAgentExperimentalEnabled}
-            />
-          )}
           <SettingsToggle
             label="启用此配置"
             description="关闭后该配置的模型不会在选择列表中出现"

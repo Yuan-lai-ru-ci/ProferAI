@@ -158,10 +158,12 @@ describe('project 模式配置资产落点', () => {
     expect(readWorkspaceProfile('project-ws').relativePath).toBe('profile.md')
   })
 
-  test('ensurePluginManifest：managed 建 .claude-plugin，project 不落入项目目录', () => {
+  test('ensurePluginManifest：单引擎不再主动写 .claude-plugin，managed 不生成、project 不落入项目目录', () => {
     const managed = createAgentWorkspace('Managed Plugin')
     ensurePluginManifest(managed.slug, managed.name)
-    expect(existsSync(join(configRoot, 'agent-workspaces', managed.slug, '.claude-plugin', 'plugin.json'))).toBe(true)
+    // 反向验收：SDK 专属插件清单已停写，创建/旧调用都不再生成
+    expect(existsSync(join(configRoot, 'agent-workspaces', managed.slug, '.claude-plugin', 'plugin.json'))).toBe(false)
+    expect(existsSync(join(configRoot, 'agent-workspaces', managed.slug, '.claude-plugin'))).toBe(false)
 
     const rootPath = makeProjectRoot()
     writeProjectWorkspace(rootPath)

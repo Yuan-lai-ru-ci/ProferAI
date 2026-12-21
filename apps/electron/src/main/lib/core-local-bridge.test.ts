@@ -88,7 +88,8 @@ describe('本地 Core 每轮请求', () => {
       fetchImpl: async (_url, init) => { if (init?.body) bodies.push(JSON.parse(String(init.body))); return Response.json({ accepted: true, sessionId: session.id }) },
     }))
     await sendLocalCoreMessage(session.id, input.userMessage, prepared)
-    expect(bodies).toEqual([{ ...prepared, prompt: input.userMessage }])
+    // 旧 Core 兼容：消息请求附加显式 Pi 引擎，其它每轮参数原样透传。
+    expect(bodies).toEqual([{ ...prepared, runtime: 'pi', prompt: input.userMessage }])
   })
 })
 

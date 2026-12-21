@@ -30,28 +30,22 @@ mock.module('./agent-gpt-image-service', () => ({
   }),
 }))
 
-const { AGENT_GPT_IMAGE_TOOL_NAME, injectAgentGptImageMcpServer, isAgentGptImageAvailable } = await import('./agent-gpt-image-tools')
+const { AGENT_GPT_IMAGE_TOOL_NAME, isAgentGptImageAvailable } = await import('./agent-gpt-image-tools')
 
-describe('Agent GPT Image Claude adapter', () => {
+describe('Agent GPT Image Pi adapter', () => {
   test('registers exactly one shared generate_image tool with the Pi-compatible schema', async () => {
-    const captured: { name?: string; version?: string; tools?: Array<{ name: string; parameters: unknown; handler: (args: Record<string, unknown>) => Promise<unknown> }> }[] = []
-    const sdk = {
-      tool: (name: string, _description: string, parameters: unknown, handler: (args: Record<string, unknown>) => Promise<unknown>) => ({ name, parameters, handler }),
-      createSdkMcpServer: (server: typeof captured[number]) => { captured.push(server); return server },
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    const servers: Record<string, Record<string, unknown>> = {}
-
-    await injectAgentGptImageMcpServer(sdk, servers, { sessionId: 'claude-session', agentCwd: 'C:/safe', allowedRoots: ['C:/attached'] })
-
+    const { buildPiAgentGptImageTools } = await import('./adapters/pi-builtin-tools')
+    const captured = buildPiAgentGptImageTools(await import('@earendil-works/pi-coding-agent'), {
+      sessionId: 'pi-session', channelId: 'fixture', workspaceSlug: 'safe', agentCwd: 'C:/safe', allowedRoots: ['C:/attached'],
+    })
     expect(isAgentGptImageAvailable()).toBe(true)
-    expect(Object.keys(servers)).toEqual(['agent-gpt-image'])
     expect(captured).toHaveLength(1)
-    const [tool] = captured[0]!.tools!
+    const [tool] = captured
     expect(tool!.name).toBe(AGENT_GPT_IMAGE_TOOL_NAME)
     expect(JSON.stringify(tool!.parameters)).toContain('referenceImagePaths')
     expect(JSON.stringify(tool!.parameters)).toContain('useLastGeneratedImage')
     expect(JSON.stringify(tool!.parameters)).toContain('1536x1024')
-    const result = await tool!.handler({ prompt: 'blue square' }) as { content: Array<{ text: string }>; details?: { image?: { filename?: string; relativePath?: string } } }
+    const result = await Reflect.apply(tool!.execute, tool, ['gpt-call', { prompt: 'blue square' }, undefined, undefined, {}]) as { content: Array<{ text: string }>; details?: { image?: { filename?: string; relativePath?: string } } }
     expect(result.content[0]!.text).not.toContain('IMAGE_ATTACHMENT')
     expect(result.content[0]!.text).toContain('.context/agent-output-images/image.png')
     expect(result.details).toMatchObject({ image: { filename: 'image.png' } })

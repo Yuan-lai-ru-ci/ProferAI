@@ -20,7 +20,8 @@ const CASE_INSENSITIVE_MERGE_KEYS = new Set([
   'all_proxy',
   'no_proxy',
   'profer_cli',
-  'claude_code_shell',
+  // 中性 Shell 事实：SHELL / PROFER_WINDOWS_SHELL / PROFER_WSL_DISTRO。
+  // 旧 CLAUDE_CODE_SHELL 只读兼容（继承值保留，不再主动写入）。
   'shell',
   'profer_windows_shell',
   'profer_wsl_distro',
@@ -144,7 +145,6 @@ function collectWindowsShellEnv(
   if (pref === 'git-bash' && shellStatus?.gitBash.available && shellStatus.gitBash.path) {
     const shellPath = shellStatus.gitBash.path
     env.PROFER_WINDOWS_SHELL = 'git-bash'
-    env.CLAUDE_CODE_SHELL = shellPath
     env.SHELL = shellPath
     return { env, shellKind: 'git-bash', shellPath }
   }
@@ -152,7 +152,6 @@ function collectWindowsShellEnv(
   if (pref === 'wsl' && shellStatus?.wsl.available) {
     const wslCommand = getWslCommandPath(processEnv, pathExists)
     env.PROFER_WINDOWS_SHELL = 'wsl'
-    env.CLAUDE_CODE_SHELL = wslCommand
     env.SHELL = wslCommand
     if (shellStatus.wsl.defaultDistro) {
       env.PROFER_WSL_DISTRO = shellStatus.wsl.defaultDistro
@@ -166,7 +165,6 @@ function collectWindowsShellEnv(
     if (shellStatus?.gitBash.available && shellStatus.gitBash.path) {
       const shellPath = shellStatus.gitBash.path
       env.PROFER_WINDOWS_SHELL = 'git-bash'
-      env.CLAUDE_CODE_SHELL = shellPath
       env.SHELL = shellPath
       return { env, shellKind: 'git-bash', shellPath }
     }
@@ -176,7 +174,6 @@ function collectWindowsShellEnv(
     if (shellStatus?.wsl.available) {
       const wslCommand = getWslCommandPath(processEnv, pathExists)
       env.PROFER_WINDOWS_SHELL = 'wsl'
-      env.CLAUDE_CODE_SHELL = wslCommand
       env.SHELL = wslCommand
       if (shellStatus.wsl.defaultDistro) {
         env.PROFER_WSL_DISTRO = shellStatus.wsl.defaultDistro

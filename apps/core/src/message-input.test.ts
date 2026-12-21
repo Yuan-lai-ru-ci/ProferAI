@@ -40,3 +40,14 @@ const userContext = { trigger: { schemaVersion: 1 as const, id: 'fixture-trigger
       expect(() => parseCoreMessageOptions({ [key]: true, context: { ...userContext, trigger: { ...userContext.trigger, kind: 'automation' } } }, true)).toThrow('turn policy requires user message')
     }
   })
+
+describe('Core 单轮请求的显式引擎字段', () => {
+  test('显式 Pi 兼容旧端并原样保留；旧引擎/未知值在任何选项处理前拒绝', () => {
+    expect(parseCoreMessageOptions({ prompt: 'hello', runtime: 'pi' }, false)).toEqual({ runtime: 'pi' })
+    for (const runtime of ['claude', 'unknown', null, '', 42, {}]) {
+      expect(() => parseCoreMessageOptions({ prompt: 'hello', runtime }, false)).toThrow('不支持指定的执行引擎')
+      // 即便同时带匿名凭据等其它非法内容，引擎拒绝也先于副作用 / 其它字段处理。
+      expect(() => parseCoreMessageOptions({ credentials: credential, runtime }, false)).toThrow('不支持指定的执行引擎')
+    }
+  })
+})

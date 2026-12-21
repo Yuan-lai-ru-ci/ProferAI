@@ -150,21 +150,23 @@ describe('F14：请求超时与测试能力边界', () => {
     expect(new URL(requests[0]!.url).pathname).toBe('/v1/responses')
   })
 
-  test('Given Pi/Claude 双端点 When 指定 runtime Then 分别检查对应协议且明确标注 Claude', async () => {
+  test('Given Pi/Claude 双端点 When 指定 runtime Then Pi 检查对应协议，旧 claude 引擎被拒绝且不请求', async () => {
     responder = async ({ url }) => json(url.includes('/messages') ? { content: [{ type: 'text', text: 'fixture' }] } : { choices: [{ message: { content: 'fixture' } }] })
     const fixture = input('custom', { modelId: 'manual-fixture',
       baseUrl: 'https://fixture.invalid/native/v1/chat/completions?route=pi#native',
       agentBaseUrl: 'https://fixture.invalid/agent/v1/messages?route=claude#agent',
     })
     expect(await testChannelDirect({ ...fixture, runtime: 'pi' })).toMatchObject({ success: false })
-    expect(await testChannelDirect({ ...fixture, runtime: 'claude' })).toMatchObject({ success: false })
     expect((await testChannelDirect({ ...fixture, runtime: 'pi' })).message).toContain('query/hash')
+    // r2：Claude 已退役，探测不接受 claude 作为目的，也不发请求。
+    requests.length = 0
+    expect(await testChannelDirect({ ...fixture, runtime: 'claude' })).toMatchObject({ success: false })
+    expect(requests).toHaveLength(0)
     const supported = { ...fixture, baseUrl: 'https://fixture.invalid/native/v1/chat/completions', agentBaseUrl: 'https://fixture.invalid/agent/v1/messages' }
     expect((await testChannelDirect({ ...supported, runtime: 'pi' })).success).toBe(true)
-    expect(await testChannelDirect({ ...supported, runtime: 'claude' })).toMatchObject({ success: true, message: 'Claude 端点：模型 manual-fixture 生成测试成功' })
-    expect(requests.map(({ url }) => url)).toEqual([supported.baseUrl, supported.agentBaseUrl!])
-    responder = async () => json({ error: { message: 'fixture denied' } })
-    expect((await testChannelDirect({ ...fixture, runtime: 'claude' })).success).toBe(false)
+    requests.length = 0
+    expect((await testChannelDirect({ ...supported, runtime: 'claude' })).success).toBe(false)
+    expect(requests).toHaveLength(0)
   })
 
   test('Given 无效 modelId/代理读取失败 When 请求 Then 不发送网络并返回失败', async () => {
@@ -344,28 +346,26 @@ describe('Pi 本机 Ollama 目录拉取', () => {
   })
 })
 
-describe('Claude-only 渠道目录拉取', () => {
-  test('Given Claude-only 且配置了 Claude 端点 When 拉取目录 Then 按 SDK 语义请求 /v1/models', async () => {
+describe('已退役 Claude 引擎的探测请求', () => {
+  test('Given runtime=claude When 拉取目录 Then 明确拒绝且不发送请求', async () => {
     responder = async () => json(valid('anthropic'))
     const result = await fetchModels(input('openai', { runtime: 'claude', agentBaseUrl: 'https://fixture.invalid/anthropic' }))
-    expect(result.success).toBe(true)
-    expect(requests).toHaveLength(1)
-    expect(requests[0]?.url).toMatch(/^https:\/\/fixture\.invalid\/anthropic\/v1\/models/)
+    expect(result).toMatchObject({ success: false, models: [] })
+    expect(requests).toHaveLength(0)
   })
 
-  test('Given Claude-only 且带 /anthropic 路径 When 测试生成 Then 请求 /anthropic/v1/messages', async () => {
+  test('Given runtime=claude When 测试生成 Then 明确拒绝且不发送请求', async () => {
     responder = async () => json({ content: [{ type: 'text', text: 'ok' }] })
     const result = await testChannelDirect(input('openai', {
       runtime: 'claude',
       agentBaseUrl: 'https://fixture.invalid/anthropic',
       modelId: 'fixture-model',
     }))
-    expect(result.success).toBe(true)
-    expect(requests).toHaveLength(1)
-    expect(requests[0]?.url).toBe('https://fixture.invalid/anthropic/v1/messages')
+    expect(result).toMatchObject({ success: false })
+    expect(requests).toHaveLength(0)
   })
 
-  test('Given Claude 端点无法推导 When 拉取目录 Then 明确失败且不发送请求', async () => {
+  test('Given xai + runtime=claude When 拉取目录 Then 明确失败且不发送请求', async () => {
     const result = await fetchModels(input('xai', { runtime: 'claude' }))
     expect(result).toMatchObject({ success: false, models: [] })
     expect(requests).toHaveLength(0)
@@ -398,11 +398,21 @@ describe('P0-3：Chat / Claude / Pi 的 Anthropic 端点统一', () => {
     expect(requests[0]!.url).toBe('https://fixture.invalid/anthropic/v1/messages')
   })
 
+  test('未确认或确认已失效时，桌面 Pi 发现和测试都不能向独立地址发请求', async () => {
+    for (const confirmedPiAgentBaseUrl of [undefined, 'https://c.invalid']) {
+      const request = input('anthropic', { runtime: 'pi', baseUrl: 'https://a.invalid', agentBaseUrl: 'https://b.invalid', confirmedPiAgentBaseUrl })
+      expect((await testChannelDirect(request)).message).toContain('确认')
+      expect((await fetchModels(request)).message).toContain('确认')
+    }
+    expect(requests).toHaveLength(0)
+  })
+
   test('Given Pi + Anthropic 协议 When 测试/发现 Then 使用 Agent 端点并拼 /v1', async () => {
     responder = async ({ url }) => json(url.includes('/messages') ? messagePayload : valid('anthropic'))
     const fixture = input('anthropic', {
       baseUrl: 'https://fixture.invalid/native',
       agentBaseUrl: 'https://fixture.invalid/anthropic',
+      confirmedPiAgentBaseUrl: 'https://fixture.invalid/anthropic',
       runtime: 'pi',
     })
     expect((await testChannelDirect({ ...fixture, modelId: 'fixture-model' })).success).toBe(true)
@@ -433,6 +443,113 @@ describe('P0-3：Chat / Claude / Pi 的 Anthropic 端点统一', () => {
     }))
     expect(result.success).toBe(true)
     expect(requests[0]!.url).toBe('https://fixture.invalid/v1/chat/completions')
+  })
+})
+
+describe('W1 T3：A/B 分离与双协议目的地址不漂移（合成假端点）', () => {
+  test('Given Anthropic 渠道 A/B 分离 When Pi 连接测试 Then 只请求 Agent 地址，不打主地址或厂商默认', async () => {
+    responder = async ({ url }) => json(url.includes('/messages') ? { content: [{ type: 'text', text: 'ok' }] } : { choices: [{ message: { content: 'ok' } }] })
+    const result = await testChannelDirect(input('anthropic', {
+      baseUrl: 'https://native.fixture.invalid', agentBaseUrl: 'https://agent.fixture.invalid', confirmedPiAgentBaseUrl: 'https://agent.fixture.invalid',
+      runtime: 'pi', modelId: 'fixture-model',
+    }))
+    expect(result.success).toBe(true)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.url).toBe('https://agent.fixture.invalid/v1/messages')
+    expect(requests[0]!.url).not.toContain('api.anthropic.com')
+  })
+
+  test('Given Anthropic 渠道 A/B 分离 When Pi 发现目录 Then 只请求 Agent 地址的 /v1/models', async () => {
+    responder = async () => json(valid('anthropic'))
+    const result = await fetchModels(input('anthropic', {
+      baseUrl: 'https://native.fixture.invalid', agentBaseUrl: 'https://agent.fixture.invalid', confirmedPiAgentBaseUrl: 'https://agent.fixture.invalid', runtime: 'pi',
+    }))
+    expect(result.success).toBe(true)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.url).toBe('https://agent.fixture.invalid/v1/models')
+    expect(requests[0]!.url).not.toContain('api.anthropic.com')
+  })
+
+  test('Given DeepSeek 第三方网关 A/B 分离 When Pi 测试与发现 Then 不切 Anthropic，不打 agentBaseUrl', async () => {
+    responder = async ({ url }) => json(url.includes('/models') ? valid('openai') : { choices: [{ message: { content: 'ok' } }] })
+    const fixture = input('deepseek', {
+      baseUrl: 'https://gateway.fixture.invalid/v1', agentBaseUrl: 'https://agent.fixture.invalid',
+      runtime: 'pi', modelId: 'fixture-model',
+    })
+    expect((await testChannelDirect(fixture)).success).toBe(true)
+    expect((await fetchModels(fixture)).success).toBe(true)
+    expect(requests.map(({ url }) => url)).toEqual([
+      'https://gateway.fixture.invalid/v1/chat/completions',
+      'https://gateway.fixture.invalid/v1/models',
+    ])
+  })
+
+  test('Given DeepSeek 官方根地址 When Pi 测试与发现 Then 跟随当前 Base URL 的 OpenAI 协议，不打第三方 Agent 地址', async () => {
+    // 协议按端点形态判定：官方根走 OpenAI（既有约定），agentBaseUrl 不参与。
+    responder = async ({ url }) => json(url.includes('/models') ? valid('openai') : { choices: [{ message: { content: 'ok' } }] })
+    const fixture = input('deepseek', {
+      baseUrl: 'https://api.deepseek.com', agentBaseUrl: 'https://agent.fixture.invalid',
+      runtime: 'pi', modelId: 'fixture-model',
+    })
+    expect((await testChannelDirect(fixture)).success).toBe(true)
+    expect((await fetchModels(fixture)).success).toBe(true)
+    expect(requests.map(({ url }) => url)).toEqual([
+      'https://api.deepseek.com/chat/completions',
+      'https://api.deepseek.com/models',
+    ])
+  })
+
+  test('Given DeepSeek 显式 /anthropic 入口 When Pi 测试与发现 Then 走已确认的 Anthropic Agent 地址', async () => {
+    responder = async ({ url }) => json(url.includes('/messages') ? { content: [{ type: 'text', text: 'ok' }] } : valid('anthropic'))
+    const fixture = input('deepseek', {
+      baseUrl: 'https://api.deepseek.com/anthropic', agentBaseUrl: 'https://agent.fixture.invalid', confirmedPiAgentBaseUrl: 'https://agent.fixture.invalid',
+      runtime: 'pi', modelId: 'fixture-model',
+    })
+    expect((await testChannelDirect(fixture)).success).toBe(true)
+    expect((await fetchModels(fixture)).success).toBe(true)
+    expect(requests.map(({ url }) => url)).toEqual([
+      'https://agent.fixture.invalid/v1/messages',
+      'https://agent.fixture.invalid/v1/models',
+    ])
+  })
+
+  test('Given 远程 Ollama + Pi When 测试与发现 Then 生成走 OpenAI 兼容，目录仍以原生 /api/tags 为准', async () => {
+    responder = async ({ url }) => json(url.includes('/api/tags') ? valid('ollama') : { choices: [{ message: { content: 'ok' } }] })
+    const fixture = input('ollama', { baseUrl: 'https://ollama.fixture.invalid/v1', runtime: 'pi', modelId: 'fixture-model' })
+    expect((await testChannelDirect(fixture)).success).toBe(true)
+    expect((await fetchModels(fixture)).success).toBe(true)
+    expect(requests.map(({ url }) => url)).toEqual([
+      'https://ollama.fixture.invalid/v1/chat/completions',
+      'https://ollama.fixture.invalid/api/tags',
+    ])
+  })
+
+  test('Given 本机 Ollama + Pi When 测试与发现 Then 保留 Anthropic 兼容生成路径与原生目录', async () => {
+    responder = async ({ url }) => json(url.includes('/api/tags') ? valid('ollama') : { content: [{ type: 'text', text: 'ok' }] })
+    const fixture = input('ollama', { baseUrl: 'http://127.0.0.1:11434', runtime: 'pi', modelId: 'fixture-model' })
+    expect((await testChannelDirect(fixture)).success).toBe(true)
+    expect((await fetchModels(fixture)).success).toBe(true)
+    expect(requests.map(({ url }) => url)).toEqual([
+      'http://127.0.0.1:11434/v1/messages',
+      'http://127.0.0.1:11434/api/tags',
+    ])
+  })
+
+  test('Given xAI 两种协议 When 测试与发现 Then 各自打 Responses 或 Chat Completions，不涉 Claude 端点', async () => {
+    for (const apiProtocol of ['responses', 'chat-completions'] as const) {
+      requests.length = 0
+      responder = async ({ url }) => json(url.includes('/models')
+        ? valid('openai')
+        : apiProtocol === 'chat-completions' ? { choices: [{ message: { content: 'ok' } }] } : { output: [{ type: 'message', content: [{ text: 'ok' }] }] })
+      const fixture = input('xai', { baseUrl: 'https://api.x.ai/v1', agentBaseUrl: 'https://agent.fixture.invalid', apiProtocol, runtime: 'pi', modelId: 'fixture-model' })
+      expect((await testChannelDirect(fixture)).success).toBe(true)
+      expect((await fetchModels(fixture)).success).toBe(true)
+      expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+        apiProtocol === 'chat-completions' ? '/v1/chat/completions' : '/v1/responses',
+        '/v1/models',
+      ])
+      expect(requests.every(({ url }) => !url.includes('agent.fixture.invalid'))).toBe(true)
+    }
   })
 })
 

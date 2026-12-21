@@ -4,8 +4,8 @@ import { Bot, Clock } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@profer/ui/primitives/select'
-import { DEFAULT_AGENT_RUNTIME, resolveTodoWrapUp, type AgentPreset, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo, type TodoExecutionTarget } from '@profer/shared'
-import { agentChannelIdAtom, agentModelIdAtom, agentRuntimeAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
+import { resolveTodoWrapUp, type AgentPreset, type AgentRuntime, type AgentWorkspace, type ExecutionModelRoute, type StartTodoAgentInput, type Todo, type TodoExecutionTarget } from '@profer/shared'
+import { agentChannelIdAtom, agentModelIdAtom, agentSessionsAtom } from '@/atoms/agent-atoms'
 import { automationFormAtom, automationsAtom, automationToDraft } from '@/atoms/automation-atoms'
 import { ModelRecovery } from '@/components/agent-skills/ModelRecovery'
 import { useExecutionPreferences } from '@/hooks/useExecutionPreferences'
@@ -124,7 +124,6 @@ function TargetControls({ todo, workspace, disabled, onTarget }: {
   const { preferences: prefs, available, channels, error, retry } = useExecutionPreferences(workspace.executionPreferences)
   const core = useAtomValue(coreTargetsAtom)
   const sessions = useAtomValue(agentSessionsAtom)
-  const runtime = useAtomValue(agentRuntimeAtom)
   const currentChannel = useAtomValue(agentChannelIdAtom)
   const currentModel = useAtomValue(agentModelIdAtom)
   const [override, setMode] = React.useState<'fresh' | 'last' | 'bind'>()
@@ -147,10 +146,15 @@ function TargetControls({ todo, workspace, disabled, onTarget }: {
     && !s.sourceDelegationId && !s.parentSessionId && (!s.sourceAutomationId || s.automationGraduated))
   const locked = mode !== 'fresh'
   const target = locked ? options.find(s => s.id === (mode === 'last' ? todo?.lastExecutionSessionId : selected)) : undefined
-  const agentRuntime = target ? target.agentRuntime ?? DEFAULT_AGENT_RUNTIME : pending?.target.agentRuntime ?? runtime
+  // 单引擎：新执行只用 Pi；显式指向旧 Claude 会话的目标只读（不自动改绑、不迁移）。
+  const agentRuntime: AgentRuntime = 'pi'
+  // 目标会话的旧 Claude 历史只能查看/导出，不能作为执行目标；pending 中的旧目标同样只读。
+  const legacyTarget = locked
+    ? (target ? target.agentRuntime === 'claude' : pending?.target.agentRuntime === 'claude')
+    : pending?.target.agentRuntime === 'claude'
   const route = locked ? target : fixed ?? (pending && !override ? pending.target : undefined) ?? prefs?.todoModel ?? { channelId: currentChannel, modelId: currentModel }
   const selectedRoute = route?.channelId && route.modelId ? { channelId: route.channelId, modelId: route.modelId } : undefined
-  const unavailable = selectedRoute && available(selectedRoute, agentRuntime) === false
+  const unavailable = legacyTarget || (selectedRoute && available(selectedRoute, agentRuntime) === false)
   const checking = !!selectedRoute && !channels && !error
   const childModelPolicy = child === 'parent' ? { mode: 'parent' as const } : child === 'fixed' && childRoute ? { mode: 'fixed' as const, route: childRoute } : undefined
   const invalidChild = !locked && child === 'fixed' && childRoute && available(childRoute, agentRuntime) === false
@@ -184,7 +188,7 @@ function TargetControls({ todo, workspace, disabled, onTarget }: {
       <SelectTrigger aria-label="执行会话"><SelectValue placeholder={options.length ? '选择会话' : '没有可用会话'} /></SelectTrigger>
       <SelectContent>{options.map(s => <SelectItem key={s.id} value={s.id}>{s.title || '未命名会话'}</SelectItem>)}</SelectContent>
     </Select>}
-    {locked ? <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">{target ? `继续「${target.title}」 · ${agentRuntime} · ${target.modelId ?? '沿用原模型'} · ${choices.find(p => p.id === target.presetId)?.name ?? '沿用原预设'}` : mode === 'last' || selected ? '原会话已不可用，请选择其他会话或新建。' : '沿用目标会话的模型和预设。'}</p> : <>
+    {locked ? <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">{target ? `${legacyTarget ? '旧 Claude 会话仅可查看，不能执行 · ' : ''}继续「${target.title}」 · ${agentRuntime} · ${target.modelId ?? '沿用原模型'} · ${choices.find(p => p.id === target.presetId)?.name ?? '沿用原预设'}` : mode === 'last' || selected ? '原会话已不可用，请选择其他会话或新建。' : '沿用目标会话的模型和预设。'}</p> : <>
       <Select value={preset || 'default-preset'} onValueChange={v => setPreset(v === 'default-preset' ? '' : v)}>
         <SelectTrigger aria-label="执行预设"><SelectValue /></SelectTrigger>
         <SelectContent><SelectItem value="default-preset">跟随工作区默认预设</SelectItem>{choices.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
@@ -200,7 +204,7 @@ function TargetControls({ todo, workspace, disabled, onTarget }: {
     {invalidChild && <p role="alert">子代理模型不可用，请重新选择。</p>}
     {checking && <p role="status" className="text-xs text-muted-foreground">正在核对模型目录…</p>}
     {unavailable && (locked
-      ? <div role="alert" className="space-y-2 text-xs"><p>原会话模型不可用。要新建会话重新选择模型吗？原会话会保留。</p>
+      ? <div role="alert" className="space-y-2 text-xs"><p>{legacyTarget ? '旧 Claude 会话仅可查看或导出，不能作为执行目标。要新建 Pi 会话继续吗？原会话会保留。' : '原会话模型不可用。要新建会话重新选择模型吗？原会话会保留。'}</p>
           <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => setMode('fresh')}>新建会话并选择模型</Button></div>
       : <ModelRecovery scope="todo" channels={channels} runtime={agentRuntime} original={selectedRoute} disabled={disabled}
           preferred={fixed && prefs?.todoModel ? prefs.todoModel : currentChannel && currentModel ? { channelId: currentChannel, modelId: currentModel } : undefined}

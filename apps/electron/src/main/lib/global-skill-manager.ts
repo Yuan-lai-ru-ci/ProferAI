@@ -1793,11 +1793,6 @@ export function prepareRuntimeSkills(workspaceSlug: string): RuntimeSkillsProjec
         const temporarySkills = safeSkillPath(temporary, 'skills', 'runtime skills directory')
         copySkillDirectorySafely(skill.path, safeSkillPath(temporarySkills, skill.slug, 'runtime Skill slug'), { exclude: RUNTIME_COPY_EXCLUDE })
       }
-      mkdirSync(join(temporary, '.claude-plugin'), { recursive: true })
-      writeJsonFileAtomic(join(temporary, '.claude-plugin', 'plugin.json'), {
-        name: `profer-runtime-${workspaceSlug}`,
-        version: '1.0.0',
-      })
       writeJsonFileAtomic(join(temporary, 'runtime-manifest.json'), { schemaVersion: 1, skills: resolved.map(({ path: _, ...item }) => item) })
       renameSync(temporary, projection)
     } catch (error) {
@@ -1908,8 +1903,6 @@ export async function preparePolicyRuntimeSkills(source: RuntimeSkillsProjection
         const projectedDescription = sources.description === 'manifest' ? { description } : {}
         writeFileSync(mdPath, `---\n${JSON.stringify({ ...parsed.frontmatter, name: skill.slug, ...projectedDescription })}\n---\n${parsed.body}`, 'utf8')
       }
-      mkdirSync(join(temporary, '.claude-plugin'), { recursive: true })
-      writeJsonFileAtomic(join(temporary, '.claude-plugin', 'plugin.json'), { name: `profer-skills-${fingerprint}`, version: '1.0.0' })
       writeJsonFileAtomic(join(temporary, 'runtime-manifest.json'), { schemaVersion: 1, source: source.path, slugs: selected.map(skill => skill.slug) })
       renameSync(temporary, path)
     } catch (error) {

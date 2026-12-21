@@ -112,7 +112,7 @@ test.each(['automation', 'delegation', 'external', 'goal', 'user'] as const)('�
   }
 })
 
-test.each(['pi', 'claude'] as const)('单次关闭 Skill 仅对本轮快照生效：%s', runtime => {
+test.each(['pi'] as const)('单次关闭 Skill 仅对本轮快照生效：%s', runtime => {
   const sessionId = `one-shot-${runtime}`
   const policy = { preset: preset({ skillSlugs: ['review'], mcpServerNames: ['github'] }), presetReference: reference }
   for (const [skip, mcp] of [[true, false], [false, true], [true, true], [false, false]]) {
@@ -128,6 +128,18 @@ test.each(['pi', 'claude'] as const)('单次关闭 Skill 仅对本轮快照生�
       agentRuntimePolicyRuns.releaseRun(sessionId)
       clearAgentRuntimeRunFacts(sessionId)
     }
+  }
+})
+
+test('单次关闭 Skill：退役引擎 claude 不再产出一轮快照（执行准入拒绝）', () => {
+  const sessionId = 'one-shot-claude'
+  const policy = { preset: preset({ skillSlugs: ['review'] }), presetReference: reference }
+  try {
+    expect(() => createRuntimeEntryQuery({ sessionId, channelId: 'fixture', agentRuntime: 'claude', userMessage: 'fixture', skipSkillsOnce: true as const },
+      { runtime: 'claude', policy, toolAssemblyContext: { sessionId } })).toThrow('此历史会话仅可查看或导出')
+  } finally {
+    agentRuntimePolicyRuns.releaseRun(sessionId)
+    clearAgentRuntimeRunFacts(sessionId)
   }
 })
 
@@ -202,9 +214,9 @@ describe('权限模式来源', () => {
         userMessage: 'fixture',
         permissionModeOverride: 'bypassPermissions',
         channelId: 'policy-channel',
-        agentRuntime: 'claude',
+        agentRuntime: 'pi',
       } as never, {
-        runtime: 'claude',
+        runtime: 'pi',
         policy: {
           preset: preset({ permissionMode: 'auto' }),
           presetReference: reference,
@@ -221,33 +233,19 @@ describe('权限模式来源', () => {
     }
   })
 
-  test('Given 仅显式合法覆盖 When provider preparation Then 透传该覆盖', async () => {
-    const claudeOptions = await prepareProviderOptions(
-      createElectronAgentRuntimeQuery(
-        { sessionId: 'policy-explicit', channelId: 'policy-channel', userMessage: 'hello', agentRuntime: 'claude', permissionModeOverride: 'plan' } as never,
-        { runtime: 'claude', cwd: '/tmp/policy-cwd' },
-      ),
-    )
-    expect(claudeOptions.sdkPermissionMode).toBe('plan')
-    expect(claudeOptions.allowDangerouslySkipPermissions).toBe(false)
+  test('Given 退役引擎 claude When 构造 runtime query Then 拒绝（不再产出旧引擎 query）', () => {
+    expect(() => createElectronAgentRuntimeQuery(
+      { sessionId: 'retired-claude', channelId: 'policy-channel', userMessage: 'hello', agentRuntime: 'claude' } as never,
+      { runtime: 'claude', cwd: '/tmp/policy-cwd' },
+    )).toThrow('此历史会话仅可查看或导出')
+  })
 
+  test('Given 仅显式合法覆盖 When provider preparation Then 透传该覆盖', async () => {
     const piOptions = await prepareProviderOptions(queryFor('policy-explicit-pi', { permissionMode: 'auto' }))
     expect(piOptions.permissionMode).toBe('auto')
   })
 
-  test('Given 挂载策略快照 When provider preparation Then 两套 runtime 都使用策略值', async () => {
-    const snapshot = resolveAgentRuntimePolicySnapshot({ preset: preset(), presetReference: reference })
-    const claudeQuery = attachAgentRuntimePolicyToQuery(
-      createElectronAgentRuntimeQuery(
-        { sessionId: 'policy-wired', channelId: 'policy-channel', userMessage: 'hello', agentRuntime: 'claude' } as never,
-        { runtime: 'claude', cwd: '/tmp/policy-cwd' },
-      ),
-      snapshot,
-    )
-    const claudeOptions = await prepareProviderOptions(claudeQuery)
-    expect(claudeOptions.sdkPermissionMode).toBe('bypassPermissions')
-    expect(claudeOptions.allowDangerouslySkipPermissions).toBe(true)
-
+  test('Given 挂载策略快照 When provider preparation Then Pi 使用策略值', async () => {
     const planSnapshot = resolveAgentRuntimePolicySnapshot({
       preset: preset(),
       presetReference: reference,
@@ -260,7 +258,6 @@ describe('权限模式来源', () => {
     expect(readAgentRuntimePolicySnapshot(piQuery.providerInput)).toBe(planSnapshot)
     // 但快照不进入 provider options：provider 边界只保留它自己能理解的字段。
     expect(piOptions).not.toHaveProperty(AGENT_RUNTIME_POLICY_SNAPSHOT_KEY)
-    expect(claudeOptions).not.toHaveProperty(AGENT_RUNTIME_POLICY_SNAPSHOT_KEY)
   })
 
   test('Given 挂载快照 When 合并 providerInput Then 保留宿主原有字段', () => {

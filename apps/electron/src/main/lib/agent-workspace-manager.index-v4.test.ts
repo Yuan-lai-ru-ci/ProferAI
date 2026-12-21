@@ -209,6 +209,15 @@ describe('create 后 locator 立即可解析（缓存失效接线）', () => {
     expect(location.configDir).toBe(join(configRoot, 'agent-workspaces', workspace.slug))
     expect(getAgentWorkspacesIndexPath()).toBe(indexPath)
   })
+
+  test('Given 新建 managed 工作区 When 创建完成 Then 不主动写 SDK 才发现用的 .claude-plugin/plugin.json', () => {
+    writeRawIndex({ version: 4, workspaces: [] })
+
+    const workspace = createAgentWorkspace('无 SDK 清单')
+
+    expect(existsSync(join(configRoot, 'agent-workspaces', workspace.slug, '.claude-plugin', 'plugin.json'))).toBe(false)
+    expect(existsSync(join(configRoot, 'agent-workspaces', workspace.slug, '.claude-plugin'))).toBe(false)
+  })
 })
 
 describe('Core接管后桌面索引不再写入', () => {

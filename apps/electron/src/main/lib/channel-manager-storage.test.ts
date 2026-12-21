@@ -110,6 +110,16 @@ afterEach(() => {
 })
 
 describe('渠道存储 fail-closed 与原子写', () => {
+  test('独立地址只接受显式且匹配的确认；普通编辑与改址分别保留、失效', () => {
+    const agentBaseUrl = 'https://b.invalid'
+    const channel = createChannel({ ...createInput, provider: 'anthropic', agentBaseUrl, confirmedPiAgentBaseUrl: agentBaseUrl })
+    expect(listChannels()[0]?.confirmedPiAgentBaseUrl).toBe(agentBaseUrl)
+    expect(updateChannel(channel.id, { name: '改名' }).confirmedPiAgentBaseUrl).toBe(agentBaseUrl)
+    expect(() => updateChannel(channel.id, { confirmedPiAgentBaseUrl: 'https://c.invalid' })).toThrow('确认')
+    expect(updateChannel(channel.id, { agentBaseUrl: 'https://c.invalid' }).confirmedPiAgentBaseUrl).toBeUndefined()
+    expect(listChannels()[0]?.confirmedPiAgentBaseUrl).toBeUndefined()
+  })
+
   test('Given 文件不存在 When 创建 Then 可创建且凭据仅以密文落盘', () => {
     expect(listChannels()).toEqual([])
     const channel = createChannel(createInput)
@@ -200,23 +210,24 @@ describe('渠道存储 fail-closed 与原子写', () => {
     expect(existsSync(target + '.tmp')).toBe(true)
   })
 
-  test('Given 旧版渠道需要迁移 When 读取 Then 原子迁移并保留原始备份', () => {
+  test('Given 旧版渠道缺 agentRuntimes When 读取 Then 不静默迁移缺省，读取时由共享判据推导', () => {
     const channel = fixtureChannel()
     delete channel.agentRuntimes
     const original = JSON.stringify({ version: 1, channels: [channel] })
     writeFileSync(channelsPath, original)
-    expect(listChannels()[0]?.agentRuntimes).toEqual(['pi'])
-    expect(readFileSync(channelsPath + '.bak', 'utf8')).toBe(original)
+    expect(listChannels()[0]?.agentRuntimes).toBeUndefined()
+    // 归一化不再把缺省 agentRuntimes 写回配置（仅预设模型更新等既有字段可写）。
+    expect(JSON.parse(readFileSync(channelsPath, 'utf8')).channels[0].agentRuntimes).toBeUndefined()
     expect(existsSync(channelsPath + '.tmp')).toBe(false)
   })
 
-  test('Given 迁移写入失败 When 读取 Then 返回内存迁移且保留原文件', () => {
+  test('Given 旧版渠道缺 agentRuntimes 且无法写临时文件 When 读取 Then 仍能读回且不改写原文件', () => {
     const channel = fixtureChannel()
     delete channel.agentRuntimes
     const original = JSON.stringify({ version: 1, channels: [channel] })
     writeFileSync(channelsPath, original)
     mkdirSync(channelsPath + '.tmp')
-    expect(listChannels()[0]?.agentRuntimes).toEqual(['pi'])
+    expect(listChannels()[0]?.agentRuntimes).toBeUndefined()
     expect(readFileSync(channelsPath, 'utf8')).toBe(original)
   })
 

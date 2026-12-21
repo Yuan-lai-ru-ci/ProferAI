@@ -57,6 +57,8 @@ export function getConfigDirName(): string {
  * 如果 ~/.profer/ 或 ~/.profer-dev/ 不存在但对应的旧目录存在，则重命名迁移。
  */
 export function migrateFromProferIfNeeded(): void {
+  // 显式隔离配置时，不迁移当前 macOS 用户的默认配置。
+  if (process.env.PROFER_CONFIG_DIR?.trim()) return
   try {
     const name = getConfigDirName()
     const newDir = join(homedir(), name)

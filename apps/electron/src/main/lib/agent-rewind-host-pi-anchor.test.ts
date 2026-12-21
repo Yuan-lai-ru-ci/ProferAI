@@ -142,6 +142,16 @@ describe('Pi 回退锚点必须精确到目标消息', () => {
     expect(existsSync(piFilePath)).toBe(true)
   })
 
+  test('迁移后仅有 Profer 历史：按消息回退不要求已清除的 Pi 锚点', async () => {
+    const sessionId = NO_SDK_SESSION_ID
+    writeFileSync(noSdkMessagesPath, [message('user', 'u1'), message('assistant', 'a1'), message('user', 'u2')].join('\n') + '\n')
+    const service = host.createElectronAgentRewindService()
+    const { plan } = await service.prepare({ sessionId, mode: 'conversation', target: { kind: 'message', messageUuid: 'a1' } })
+    const result = await service.execute({ sessionId, planId: plan.planId, expectedRevision: plan.revision })
+    expect(result.status).toBe('committed')
+    expect(readFileSync(noSdkMessagesPath, 'utf8')).toBe(`${message('user', 'u1')}\n${message('assistant', 'a1')}\n`)
+  })
+
   test('从未建立 Pi 会话（无 sdkSessionId）时回退到会话起点：清空历史并提交', async () => {
     const service = host.createElectronAgentRewindService()
     const { plan } = await service.prepare({

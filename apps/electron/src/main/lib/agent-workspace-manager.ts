@@ -1177,42 +1177,23 @@ export function ensureDefaultWorkspace(): AgentWorkspace {
 
     console.log('[Agent 工作区] 已创建默认工作区')
   } else {
-    // 迁移兼容：确保已有默认工作区包含 plugin manifest
+    // 迁移兼容：旧工作区可能带有 SDK 插件清单，单引擎下不再新建
     ensurePluginManifest(defaultWs.slug, defaultWs.name)
   }
 
   return defaultWs
 }
 
-// ===== Plugin Manifest（SDK 插件发现） =====
+// ===== Plugin Manifest（旧 SDK 插件发现的只读兼容） =====
 
 /**
- * 确保工作区包含 .claude-plugin/plugin.json（SDK 需要此文件发现 managed 工作区 skills）。
+ * 旧 Claude SDK 通过工作区 `.claude-plugin/plugin.json` 发现 managed 工作区 skills；
+ * 单引擎下已无 SDK 读取它，因此本函数不再写入任何清单，仅保留导出供旧链调用。
  *
- * project 模式刻意跳过：`<root>/.profer/.claude-plugin/` 会把 Profer 工具产物写进用户仓库
- * （审计 §4.4）。运行时技能投影（`.runtime/skills`）自带 plugin.json，SDK 侧不依赖
- * 工作区级清单，因此默认不写；若后续确认必需，改写 central runtimeDir，绝不动项目目录。
+ * 已写出的旧清单不动，project 模式也从不落入项目目录（审计 §4.4）。
  */
-export function ensurePluginManifest(workspaceSlug: string, workspaceName: string): void {
-  if (resolveWorkspaceLocation(workspaceSlug).mode === 'project') return
-
-  const wsPath = getAgentWorkspacePath(workspaceSlug)
-  const pluginDir = join(wsPath, '.claude-plugin')
-  const manifestPath = join(pluginDir, 'plugin.json')
-
-  if (existsSync(manifestPath)) return
-
-  if (!existsSync(pluginDir)) {
-    mkdirSync(pluginDir, { recursive: true })
-  }
-
-  const manifest = {
-    name: `profer-workspace-${workspaceSlug}`,
-    version: '1.0.0',
-  }
-
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8')
-  console.log(`[Agent 工作区] 已创建 plugin manifest: ${workspaceSlug}`)
+export function ensurePluginManifest(_workspaceSlug: string, _workspaceName: string): void {
+  // 已停写：保留 no-op 出口，调用方（创建/默认工作区/旧编排器）无需改动。
 }
 
 // ===== MCP 配置管理 =====

@@ -166,7 +166,7 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     return form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes(label))!
   }
 
-  test('F22：只勾 Claude 时 Anthropic 端点独立支撑测试与模型发现，并显示自动补全尾缀', async () => {
+  test('F22：旧 claude 专属渠道不再自动获得资格，不显示旧双模式，也不再请求 runtime=claude', async () => {
     const requests: unknown[] = []
     const tests: unknown[] = []
     const channel: Channel = {
@@ -186,37 +186,29 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     })
     await tick(); form.render()
 
-    expect(String(form.field('Anthropic 端点').description)).toContain('预览：https://relay.example.com/v1/messages；已按协议根地址补全 /v1/messages')
-
-    // /anthropic 路径必须按 SDK 语义补 /v1/messages，不能只补 /messages。
-    ;(form.field('Anthropic 端点').onChange as (value: string) => void)('https://relay.example.com/anthropic')
-    form.render()
-    expect(String(form.field('Anthropic 端点').description)).toContain('预览：https://relay.example.com/anthropic/v1/messages；已按协议根地址补全 /v1/messages')
-    ;(form.field('Anthropic 端点').onChange as (value: string) => void)('https://relay.example.com')
-    form.render()
-
+    // 旧引擎选择/徽章与「用于 Agent」开关都已移除：配置并启用即同时用于 Chat 与 Agent。
+    expect(form.elements().some((element) => ['Pi 模式', 'Claude 模式', '用于 Agent', '启用实验性 Agent'].includes(String(element.props.label)))).toBe(false)
+    // custom 的真实协议是 openai-completions：只显示 Chat 地址，不显示仅 Anthropic 协议才有的独立 Agent 地址。
+    expect(form.elements().some((element) => element.props.label === '独立 Agent 地址（Anthropic 协议）')).toBe(false)
+    // 主地址为空且非 Anthropic 协议：不自动发送任何探测请求。
+    expect(requests).toHaveLength(0)
+    expect(tests).toHaveLength(0)
     const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
-    expect(discoveryButton.props.disabled).toBe(false)
-    ;(discoveryButton.props.onClick as () => void)()
-    await tick()
-    expect(requests[0]).toMatchObject({ runtime: 'claude', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })
-
-    const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
-    expect(testButton.props.disabled).toBe(false)
-    await (testButton.props.onClick as () => Promise<void>)()
-    await tick()
-    expect(tests[0]).toMatchObject({ runtime: 'claude', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })
+    expect(discoveryButton.props.disabled).toBe(true)
+    // 没有任何旧确认/旧引擎请求：不会出现 runtime=claude。
+    expect(JSON.stringify(requests)).not.toContain('claude')
   })
 
-  test('P0-1：只勾 Pi 的 Anthropic 协议渠道由 Agent 端点支撑测试与发现，标签不与主端点重名', async () => {
+  test('P0-1：用于 Agent 的 Anthropic 协议渠道由独立 Agent 地址支撑测试与发现，两地址按真实协议分别显示', async () => {
     const requests: unknown[] = []
     const tests: unknown[] = []
     const channel: Channel = {
       ...fixture,
       provider: 'anthropic-compatible',
-      baseUrl: '',
+      baseUrl: 'https://chat.example.com/v1',
       agentBaseUrl: 'https://relay.example.com',
       agentRuntimes: ['pi'],
+      confirmedPiAgentBaseUrl: 'https://relay.example.com',
       models: [],
     }
     const form = setup(channel, {
@@ -228,28 +220,38 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     })
     await tick(); form.render()
 
-    // 主端点仍叫「Anthropic 端点」，Agent 字段必须改名，否则表单出现两个同名字段。
-    expect(form.field('Anthropic 端点').value).toBe('')
-    const agentField = form.field('Agent Anthropic 端点')
+    // Chat 主地址与 Anthropic 协议的独立 Agent 地址各按真实协议显示，不再叫「OpenAI 端点」。
+    const chatField = form.field('Chat 地址（Anthropic 协议）')
+    expect(chatField.value).toBe('https://chat.example.com/v1')
+    const agentField = form.field('独立 Agent 地址（Anthropic 协议）')
     expect(agentField.value).toBe('https://relay.example.com')
     expect(String(agentField.description)).toContain('预览：https://relay.example.com/v1/messages；已按协议根地址补全 /v1/messages')
+
+    // /anthropic 路径必须按 SDK 语义补 /v1/messages，不能只补 /messages。
+    ;(agentField.onChange as (value: string) => void)('https://relay.example.com/anthropic')
+    form.render()
+    expect(String(form.field('独立 Agent 地址（Anthropic 协议）').description)).toContain('预览：https://relay.example.com/anthropic/v1/messages；已按协议根地址补全 /v1/messages')
+    ;(form.field('独立 Agent 地址（Anthropic 协议）').onChange as (value: string) => void)('https://relay.example.com')
+    form.render()
+    // 换过 B 后旧确认失效：重新确认后才会向新 B 探测。
+    await (button(form, '仅将此地址用于 Agent').props.onClick as () => Promise<void>)()
+    await tick(); form.render()
 
     const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
     expect(discoveryButton.props.disabled).toBe(false)
     ;(discoveryButton.props.onClick as () => void)()
     await tick()
-    // Pi 走 Anthropic 协议时目录发现必须打 Agent 端点，而不是空的 Chat 主地址。
-    expect(requests[0]).toMatchObject({ runtime: 'pi', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })
+    expect(requests[0]).toMatchObject({ runtime: 'pi', agentBaseUrl: 'https://relay.example.com' })
 
     const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
     expect(testButton.props.disabled).toBe(false)
     await (testButton.props.onClick as () => Promise<void>)()
     await tick()
     expect(tests).toHaveLength(1)
-    expect(tests[0]).toMatchObject({ runtime: 'pi', baseUrl: '', agentBaseUrl: 'https://relay.example.com' })
+    expect(tests[0]).toMatchObject({ runtime: 'pi', agentBaseUrl: 'https://relay.example.com' })
   })
 
-  test('P0-1：Claude 与 Anthropic 协议的 Pi 同时勾选时，发现/测试都按 Agent 端点', async () => {
+  test('P0-1：混合记录（pi+claude）只按 Pi 执行，不再并行发送 runtime=claude', async () => {
     const requests: unknown[] = []
     const tests: unknown[] = []
     const channel: Channel = {
@@ -258,6 +260,7 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
       baseUrl: 'https://chat.example.com/v1',
       agentBaseUrl: 'https://relay.example.com',
       agentRuntimes: ['pi', 'claude'],
+      confirmedPiAgentBaseUrl: 'https://relay.example.com',
       models: [],
     }
     const form = setup(channel, {
@@ -272,18 +275,59 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
     ;(discoveryButton.props.onClick as () => void)()
     await tick()
-    expect(requests[0]).toMatchObject({ runtime: 'claude', agentBaseUrl: 'https://relay.example.com' })
+    expect(requests[0]).toMatchObject({ runtime: 'pi', agentBaseUrl: 'https://relay.example.com' })
 
     const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
     await (testButton.props.onClick as () => Promise<void>)()
     await tick()
-    // 两个内核消费同一个 Agent 端点，不能因为 Chat 主地址存在就改测主地址。
-    expect(tests).toHaveLength(2)
-    expect(tests.map((input) => (input as { runtime?: string }).runtime).sort()).toEqual(['claude', 'pi'])
-    for (const input of tests) expect(input).toMatchObject({ agentBaseUrl: 'https://relay.example.com' })
+    // 只发一次，且只请求 Pi：未确认的 runtime=claude 不再发出。
+    expect(tests).toHaveLength(1)
+    expect(tests[0]).toMatchObject({ runtime: 'pi', agentBaseUrl: 'https://relay.example.com' })
+    expect(JSON.stringify([requests, tests])).not.toContain('"claude"')
   })
 
-  test('P0-1：只勾 Pi 的非 Anthropic 协议渠道仍要求主地址', async () => {
+  test('P0-1：Anthropic 协议的独立 Agent 地址未确认前不发凭据（发现/测试只打主地址，不自动向 B 转发）', async () => {
+    const requests: unknown[] = []
+    const tests: unknown[] = []
+    const channel: Channel = {
+      ...fixture,
+      provider: 'anthropic',
+      baseUrl: 'https://chat.example.com',
+      agentBaseUrl: 'https://relay.example.com',
+      agentRuntimes: ['pi'],
+      models: [],
+    }
+    const form = setup(channel, {
+      fetchModels: async (input: unknown) => {
+        requests.push(input)
+        return { success: true, message: 'fixture-discovery', models: [] } satisfies FetchModelsResult
+      },
+      testChannelDirect: async (input: unknown) => { tests.push(input); return { success: true, message: 'fixture-test' } },
+      decryptApiKey: async () => 'fixture-key',
+    })
+    await tick(); form.render()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    await tick(); form.render()
+
+    // 未确认：不自动发现 B，也不向 B 发送测试。
+    expect(requests.filter((input) => (input as { agentBaseUrl?: string }).agentBaseUrl === 'https://relay.example.com')).toHaveLength(0)
+    const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
+    expect(discoveryButton.props.disabled).toBe(true)
+    const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
+    await (testButton.props.onClick as () => Promise<void>)()
+    await tick()
+    expect(tests.filter((input) => (input as { agentBaseUrl?: string }).agentBaseUrl === 'https://relay.example.com')).toHaveLength(0)
+    for (const input of tests) {
+      expect((input as { agentBaseUrl?: string }).agentBaseUrl).toBeUndefined()
+      expect((input as { runtime?: string }).runtime).toBeUndefined()
+      expect((input as { baseUrl: string }).baseUrl).toBe('https://chat.example.com')
+    }
+    // 确认入口明确展示确切 B。
+    const confirmControl = form.elements().find((element) => element.props.role === 'alert' && JSON.stringify(element.props.children)?.includes('https://relay.example.com'))
+    expect(confirmControl).toBeDefined()
+  })
+
+  test('P0-1：非 Anthropic 协议渠道缺少主地址时仍要求主地址', async () => {
     const channel: Channel = {
       ...fixture,
       provider: 'openai',
@@ -295,89 +339,90 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     const form = setup(channel)
     await tick(); form.render()
 
+    expect(form.elements().some((element) => element.props.label === '用于 Agent')).toBe(false)
     const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
     const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
     expect(discoveryButton.props.disabled).toBe(true)
     expect(testButton.props.disabled).toBe(true)
-    // 非 Anthropic 协议不显示 Agent 端点字段，避免用户误以为它能替代主地址。
-    expect(form.elements().some((element) => element.props.label === 'Agent Anthropic 端点')).toBe(false)
+    // 非 Anthropic 协议不显示独立 Agent 地址字段，避免用户误以为它能替代主地址。
+    expect(form.elements().some((element) => element.props.label === '独立 Agent 地址（Anthropic 协议）')).toBe(false)
   })
 
-  test('P1-6：先改 Anthropic 端点再改主地址时，旧派生值不被当作显式 Agent 入口保存', async () => {
+  test('P1-6：先改独立 Agent 地址再改主地址时，旧派生值不被当作显式 Agent 入口保存', async () => {
     const channel: Channel = {
       ...fixture,
-      provider: 'openai',
-      baseUrl: 'https://gateway.example.com/v1',
+      provider: 'anthropic',
+      baseUrl: 'https://gateway.example.com',
       // 老版本 normalize 把推导值写回了 agentBaseUrl；表单编辑过它就更容易被当成显式值。
-      agentBaseUrl: 'https://gateway.example.com/v1',
-      agentRuntimes: ['pi', 'claude'],
+      agentBaseUrl: 'https://gateway.example.com',
+      agentRuntimes: ['pi'],
     }
     const form = setup(channel)
     await tick(); form.render()
-    ;(form.field('Anthropic 端点').onChange as (value: string) => void)('https://gateway.example.com/v1/')
+    ;(form.field('独立 Agent 地址（Anthropic 协议）').onChange as (value: string) => void)('https://gateway.example.com/')
     form.render()
-    ;(form.field('OpenAI 端点').onChange as (value: string) => void)('https://relay.example.com/v1')
+    ;(form.field('Chat 地址（Anthropic 协议）').onChange as (value: string) => void)('https://relay.example.com')
     form.render()
 
-    expect(form.field('Anthropic 端点').value).toBe('')
+    expect(form.field('独立 Agent 地址（Anthropic 协议）').value).toBe('')
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
     const patch = form.updates.at(-1) ?? {}
-    expect(patch.baseUrl).toBe('https://relay.example.com/v1')
+    expect(patch.baseUrl).toBe('https://relay.example.com')
     expect('agentBaseUrl' in patch).toBe(false)
   })
 
-  test('P1-6：用户填了与旧推导不同的 Agent 入口时，改主地址仍保留该显式值', async () => {
+  test('P1-6：用户填了与旧推导不同的独立 Agent 地址时，改主地址仍保留该显式值', async () => {
     const channel: Channel = {
       ...fixture,
-      provider: 'openai',
-      baseUrl: 'https://gateway.example.com/v1',
+      provider: 'anthropic',
+      baseUrl: 'https://gateway.example.com',
       agentBaseUrl: '',
-      agentRuntimes: ['pi', 'claude'],
+      agentRuntimes: ['pi'],
     }
     const form = setup(channel)
     await tick(); form.render()
-    ;(form.field('Anthropic 端点').onChange as (value: string) => void)('https://relay.example.com/anthropic')
+    ;(form.field('独立 Agent 地址（Anthropic 协议）').onChange as (value: string) => void)('https://relay.example.com/anthropic')
     form.render()
-    ;(form.field('OpenAI 端点').onChange as (value: string) => void)('https://other.example.com/v1')
+    ;(form.field('Chat 地址（Anthropic 协议）').onChange as (value: string) => void)('https://other.example.com')
     form.render()
 
-    expect(form.field('Anthropic 端点').value).toBe('https://relay.example.com/anthropic')
+    expect(form.field('独立 Agent 地址（Anthropic 协议）').value).toBe('https://relay.example.com/anthropic')
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
     const patch = form.updates.at(-1) ?? {}
-    expect(patch.baseUrl).toBe('https://other.example.com/v1')
+    expect(patch.baseUrl).toBe('https://other.example.com')
     expect(patch.agentBaseUrl).toBe('https://relay.example.com/anthropic')
   })
 
   test('P1-6：编辑已有渠道的显式 Agent 入口，只改主地址时仍保留', async () => {
     const channel: Channel = {
       ...fixture,
-      provider: 'openai',
-      baseUrl: 'https://gateway.example.com/v1',
+      provider: 'anthropic',
+      baseUrl: 'https://gateway.example.com',
       agentBaseUrl: 'https://relay.example.com/anthropic',
-      agentRuntimes: ['pi', 'claude'],
+      agentRuntimes: ['pi'],
     }
     const form = setup(channel)
     await tick(); form.render()
-    ;(form.field('OpenAI 端点').onChange as (value: string) => void)('https://other.example.com/v1')
+    ;(form.field('Chat 地址（Anthropic 协议）').onChange as (value: string) => void)('https://other.example.com')
     form.render()
 
     // 初始持久值本来就不同于主地址的推导值，属于显式覆盖；改主地址不能把它清掉。
-    expect(form.field('Anthropic 端点').value).toBe('https://relay.example.com/anthropic')
+    expect(form.field('独立 Agent 地址（Anthropic 协议）').value).toBe('https://relay.example.com/anthropic')
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
     const patch = form.updates.at(-1) ?? {}
-    expect(patch.baseUrl).toBe('https://other.example.com/v1')
+    expect(patch.baseUrl).toBe('https://other.example.com')
     // 值没变，增量补丁不需要重复携带；关键是它没有被清空。
     expect(patch.agentBaseUrl).toBeUndefined()
   })
 
   test('F21：地址形态与渠道协议错配时预览明确提示', () => {
     const cases: Array<[string, string, string, string]> = [
-      ['anthropic-compatible', 'Anthropic 端点', 'https://fixture.invalid/v1', '/v1/messages 结尾'],
-      ['openai', 'OpenAI 端点', 'https://fixture.invalid/v1/responses', '检测到 Responses 端点，将按 Responses 协议请求'],
-      ['openai', 'OpenAI 端点', 'https://fixture.invalid/v1/messages', '请改用「Anthropic 兼容格式」'],
-      ['openai-responses', 'OpenAI 端点', 'https://fixture.invalid/v1/chat/completions', '不要填写 Chat Completions 端点'],
-      ['google', 'OpenAI 端点', 'https://fixture.invalid/v1/chat/completions', 'Gemini 渠道应填协议根地址'],
-      ['custom', 'OpenAI 端点', 'https://fixture.invalid/v1', '已按协议根地址补全'],
+      ['anthropic-compatible', 'Chat 地址（Anthropic 协议）', 'https://fixture.invalid/v1', '/v1/messages 结尾'],
+      ['openai', 'Chat 地址', 'https://fixture.invalid/v1/responses', '检测到 Responses 端点，将按 Responses 协议请求'],
+      ['openai', 'Chat 地址', 'https://fixture.invalid/v1/messages', '请改用「Anthropic 兼容格式」'],
+      ['openai-responses', 'Chat 地址', 'https://fixture.invalid/v1/chat/completions', '不要填写 Chat Completions 端点'],
+      ['google', 'Chat 地址', 'https://fixture.invalid/v1/chat/completions', 'Gemini 渠道应填协议根地址'],
+      ['custom', 'Chat 地址', 'https://fixture.invalid/v1', '已按协议根地址补全'],
     ]
     for (const [provider, label, url, expected] of cases) {
       const form = setup(null)
@@ -402,9 +447,9 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
       const form = setup(null)
       ;(form.field('供应商类型').onValueChange as (value: string) => void)('custom')
       form.render()
-      ;(form.field('OpenAI 端点').onChange as (value: string) => void)(url)
+      ;(form.field('Chat 地址').onChange as (value: string) => void)(url)
       form.render()
-      expect(String(form.field('OpenAI 端点').description)).toContain(expected)
+      expect(String(form.field('Chat 地址').description)).toContain(expected)
     }
   })
 
@@ -428,16 +473,17 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     await tick(); form.render()
     const row = form.elements().find((element) => element.key === 'fixture-grok' && typeof element.props.onClick === 'function')!
     ;(row.props.onClick as () => void)()
-    ;(form.field('Pi 模式').onCheckedChange as (value: boolean) => void)(true)
     form.render()
-    expect(form.field('Claude 模式').disabled).toBe(true)
+    // 旧双模式与「用于 Agent」/实验开关已移除：配置并启用即用于 Agent。
+    expect(form.elements().some((element) => ['Claude 模式', '用于 Agent', '启用实验性 Agent'].includes(String(element.props.label)))).toBe(false)
     expect(form.elements().some((element) => element.props.id === 'channel-api-key')).toBe(false)
     const controller = store.get(channelFormControllerAtom)!
     const first = controller.flush()
     const duplicate = controller.flush()
     form.render()
     expect(inputs).toHaveLength(1)
-    expect(inputs[0]).toMatchObject({ agentRuntimes: ['pi'], agentExperimentalEnabled: true })
+    expect(inputs[0]).not.toHaveProperty('agentRuntimes')
+    expect(inputs[0]).not.toHaveProperty('agentExperimentalEnabled')
     expect(inputs[0]).not.toHaveProperty('apiKey')
     expect(inputs[0]).not.toHaveProperty('provider')
     expect(form.creates).toHaveLength(0)
@@ -454,18 +500,15 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     expect(form.creates).toHaveLength(0)
   })
 
-  test('xAI 显式 runtime 优先于旧实验值；Pi 开关落盘同步双字段', async () => {
-    const form = setup({ ...fixture, provider: 'xai', credentialMode: 'api-key', agentExperimentalEnabled: false, agentRuntimes: ['pi'] })
-    expect(form.field('Pi 模式').checked).toBe(true)
-    expect(form.field('Claude 模式').disabled).toBe(true)
-    ;(form.field('Pi 模式').onCheckedChange as (value: boolean) => void)(false)
+  test('xAI 渠道没有「用于 Agent」/实验开关，普通编辑不写旧勾选字段', async () => {
+    const form = setup({ ...fixture, provider: 'xai', credentialMode: 'api-key', agentExperimentalEnabled: false, agentRuntimes: [] })
+    expect(form.elements().some((element) => ['用于 Agent', '启用实验性 Agent', 'Claude 模式'].includes(String(element.props.label)))).toBe(false)
+    ;(form.field('供应商名称').onChange as (value: string) => void)('xAI renamed')
     form.render()
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
-    expect(form.updates[0]).toMatchObject({ agentRuntimes: [], agentExperimentalEnabled: false })
-    ;(form.field('Pi 模式').onCheckedChange as (value: boolean) => void)(true)
-    form.render()
-    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
-    expect(form.updates[1]).toMatchObject({ agentRuntimes: ['pi'], agentExperimentalEnabled: true })
+    expect(form.updates[0]).toEqual({ name: 'xAI renamed' })
+    expect(form.updates[0]).not.toHaveProperty('agentRuntimes')
+    expect(form.updates[0]).not.toHaveProperty('agentExperimentalEnabled')
   })
 
   test('xAI API Key 渠道可切换 Chat Completions 协议，预览与落盘同步', async () => {
@@ -473,9 +516,9 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     expect(form.field('API 协议').value).toBe('responses')
     ;(form.field('API 协议').onValueChange as (value: string) => void)('chat-completions')
     form.render()
-    ;(form.field('OpenAI 端点').onChange as (value: string) => void)('https://relay.example.com/v1')
+    ;(form.field('Chat 地址').onChange as (value: string) => void)('https://relay.example.com/v1')
     form.render()
-    expect(String(form.field('OpenAI 端点').description)).toContain('https://relay.example.com/v1/chat/completions')
+    expect(String(form.field('Chat 地址').description)).toContain('https://relay.example.com/v1/chat/completions')
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
     expect(form.updates[0]).toMatchObject({ apiProtocol: 'chat-completions' })
   })
@@ -564,7 +607,7 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
       await tick(); form.render()
       const fetchButton = () => form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
       ;(fetchButton().props.onClick as () => void)()
-      ;(form.field('OpenAI 端点').onChange as (value: string) => void)('https://new-fixture.invalid/v1')
+      ;(form.field('Chat 地址').onChange as (value: string) => void)('https://new-fixture.invalid/v1')
       form.render()
       ;(fetchButton().props.onClick as () => void)()
       const stale: FetchModelsResult = { success: true, message: 'stale-discovery', models: [{ id: 'stale-model', name: 'Stale', enabled: true }] }
@@ -709,7 +752,7 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     expect(form.updates).toHaveLength(0)
   })
 
-  test('所有创建入口共用模型校验，最后只切内核时 payload 使用当前勾选', async () => {
+  test('所有创建入口共用模型校验，创建 payload 不再携带旧 Agent 勾选字段', async () => {
     const form = setup(null)
     ;(form.field('供应商名称').onChange as (value: string) => void)('Create')
     const keyInput = form.elements().find((element) => element.props.id === 'channel-api-key')!
@@ -723,20 +766,23 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     const add = form.elements().find((element) => element.props.disabled === false && element.props.className === 'h-8 w-8 flex-shrink-0')!
     ;(add.props.onClick as () => void)()
     form.render()
-    ;(form.field('Claude 模式').onCheckedChange as (value: boolean) => void)(false)
-    ;(form.field('Pi 模式').onCheckedChange as (value: boolean) => void)(false)
-    form.render()
+    // 新建不再有旧引擎/Agent 开关，payload 不写 agentRuntimes / agentExperimentalEnabled。
+    expect(form.elements().some((element) => ['Claude 模式', '用于 Agent', '启用实验性 Agent'].includes(String(element.props.label)))).toBe(false)
     expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
-    expect(form.creates[0]!.agentRuntimes).toEqual([])
+    expect(form.creates).toHaveLength(1)
+    expect(form.creates[0]).toMatchObject({ name: 'Create', provider: 'anthropic', enabled: true })
+    expect(form.creates[0]).not.toHaveProperty('agentRuntimes')
+    expect(form.creates[0]).not.toHaveProperty('agentExperimentalEnabled')
   })
 
-  test('F14：双内核独立 ID，主动取消晚到成功不污染，可重试', async () => {
+  test('F14：测试只发一次、使用当前 ID，主动取消晚到成功不污染，可重试', async () => {
     const pending = deferred<{ success: boolean; message: string }>()
-    const requests: Array<{ requestId: string; runtime: string }> = []
+    const requests: Array<{ requestId: string; runtime?: string }> = []
     const cancellations: string[] = []
     let retry = false
+    // 旧挂起测试夹具：pi+claude 混合记录只按 Pi 执行（不请求 claude）。
     const form = setup({ ...fixture, agentRuntimes: ['pi', 'claude'] }, {
-      testChannelDirect: (input: { requestId: string; runtime: string }) => {
+      testChannelDirect: (input: { requestId: string; runtime?: string }) => {
         requests.push(input)
         return retry ? Promise.resolve({ success: true, message: 'fixture-retry' }) : pending.promise
       },
@@ -745,8 +791,8 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     await tick(); form.render()
     const first = (button(form, '测试连接').props.onClick as () => Promise<void>)()
     form.render()
-    expect(requests.map((request) => request.runtime)).toEqual(['pi', 'claude'])
-    expect(new Set(requests.map((request) => request.requestId)).size).toBe(2)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.runtime).toBeUndefined()
     ;(button(form, '取消测试').props.onClick as () => void)()
     form.render()
     expect(cancellations).toEqual(requests.map((request) => request.requestId))
@@ -757,22 +803,23 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     retry = true
     await (button(form, '测试连接').props.onClick as () => Promise<void>)()
     form.render()
-    expect(requests).toHaveLength(4)
-    expect(new Set(requests.map((request) => request.requestId)).size).toBe(4)
+    expect(requests).toHaveLength(2)
+    expect(new Set(requests.map((request) => request.requestId)).size).toBe(2)
   })
 
-  test.each(['endpoint', 'credential', 'model', 'runtime', 'agentEndpoint', 'discard', 'unmount'])('F14：测试挂起时 %s 主动取消', async (change) => {
+  test.each(['endpoint', 'credential', 'model', 'agentEndpoint', 'discard', 'unmount'])('F14：测试挂起时 %s 主动取消', async (change) => {
     const pending = deferred<{ success: boolean; message: string }>()
     const ids: string[] = []
     const cancellations: string[] = []
-    const form = setup({ ...fixture, agentRuntimes: ['pi', 'claude'] }, {
+    // Anthropic 协议渠道 + Anthropic 协议的 Pi 消费独立 Agent 地址；已确认同址-不适用：此处主地址同 B。
+    const form = setup({ ...fixture, provider: 'anthropic', baseUrl: 'https://fixture.invalid', agentRuntimes: ['pi'] }, {
       testChannelDirect: (input: { requestId: string }) => { ids.push(input.requestId); return pending.promise },
       cancelChannelRequest: async (id: string) => { cancellations.push(id) },
     })
     await tick(); form.render()
     const first = (button(form, '测试连接').props.onClick as () => Promise<void>)()
     form.render()
-    if (change === 'endpoint') (form.field('OpenAI 端点').onChange as (value: string) => void)('https://next.invalid/v1')
+    if (change === 'endpoint') (form.field('Chat 地址（Anthropic 协议）').onChange as (value: string) => void)('https://next.invalid')
     if (change === 'credential') {
       const key = form.elements().find((element) => element.props.id === 'channel-api-key')!
       ;(key.props.onChange as (event: unknown) => void)({ target: { value: 'next-fixture-key' } })
@@ -781,13 +828,12 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
       const row = form.elements().find((element) => element.props.title === '取消启用')!
       ;(row.props.onClick as () => void)()
     }
-    if (change === 'runtime') (form.field('Pi 模式').onCheckedChange as (value: boolean) => void)(false)
-    if (change === 'agentEndpoint') (form.field('Anthropic 端点').onChange as (value: string) => void)('https://next.invalid/anthropic')
+    if (change === 'agentEndpoint') (form.field('独立 Agent 地址（Anthropic 协议）').onChange as (value: string) => void)('https://next.invalid/anthropic')
     if (change === 'discard') await store.get(channelFormControllerAtom)!.discard()
     if (change === 'unmount') form.dispose()
     else form.render()
     expect(cancellations).toEqual(ids)
-    expect(ids).toHaveLength(2)
+    expect(ids).toHaveLength(1)
     pending.resolve({ success: true, message: 'late-fixture' })
     await first
     if (change !== 'unmount') {
@@ -822,25 +868,181 @@ describe('ChannelForm 真实事件与退出控制器接线（隔离 hook 宿主�
     expect(cancellations).toEqual(requests)
   })
 
-  test('F14：一条测试 IPC 异常会取消另一条挂起测试，旧轮清理不影响新轮', async () => {
+  test('F14：测试 IPC 异常显示失败且旧轮清理不影响新轮', async () => {
     const pending = deferred<{ success: boolean; message: string }>()
     const requests: string[] = []
-    const cancellations: string[] = []
-    const form = setup({ ...fixture, agentRuntimes: ['pi', 'claude'] }, {
-      testChannelDirect: (input: { requestId: string; runtime: string }) => {
+    let fail = true
+    const form = setup({ ...fixture }, {
+      testChannelDirect: (input: { requestId: string }) => {
         requests.push(input.requestId)
-        return input.runtime === 'pi' ? Promise.reject(new Error('fixture-ipc-failure')) : pending.promise
+        return fail ? Promise.reject(new Error('fixture-ipc-failure')) : pending.promise
       },
-      cancelChannelRequest: async (id: string) => { cancellations.push(id) },
     })
     await tick(); form.render()
     await (button(form, '测试连接').props.onClick as () => Promise<void>)()
     form.render()
-    expect(cancellations).toEqual(requests)
+    // 单次测试异常：只发一次请求，不并发多内核，提示失败。
+    expect(requests).toHaveLength(1)
     expect(form.elements().some((element) => element.props.children === '测试请求失败')).toBe(true)
     pending.resolve({ success: true, message: 'late-fixture' })
     await tick(); form.render()
     expect(form.elements().some((element) => element.props.children === 'late-fixture')).toBe(false)
+  })
+
+  test('确认：Core 旧 A≠B 的 Anthropic Agent 必须先明确确认 B，确认前不写确认字段也不发凭据', async () => {
+    const updates: ChannelUpdateInput[] = []
+    const tests: unknown[] = []
+    const requests: unknown[] = []
+    const channel: Channel = {
+      ...fixture,
+      id: 'dual-channel', name: 'Dual', provider: 'anthropic',
+      baseUrl: 'https://chat.example.com', agentBaseUrl: 'https://relay.example.com',
+      agentRuntimes: ['pi'], models: [],
+    }
+    const form = setup(channel, {
+      updateChannel: async (_id: string, patch: ChannelUpdateInput) => { updates.push(patch); return { ...channel, ...patch } },
+      testChannelDirect: async (input: unknown) => { tests.push(input); return { success: true, message: 'fixture-test' } },
+      fetchModels: async (input: unknown) => { requests.push(input); return { success: true, message: 'fixture-discovery', models: [] } satisfies FetchModelsResult },
+      decryptApiKey: async () => 'fixture-key',
+    })
+    await tick(); form.render()
+    await new Promise((resolve) => setTimeout(resolve, 60)); await tick(); form.render()
+
+    // 确认前：不自动发现、不向 B 发测试、未写确认字段。
+    expect(updates).toHaveLength(0)
+    expect(requests).toHaveLength(0)
+    expect(tests).toHaveLength(0)
+    // 单独操作展示确切 B。
+    const confirmGroup = form.elements().find((element) => element.props.role === 'alert' && JSON.stringify(element.props.children)?.includes('https://relay.example.com'))
+    expect(confirmGroup).toBeDefined()
+    const confirmButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('仅将此地址用于 Agent'))!
+    expect(confirmButton.props.disabled).toBe(false)
+    // 未编辑的用户字段（baseUrl、name、models）不在确认补丁里。
+    await (confirmButton.props.onClick as () => Promise<void>)()
+    await tick(); form.render(); await tick(); form.render()
+    expect(updates).toHaveLength(1)
+    expect(updates[0]).toMatchObject({ agentBaseUrl: 'https://relay.example.com', confirmedPiAgentBaseUrl: 'https://relay.example.com' })
+    expect(updates[0]!.baseUrl).toBeUndefined()
+    expect(updates[0]!.name).toBeUndefined()
+    expect(updates[0]!.models).toBeUndefined()
+    await (button(form, '测试连接').props.onClick as () => Promise<void>)()
+    expect(tests.at(-1)).toMatchObject({ runtime: 'pi', agentBaseUrl: channel.agentBaseUrl, confirmedPiAgentBaseUrl: channel.agentBaseUrl })
+    // 换 B 后旧确认失效：改 B 再保存，不再带旧确认。
+    updates.length = 0
+    ;(form.field('独立 Agent 地址（Anthropic 协议）').onChange as (value: string) => void)('https://other.example.com')
+    form.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    form.render()
+    const changePatch = updates.at(-1) ?? {}
+    expect(changePatch.agentBaseUrl).toBe('https://other.example.com')
+    expect(changePatch.confirmedPiAgentBaseUrl).toBeUndefined()
+    expect(form.elements().some((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('仅将此地址用于 Agent'))).toBe(true)
+  })
+
+  test('确认：编辑已确认渠道只改普通字段时，不自动重发确认字段', async () => {
+    const updates: ChannelUpdateInput[] = []
+    const channel: Channel = {
+      ...fixture,
+      id: 'confirmed-channel', name: 'Confirmed', provider: 'anthropic',
+      baseUrl: 'https://chat.example.com', agentBaseUrl: 'https://relay.example.com',
+      confirmedPiAgentBaseUrl: 'https://relay.example.com',
+      agentRuntimes: ['pi'],
+    }
+    const form = setup(channel, {
+      updateChannel: async (_id: string, patch: ChannelUpdateInput) => { updates.push(patch); return { ...channel, ...patch } },
+    })
+    await tick(); form.render()
+    ;(form.field('供应商名称').onChange as (value: string) => void)('Renamed')
+    form.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    expect(updates.at(-1)).toEqual({ name: 'Renamed' })
+  })
+
+  test('确认：同址的普通 Anthropic 渠道无需确认，可直接发现/测试', async () => {
+    const channel: Channel = {
+      ...fixture,
+      id: 'same-site', name: 'Same site', provider: 'anthropic',
+      baseUrl: 'https://same.example.com', agentRuntimes: ['pi'], models: [],
+    }
+    const requests: unknown[] = []
+    const form = setup(channel, {
+      fetchModels: async (input: unknown) => { requests.push(input); return { success: true, message: 'fixture-discovery', models: [] } satisfies FetchModelsResult },
+      decryptApiKey: async () => 'fixture-key',
+    })
+    await tick(); form.render()
+    expect(form.elements().some((element) => element.props.label === '确认 Agent 地址')).toBe(false)
+    const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('从供应商获取'))!
+    expect(discoveryButton.props.disabled).toBe(false)
+    ;(discoveryButton.props.onClick as () => void)()
+    await tick()
+    expect(requests[0]).toMatchObject({ runtime: 'pi', agentBaseUrl: 'https://same.example.com' })
+  })
+
+  test('缺省/关闭/混合：不再有 Agent 开关，保存只写用户实际改动的字段，不写回旧勾选', async () => {
+    const updates: ChannelUpdateInput[] = []
+    // 缺省字段（老配置）：不显示任何 Agent 开关，普通编辑只写改动字段。
+    const missing: Channel = { ...fixture, id: 'missing', name: 'Missing', provider: 'deepseek', agentRuntimes: undefined }
+    const form1 = setup(missing, { updateChannel: async (_id: string, patch: ChannelUpdateInput) => { updates.push(patch); return { ...missing, ...patch } } })
+    await tick(); form1.render()
+    expect(form1.elements().some((element) => element.props.label === '用于 Agent')).toBe(false)
+    ;(form1.field('供应商名称').onChange as (value: string) => void)('Renamed')
+    form1.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    expect(updates.at(-1)).toEqual({ name: 'Renamed' })
+    // 显式关闭（[]）与混合（pi+claude）：同样不显示开关，普通编辑不改写旧原值。
+    const closed: Channel = { ...fixture, id: 'closed', name: 'Closed', provider: 'deepseek', agentRuntimes: [] }
+    const form2 = setup(closed)
+    await tick(); form2.render()
+    expect(form2.elements().some((element) => element.props.label === '用于 Agent')).toBe(false)
+    ;(form2.field('供应商名称').onChange as (value: string) => void)('Closed renamed')
+    form2.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    expect(form2.updates.at(-1)).toEqual({ name: 'Closed renamed' })
+    const mixed: Channel = { ...fixture, id: 'mixed', name: 'Mixed', provider: 'deepseek', agentRuntimes: ['pi', 'claude'] }
+    const form3 = setup(mixed)
+    await tick(); form3.render()
+    expect(form3.elements().some((element) => element.props.label === '用于 Agent')).toBe(false)
+    ;(form3.field('供应商名称').onChange as (value: string) => void)('Mixed renamed')
+    form3.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    const mixedPatch = form3.updates.at(-1) ?? {}
+    expect(mixedPatch.name).toBe('Mixed renamed')
+    expect(mixedPatch.agentRuntimes).toBeUndefined()
+  })
+
+  test('Ollama 本地地址无需 Key 也能测试与发现（保持原行为）', async () => {
+    const requests: unknown[] = []
+    const tests: unknown[] = []
+    const channel: Channel = { ...fixture, id: 'ollama', name: 'Ollama', provider: 'ollama', baseUrl: 'http://127.0.0.1:11434', agentRuntimes: ['pi'], models: [] }
+    const form = setup(channel, {
+      fetchModels: async (input: unknown) => { requests.push(input); return { success: true, message: 'fixture-discovery', models: [] } satisfies FetchModelsResult },
+      testChannelDirect: async (input: unknown) => { tests.push(input); return { success: true, message: 'fixture-test' } },
+    })
+    await tick(); form.render()
+    expect(form.elements().some((element) => element.props.label === '用于 Agent')).toBe(false)
+    const discoveryButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('读取本机模型'))!
+    expect(discoveryButton.props.disabled).toBe(false)
+    const testButton = form.elements().find((element) => typeof element.props.onClick === 'function' && JSON.stringify(element.props.children)?.includes('测试连接'))!
+    expect(testButton.props.disabled).toBe(false)
+    await (testButton.props.onClick as () => Promise<void>)()
+    await tick()
+    expect(tests[0]).toMatchObject({ provider: 'ollama', baseUrl: 'http://127.0.0.1:11434' })
+  })
+
+  test('旧引擎渠道不再显示任何 Agent 开关，普通编辑不写回旧勾选', async () => {
+    const channel: Channel = {
+      ...fixture,
+      id: 'legacy', name: 'Legacy', provider: 'anthropic',
+      baseUrl: 'https://legacy.example.com', agentRuntimes: ['claude'], models: [],
+    }
+    const form = setup(channel)
+    await tick(); form.render()
+    expect(form.elements().some((element) => ['Pi 模式', 'Claude 模式', '用于 Agent', '启用实验性 Agent'].includes(String(element.props.label)))).toBe(false)
+    expect(form.field('独立 Agent 地址（Anthropic 协议）').value).toBe('')
+    ;(form.field('供应商名称').onChange as (value: string) => void)('Legacy renamed')
+    form.render()
+    expect(await store.get(channelFormControllerAtom)!.flush()).toBe(true)
+    expect(form.updates.at(-1)).toEqual({ name: 'Legacy renamed' })
   })
 
   test('F20：纯 Chat 配置不把直接 URL 测试伪装成 Pi SDK 测试', async () => {

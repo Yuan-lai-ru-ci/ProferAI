@@ -232,7 +232,7 @@ export function SidebarDialogs({ s }: { s: SidebarModel }): React.ReactElement {
     handleConfirmDeleteWorkspace,
     moveTargetId,
     setMoveTargetId,
-    currentWorkspaceId,
+    agentSessions,
     workspaces,
     handleSessionMoved,
     createProjectDialogOpen,
@@ -364,7 +364,7 @@ export function SidebarDialogs({ s }: { s: SidebarModel }): React.ReactElement {
         open={moveTargetId !== null}
         onOpenChange={(open) => { if (!open) setMoveTargetId(null) }}
         sessionId={moveTargetId ?? ''}
-        currentWorkspaceId={currentWorkspaceId ?? undefined}
+        currentWorkspaceId={moveTargetId ? agentSessions.find(session => session.id === moveTargetId)?.workspaceId : undefined}
         workspaces={workspaces}
         onMoved={handleSessionMoved}
       />

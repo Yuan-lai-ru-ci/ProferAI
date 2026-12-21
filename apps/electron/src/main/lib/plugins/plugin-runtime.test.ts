@@ -107,6 +107,33 @@ test('同一插件不能复用未完成的请求 ID', async () => {
   await expect(requests.run('a', 'same', async () => null)).rejects.toThrow('已在使用')
   requests.cancelPlugin('a'); await expect(first).rejects.toThrow()
 })
+test('插件模型目录 supportsAgent 按渠道启用判定；旧勾选不关闭 Agent，停用渠道关闭', async () => {
+  const { listPluginModels } = await import('./plugin-models')
+  expect(typeof listPluginModels).toBe('function')
+  // 配置并启用即同时用于 Chat 与 Agent：旧勾选值不再影响 supportsAgent。
+  channels = [
+    { ...channels[0]!, agentRuntimes: ['claude'] },
+    { ...channels[0]!, id: 'pi-channel', agentRuntimes: ['pi'] },
+    { ...channels[0]!, id: 'dual-channel', agentRuntimes: ['pi', 'claude'] },
+    { ...channels[0]!, id: 'disabled-channel', enabled: false },
+  ]
+  const listed = listPluginModels()
+  expect(listed.find((m) => m.channelId === 'channel')?.supportsAgent).toBe(true)
+  expect(listed.find((m) => m.channelId === 'pi-channel')?.supportsAgent).toBe(true)
+  expect(listed.find((m) => m.channelId === 'dual-channel')?.supportsAgent).toBe(true)
+  expect(listed.find((m) => m.channelId === 'disabled-channel')).toMatchObject({ available: false, supportsAgent: false, supportsChat: false })
+  // Chat 仍按独立协议判定，不因 Agent 资格而被关闭
+  expect(listed.find((m) => m.channelId === 'channel')?.supportsChat).toBe(true)
+})
+
+test('路由未传 runtime 时按产品默认 Pi 判定（不再默认 claude）', async () => {
+  await permissions.authorizePlugin(pluginId); routing.setPluginRoutingRules(pluginId, [rule])
+  routing.setTaskRouting('agent:default-runtime', pluginId)
+  const input = { channelId: 'manual', modelId: 'manual' }
+  // 默认 runtime 是 pi：命中规则
+  expect(routing.routePluginModel('agent:default-runtime', input)).toMatchObject({ channelId: 'channel', modelId: 'auto' })
+})
+
 test('Chat 不路由到订阅渠道，Claude 不路由到 Pi 专用渠道', async () => {
   await permissions.authorizePlugin(pluginId); routing.setPluginRoutingRules(pluginId, [rule])
   routing.setTaskRouting('chat:runtime', pluginId); routing.setTaskRouting('agent:runtime', pluginId)

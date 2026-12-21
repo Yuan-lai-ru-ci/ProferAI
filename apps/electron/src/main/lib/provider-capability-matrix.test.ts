@@ -58,8 +58,9 @@ describe('F10/F13/F19：24 Provider 表驱动本地协议矩阵', () => {
       const channel = { provider, enabled: true, baseUrl: provider === 'openai-codex' ? '' : 'https://fixture.invalid/v1', agentRuntimes: ['pi', 'claude'] as Array<'pi' | 'claude'> }
       expect(isChannelEnabledForChat(channel)).toBe(provider !== 'openai-codex')
       expect(isChannelEnabledForRuntime(channel, 'pi')).toBe(true)
-      expect(isChannelEnabledForRuntime(channel, 'claude')).toBe(provider !== 'xai' && provider !== 'openai-codex')
-      expect(inferAgentRuntimeModes({ provider }).includes('pi')).toBe(provider !== 'xai')
+      // r2：Claude 已退役，即使旧记录里还写着 claude 也不再获得资格。
+      expect(isChannelEnabledForRuntime(channel, 'claude')).toBe(false)
+      expect(inferAgentRuntimeModes({ provider })).toEqual(['pi'])
       if (protocol === 'oauth') {
         expect(() => getAdapter(provider)).toThrow()
         requests.length = 0
@@ -99,11 +100,13 @@ describe('F10/F13/F19：24 Provider 表驱动本地协议矩阵', () => {
       { ...common, id: 'fixture-xai-oauth', provider: 'xai', credentialMode: 'oauth' },
       { ...common, id: 'fixture-xai-key', provider: 'xai', credentialMode: 'api-key' },
       { ...common, id: 'fixture-openai', provider: 'openai' },
-      // 只勾 Claude 的渠道：agentBaseUrl 有值但 Chat Base URL 为空，只能出现在 Agent 选择器里。
+      // 旧 Claude 勾选的启用渠道：baseUrl 为空所以 Chat 不可用，但 Agent 仍按 Pi 可用。
       { ...common, id: 'fixture-claude-only', provider: 'anthropic', baseUrl: '', agentRuntimes: ['claude'] },
     ]
     expect(selector(channels)).toHaveLength(2)
-    expect(selector(channels, undefined, undefined, 'openai', true)).toHaveLength(4)
-    expect(selector(channels, undefined, undefined, 'anthropic', true)).toHaveLength(2)
+    // Pi 协议过滤按渠道启用判定：旧 claude-only 勾选的启用渠道也进入结果。
+    expect(selector(channels, undefined, undefined, 'openai', true)).toHaveLength(5)
+    // Claude 已退役：stub 把 anthropic 过滤映射到 claude 运行时，结果恒为空。
+    expect(selector(channels, undefined, undefined, 'anthropic', true)).toHaveLength(0)
   })
 })

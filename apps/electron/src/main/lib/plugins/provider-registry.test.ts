@@ -130,7 +130,7 @@ test('research plugin and task-board plugin share opaque session/runtime/secret 
   const boardPresets = await callPluginHost(request('board-presets', 'sessions.presets.list', { workspaceId }), context(taskBoardId, 'board-presets', 'sessions.presets.list'), null)
   expect(researchPresets).toEqual(boardPresets)
 
-  const runtime = await callPluginHost(request('research-runtime', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [{ kind: 'service', id: 'research-api', version: 1 }] } }), context(researchId, 'research-runtime', 'runtime.capabilities.resolve'), null)
+  const runtime = await callPluginHost(request('research-runtime', 'runtime.capabilities.resolve', { workspaceId, runtime: 'pi', declaration: { references: [{ kind: 'service', id: 'research-api', version: 1 }] } }), context(researchId, 'research-runtime', 'runtime.capabilities.resolve'), null)
   expect(runtime).toMatchObject({ fingerprint: 'fingerprint-2', references: [{ kind: 'service', id: 'research-api', version: 1 }] })
 
   const secrets = await callPluginHost(request('board-secrets', 'secrets.metadata.list', { providerId: 'research-api' }), context(taskBoardId, 'board-secrets', 'secrets.metadata.list'), null)
@@ -151,10 +151,10 @@ test('session mutation requires host confirmation and integer CAS, then applies 
 
 test('runtime injection failure does not replace the old view and provider failure is not a fake success', async () => {
   currentRuntimeView = runtimeView([{ kind: 'service', id: 'old-service', version: 1 }], 2)
-  const before = await callPluginHost(request('runtime-before', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [{ kind: 'service', id: 'old-service', version: 1 }] } }), context(researchId, 'runtime-before', 'runtime.capabilities.resolve'), null)
+  const before = await callPluginHost(request('runtime-before', 'runtime.capabilities.resolve', { workspaceId, runtime: 'pi', declaration: { references: [{ kind: 'service', id: 'old-service', version: 1 }] } }), context(researchId, 'runtime-before', 'runtime.capabilities.resolve'), null)
   const token = pluginConfirmations.issue({ pluginId: researchId, pageId: 'main', ownerId: 31, requestId: 'inject-1', operation: 'runtime.capabilities.inject', resource: `workspace:${workspaceId}`, revision: 2 })
-  await expect(callPluginHost(request('inject-1', 'runtime.capabilities.inject', { workspaceId, runtime: 'claude', declaration: { references: [{ kind: 'tool', id: 'reject' }] }, expectedRevision: 2, confirmationId: token }), context(researchId, 'inject-1', 'runtime.capabilities.inject'), null)).rejects.toMatchObject({ code: 'PLUGIN_RUNTIME_INJECTION_FAILED' })
-  const after = await callPluginHost(request('runtime-after', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [{ kind: 'service', id: 'old-service', version: 1 }] } }), context(researchId, 'runtime-after', 'runtime.capabilities.resolve'), null)
+  await expect(callPluginHost(request('inject-1', 'runtime.capabilities.inject', { workspaceId, runtime: 'pi', declaration: { references: [{ kind: 'tool', id: 'reject' }] }, expectedRevision: 2, confirmationId: token }), context(researchId, 'inject-1', 'runtime.capabilities.inject'), null)).rejects.toMatchObject({ code: 'PLUGIN_RUNTIME_INJECTION_FAILED' })
+  const after = await callPluginHost(request('runtime-after', 'runtime.capabilities.resolve', { workspaceId, runtime: 'pi', declaration: { references: [{ kind: 'service', id: 'old-service', version: 1 }] } }), context(researchId, 'runtime-after', 'runtime.capabilities.resolve'), null)
   expect(after).toEqual(before)
   configurePluginCapabilityProviders({ presets: presetProvider, runtime: runtimeProvider, secrets: secretProvider })
   await expect(callPluginHost(request('missing-1', 'sessions.list', { workspaceId }), context(taskBoardId, 'missing-1', 'sessions.list'), null)).rejects.toMatchObject({ code: 'PLUGIN_OPERATION_NOT_SUPPORTED' })
@@ -180,6 +180,43 @@ test('secret configure passes expectedRevision to provider and rejects stale con
   await expect(callPluginHost(request('secret-missing-revision', 'secrets.configure.request', { providerId: 'research-api', field: 'token' }), context(researchId, 'secret-missing-revision', 'secrets.configure.request'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
 })
 
+test('retired claude runtime is rejected before confirmation consumption and before any provider call', async () => {
+  // 1. sessions.create: 无效引擎在消耗确认之前拒绝，不调用 provider.create
+  const createCalls: string[] = []
+  const recordingProvider: SessionProvider = {
+    ...sessionProvider,
+    async create(input) { createCalls.push(String(input.runtime)); return session('created-pi', 'Created', 1) },
+  }
+  configurePluginCapabilityProviders({ ...providers, sessions: recordingProvider })
+  const createToken = pluginConfirmations.issue({ pluginId: researchId, pageId: 'main', ownerId: 31, requestId: 'create-claude', operation: 'sessions.create', resource: `workspace:${workspaceId}`, revision: 0 })
+  await expect(callPluginHost(request('create-claude', 'sessions.create', { workspaceId, runtime: 'claude', expectedRevision: 0, confirmationId: createToken }), context(researchId, 'create-claude', 'sessions.create'), null)).rejects.toMatchObject({ code: 'PLUGIN_OPERATION_NOT_SUPPORTED' })
+  expect(createCalls).toEqual([])
+  // 确认未被消耗：同一令牌仍可完成一次合法 Pi 新建
+  await expect(callPluginHost(request('create-claude', 'sessions.create', { workspaceId, runtime: 'pi', expectedRevision: 0, confirmationId: createToken }), context(researchId, 'create-claude', 'sessions.create'), null)).resolves.toMatchObject({ sessionId: 'created-pi' })
+  expect(createCalls).toEqual(['pi'])
+  // 缺省 runtime 也按 Pi 新建
+  const defaultToken = pluginConfirmations.issue({ pluginId: researchId, pageId: 'main', ownerId: 31, requestId: 'create-default', operation: 'sessions.create', resource: `workspace:${workspaceId}`, revision: 0 })
+  await expect(callPluginHost(request('create-default', 'sessions.create', { workspaceId, expectedRevision: 0, confirmationId: defaultToken }), context(researchId, 'create-default', 'sessions.create'), null)).resolves.toMatchObject({ sessionId: 'created-pi' })
+  expect(createCalls).toEqual(['pi', 'pi'])
+  // 非法 runtime 值仍为参数错误
+  await expect(callPluginHost(request('create-invalid', 'sessions.create', { workspaceId, runtime: 'claude-code', expectedRevision: 0 }), context(researchId, 'create-invalid', 'sessions.create'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
+
+  // 2. runtime.capabilities.inject: 退役引擎同样在消耗确认之前拒绝，不调用 provider.inject
+  const injectCalls: string[] = []
+  const recordingRuntimeProvider: RuntimeCapabilityProvider = {
+    ...runtimeProvider,
+    async inject(input) { injectCalls.push(String(input.runtime)); return currentRuntimeView },
+  }
+  configurePluginCapabilityProviders({ ...providers, runtime: recordingRuntimeProvider })
+  const injectToken = pluginConfirmations.issue({ pluginId: researchId, pageId: 'main', ownerId: 31, requestId: 'inject-claude', operation: 'runtime.capabilities.inject', resource: `workspace:${workspaceId}`, revision: 2 })
+  await expect(callPluginHost(request('inject-claude', 'runtime.capabilities.inject', { workspaceId, runtime: 'claude', declaration: { references: [] }, expectedRevision: 2, confirmationId: injectToken }), context(researchId, 'inject-claude', 'runtime.capabilities.inject'), null)).rejects.toMatchObject({ code: 'PLUGIN_OPERATION_NOT_SUPPORTED' })
+  expect(injectCalls).toEqual([])
+  await expect(callPluginHost(request('inject-claude', 'runtime.capabilities.inject', { workspaceId, runtime: 'pi', declaration: { references: [] }, expectedRevision: 2, confirmationId: injectToken }), context(researchId, 'inject-claude', 'runtime.capabilities.inject'), null)).resolves.toBeTruthy()
+  expect(injectCalls).toEqual(['pi'])
+  // 3. runtime.capabilities.resolve 也拒绝退役引擎，且不调用 provider.resolve
+  await expect(callPluginHost(request('resolve-claude', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [] } }), context(researchId, 'resolve-claude', 'runtime.capabilities.resolve'), null)).rejects.toMatchObject({ code: 'PLUGIN_OPERATION_NOT_SUPPORTED' })
+})
+
 test('session projection rejects provider metadata from another workspace or session', async () => {
   const foreignProvider: SessionProvider = {
     ...sessionProvider,
@@ -199,14 +236,14 @@ test('session projection rejects provider metadata from another workspace or ses
 test('runtime projection rejects unknown outcome with stable error mapping', async () => {
   const invalidProvider: RuntimeCapabilityProvider = { ...runtimeProvider, async resolve() { return { ...currentRuntimeView, outcome: 'partial' as never } } }
   configurePluginCapabilityProviders({ ...providers, runtime: invalidProvider })
-  await expect(callPluginHost(request('runtime-invalid-resolve', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [] } }), context(researchId, 'runtime-invalid-resolve', 'runtime.capabilities.resolve'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
+  await expect(callPluginHost(request('runtime-invalid-resolve', 'runtime.capabilities.resolve', { workspaceId, runtime: 'pi', declaration: { references: [] } }), context(researchId, 'runtime-invalid-resolve', 'runtime.capabilities.resolve'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
 
   const invalidInjectionProvider: RuntimeCapabilityProvider = { ...runtimeProvider, async inject() { return { ...currentRuntimeView, outcome: 'partial' as never } } }
   configurePluginCapabilityProviders({ ...providers, runtime: invalidInjectionProvider })
   const token = pluginConfirmations.issue({ pluginId: researchId, pageId: 'main', ownerId: 31, requestId: 'runtime-invalid-inject', operation: 'runtime.capabilities.inject', resource: `workspace:${workspaceId}`, revision: 2 })
-  await expect(callPluginHost(request('runtime-invalid-inject', 'runtime.capabilities.inject', { workspaceId, runtime: 'claude', declaration: { references: [] }, expectedRevision: 2, confirmationId: token }), context(researchId, 'runtime-invalid-inject', 'runtime.capabilities.inject'), null)).rejects.toMatchObject({ code: 'PLUGIN_RUNTIME_INJECTION_FAILED' })
+  await expect(callPluginHost(request('runtime-invalid-inject', 'runtime.capabilities.inject', { workspaceId, runtime: 'pi', declaration: { references: [] }, expectedRevision: 2, confirmationId: token }), context(researchId, 'runtime-invalid-inject', 'runtime.capabilities.inject'), null)).rejects.toMatchObject({ code: 'PLUGIN_RUNTIME_INJECTION_FAILED' })
 
   const missingOutcomeProvider: RuntimeCapabilityProvider = { ...runtimeProvider, async resolve() { const { outcome: _outcome, ...withoutOutcome } = currentRuntimeView; return withoutOutcome } }
   configurePluginCapabilityProviders({ ...providers, runtime: missingOutcomeProvider })
-  await expect(callPluginHost(request('runtime-missing-outcome', 'runtime.capabilities.resolve', { workspaceId, runtime: 'claude', declaration: { references: [] } }), context(researchId, 'runtime-missing-outcome', 'runtime.capabilities.resolve'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
+  await expect(callPluginHost(request('runtime-missing-outcome', 'runtime.capabilities.resolve', { workspaceId, runtime: 'pi', declaration: { references: [] } }), context(researchId, 'runtime-missing-outcome', 'runtime.capabilities.resolve'), null)).rejects.toMatchObject({ code: 'PLUGIN_INVALID_ARGUMENT' })
 })

@@ -48,27 +48,21 @@ mock.module('./agent-image-output-service', () => ({ readAuthorizedAgentImage: a
   return { absolutePath: '/safe/image.png', data, filename: 'image.png', mediaType: 'image/png' }
 } }))
 
-const { AGENT_SKIN_TOOL_NAME, injectAgentSkinMcpServer, derivePreviewImage } = await import('./agent-skin-tools')
+const { AGENT_SKIN_TOOL_NAME, buildPiAgentSkinTools, derivePreviewImage } = await import('./agent-skin-tools')
+
+async function skinHandler(context: Parameters<typeof buildPiAgentSkinTools>[1]) {
+  const [tool] = buildPiAgentSkinTools(await import('@earendil-works/pi-coding-agent'), context)
+  return (args: Record<string, unknown>) => Reflect.apply(tool!.execute, tool, ['skin-call', args, undefined, undefined, {}])
+}
 
 describe('Agent Profer skin tool', () => {
-  test('Given a workspace-backed Claude session When injecting skin tools Then create_skin is available with CSS and wallpaper inputs', async () => {
-    const captured: Array<{ name: string; parameters: unknown }> = []
-    const sdk = {
-      tool: (name: string, _description: string, parameters: unknown, _handler: unknown) => {
-        captured.push({ name, parameters })
-        return { name, parameters }
-      },
-      createSdkMcpServer: (server: { tools: unknown[] }) => server,
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    const servers: Record<string, Record<string, unknown>> = {}
-
-    await injectAgentSkinMcpServer(sdk, servers, {
+  test('Given a workspace-backed Pi session When injecting skin tools Then create_skin is available with CSS and wallpaper inputs', async () => {
+    const captured = buildPiAgentSkinTools(await import('@earendil-works/pi-coding-agent'), {
       workspaceSlug: 'profer',
       agentCwd: '/safe/session',
       allowedRoots: ['/safe/session'],
     })
 
-    expect(Object.keys(servers)).toEqual(['agent-skin'])
     expect(captured).toHaveLength(1)
     expect(captured[0]!.name).toBe(AGENT_SKIN_TOOL_NAME)
     expect(JSON.stringify(captured[0]!.parameters)).toContain('skinCss')
@@ -76,22 +70,12 @@ describe('Agent Profer skin tool', () => {
   })
 
   test('Given a generated wallpaper and complete CSS When create_skin runs Then it stages a valid package and installs it', async () => {
-    let handler: ((args: Record<string, unknown>) => Promise<unknown>) | undefined
-    const sdk = {
-      tool: (_name: string, _description: string, _parameters: unknown, nextHandler: (args: Record<string, unknown>) => Promise<unknown>) => {
-        handler = nextHandler
-        return { name: AGENT_SKIN_TOOL_NAME }
-      },
-      createSdkMcpServer: (server: { tools: unknown[] }) => server,
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    const servers: Record<string, Record<string, unknown>> = {}
-
-    await injectAgentSkinMcpServer(sdk, servers, {
+    const handler = await skinHandler({
       workspaceSlug: 'profer',
       agentCwd: '/safe/session',
       allowedRoots: ['/safe/session'],
     })
-    const result = await handler!({
+    const result = await handler({
       id: 'test-skin',
       name: 'Test skin',
       tone: 'dark',
@@ -116,20 +100,11 @@ describe('Agent Profer skin tool', () => {
 
 describe('Agent 皮肤工具：Windows 保留设备名拦截', () => {
   async function loadHandler() {
-    let handler: ((args: Record<string, unknown>) => Promise<unknown>) | undefined
-    const sdk = {
-      tool: (_name: string, _description: string, _parameters: unknown, nextHandler: (args: Record<string, unknown>) => Promise<unknown>) => {
-        handler = nextHandler
-        return { name: AGENT_SKIN_TOOL_NAME }
-      },
-      createSdkMcpServer: (server: { tools: unknown[] }) => server,
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    await injectAgentSkinMcpServer(sdk, {}, {
+    return skinHandler({
       workspaceSlug: 'profer',
       agentCwd: '/safe/session',
       allowedRoots: ['/safe/session'],
     })
-    return handler!
   }
 
   const base = { name: 'Reserved skin', tone: 'dark', skinCss: ':root { --background: #111; }' }
@@ -156,20 +131,11 @@ describe('Agent 皮肤工具：Windows 保留设备名拦截', () => {
 
 describe('Agent 皮肤工具：缩略图（preview）支持', () => {
   async function loadHandler() {
-    let handler: ((args: Record<string, unknown>) => Promise<unknown>) | undefined
-    const sdk = {
-      tool: (_name: string, _description: string, _parameters: unknown, nextHandler: (args: Record<string, unknown>) => Promise<unknown>) => {
-        handler = nextHandler
-        return { name: AGENT_SKIN_TOOL_NAME }
-      },
-      createSdkMcpServer: (server: { tools: unknown[] }) => server,
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    await injectAgentSkinMcpServer(sdk, {}, {
+    return skinHandler({
       workspaceSlug: 'profer',
       agentCwd: '/safe/session',
       allowedRoots: ['/safe/session'],
     })
-    return handler!
   }
 
   const base = {

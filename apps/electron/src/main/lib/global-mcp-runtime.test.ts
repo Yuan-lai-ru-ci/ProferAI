@@ -46,7 +46,7 @@ test('仅运行读取合并视图，编辑和导出使用的工作区配置不�
   expect(existsSync(join(root, 'global-mcp.json'))).toBe(true)
 })
 
-for (const runtime of ['claude', 'pi'] as const) for (const scenario of ['allowed', 'denied', 'unbound'] as const) {
+for (const runtime of ['pi'] as const) for (const scenario of ['allowed', 'denied', 'unbound'] as const) {
   test(`${runtime} / ${scenario}: 全局 MCP 可见性同时受工作区引用和冻结预设约束`, async () => {
     const ws = scenario === 'unbound' ? unbound : bound
     const allowed = scenario === 'allowed'
@@ -57,11 +57,18 @@ for (const runtime of ['claude', 'pi'] as const) for (const scenario of ['allowe
     const configured = (resources.mcpResources ?? []).filter((r): r is typeof entry & { name: string } => !!r && typeof r === 'object' && 'name' in r && r.name === name)
     expect(configured.length).toBe(allowed ? 1 : 0)
     const prepared = await finalizeRuntimeResourcePreparation(query as never, { resources: { mcpResources: configured }, mcpServers: Object.fromEntries(configured.map(({ name: key, ...config }) => [key, config])) })
-    if (runtime === 'claude') expect(Object.keys(prepared.mcpServers ?? {})).toEqual(allowed ? [name] : [])
-    else expect((prepared.tools ?? []).map(tool => (tool as { name: string }).name)).toEqual(allowed ? ['mcp__shared_demo__inspect'] : [])
+    expect((prepared.tools ?? []).map(tool => (tool as { name: string }).name)).toEqual(allowed ? ['mcp__shared_demo__inspect'] : [])
     const prompt = buildRuntimeTurnUserPrompt(query as never, { hasResume: true, mcpServerNames: configured.map(r => r.name) })
     expect(prompt.includes(name)).toBe(allowed)
     expect(prompt).not.toContain(marker)
     expect(prompt).not.toContain(entry.url)
+  })
+}
+
+for (const scenario of ['allowed', 'denied', 'unbound'] as const) {
+  test(`claude / ${scenario}: 旧引擎会话不再执行，按执行准入拒绝`, () => {
+    const ws = scenario === 'unbound' ? unbound : bound
+    // 旧引擎会话无法新建（执行准入统一拒绝）；这里直接验证拒绝发生在会话创建。
+    expect(() => createAgentSession('fixture', ws.id, undefined, 'model-fixture', 'claude')).toThrow('不支持指定的执行引擎')
   })
 }

@@ -1,7 +1,7 @@
 import { TRAY_IPC_CHANNELS } from '../../types'
 import { BrowserWindow, ipcMain } from 'electron'
 import {
-  assertTodoTarget, isExecutionModelRoute,
+  assertPiExecution, assertTodoTarget, classifyAgentHistory, isExecutionModelRoute,
   PLANNING_IPC_CHANNELS,
   PLANNING_CONFLICT_ERROR,
   type ActivePlanningReminder,
@@ -53,7 +53,6 @@ import { getAgentWorkspace } from './agent-workspace-manager'
 import { createAgentSession, getAgentSessionMeta, updateAgentSessionMeta } from './agent-session-manager'
 import { isAgentSessionActive } from './agent-service'
 import { assertEnabledModelForChannel } from './agent-model-selection'
-import { getSettings } from './settings-service'
 import { feishuBridgeManager } from './feishu-bridge-manager'
 import { routePlanningToCore } from './planning-core-routing'
 
@@ -157,18 +156,20 @@ export function registerPlanningIpc(): void {
     if (typeof input.channelId !== 'string' || !input.channelId.trim()) throw new Error('Agent 渠道必填')
     if (input.modelId !== undefined && (typeof input.modelId !== 'string' || !input.modelId.trim())) throw new Error('Agent 模型非法')
     if (!getAgentWorkspace(input.workspaceId)) throw new Error('所选项目已不可用，请重新选择')
+    // Pi 单引擎：新建请求可省略引擎（默认 Pi）；显式 claude/未知值必须在任何写入前拒绝。
+    assertPiExecution(input.agentRuntime)
 
     const existing = getTodo(input.todoId)
     if (!existing) throw new Error('Todo 不存在')
     if (existing.updatedAt !== input.expectedUpdatedAt) throw new Error(PLANNING_CONFLICT_ERROR)
 
     if (existing.status !== 'open') throw new Error('待办已完成')
-    if (input.agentRuntime !== undefined && input.agentRuntime !== 'pi' && input.agentRuntime !== 'claude') throw new Error('无效运行时')
-    const runtime = input.agentRuntime ?? getSettings().agentRuntime ?? 'pi'
+    const target = input.targetSessionId ? getAgentSessionMeta(input.targetSessionId) : undefined
+    if (input.targetSessionId !== undefined) assertPiExecution(input.agentRuntime, classifyAgentHistory(target?.agentRuntime))
+    const runtime = assertPiExecution(input.agentRuntime)
     if (input.childModelPolicy !== undefined && input.childModelPolicy?.mode !== 'parent'
       && (input.childModelPolicy?.mode !== 'fixed' || !isExecutionModelRoute(input.childModelPolicy.route))) throw new Error('子代理模型无效')
     if (input.modelId) assertEnabledModelForChannel({ ...input, runtime, purpose: 'Todo 执行' })
-    const target = input.targetSessionId ? getAgentSessionMeta(input.targetSessionId) : undefined
     if (input.targetSessionId !== undefined) assertTodoTarget(input, target, isAgentSessionActive(input.targetSessionId))
     const assigned = existing.workspaceId === input.workspaceId
       ? existing

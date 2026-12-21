@@ -52,7 +52,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('updateAgentSessionMeta — 状态切换不刷新 updatedAt', () => {
   test('置顶：updatedAt 保持不变，pinned 正常落盘', async () => {
-    const meta = sessions.createAgentSession('旧会话', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('旧会话', undefined, undefined, undefined, 'pi')
     await sleep(5)
     const before = sessions.getAgentSessionMeta(meta.id)!
 
@@ -64,7 +64,7 @@ describe('updateAgentSessionMeta — 状态切换不刷新 updatedAt', () => {
   })
 
   test('归档与取消归档：updatedAt 都保持不变', async () => {
-    const meta = sessions.createAgentSession('待归档会话', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('待归档会话', undefined, undefined, undefined, 'pi')
     await sleep(5)
     const before = sessions.getAgentSessionMeta(meta.id)!
 
@@ -78,7 +78,7 @@ describe('updateAgentSessionMeta — 状态切换不刷新 updatedAt', () => {
   })
 
   test('默认写入仍然刷新 updatedAt（内容更新照常参与排序）', async () => {
-    const meta = sessions.createAgentSession('普通会话', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('普通会话', undefined, undefined, undefined, 'pi')
     const before = sessions.getAgentSessionMeta(meta.id)!
     await sleep(5)
 
@@ -88,7 +88,7 @@ describe('updateAgentSessionMeta — 状态切换不刷新 updatedAt', () => {
   })
 
   test('状态切换仍递增 revision，UI 能感知变化', () => {
-    const meta = sessions.createAgentSession('置顶会话', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('置顶会话', undefined, undefined, undefined, 'pi')
     const before = sessions.getAgentSessionMeta(meta.id)!
 
     const updated = sessions.updateAgentSessionMeta(meta.id, { pinned: true }, { touchUpdatedAt: false })

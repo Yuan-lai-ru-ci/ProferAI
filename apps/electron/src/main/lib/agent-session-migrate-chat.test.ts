@@ -160,16 +160,14 @@ describe('Chat → Agent 迁移保留关键信息', () => {
     expect(texts.some((text) => text.includes('[附件] 截图.png'))).toBe(true)
   })
 
-  test('目标会话是 claude 时，迁移把它改绑到 Pi 内核并锁定', async () => {
-    // Chat 迁移的对话来自 Chat 渠道（deepseek 等），只有 Pi 能继续跑；
-    // 跟随全局 agentRuntime 会把会话建成 claude，首轮就被渠道/模型校验拦下。
+  test('新建 Pi 目标迁移后锁定，不允许改绑旧历史', async () => {
     const conv = createConversation('内核归属')
     const user = chatMessage({ id: 'u-runtime', role: 'user', content: '继续' })
     appendMessage(conv.id, user)
     setActivePath(conv.id, [user.id])
 
-    const session = createAgentSession('新 Agent 会话', undefined, 'id-profer', undefined, 'claude', false, 'standard')
-    expect(session.agentRuntime).toBe('claude')
+    const session = createAgentSession('新 Agent 会话', undefined, 'id-profer', undefined, 'pi', false, 'standard')
+    expect(session.agentRuntime).toBe('pi')
 
     await migrateChatToAgentSession(conv.id, session.id)
 
@@ -179,53 +177,78 @@ describe('Chat → Agent 迁移保留关键信息', () => {
     expect(getAgentSessionSDKMessages(session.id).length).toBeGreaterThan(0)
   })
 
+  test('旧目标拒绝迁移且不补写模型或附件', async () => {
+    const legacy = { id: 'legacy', agentRuntime: 'claude', title: '原历史', createdAt: 1, updatedAt: 1 }
+    writeFileSync(sessionsIndexPath, JSON.stringify({ version: 1, sessions: [legacy] }))
+    const before = readFileSync(sessionsIndexPath)
+    await expect(migrateChatToAgentSession('unused', legacy.id)).rejects.toThrow('仅可查看或导出')
+    expect(readFileSync(sessionsIndexPath)).toEqual(before)
+  })
+
   test('目标会话已有用户消息时拒绝改绑内核，避免撕坏历史', async () => {
     const conv = createConversation('非空目标')
     const user = chatMessage({ id: 'u-nonempty', role: 'user', content: '继续' })
     appendMessage(conv.id, user)
     setActivePath(conv.id, [user.id])
 
-    const session = createAgentSession('已聊过的会话', undefined, 'id-profer', undefined, 'claude', false, 'standard')
+    const session = createAgentSession('已聊过的会话', undefined, 'id-profer', undefined, 'pi', false, 'standard')
     // 模拟目标会话已经跑过一轮（迁移入口只会建空会话，这里防的是误用）
     const { appendSDKMessages } = await import('./agent-session-manager')
     appendSDKMessages(session.id, [{ type: 'user', uuid: 'u-1', message: { content: [{ type: 'text', text: '旧内容' }] } }] as never)
 
-    await expect(migrateChatToAgentSession(conv.id, session.id)).rejects.toThrow('无法改绑 Pi 内核')
+    await expect(migrateChatToAgentSession(conv.id, session.id)).rejects.toThrow('目标会话已有用户消息')
   })
 
-  test('渠道只勾了 Claude（未启用 Pi）时，迁移前拒绝并说明原因，而不是留下必失败会话', async () => {
-    // 「Pi 模式」在渠道设置里是独立开关，允许只勾 Claude。迁移固定归属 Pi，
-    // 所以这种渠道上必须前置拒绝：否则会话迁移成功、首轮却被渠道-内核校验拦下。
+  test('旧 Claude 勾选的启用渠道配置即用于 Pi，迁移放行；停用渠道迁移前拒绝', async () => {
     const claudeOnlyChannelId = 'channel-claude-only'
     mkdirSync(configRoot, { recursive: true })
     writeFileSync(join(configRoot, 'channels.json'), JSON.stringify({
       version: 1,
-      channels: [{
-        id: claudeOnlyChannelId,
-        name: 'Claude Only',
-        provider: 'anthropic',
-        baseUrl: 'https://fixture.invalid',
-        apiKey: 'encrypted-fixture',
-        enabled: true,
-        agentRuntimes: ['claude'],
-        models: [{ id: 'model-1', name: 'm1', enabled: true }],
-        createdAt: 1,
-        updatedAt: 1,
-      }],
+      channels: [
+        {
+          id: claudeOnlyChannelId,
+          name: 'Claude Only',
+          provider: 'anthropic',
+          baseUrl: 'https://fixture.invalid',
+          apiKey: 'encrypted-fixture',
+          enabled: true,
+          agentRuntimes: ['claude'],
+          models: [{ id: 'model-1', name: 'm1', enabled: true }],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'channel-disabled',
+          name: 'Disabled',
+          provider: 'anthropic',
+          baseUrl: 'https://fixture.invalid',
+          apiKey: 'encrypted-fixture',
+          enabled: false,
+          models: [{ id: 'model-1', name: 'm1', enabled: true }],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
     }), 'utf-8')
 
-    const conv = createConversation('渠道不支持 Pi')
+    const conv = createConversation('渠道可用')
     const user = chatMessage({ id: 'u-channel', role: 'user', content: '继续' })
     appendMessage(conv.id, user)
     setActivePath(conv.id, [user.id])
 
-    const session = createAgentSession('新 Agent 会话', claudeOnlyChannelId, 'id-profer', undefined, 'claude', false, 'standard')
-    await expect(migrateChatToAgentSession(conv.id, session.id)).rejects.toThrow('没有启用「Pi 模式」')
+    const session = createAgentSession('旧勾选渠道会话', claudeOnlyChannelId, 'id-profer', undefined, 'pi', false, 'standard')
+    await expect(migrateChatToAgentSession(conv.id, session.id)).resolves.toBeUndefined()
+
+    const disabledConv = createConversation('渠道停用')
+    const disabledUser = chatMessage({ id: 'u-disabled-channel', role: 'user', content: '继续' })
+    appendMessage(disabledConv.id, disabledUser)
+    setActivePath(disabledConv.id, [disabledUser.id])
+
+    const disabledSession = createAgentSession('停用渠道会话', 'channel-disabled', 'id-profer', undefined, 'pi', false, 'standard')
+    await expect(migrateChatToAgentSession(disabledConv.id, disabledSession.id)).rejects.toThrow('当前渠道已停用')
   })
 
-  test('迁移补齐渠道 + 模型绑定：不再留下「模型不可用」的死会话', async () => {
-    // 现场形态：Chat 没有 Agent 模型概念，迁移只带渠道、modelId 为空；
-    // UI 的 resolveAgentBindingState 把「无 modelId」判成 model_unavailable 并挡住发送。
+  test('迁移保留部分绑定，不擅自选择模型', async () => {
     writeChannels([{
       id: 'channel-pi', name: 'Pi 渠道', provider: 'custom',
       baseUrl: 'https://fixture.invalid', apiKey: 'encrypted-fixture', enabled: true,
@@ -242,13 +265,13 @@ describe('Chat → Agent 迁移保留关键信息', () => {
     setActivePath(conv.id, [user.id])
 
     const session = createAgentSession('新 Agent 会话', 'channel-pi', 'id-profer', undefined, 'pi', false, 'standard')
-    expect(session.modelId).toBe('m-enabled')
+    expect(session.modelId).toBeUndefined()
 
     await migrateChatToAgentSession(conv.id, session.id)
 
     const migrated = getAgentSessionMeta(session.id)!
     expect(migrated.channelId).toBe('channel-pi')
-    expect(migrated.modelId).toBe('m-enabled')
+    expect(migrated.modelId).toBeUndefined()
   })
 
   test('调用方已显式绑定模型时不覆盖', async () => {

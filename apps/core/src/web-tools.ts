@@ -36,7 +36,7 @@ export interface CoreWebToolContext {
   disabledTools?: string[]
   disabledToolGroups?: string[]
   signal?: AbortSignal
-  /** 宿主会话级权限与取消检查；名称为 Pi 短名或 Claude 的 mcp__web__ 名称。 */
+  /** 宿主会话级权限与取消检查；兼容历史 mcp__web__ 全名与 Pi 短名。 */
   authorize(toolName: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<void>
 }
 
@@ -89,51 +89,6 @@ export async function loadPiCoreWebTools(config: WebServiceConfig, ctx: CoreWebT
     }))
   } }, schema, config)
   return definitions
-}
-
-/** Claude 使用同一业务定义生成 Zod raw shape，失败标记 isError，取消保持抛出。 */
-export async function injectClaudeCoreWebTools(
-  sdk: Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'tool' | 'createSdkMcpServer'>,
-  mcpServers: Record<string, Record<string, unknown>>,
-  config: WebServiceConfig,
-  ctx: CoreWebToolContext,
-): Promise<void> {
-  if (!webToolsEnabled(config, ctx)) return
-  const requireProvider = createRequire(import.meta.resolve('@profer/agent-provider-claude'))
-  interface ZodValue { optional(): ZodValue }
-  const { z } = requireProvider('zod') as { z: {
-    string(): { min(value: number): ZodValue }
-    number(): { finite(): ZodValue }
-    array(value: unknown): ZodValue
-    union(values: unknown[]): ZodValue
-    literal(value: string): ZodValue
-  } }
-  type ZodType = ZodValue
-  const schema: CoreWebToolSchema = {
-    string: () => z.string().min(1), number: () => z.number().finite(),
-    optional: value => (value as ZodType).optional(), object: value => value,
-    array: value => z.array(value as ZodType),
-    union: values => z.union(values as [ZodType, ZodType, ...ZodType[]]), literal: value => z.literal(value),
-  }
-  const tools: ReturnType<typeof sdk.tool>[] = []
-  buildCoreWebTools({ defineTool(definition) {
-    if (!webToolAllowed(definition.name, ctx)) return undefined
-    tools.push(sdk.tool(definition.name, definition.description,
-      definition.parameters as Parameters<typeof sdk.tool>[2], async (input, extra) => {
-        const extraSignal = extra && typeof extra === 'object' && 'signal' in extra && extra.signal instanceof AbortSignal ? extra.signal : undefined
-        const activeSignal = extraSignal && ctx.signal ? AbortSignal.any([extraSignal, ctx.signal]) : extraSignal ?? ctx.signal
-        activeSignal?.throwIfAborted()
-        try {
-          await ctx.authorize(`mcp__web__${definition.name}`, input, activeSignal)
-          activeSignal?.throwIfAborted()
-          return await definition.execute('', input, activeSignal)
-        } catch (error) {
-          activeSignal?.throwIfAborted()
-          return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true }
-        }
-      }))
-  } }, schema, config)
-  if (tools.length) mcpServers.web = sdk.createSdkMcpServer({ name: 'web', version: '1.0.0', tools }) as unknown as Record<string, unknown>
 }
 
 function depth(value: unknown): WebSearchDepth | undefined {

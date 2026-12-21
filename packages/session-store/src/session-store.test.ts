@@ -45,10 +45,11 @@ describe('session index store', () => {
     const store = createSessionIndexStore(paths)
 
     expect((await store.list()).map((session) => session.id)).toEqual(['live'])
-    // 历史缺省/未知 runtime 归一化为产品默认内核（2026-11-15 起为 pi），
-    // 不保留原始 'legacy' 字符串，避免下游按未知值处理。
-    expect((await store.list(true)).map((session) => session.agentRuntime)).toEqual(['pi', 'pi'])
-    expect((await store.get('old'))?.agentRuntime).toBe('pi')
+    // 历史缺省保持缺省（不套新建默认值），未知原值保留（不归一、不猜 Pi）。
+    const listed = await store.list(true)
+    expect(listed.map((session) => session.agentRuntime as unknown)).toEqual([undefined, 'legacy'])
+    expect(Object.prototype.hasOwnProperty.call(listed[0]!, 'agentRuntime')).toBe(false)
+    expect((await store.get('old'))?.agentRuntime as unknown).toBe('legacy')
     expect(JSON.parse(await readFile(paths.sessionsIndex, 'utf8')).sessions).toHaveLength(2)
   })
 

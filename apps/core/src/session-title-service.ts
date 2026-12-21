@@ -1,6 +1,6 @@
 import { getAdapter, resolveTitleBaseUrl, fetchTitleWithRetry } from '@profer/core'
 import type { AgentGenerateTitleInput, AgentSessionMeta, SDKMessage } from '@profer/shared'
-import { strip1MContextSuffix } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, strip1MContextSuffix } from '@profer/shared'
 import { runSessionTitleNaming, collectSessionTitleSources } from '@profer/agent-runtime/session-title-naming'
 import { buildTitlePrompt, buildWindowTitlePrompt, sanitizeGeneratedTitle } from '@profer/agent-runtime/session-title-policy'
 import type { CoreChannelConfig } from './config'
@@ -52,10 +52,19 @@ export class CoreSessionTitleService {
     }
   }
 
-  /** 只在成功用户轮次的终态发布后调用；同会话并发去重。 */
+  /** 标题生成会发起模型推理：旧引擎/未知来源历史禁止自动命名与重新生成，手动改标题不受影响。 */
+  private assertExecutableSession(sessionId: string): AgentSessionMeta | undefined {
+    const meta = this.ports.getMeta(sessionId)
+    if (!meta) return undefined
+    assertPiExecution(undefined, classifyAgentHistory(meta.agentRuntime))
+    return meta
+  }
+
+  /** 只在成功用户轮次的终态发布后调用；同会话并发去重。旧引擎/未知来源历史静默不命名。 */
   async afterCompletedTurn(sessionId: string, userMessage: string): Promise<boolean> {
     if (this.naming.has(sessionId)) return false
-    const meta = this.ports.getMeta(sessionId)
+    let meta: AgentSessionMeta | undefined
+    try { meta = this.assertExecutableSession(sessionId) } catch { return false }
     if (!meta?.channelId || !meta.modelId) return false
     this.naming.add(sessionId)
     try {
@@ -69,7 +78,7 @@ export class CoreSessionTitleService {
 
   async regenerate(sessionId: string): Promise<string> {
     if (this.naming.has(sessionId)) throw new Error('会话标题正在生成')
-    const meta = this.ports.getMeta(sessionId)
+    const meta = this.assertExecutableSession(sessionId)
     if (!meta?.channelId || !meta.modelId) throw new Error('会话标题渠道或模型未配置')
     this.naming.add(sessionId)
     try {

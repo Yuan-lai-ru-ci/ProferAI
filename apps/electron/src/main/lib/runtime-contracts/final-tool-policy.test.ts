@@ -1,8 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import type { AgentRuntimeQuery } from '@profer/agent-runtime'
-mock.module('../agent-sdk-env', () => ({ buildAgentSdkEnv: async () => ({}) }))
 mock.module('../agent-runtime-env-host', () => ({ resolveHostAgentRuntimeEnv: async () => undefined }))
-mock.module('../agent-sdk-cli-path', () => ({ resolveSDKCliPath: () => '/fixture/cli' }))
 mock.module('../config-paths', () => ({ getPiTranscriptDirForSession: () => '/fixture/transcripts', getSdkConfigDir: () => '/fixture/config' }))
 mock.module('../agent-workspace-manager', () => ({ getAgentWorkspace: () => undefined, getWorkspaceAutoMemoryDir: () => '/fixture/memory' }))
 mock.module('../agent-session-manager', () => ({ resolveAgentSessionWriteLayout: () => undefined }))
@@ -14,7 +12,7 @@ const { createElectronProviderQueryPreparation } = await import('../agent-runtim
 const { resolveAgentRuntimePolicySnapshot, AGENT_RUNTIME_POLICY_SNAPSHOT_KEY } = await import('../agent-runtime-policy-snapshot')
 
 describe('冻结策略进入最终 provider options', () => {
-  for (const runtime of ['claude', 'pi'] as const) {
+  for (const runtime of ['pi'] as const) {
     test(`${runtime}: snapshot deny 与 prepared/override 合并，allowedTools 不限制注册`, async () => {
       const preset = { id: 'fixture', name: 'fixture', description: '', isBuiltin: false, scope: 'workspace' as const, createdAt: 1, updatedAt: 1, disabledTools: ['Bash', 'Read', 'Glob'], disabledToolGroups: [] }
       const snapshot = resolveAgentRuntimePolicySnapshot({ preset, presetReference: { presetId: preset.id, presetScope: 'workspace', workspaceSlug: 'demo' } })
@@ -29,4 +27,11 @@ describe('冻结策略进入最终 provider options', () => {
       expect(result[AGENT_RUNTIME_POLICY_SNAPSHOT_KEY]).toBeUndefined()
     })
   }
+
+  test('claude: 退役引擎的 provider preparation 被拒绝，不产出最终 provider options', async () => {
+    const input = { runtime: 'claude', sessionId: 'fixture', prompt: 'hi' } as AgentRuntimeQuery
+    await expect(createElectronProviderQueryPreparation().prepare(input, {
+      credentials: { apiKey: 'fake', baseUrl: undefined, provider: 'anthropic', forceBearerAuth: false }, allowedTools: ['Read'], disallowedTools: ['Edit'],
+    }, new AbortController().signal)).rejects.toThrow('不支持指定的执行引擎')
+  })
 })

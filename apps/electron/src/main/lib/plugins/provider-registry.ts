@@ -41,6 +41,15 @@ function requireProvider<T>(provider: T | undefined, label: string): T {
   if (!provider) throw new PluginRpcError('PLUGIN_OPERATION_NOT_SUPPORTED', `${label} provider 尚未配置`)
   return provider
 }
+/**
+ * 新执行请求只接受 Pi：Claude Code 执行器已退役，历史记录里的 `claude` 仅作只读标记。
+ * 必须在消费确认（consumeConfirmation）与调用 provider 之前判定，拒绝不消耗确认。
+ */
+function assertPiRuntimeArgument(value: unknown): 'pi' {
+  if (value === undefined || value === 'pi') return 'pi'
+  if (value === 'claude') throw new PluginRpcError('PLUGIN_OPERATION_NOT_SUPPORTED', 'Claude Code 执行内核已退役，请使用 Pi 新建会话或注入能力')
+  throw new PluginRpcError('PLUGIN_INVALID_ARGUMENT', 'runtime 非法')
+}
 function requireScope(context: PluginRequestContext, permission: 'sessions.read' | 'sessions.create' | 'sessions.configure' | 'sessions.control' | 'presets.read' | 'presets.switch' | 'runtime.capabilities.read' | 'runtime.capabilities.inject' | 'workspace.read', workspaceId: string): void {
   assertPluginWorkspaceScope(context.pluginId, permission, workspaceId)
 }
@@ -124,9 +133,11 @@ export async function callSessionOrPresetOperation(operation: string, rawPayload
   const provider = requireProvider(providers.sessions, 'session')
   if (operation === 'sessions.create') {
     requireScope(context, 'sessions.create', workspaceId)
+    // 无效引擎在消耗确认之前拒绝，避免插件拿回执换一次重试。
+    const runtime = assertPiRuntimeArgument(input.runtime)
     const expectedRevision = revision(input.expectedRevision)
     consumeConfirmation(context, operation, `workspace:${workspaceId}`, input.confirmationId, expectedRevision)
-    return projectSession(await provider.create({ workspaceId, presetId: input.presetId === undefined ? undefined : requiredString(input.presetId, 'presetId'), title: optionalString(input.title, 'title', 500), runtime: input.runtime === undefined ? undefined : input.runtime === 'claude' || input.runtime === 'pi' ? input.runtime : (() => { throw new PluginRpcError('PLUGIN_INVALID_ARGUMENT', 'runtime 非法') })(), expectedRevision }, context), workspaceId)
+    return projectSession(await provider.create({ workspaceId, presetId: input.presetId === undefined ? undefined : requiredString(input.presetId, 'presetId'), title: optionalString(input.title, 'title', 500), runtime, expectedRevision }, context), workspaceId)
   }
   if (operation === 'sessions.list') {
     requireScope(context, 'sessions.read', workspaceId)
@@ -162,9 +173,7 @@ export async function callRuntimeOperation(operation: string, rawPayload: unknow
   const input = objectPayload(rawPayload)
   const workspaceId = requiredString(input.workspaceId, 'workspaceId')
   requireScope(context, operation === 'runtime.capabilities.inject' ? 'runtime.capabilities.inject' : 'runtime.capabilities.read', workspaceId)
-  const runtime: 'claude' | 'pi' = input.runtime === 'claude' || input.runtime === 'pi'
-    ? input.runtime
-    : (() => { throw new PluginRpcError('PLUGIN_INVALID_ARGUMENT', 'runtime 非法') })()
+  const runtime = assertPiRuntimeArgument(input.runtime)
   const provider = requireProvider(providers.runtime, 'runtime capability')
   const sessionId = input.sessionId === undefined ? undefined : requiredString(input.sessionId, 'sessionId')
   const value = { workspaceId, ...(sessionId ? { sessionId } : {}), declaration: declaration(input.declaration), runtime }

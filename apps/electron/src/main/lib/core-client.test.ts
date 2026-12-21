@@ -179,7 +179,8 @@ describe('CoreClient', () => {
     expect(calls[1]?.init?.headers).toEqual({ authorization: 'Bearer secret-token' })
     expect(calls[2]?.url).toBe('http://127.0.0.1:7790/sessions/session%2F1/messages')
     expect(calls[2]?.init?.headers).toEqual({ authorization: 'Bearer secret-token', 'content-type': 'application/json' })
-    expect(calls[2]?.init?.body).toBe(JSON.stringify({ prompt: 'hello' }))
+    // 旧 Core 兼容：消息请求显式带 runtime: 'pi'，不靠缺省猜引擎。
+    expect(calls[2]?.init?.body).toBe(JSON.stringify({ runtime: 'pi', prompt: 'hello' }))
   })
 
   test('routes Planning requests and events separately from Agent session events', async () => {
@@ -391,11 +392,16 @@ describe('CoreClient', () => {
       },
     })
     await client.createSession({ useCoreDefaults: true, title: 'T', workspaceId: 'w', channelId: 'desktop-channel', modelId: 'desktop-model' })
-    // 渠道与模型都不属于该 Core：整体交给 Core 默认值。
-    expect(bodies[0]).toEqual({ useCoreDefaults: true, title: 'T', workspaceId: 'w' })
+    // 渠道与模型都不属于该 Core：整体交给 Core 默认值；新请求按需显式 Pi 兼容旧 Core。
+    expect(bodies[0]).toEqual({ useCoreDefaults: true, title: 'T', workspaceId: 'w', runtime: 'pi' })
     // 渠道有效但模型不属于该渠道：保留渠道，模型交给 Core 该渠道的首个启用模型。
     await client.createSession({ useCoreDefaults: true, workspaceId: 'w', channelId: 'core-channel', modelId: 'desktop-model' })
-    expect(bodies[1]).toEqual({ useCoreDefaults: true, workspaceId: 'w', channelId: 'core-channel' })
+    expect(bodies[1]).toEqual({ useCoreDefaults: true, workspaceId: 'w', channelId: 'core-channel', runtime: 'pi' })
+    // 显式旧引擎/未知值在发任何请求前拒绝（这里不再新增 HTTP 调用）。
+    const before = bodies.length
+    await expect(client.createSession({ useCoreDefaults: true, workspaceId: 'w', runtime: 'claude' as never })).rejects.toThrow('不支持指定的执行引擎')
+    await expect(client.createSession({ useCoreDefaults: true, workspaceId: 'w', runtime: 'legacy' as never })).rejects.toThrow('不支持指定的执行引擎')
+    expect(bodies).toHaveLength(before)
   })
 
   test('requires a newer Core instead of creating a session outside the selected workspace', async () => {
@@ -498,7 +504,7 @@ describe('CoreClient', () => {
     await client.sendMessage('session-1', 'engineered prompt', options)
     await client.listSessions()
     expect(calls[0]?.init?.headers).toEqual({ authorization: 'Bearer test-host-token', 'content-type': 'application/json' })
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ ...options, prompt: 'engineered prompt' })
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ ...options, runtime: 'pi', prompt: 'engineered prompt' })
     expect(calls[1]?.init?.body).toBeUndefined()
   })
 

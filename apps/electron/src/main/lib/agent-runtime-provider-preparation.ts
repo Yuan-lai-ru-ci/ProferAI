@@ -5,26 +5,16 @@ import type {
   AgentRuntimeQuery,
 } from '@profer/agent-runtime'
 import { homedir } from 'node:os'
-import { isInternalChipPath, canonicalAgentToolName, type ProferPermissionMode } from '@profer/shared'
-import { buildAgentSdkEnv } from './agent-sdk-env'
+import { isInternalChipPath, canonicalAgentToolName, assertPiExecution, type ProferPermissionMode } from '@profer/shared'
 import { resolveHostAgentRuntimeEnv } from './agent-runtime-env-host'
-import { resolveSDKCliPath } from './agent-sdk-cli-path'
 import { getPiTranscriptDirForSession, getSdkConfigDir } from './config-paths'
 import { collectPolicyDisallowedTools, readAgentRuntimePolicySnapshot, resolveProviderPermissionMode, stripAgentRuntimePolicyFromProviderInput } from './agent-runtime-policy-snapshot'
-import { getAgentWorkspace, getWorkspaceAutoMemoryDir } from './agent-workspace-manager'
+import { getAgentWorkspace } from './agent-workspace-manager'
 import { resolveAgentSessionWriteLayout } from './agent-session-manager'
-import { resolveWorkspaceLocation } from './workspace-locator'
-import { buildClaudeInlineSdkSettings } from './agent-claude-inline-sdk-settings'
 import { buildRuntimeTurnPrompt, type RuntimeTurnPrompt } from './agent-runtime-turn-prompt'
 import { fileWriteChips } from './agent-file-write-chips'
 import { isPathInsideDirectory } from './agent-directory-utils'
 import type { ShadowEvidenceLedger } from './workspace-shadow-write-evidence'
-
-/** Claude 侧与旧链同源的 shell 事实（Pi 用 runtimeEnv 里的实测值）。 */
-function claudeShellPath(): string | undefined {
-  return process.env.SHELL
-    ?? (process.platform === 'win32' ? undefined : process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh')
-}
 
 /**
  * 本轮系统提示词的最终取值。
@@ -64,36 +54,6 @@ function workspaceSlugFromQuery(input: AgentRuntimeQuery): string | undefined {
 }
 
 /**
- * project 模式下要内联下发给 Claude SDK 的设置（P1-8 在 headless / 自动化 / 桌面新链上的补齐）。
- *
- * 与旧编排链（`AgentOrchestrator.sendMessage`）同一判据、同一 builder：
- * - 只有 `resolveWorkspaceLocation(slug).mode === 'project'` 才返回对象；managed 返回 `undefined`，
- *   让 SDK 继续读 cwd 下的 `.claude/settings.json`（旧行为逐字不变）；
- * - `plansDirectory` 与磁盘 settings 同值（相对项目根的合法相对路径），`autoMemoryDirectory` 取工作区记忆目录；
- * - 工作区根缺失 / 布局解析失败时返回 `undefined`（不猜路径、不写文件），与入口的保守止损一致。
- *
- * 为什么在这里解析而不是宿主入口：provider preparation 是 runtime 链（headless / remote / automation /
- * 桌面新链）通往 provider 的唯一必经点，查询上已带 `sessionId` + `workspaceId`（或装配 context 的
- * `workspaceSlug`），无需改 runtime 公共契约即可得到与会话写入布局一致的设置。
- */
-function claudeInlineSdkSettingsFromQuery(input: AgentRuntimeQuery): Record<string, unknown> | undefined {
-  const slug = workspaceSlugFromQuery(input)
-  if (!slug) return undefined
-  if (resolveWorkspaceLocation(slug).mode !== 'project') return undefined
-  try {
-    const layout = resolveAgentSessionWriteLayout(slug, input.sessionId)
-    return buildClaudeInlineSdkSettings({
-      projectMode: true,
-      plansDirectory: layout.plansDirectory,
-      autoMemoryDirectory: getWorkspaceAutoMemoryDir(slug),
-    })
-  } catch {
-    // 工作区根不存在 / 布局不可解析：让 SDK 回退默认目录，绝不把项目根当写入口。
-    return undefined
-  }
-}
-
-/**
  * 新链 provider preparation 的宿主环境解析依赖。
  *
  * `resolveRuntimeEnv` 可注入：测试用 fixture 直接验证「新链把 runtimeEnv 传给 Pi provider」
@@ -114,9 +74,9 @@ export function createElectronProviderQueryPreparation(
       const credentials = prepared.credentials
       if (!credentials) throw new Error('Provider query preparation requires resolved credentials')
       const permissionMode = permissionModeFromInput(input)
-      // 装配结果优先于 `prepared.systemPrompt`（后者只是工作区 profile 正文）。
-      const claudeTurnPrompt = buildRuntimeTurnPrompt(input, { shellPath: claudeShellPath() })
-      const systemPrompt = promptFromPrepared(input, prepared, claudeTurnPrompt)
+      // 单引擎（Pi）：Claude 引擎已退役。新链的 coordinator 已在准入处拒绝非 Pi，但本端口可能被直接调用；
+      // 用同一份 `assertPiExecution` 拒绝，避免静默把 Claude 查询当 Pi 选项下去。
+      assertPiExecution(input.runtime)
       // 快照不进 provider options：provider 只应看到 permissionMode 这类自己能理解的字段。
       const providerInput = stripAgentRuntimePolicyFromProviderInput(input.providerInput)
       const snapshot = readAgentRuntimePolicySnapshot(input.providerInput)
@@ -124,7 +84,6 @@ export function createElectronProviderQueryPreparation(
         ...((providerInput.disallowedTools as readonly string[] | undefined) ?? []),
         ...(prepared.disallowedTools ?? []),
         ...(snapshot ? collectPolicyDisallowedTools(snapshot) : []),
-        ...(input.runtime === 'claude' && snapshot?.policy.skipDelegationOnce ? ['Agent', 'Task'] : []),
       ].map(canonicalAgentToolName))]
       const chipSlug = workspaceSlugFromQuery(input)
       let chipStorageDir: string | undefined
@@ -135,44 +94,6 @@ export function createElectronProviderQueryPreparation(
       const onFileChangeObserved = (toolCallId: string, fact: { path: string; source: string }): void => {
         if (isInternalChipPath(fact.path, chipStorageDir)) return
         fileWriteChips.record(input.sessionId, toolCallId, fact)
-      }
-      if (input.runtime === 'claude') {
-        // project 下 cwd 是用户项目根：storageDir 那份 `.claude/settings.json` 对 SDK 是惰性的，
-        // 必须把同一组设置内联成 flag settings 层（与旧链 P1-8 同一 builder、同一值）。
-        const defaults = claudeInlineSdkSettingsFromQuery(input)
-        const inlineSdkSettings = snapshot?.policy.skipMemoryReadOnce || snapshot?.policy.disabledToolGroups.includes('memory')
-          ? { ...defaults, autoMemoryEnabled: false }
-          : defaults
-        // 与旧链同源：完整 SDK env（PATH / 代理 / CLAUDE_CONFIG_DIR / 随包 CLI /
-        // Windows Git Bash|WSL / CLAUDE_BASH_NO_LOGIN / ANTHROPIC_* 回流加固），
-        // 不再只生成认证变量。凭证只进入本次 query 的 env 副本。
-        const env = await buildAgentSdkEnv(credentials)
-        return {
-          ...providerInput,
-          sdkCliPath: resolveSDKCliPath(),
-          env,
-          ...(permissionMode
-            ? {
-                sdkPermissionMode: permissionMode,
-                allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
-              }
-            : {}),
-          systemPrompt,
-          cwd: input.cwd,
-          onFileChangeObserved,
-          ...(inlineSdkSettings ? { settings: inlineSdkSettings } : {}),
-          ...(prepared.tools !== undefined ? { tools: [...prepared.tools] } : {}),
-          ...(prepared.mcpServers !== undefined ? { mcpServers: prepared.mcpServers } : {}),
-
-          ...(prepared.plugins !== undefined ? { plugins: [...prepared.plugins] } : {}),
-          ...(prepared.skills !== undefined ? { skills: [...prepared.skills] } : {}),
-          ...(prepared.allowedTools !== undefined ? { allowedTools: [...prepared.allowedTools] } : {}),
-          disallowedTools,
-          ...(prepared.canUseTool ? { canUseTool: prepared.canUseTool } : {}),
-          ...(input.runtimeSessionId ? { resumeSessionId: input.runtimeSessionId } : {}),
-          ...(input.providerInput?.resumeSessionAt ? { resumeSessionAt: input.providerInput.resumeSessionAt } : {}),
-          ...(input.additionalDirectories ? { additionalDirectories: [...input.additionalDirectories] } : {}),
-        }
       }
 
       // Pi runtimeEnv 与旧链同源（宿主状态 / 登录 shell 快照 / 平台判定只有一份实现）：

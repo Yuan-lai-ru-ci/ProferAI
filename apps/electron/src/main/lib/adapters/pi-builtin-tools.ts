@@ -109,6 +109,7 @@ import { compressToolImageForModel } from '../agent-image-compression'
 import { resolveBrowserProfileKey } from '../browser-profile-policy'
 import { writeClipboardText } from '../clipboard-agent-tools'
 import { listMcpConnectionSnapshots, restartMcpServer } from './pi-mcp-tools'
+import { buildFeishuChatHistoryPiTools } from '../feishu-pi-tools'
 import { auditPptDelivery, planPptVisuals } from '../ppt-delivery-audit-service'
 import { sendAgentLocalImage } from '../agent-image-output-service'
 import { formatAgentImageOutputToolResult } from '../agent-image-output-tools'
@@ -129,7 +130,7 @@ import {
 } from '../agent-gpt-image-tools'
 import { GPT_IMAGE_QUALITIES, GPT_IMAGE_SIZES } from '../gpt-image-service'
 import { buildPiAgentSkinTools } from '../agent-skin-tools'
-import { normalizeGoalToolResult } from '../goal-tools'
+import { normalizeGoalToolResult } from '@profer/agent-runtime/goal-result'
 
 type PiSdk = typeof import('@earendil-works/pi-coding-agent')
 
@@ -715,7 +716,7 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function buildPiAgentImageOutputTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
+export function buildPiAgentImageOutputTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
   if (!ctx.agentCwd || !ctx.workspaceSlug) return []
 
   return [
@@ -773,7 +774,7 @@ export function buildPiVisualizationTools(sdk: PiSdk, ctx: PiBuiltinToolsContext
   ] as unknown as ToolDefinition[]
 }
 
-function buildPiAgentPreviewTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
+export function buildPiAgentPreviewTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
   // A non-workspace cwd can be the user home directory and is not an implicit Agent authorization.
   // The tool still exists for every session; without explicit roots it safely returns unauthorized_path.
   if (!ctx.agentCwd) return []
@@ -894,7 +895,7 @@ function buildPiPptDeliveryTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDe
   ] as unknown as ToolDefinition[]
 }
 
-function buildPiAgentGptImageTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
+export function buildPiAgentGptImageTools(sdk: PiSdk, ctx: PiBuiltinToolsContext): ToolDefinition[] {
   // A home-directory fallback is not an authorized Agent workspace. Availability also
   // includes the user-controlled Chat tool switch, so disabled/config-less Image is absent.
   if (!ctx.agentCwd || !ctx.workspaceSlug || !ctx.allowedRoots?.length || !isAgentGptImageAvailable()) return []
@@ -1573,6 +1574,13 @@ export async function buildPiBuiltinTools(
   const delegatedExecution = ctx.triggeredBy === 'delegation'
     && (!collaborationSession || !!collaborationSession.sourceDelegationId || (collaborationSession.delegationDepth ?? 0) > 0)
   const collaborationAvailable = !!ctx.workspaceId && !delegatedExecution && !disabled.has('collaboration')
+
+  // 飞书群聊历史：仅当本轮在群聊授权上下文登记了会话历史源时注册只读 Pi 工具。
+  try {
+    tools.push(...buildFeishuChatHistoryPiTools(sdk, ctx))
+  } catch (error) {
+    console.error('[Pi 桥接] 注入飞书群聊历史工具失败:', error)
+  }
 
   if (collaborationAvailable) {
     try {

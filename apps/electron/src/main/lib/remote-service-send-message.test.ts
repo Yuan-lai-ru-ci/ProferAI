@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import { join } from 'node:path'
 import * as actualAgentService from './agent-service'
+import * as actualAgentSessionManager from './agent-session-manager'
 
 /**
  * `send_message` 的 `uuid` / `startedAt` 透传（WS 命令级）。
@@ -34,6 +35,17 @@ mock.module('./agent-service', () => ({
   },
   // 新分支在起 run 之前做非破坏性执行权预检；fixture 里恒无阻塞。
   peekAgentRunClaimFailureForSession: () => undefined,
+}))
+
+// fixture 没有真实会话库：为既有透传用例提供一条 Pi 绑定（旧引擎/未知来源的拒绝用例另见下）。
+// 可控的会话绑定：默认 session-under-test 是 Pi；旧引擎/缺字段用例切换 legacyRuntime。
+let useLegacyBinding = false
+let legacyRuntime: unknown = undefined
+mock.module('./agent-session-manager', () => ({
+  ...actualAgentSessionManager,
+  getAgentSessionMeta: (id: string) => id === 'session-under-test'
+    ? ({ id, title: 'fixture', ...(useLegacyBinding ? { agentRuntime: legacyRuntime } : { agentRuntime: 'pi' }), workspaceId: 'workspace-under-test', createdAt: 1, updatedAt: 1 })
+    : undefined,
 }))
 
 let handleRemoteCommand: typeof import('./remote-service')['handleRemoteCommand']
@@ -159,5 +171,19 @@ describe('runtime coordinator remote 默认路由', () => {
     // 2026-10-16 集成会话：remote 新分支改为共享入口接线，query 构造移入 agent-runtime-entry；
     // 入口在副作用之前先做非破坏性执行权预检（被拒绝时同步返回 ok:false）。
     expect(source).toContain('peekAgentRunClaimFailureForSession(')
+  })
+})
+
+describe('send_message 的单引擎准入：旧引擎/未知来源历史不启动 run', () => {
+  test.each([['claude'], [undefined], ['legacy-engine'], [null]] as const)('bind %s 被拒绝且不启动任何 run', async (runtime) => {
+    useLegacyBinding = true
+    legacyRuntime = runtime
+    try {
+      captured.length = 0
+      const result = await sendMessage()
+      expect(result).toMatchObject({ ok: false })
+      expect(String((result as { error?: string }).error)).toContain('仅可查看或导出')
+      expect(captured).toHaveLength(0)
+    } finally { useLegacyBinding = false; legacyRuntime = undefined }
   })
 })

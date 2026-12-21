@@ -35,10 +35,9 @@ afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign-mac.cjs
 
 # ASAR 打包配置
-# 启用 ASAR 归档，将 SDK native binary 解压到 app.asar.unpacked/ 避免路径问题
+# 启用 ASAR 归档，将原生运行资源 解压到 app.asar.unpacked/ 避免路径问题
 asar: true
 asarUnpack:
-  - "node_modules/@anthropic-ai/**"
   # 会话持久化 Worker 由 worker_threads 从真实文件路径加载，asar 内路径会直接失败。
   - "dist/session-persistence-worker.cjs"
   # Pi 运行闭包中的 WASM / native addon 必须解包，避免 packaged runtime 从 ASAR 加载失败。
@@ -63,10 +62,10 @@ files:
   - "!dist/plugin-smoke/**"
   - "!dist/plugin-rpc-smoke/**"
   - package.json
-  # Claude 与 Pi runtime 都作为主进程 external。打包前 sync:runtime-deps 会将
+  # Pi runtime 作为主进程 external。打包前 sync:runtime-deps 会将
   # 依赖闭包同步到 appDir 下的 node_modules，避免 Bun workspace hoist 后丢失。
   - node_modules/**/*
-  # 排除仅构建期使用的大型依赖；保留 Pi/Claude runtime 及其 native addon。
+  # 排除仅构建期使用的大型依赖；保留 Pi runtime 及其 native addon。
   - "!node_modules/electron/**"
   - "!node_modules/electron-builder/**"
   - "!node_modules/electronmon/**"
@@ -81,12 +80,6 @@ files:
   - "!node_modules/**/*.map"
   # 排除 workspace 包的 symlink（代码已被 esbuild/Vite 打包到 dist/ 中）
   - "!node_modules/@profer/**"
-  # Claude 平台二进制统一由 Core 的 Resources/bin 提供，Electron 侧只保留 JS SDK。
-  # 平台包每个约 310MB 解压；两边各打一份会让安装包多约 190MB。
-  # 过渡期保留 legacy 模式时，resolveSDKCliPath() 会优先指向 Core 的共享副本。
-  - "!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"
-  - "!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**"
-  - "!node_modules/@anthropic-ai/claude-agent-sdk-linux-*/**"
 
 # 通用额外资源
 extraResources:

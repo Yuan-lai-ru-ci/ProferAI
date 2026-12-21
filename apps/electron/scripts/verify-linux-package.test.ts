@@ -32,9 +32,10 @@ function fixture() {
   put('profer', true)
   put('resources/bin/profer', true)
   put('resources/bin/profer-core', true)
-  put('resources/bin/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude', true)
+  put('resources/bin/node_modules/@anthropic-ai/sdk/package.json')
   put('resources/app.asar.unpacked/node_modules/@napi-rs/test/addon.node', true)
   put('resources/app.asar.unpacked/dist/session-persistence-worker.cjs')
+  put('resources/default-skills/fixtures/claude')
   put('resources/app.asar')
   return { root, put }
 }
@@ -44,17 +45,23 @@ describe('Linux 包闭包结构 fixture（不执行伪造产物）', () => {
   test('Given 完整 x64 fixture Then 结构检查通过', () => {
     expect(verifyFixture(fixture().root).nativeFileCount).toBe(1)
   })
-  test.each(['profer', 'resources/bin/profer', 'resources/bin/profer-core', 'resources/bin/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude', 'resources/app.asar', 'resources/app.asar.unpacked/dist/session-persistence-worker.cjs'])(
+  test.each(['profer', 'resources/bin/profer', 'resources/bin/profer-core', 'resources/app.asar', 'resources/app.asar.unpacked/dist/session-persistence-worker.cjs'])(
     'Given 缺少 %s Then 拒绝', (name) => {
       const { root } = fixture()
       rmSync(join(root, name))
       expect(() => verifyFixture(root)).toThrow()
     },
   )
-  test('Given Electron 侧重复打包 Claude 平台二进制 Then 拒绝', () => {
+  test.each([
+    'bin/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude',
+    'app.asar.unpacked/node_modules/outer/node_modules/@anthropic-ai/claude-agent-sdk/package.json',
+    'bin/node_modules/@profer/agent-provider-claude/index.js',
+    'bin/claude.exe',
+    'default-skills/demo/claude',
+  ])('Given retired engine residue %s Then reject', name => {
     const { root, put } = fixture()
-    put('resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude', true)
-    expect(() => verifyFixture(root)).toThrow('重复的 Claude')
+    put(`resources/${name}`, true)
+    expect(() => verifyFixture(root)).toThrow('Claude Code')
   })
   test('Given CLI 无执行权限 Then 拒绝', () => {
     const { root } = fixture()
@@ -112,9 +119,7 @@ describe('Linux 包闭包结构 fixture（不执行伪造产物）', () => {
     expect(JSON.parse(readFileSync(join(import.meta.dir, '../package.json'), 'utf8')).homepage).toBe('https://profer.cn')
     expect(base).toContain('target: AppImage\n      arch: [x64]')
     expect(base).toContain('target: deb\n      arch: [x64]')
-    expect(builder).toContain('!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**')
-    expect(builder).toContain('!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**')
-    expect(builder).toContain('!node_modules/@anthropic-ai/claude-agent-sdk-linux-*/**')
+    expect(builder).not.toContain('claude-agent-sdk')
     const commercial = readFileSync(join(import.meta.dir, '../electron-builder.commercial.yml'), 'utf8').replace(/\r\n/g, '\n')
     expect(commercial).toContain('linux:\n  artifactName: Profer-Commercial-${version}-linux-${arch}.${ext}')
   })

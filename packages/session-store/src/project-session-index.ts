@@ -1,12 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { AgentSessionMeta, AgentWorkspace } from '@profer/shared'
-import { isAgentRuntime } from '@profer/shared'
 import type { AgentSessionsIndex } from './contracts'
+import { existingHarnessOwnsSession } from './pi-harness-ownership'
 import { assertProjectPathSafe, isProjectSessionsDirSafe, isValidProjectSessionId, projectSessionsDir, resolveProjectSessionDir } from './project-session-paths'
 import { notifySessionStoreWrite, type SessionStoreWriteObserver } from './write-observer'
 
 interface ProjectSessionIndex { version: 1; sessions: unknown[] }
+/**
+ * 项目镜像侧的旧 v1 会话条目校验。
+ *
+ * `agentRuntime` 必须“缺省或受支持的标记值”：其它类型/未知字符串是坏数据，不能当成缺省。
+ * 校验通过的原条目一律保留原 runtime（包括显式 claude），只做展示与校验，不推断、不改写。
+ */
 const isMeta = (value: unknown): value is AgentSessionMeta => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const meta = value as Partial<AgentSessionMeta>
@@ -14,7 +20,28 @@ const isMeta = (value: unknown): value is AgentSessionMeta => {
     && typeof meta.createdAt === 'number' && Number.isFinite(meta.createdAt) && meta.createdAt >= 0
     && typeof meta.updatedAt === 'number' && Number.isFinite(meta.updatedAt) && meta.updatedAt >= 0
     && (meta.revision === undefined || (Number.isSafeInteger(meta.revision) && meta.revision >= 0))
-    && (meta.agentRuntime === undefined || isAgentRuntime(meta.agentRuntime))
+    && (meta.agentRuntime === undefined || (typeof meta.agentRuntime === 'string' && (meta.agentRuntime === 'pi' || meta.agentRuntime === 'claude')))
+}
+
+/**
+ * 项目会话自有的 Pi 证据（只读，不动任何文件）：
+ *
+ * 只认该会话自己的数据目录里的 harness 账本 `<root>/.profer/sessions/<id>/<id>-pi-harness.jsonl`
+ * （真实布局，与 paths.ts:92 的 sessionHarnessPathForLayout 一致），并且要走共用归属校验
+ * （普通文件、非符号链接、首条事件是真实 Pi harness 事件且 sessionId 精确等于本会话 ID）。
+ *
+ * 不扫描用户项目的 `pi-sessions` 或 `blobs`：项目根里的那些文件不是归属证据，
+ * Pi 原生 transcript 属于 configDir，由 W2 接入核验。
+ */
+function projectPiEvidence(workspace: AgentWorkspace & { rootPath: string }, value: AgentSessionMeta): boolean {
+  const root = workspace.rootPath
+  let dataDir: string
+  try {
+    dataDir = resolveProjectSessionDir(root, value.id)
+  } catch {
+    return false
+  }
+  return existingHarnessOwnsSession(dataDir, value.id, root)
 }
 
 /** 只读恢复候选；损坏或未知版本不能视为空列表再覆盖。 */
@@ -103,7 +130,12 @@ export function restoreProjectSessionIndexes(index: AgentSessionsIndex, workspac
     }
     // 已有同Core会话不让项目的旧/外部副本改写运行身份。
     if (existing) continue
+    // 旧 v1 缺标记的条目先做归属核验，再只依据受管 Pi 证据决定来源；缺证据保持缺省（unknown）。
+    // 显式来源（含 claude）原样保留：有 Pi 证据也不改绑，冲突留给读取方判 conflict。
     const imported: AgentSessionMeta = { ...value, workspaceId: workspace.id, storageLayout: 'project' }
+    if (value.agentRuntime === undefined && usable(workspace) && projectPiEvidence(workspace, value)) {
+      imported.agentRuntime = 'pi'
+    }
     if (imported.presetReference?.presetScope === 'workspace') imported.presetReference = { ...imported.presetReference, workspaceSlug: workspace.slug }
     // 原机器绝对路径不是授权资源。保留消息但不带着旧机器原生ID盲目resume。
     imported.sdkSessionId = undefined

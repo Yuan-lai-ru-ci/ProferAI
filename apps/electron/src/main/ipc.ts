@@ -26,7 +26,7 @@ import { writeFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
-import { buildAgentSessionUiProjection, IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, normalizeAgentRuntime, isAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, normalizePathForCompare, DEFAULT_PRESET_ID, type AgentThinkingLevel, type AgentEffort, PLANNING_CONFLICT_ERROR, type Todo, type TodoListQuery, type CalendarEvent, type CalendarEventListQuery, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type StartTodoAgentInput, type StartTodoAgentResult, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type SnoozePlanningReminderInput, type TodoAgentSessionActivation, type ProviderType, type ReasoningCapability, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult, type OtherWorkspacePresetsGroup, type PresetReference, type PresetReferenceReport, type PresetScopeRebindResult, TERMINAL_IPC_CHANNELS, type TerminalCreateInput, type TerminalInput, type TerminalResizeInput, type TerminalSnapshot, type TerminalState } from '@profer/shared'
+import { buildAgentSessionUiProjection, IPC_CHANNELS, CHANNEL_IPC_CHANNELS, CHAT_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, CHAT_TOOL_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, RECOMMENDATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, AUTH_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, isAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, normalizePathForCompare, DEFAULT_PRESET_ID, type AgentThinkingLevel, type AgentEffort, PLANNING_CONFLICT_ERROR, type Todo, type TodoListQuery, type CalendarEvent, type CalendarEventListQuery, type CreateTodoInput, type UpdateTodoInput, type CreateCalendarEventInput, type UpdateCalendarEventInput, type StartTodoAgentInput, type StartTodoAgentResult, type CreatePlanningGroupInput, type UpdatePlanningGroupInput, type PlanningGroup, type PlanningGroupScope, type PlanningTag, type PlanningReminder, type ActivePlanningReminder, type SnoozePlanningReminderInput, type TodoAgentSessionActivation, type ProviderType, type ReasoningCapability, type AgentPreset, type AgentPresetCreateInput, type AgentPresetUpdateInput, type AgentPresetImportResult, type OtherWorkspacePresetsGroup, type PresetReference, type PresetReferenceReport, type PresetScopeRebindResult, TERMINAL_IPC_CHANNELS, type TerminalCreateInput, type TerminalInput, type TerminalResizeInput, type TerminalSnapshot, type TerminalState } from '@profer/shared'
 import { SETTINGS_IPC_CHANNELS, SKIN_IPC_CHANNELS, DEFAULT_AGENT_RUNTIME } from '../types'
 import { registerRuntimeGitIpc } from './lib/runtime-git-ipc'
 import { getBuildTarget } from './lib/build-target'
@@ -238,8 +238,6 @@ import {
   searchAgentSessionReferences,
   createDelegatedChildSessionMeta,
   findOrphanSessions,
-  snapshotAgentRuntimeMeta,
-  restoreAgentRuntimeMeta,
   countArchivedAgentSessions,
   getAgentSessionIndexStatus,
   repairAgentSessionIndex,
@@ -1334,7 +1332,7 @@ export function setRendererReadyHandler(handler: ((sender: WebContents) => void)
 
 
 function projectCoreSessionMeta(session: import('./lib/core-client').CoreSession, coreId: string): AgentSessionMeta {
-  const safe = buildAgentSessionUiProjection({ ...session, agentRuntime: session.agentRuntime === 'pi' ? 'pi' : 'claude',
+  const safe = buildAgentSessionUiProjection({ ...session, agentRuntime: isAgentRuntime(session.agentRuntime) ? session.agentRuntime : undefined,
     createdAt: session.createdAt ?? 0, updatedAt: session.updatedAt ?? 0 } as AgentSessionMeta)
   const id = namespaceCoreSessionId(session.id, coreId)
   const projected = projectRemoteRunEvent({ kind: 'agent_event', sessionId: session.id,
@@ -2111,7 +2109,7 @@ export function registerIpcHandlers(): void {
         const sessions = await localCoreClient.listSessions({ includeArchived: includeArchived === true })
         const summary = sessions.filter(session => includeArchived || !session.archived).map(session => toAgentSessionSummary({
           ...session,
-          agentRuntime: session.agentRuntime === 'pi' ? 'pi' : 'claude',
+          agentRuntime: isAgentRuntime(session.agentRuntime) ? session.agentRuntime : undefined,
         } as AgentSessionMeta))
         if (!includeArchived) saveCatalogSessions(catalogCacheTarget(), summary)
         return summary
@@ -2225,16 +2223,16 @@ export function registerIpcHandlers(): void {
         const resolvedWorkspaceId = await resolveCoreSessionWorkspace(client)
         const remote = reuseWorkspaceSession
           ? await client.ensureWorkspaceSession({ workspaceId: resolvedWorkspaceId, channelId, modelId })
-          : await client.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
+          : await client.createSession({ useCoreDefaults: true, runtime: 'pi', title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
         if (getActiveCoreClient() !== client || currentCoreId() !== coreId || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，忽略旧会话创建响应')
-        const session = { ...remote, id: namespaceCoreSessionId(remote.id, coreId), title: remote.title, agentRuntime: remote.agentRuntime === 'pi' ? 'pi' : 'claude',
-          agentRuntimeLocked: false,
+        const session = { ...remote, id: namespaceCoreSessionId(remote.id, coreId), title: remote.title, agentRuntime: isAgentRuntime(remote.agentRuntime) ? remote.agentRuntime : undefined,
           ...(remote.workspaceId ? { workspaceId: remote.workspaceId } : {}),
           ...(remote.channelId ? { channelId: remote.channelId } : {}), ...(remote.modelId ? { modelId: remote.modelId } : {}),
           ...(remote.presetId ? { presetId: remote.presetId } : {}), ...(remote.presetReference ? { presetReference: remote.presetReference } : {}),
           createdAt: remote.createdAt ?? Date.now(), updatedAt: remote.updatedAt ?? Date.now(),
         } as AgentSessionMeta
         // 与桌面会话一致：创建后即建镜像群；关闭镜像时内部 no-op。
+        assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
         ensureCoreSessionMirror(session)
         return session
       }
@@ -2245,16 +2243,24 @@ export function registerIpcHandlers(): void {
         const resolvedWorkspaceId = await resolveCoreSessionWorkspace(localCoreClient)
         const session = reuseWorkspaceSession
           ? await localCoreClient.ensureWorkspaceSession({ workspaceId: resolvedWorkspaceId, channelId, modelId })
-          : await localCoreClient.createSession({ useCoreDefaults: true, title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
+          : await localCoreClient.createSession({ useCoreDefaults: true, runtime: 'pi', title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
         if (getCurrentCoreTargetId() !== 'local' || getLocalCoreClient() !== localCoreClient || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，忽略旧会话创建响应')
         // 与桌面会话一致：创建后即建镜像群；关闭镜像时内部 no-op。
+        assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
         ensureCoreSessionMirror(session as AgentSessionMeta)
         return session as AgentSessionMeta
       }
-      // 只有未接管的旧桌面链解析桌面默认配置；空串视为未选择，交给会话创建统一兜底。
-      const workspaceSlug = workspaceId ? getAgentWorkspace(workspaceId)?.slug : undefined
+      // 桌面首次启动或切换模式时，渲染层可能尚未恢复工作区。先确定归属再选预设，不能落到主目录。
+      if (!workspaceId) {
+        const visible = listAgentWorkspaces().filter(workspace => !workspace.archived)
+        const savedId = getSettings().agentWorkspaceId
+        workspaceId = (visible.find(workspace => workspace.id === savedId)
+          ?? visible.find(workspace => workspace.slug === 'default') ?? visible[0])?.id
+        if (!workspaceId) throw new Error('当前没有可用工作区，请先创建工作区')
+      }
+      const workspaceSlug = getAgentWorkspace(workspaceId)?.slug
       const effectivePresetId = presetId?.trim() || getDefaultPresetId(workspaceSlug) || undefined
-      const session = createAgentSession(title, channelId, workspaceId, modelId, getSettings().agentRuntime ?? DEFAULT_AGENT_RUNTIME, false, effectivePresetId)
+      const session = createAgentSession(title, channelId, workspaceId, modelId, DEFAULT_AGENT_RUNTIME, false, effectivePresetId)
       feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
         console.error('[飞书 Session 镜像] 新会话建群失败:', error)
       })
@@ -2520,7 +2526,7 @@ export function registerIpcHandlers(): void {
         return session as AgentSessionMeta
       }
       if (!getAgentWorkspace(workspaceId)) throw new Error('项目不存在')
-      return ensureProjectDraftAgentSession(workspaceId, channelId, modelId, getSettings().agentRuntime ?? DEFAULT_AGENT_RUNTIME)
+      return ensureProjectDraftAgentSession(workspaceId, channelId, modelId, DEFAULT_AGENT_RUNTIME)
     },
   )
 
@@ -3069,13 +3075,16 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_PREPARE, async (event, input: import('@profer/shared').PrepareRewindPlanInput, scope?: { targetId: string; generation: number }) => {
     assertSensitiveAgentIpcSender(event)
     if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
-    const core = await invokeCoreNative(input.sessionId, 'rewind_prepare', input).catch((error: unknown) => {
+    try {
+      const core = await invokeCoreNative(input.sessionId, 'rewind_prepare', input)
+      if (core) return core.result
+      return await prepareAgentRewind(input, { kind: 'desktop' })
+    } catch (error) {
+      // Electron 不传递自定义错误字段；两个宿主都要保留允许只回退对话的错误码。
       const code = (error as { code?: string })?.code
       if (code === 'CAPABILITY_UNAVAILABLE' || code === 'EVIDENCE_UNAVAILABLE') throw new Error(`${code}: ${String(error)}`)
       throw error
-    })
-    if (core) return core.result
-    return prepareAgentRewind(input, { kind: 'desktop' })
+    }
   })
   ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_REFINE, async (event, input: import('@profer/shared').RefineRewindPlanInput, scope?: { targetId: string; generation: number }) => {
     assertSensitiveAgentIpcSender(event)
@@ -3801,7 +3810,7 @@ export function registerIpcHandlers(): void {
         }
         assertCurrent()
         if (!currentSession) throw new Error('远程 Agent 会话不存在')
-        if (currentSession.agentRuntime !== 'pi' && currentSession.agentRuntime !== 'claude') throw new Error('远程Core不支持此Agent runtime')
+        assertPiExecution(input.agentRuntime, classifyAgentHistory(currentSession.agentRuntime))
         // 单轮能力检查通过后再启动镜像，避免不兼容的 Core 留下空卡片。
         const beforeSend = async () => {
           registerWebContents(input.sessionId, event.sender)
@@ -3821,6 +3830,9 @@ export function registerIpcHandlers(): void {
       }
       await coordinateAgentSend(input, {
         getSession: getAgentSessionMeta,
+        bindFirstModel: (id, channelId, modelId) => {
+          if (!getLocalCoreClient() && !isLocalCoreEnabled()) updateAgentSessionUiMeta(id, { channelId, modelId })
+        },
         workspaceExists: (workspaceId) => Boolean(getAgentWorkspace(workspaceId)),
         getChannel: getChannelById,
         validatePreset: (session) => {
@@ -4289,30 +4301,20 @@ export function registerIpcHandlers(): void {
       if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) {
         throw new Error('Agent 会话标识无效')
       }
-      if (!isAgentRuntime(runtime)) throw new Error(`无效的 Agent runtime: ${String(runtime)}`)
-      const core = await routeSessionMetaToCore(sessionId, { agentRuntime: runtime })
-      if (core) return core
+      // 兼容旧客户端的幂等调用。不能把修改请求发给仍允许重绑的旧 Core。
+      if (runtime !== 'pi') throw new Error('不支持指定的执行引擎，请新建 Pi 会话。')
+      const route = resolveSessionCoreRoute(sessionId)
+      if (route) {
+        const generation = getCoreTargetGeneration()
+        const current = (await route.client.listSessions({ includeArchived: true })).find(item => item.id === route.sessionId)
+        if (!current || getCoreTargetGeneration() !== generation || resolveSessionCoreRoute(sessionId)?.client !== route.client) throw new Error('Core 会话不可用或目标已切换')
+        assertPiExecution(runtime, classifyAgentHistory(current.agentRuntime))
+        return route.coreId ? projectCoreSessionMeta(current, route.coreId) : current as AgentSessionMeta
+      }
       const current = getAgentSessionMeta(sessionId)
       if (!current) throw new Error(`Agent 会话不存在: ${sessionId}`)
-      if (normalizeAgentRuntime(current.agentRuntime) === runtime) return current
-      if (!canSelectAgentSessionRuntime(current)) throw new Error(AGENT_SESSION_RUNTIME_LOCKED_MESSAGE)
-      if (isAgentSessionActive(sessionId)) throw new Error('Agent 已开始运行，内核选择已固定')
-
-      // 仅空会话可选内核；设置写入失败时还原选择，保持 revision 单调。
-      const previousRuntime = snapshotAgentRuntimeMeta(current)
-      const updated = updateAgentSessionMeta(sessionId, { agentRuntime: runtime })
-      try {
-        updateSettings({ agentRuntime: runtime })
-        publishAgentSessionProjection(updated)
-        return updated
-      } catch (error) {
-        // 回滚空会话的内核选择，主进程 guard 不允许回滚已经开始运行的会话。
-        try {
-          const restored = restoreAgentRuntimeMeta(sessionId, previousRuntime)
-          publishAgentSessionProjection(restored)
-        } catch { /* 保留原始设置错误 */ }
-        throw error
-      }
+      assertPiExecution(runtime, classifyAgentHistory(current.agentRuntime))
+      return current
     },
   )
 

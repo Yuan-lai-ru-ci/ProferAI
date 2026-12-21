@@ -1,4 +1,4 @@
-import { isAgentRuntime, isProferPermissionMode, type AgentSessionMeta, type AgentSessionUiAction } from '@profer/shared'
+import { assertPiExecution, isProferPermissionMode, type AgentSessionMeta, type AgentSessionUiAction } from '@profer/shared'
 import { projectSdkMessageForPocket, projectSdkMessagesToPocketView } from './pocket-agent-projection'
 import type { CoreClient } from './core-client'
 
@@ -29,7 +29,8 @@ export async function routePocketSessionToCore(input: Record<string, unknown>, d
       for (const field of ['title', 'workspaceId', 'channelId', 'modelId', 'presetId'] as const) {
         if (input[field] !== undefined && (typeof input[field] !== 'string' || !input[field].trim())) throw new Error(`无效的会话创建字段：${field}`)
       }
-      if (input.runtime !== undefined && !isAgentRuntime(input.runtime)) throw new Error('无效的Agent runtime')
+      // 单引擎：显式旧引擎/未知值在发出任何 Core 请求前拒绝；只接受显式 pi 兼容旧端。
+      const runtime = assertPiExecution(input.runtime)
       if (input.permissionMode !== undefined && (typeof input.permissionMode !== 'string' || !isProferPermissionMode(input.permissionMode))) throw new Error('无效的权限模式')
       const workspaceId = input.workspaceId as string | undefined
       if (workspaceId?.startsWith('core:')) throw new Error('工作区不属于本地Core')
@@ -40,7 +41,7 @@ export async function routePocketSessionToCore(input: Record<string, unknown>, d
       } else {
         meta = await core.createSession({ useCoreDefaults: true, title: input.title as string | undefined, workspaceId,
           channelId: input.channelId as string | undefined, modelId: input.modelId as string | undefined, presetId: input.presetId as string | undefined,
-          runtime: input.runtime as 'claude' | 'pi' | undefined, permissionMode: input.permissionMode as AgentSessionMeta['permissionMode'] })
+          runtime, permissionMode: input.permissionMode as AgentSessionMeta['permissionMode'] })
       }
       current()
       const item = deps.sessionItem(meta as AgentSessionMeta)
@@ -154,8 +155,9 @@ export async function routePocketSessionToCore(input: Record<string, unknown>, d
         if (input.channelId === undefined && input.modelId !== undefined) throw new Error('模型必须绑定到有效渠道')
         patch.channelId = input.channelId as string | undefined; patch.modelId = input.modelId as string | undefined; break
       case 'update_session_runtime':
-        if (!isAgentRuntime(input.runtime)) throw new Error('无效的Agent runtime')
-        patch.agentRuntime = input.runtime; break
+        // 旧 IPC 仅允许与当前 Pi 同值的幂等重声明；不同引擎/未知值不改绑，交 Core 权威拒绝。
+        assertPiExecution(input.runtime)
+        patch.agentRuntime = 'pi'; break
       case 'update_permission_mode':
         if (typeof input.mode !== 'string' || !isProferPermissionMode(input.mode)) throw new Error('无效的权限模式')
         patch.permissionMode = input.mode; break

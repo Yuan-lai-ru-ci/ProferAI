@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
-import { AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError } from '@profer/shared'
+import { AgentExecutionRejectedError, AgentRunAlreadyActiveError } from '@profer/shared'
 import type { AgentRuntimeAdapter, AgentRuntimeCallbacks, AgentRuntimeQuery } from './contract'
 import type { AgentRunOutcome } from './events'
 import { AgentRuntimeCoordinator } from './coordinator'
@@ -32,7 +32,7 @@ describe('AgentRuntimeCoordinator headless host', () => {
   test('claims synchronous ownership, persists messages, emits lifecycle and returns terminal outcome', async () => {
     const events: AgentRuntimeEvent[] = []
     const messages: unknown[] = []
-    const meta = { id: 'headless-session', title: 'fixture' } as never
+    const meta = { id: 'headless-session', title: 'fixture', agentRuntime: 'pi' } as never
     const coordinator = new AgentRuntimeCoordinator({
       adapters: {
         pi: adapter(async (_input, callbacks) => {
@@ -411,7 +411,7 @@ describe('AgentRuntimeCoordinator headless host', () => {
     await expect(coordinator.run(query).promise).resolves.toEqual({ status: 'completed' })
   })
 
-  test('Given SessionPort 未提供 lockRuntime When 会话已绑定另一内核 Then 核心独立拒绝 mismatch', async () => {
+  test('Given SessionPort 未提供 lockRuntime When 会话已绑定旧 Claude 历史 Then 核心在 claim 前以 Pi 准入拒绝', async () => {
     let starts = 0
     const messages: unknown[] = []
     const events: AgentRuntimeEvent[] = []
@@ -427,7 +427,7 @@ describe('AgentRuntimeCoordinator headless host', () => {
       },
     })
     await expect(coordinator.run({ ...query, persistedUserMessage: { type: 'user', message: { content: [] }, parent_tool_use_id: null } as never }).promise)
-      .rejects.toBeInstanceOf(AgentSessionRuntimeMismatchError)
+      .rejects.toBeInstanceOf(AgentExecutionRejectedError)
     expect(starts).toBe(0)
     expect(messages).toEqual([])
     expect(events).toEqual([])
@@ -435,7 +435,7 @@ describe('AgentRuntimeCoordinator headless host', () => {
     expect(coordinator.ownership.ownerCount()).toBe(0)
   })
 
-  test('Given SessionPort 提供 lockRuntime When 请求内核与会话绑定不同 Then 仍由端口在写盘前拒绝', async () => {
+  test('Given SessionPort 提供 lockRuntime When 会话是旧 Claude 历史 Then 准入先于端口锁定拒绝，端口与写盘都不被触达', async () => {
     let starts = 0
     const lockAttempts: Array<{ runtime: string; accepted: boolean }> = []
     const coordinator = new AgentRuntimeCoordinator({
@@ -445,16 +445,16 @@ describe('AgentRuntimeCoordinator headless host', () => {
           getMeta: () => ({ id: 'headless-session', title: 'fixture', agentRuntime: 'claude' }) as never,
           lockRuntime: (_id, runtime) => {
             lockAttempts.push({ runtime, accepted: false })
-            throw new AgentSessionRuntimeMismatchError('claude', runtime)
+            throw new Error(`端口仍拒绝 ${runtime}`)
           },
           appendMessages: () => undefined,
           updateMeta: () => undefined,
         },
       },
     })
-    await expect(coordinator.run(query).promise).rejects.toBeInstanceOf(AgentSessionRuntimeMismatchError)
-    // 端口存在时判定权归端口（保留 lockRuntime 的写盘失败等其它语义），核心不抢先拒绝。
-    expect(lockAttempts).toEqual([{ runtime: 'pi', accepted: false }])
+    await expect(coordinator.run(query).promise).rejects.toBeInstanceOf(AgentExecutionRejectedError)
+    // 旧 Claude 历史只读：核心在 claim 与 lockRuntime 之前拒绝，不给端口写盘机会。
+    expect(lockAttempts).toEqual([])
     expect(starts).toBe(0)
     expect(coordinator.ownership.ownerCount()).toBe(0)
   })
@@ -1014,7 +1014,25 @@ describe('AgentRuntimeCoordinator headless host', () => {
 })
 
 describe('AgentRuntimeCoordinator Run ledger', () => {
-  for (const runtime of ['pi', 'claude'] as const) {
+  test('Given 显式 claude 普通运行 When 只有 Pi 引擎可用 Then 在 claim 与账本前拒绝，不产生业务 Run', async () => {
+    const { ledger, finishes } = ledgerFixture()
+    let starts = 0
+    const coordinator = new AgentRuntimeCoordinator({
+      runLedger: ledger,
+      createRunContext: () => ({ trigger: runTrigger, executorRef: 'trusted-agent' }),
+      adapters: { claude: { runtime: 'claude', query: async () => { starts += 1; return { status: 'completed' as const } } } },
+    })
+    await expect(coordinator.run({ ...query, runtime: 'claude', runId: 'business-run', ownershipToken: 'execution-owner' }).promise)
+      .rejects.toBeInstanceOf(AgentExecutionRejectedError)
+    expect(starts).toBe(0)
+    expect(ledger.get('business-run')).toBeUndefined()
+    expect(ledger.list()).toHaveLength(0)
+    expect(finishes()).toBe(0)
+    expect(coordinator.ownership.ownerCount()).toBe(0)
+  })
+
+  {
+    const runtime = 'pi' as const
     test(`Given ${runtime} 普通运行无 Task When 准备后启动 Then queued/running/completed 对应同一业务 Run`, async () => {
       const { ledger, port, finishes } = ledgerFixture()
       const phases: string[] = []
@@ -1302,7 +1320,26 @@ describe('AgentRuntimeCoordinator Run ledger', () => {
 function meta() { return { id: 'headless-session', title: 'fixture' } as never }
 
 describe('coordinator Run 来源与追加输入', () => {
-  for (const runtime of ['pi', 'claude'] as const) {
+  test('claude: 显式旧引擎请求在准入阶段拒绝，不发布 Run 与消息', async () => {
+    const { ledger } = ledgerFixture()
+    const persisted: import('@profer/shared').SDKMessage[] = []
+    let prepared = 0
+    const coordinator = new AgentRuntimeCoordinator({
+      runLedger: ledger,
+      adapters: { claude: { runtime: 'claude', query: async () => { prepared += 1; return { status: 'completed' as const } } } },
+      ports: { sessions: { getMeta: () => undefined, appendMessages: (_id, messages) => { persisted.push(...messages) }, updateMeta: () => undefined } },
+    })
+    await expect(coordinator.run({
+      ...query, runtime: 'claude', context: { trigger: { ...runTrigger, id: 'origin-claude', actor: { type: 'automation' as const, id: 'schedule' } } },
+      persistedUserMessage: { type: 'user', uuid: 'original-user', message: { content: [{ type: 'text', text: 'input' }] } } as never,
+    }).promise).rejects.toBeInstanceOf(AgentExecutionRejectedError)
+    expect(prepared).toBe(0)
+    expect(persisted).toEqual([])
+    expect(ledger.list()).toHaveLength(0)
+  })
+
+  {
+    const runtime = 'pi' as const
     test(`${runtime}: 准入后、资源加载前发布真实 Run，输入与输出保留稳定作者`, async () => {
       const { ledger } = ledgerFixture()
       const persisted: import('@profer/shared').SDKMessage[] = []
@@ -1623,4 +1660,81 @@ describe('桌面后台通道', () => {
       expect(ownership.getSessionRunState(id)).toBe('idle')
     })
   }
+})
+
+describe('Pi 单引擎执行准入', () => {
+  interface AdmissionProbe { starts: number; persistCalls: number; lockCalls: number; metaWrites: number }
+  function admissionFixture(boundRuntime: unknown, hasSession = true) {
+    const probe: AdmissionProbe = { starts: 0, persistCalls: 0, lockCalls: 0, metaWrites: 0 }
+    const events: AgentRuntimeEvent[] = []
+    const adapter = (runtime: 'pi' | 'claude'): AgentRuntimeAdapter => ({
+      runtime,
+      stream: () => { probe.starts += 1; return (async function* () { yield { type: 'result', subtype: 'success' } as never })() },
+      query: async () => ({ status: 'completed' }),
+    })
+    const coordinator = new AgentRuntimeCoordinator({
+      adapters: { pi: adapter('pi'), claude: adapter('claude') },
+      ports: {
+        sessions: {
+          getMeta: () => hasSession
+            ? ({ id: 'headless-session', title: 'fixture', ...(boundRuntime !== undefined ? { agentRuntime: boundRuntime } : {}) }) as never
+            : undefined,
+          appendMessages: () => { probe.persistCalls += 1 },
+          enqueueMessages: () => { probe.persistCalls += 1 },
+          updateMeta: () => { probe.metaWrites += 1 },
+          lockRuntime: () => { probe.lockCalls += 1; return { id: 'headless-session', title: 'fixture' } as never },
+        },
+        host: { emit: event => { events.push(event) } },
+      },
+    })
+    return { coordinator, probe, events }
+  }
+
+  test('Given 显式 Claude 请求 When 即使注册了 Claude 适配器 Then 仍以 Pi 执行准入拒绝且不广播假终态', async () => {
+    const { coordinator, probe, events } = admissionFixture('pi')
+    const handle = coordinator.run({ ...query, runtime: 'claude', persistedUserMessage: { type: 'user', message: { content: [] }, parent_tool_use_id: null } as never })
+    const error = await handle.promise.then(() => undefined, (reason: unknown) => reason)
+    expect(error).toBeInstanceOf(AgentExecutionRejectedError)
+    expect((error as AgentExecutionRejectedError).code).toBe('AGENT_EXECUTION_REJECTED')
+    expect(coordinator.isRunning(query.sessionId)).toBe(false)
+    expect(coordinator.ownership.ownerCount()).toBe(0)
+    expect(probe).toEqual({ starts: 0, persistCalls: 0, lockCalls: 0, metaWrites: 0 })
+    expect(events).toEqual([])
+  })
+
+  test('Given 存量历史为 Claude、未知值或来源不明 When 请求以 Pi 运行 Then 只读拒绝且不抢占、不落盘', async () => {
+    for (const boundRuntime of ['claude', 'legacy', null]) {
+      const { coordinator, probe, events } = admissionFixture(boundRuntime)
+      const handle = coordinator.run({ ...query, persistedUserMessage: { type: 'user', message: { content: [] }, parent_tool_use_id: null } as never })
+      const error = await handle.promise.then(() => undefined, (reason: unknown) => reason)
+      expect(error).toBeInstanceOf(AgentExecutionRejectedError)
+      expect((error as AgentExecutionRejectedError).code).toBe('AGENT_EXECUTION_REJECTED')
+      expect(coordinator.ownership.ownerCount()).toBe(0)
+      expect(probe).toEqual({ starts: 0, persistCalls: 0, lockCalls: 0, metaWrites: 0 })
+      expect(events).toEqual([])
+    }
+  })
+
+  test('Given 无会话记录或绑定 Pi 的会话 When 请求省略或显式 Pi Then 正常执行', async () => {
+    const cases: Array<{ boundRuntime: unknown; hasSession: boolean; requested?: 'pi' }> = [
+      { boundRuntime: undefined, hasSession: false },
+      { boundRuntime: undefined, hasSession: false, requested: 'pi' },
+      { boundRuntime: 'pi', hasSession: true },
+      { boundRuntime: 'pi', hasSession: true, requested: 'pi' },
+    ]
+    for (const { boundRuntime, hasSession, requested } of cases) {
+      const { coordinator, probe } = admissionFixture(boundRuntime, hasSession)
+      await expect(coordinator.run({ ...query, ...(requested !== undefined ? { runtime: requested } : {}) }).promise).resolves.toMatchObject({ status: 'completed' })
+      expect(probe.starts).toBe(1)
+      expect(coordinator.ownership.ownerCount()).toBe(0)
+    }
+  })
+
+  test('Given 有会话记录但 agentRuntime 缺省 When 未核实原生归属 Then 不得套用新建默认值执行', async () => {
+    const { coordinator, probe, events } = admissionFixture(undefined, true)
+    const error = await coordinator.run({ ...query }).promise.then(() => undefined, (reason: unknown) => reason)
+    expect(error).toBeInstanceOf(AgentExecutionRejectedError)
+    expect(probe.starts).toBe(0)
+    expect(events).toEqual([])
+  })
 })

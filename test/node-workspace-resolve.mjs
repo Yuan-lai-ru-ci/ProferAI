@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 registerHooks({ load(url, context, next) {
   if (url.startsWith('file:') && /\.m?ts$/.test(url)) {
     const { outputText } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } })
-    return { format: 'module', source: (url.endsWith('/apps/core/src/runtime.ts') ? `const require = createRequire(import.meta.url);\n` : '') + outputText, shortCircuit: true }
+    return { format: 'module', source: (url.endsWith('/apps/core/src/runtime.ts') ? `import { createRequire as createTestRequire } from 'node:module'; const require = createTestRequire(import.meta.url);\n` : '') + outputText, shortCircuit: true }
   }
   return next(url, context)
 }, resolve(specifier, context, next) {
