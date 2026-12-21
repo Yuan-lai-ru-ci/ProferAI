@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { getAgentRuntimePlanMode } from './agent-runtime-plan-mode'
 import { resolveEffectivePermissionMode } from '@profer/shared'
 import { resolveSessionDelegationPermissionCap, resolveSessionPermissionOptions } from './agent-session-permission-policy'
@@ -70,7 +69,8 @@ import {
   configureSessionPersistenceStatusPublisher,
   getAgentSessionMeta,
   getAgentSessionMessages,
-  appendAgentMessage,
+  appendSDKMessages,
+  createBackgroundTaskNoticeMessage,
   setAgentSessionActiveChecker,
   updateAgentSessionMeta,
   resolveAgentSessionCwd,
@@ -126,10 +126,12 @@ function writeDetachedBackgroundNotice(sessionId: string, content: string, profe
     writtenBackgroundNotices.add(key)
     if (writtenBackgroundNotices.size > 2048) writtenBackgroundNotices.delete(writtenBackgroundNotices.values().next().value!)
   }
-  const message: AgentMessage = { id: randomUUID(), role: 'status', content, createdAt: Date.now(), ...(proferFileChanges?.length ? { proferFileChanges } : {}) }
-  appendAgentMessage(sessionId, message)
+  const sdkMessage = createBackgroundTaskNoticeMessage(content, proferFileChanges)
+  // 后台命令通知必须按 SDK 系统消息落盘：旧格式 role='status' 读回会被 convertLegacyMessage
+  // 当成 assistant error，正常输出整段显示成红字。
+  appendSDKMessages(sessionId, [sdkMessage])
   setAgentSessionUnread(sessionId, true)
-  eventBus.emit(sessionId, { kind: 'sdk_message', message: { type: 'system', subtype: 'background_task_notice', uuid: message.id, content: [content], _createdAt: message.createdAt, ...(proferFileChanges?.length ? { proferFileChanges } : {}) } as unknown as import('@profer/shared').SDKMessage })
+  eventBus.emit(sessionId, { kind: 'sdk_message', message: sdkMessage })
 }
 
 /** 订阅任意会话的运行结束（含桌面与 headless 入口），回传本轮发起者。返回取消函数。 */

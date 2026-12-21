@@ -1441,6 +1441,21 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
   }
 }
 
+/** 后台命令/常驻服务完成通知的 SDK 系统消息形态（写盘与实时广播共用）。 */
+export function createBackgroundTaskNoticeMessage(
+  content: string,
+  proferFileChanges?: Array<{ path: string; source: string }>,
+): SDKMessage {
+  return {
+    type: 'system',
+    subtype: 'background_task_notice',
+    uuid: randomUUID(),
+    content: [content],
+    _createdAt: Date.now(),
+    ...(proferFileChanges?.length ? { proferFileChanges } : {}),
+  } as unknown as SDKMessage
+}
+
 /** 桌面端 Agent 会话懒加载单页消息数（首次只取尾部，触顶/按钮加载更早） */
 export const DESKTOP_AGENT_PAGE_SIZE = 60
 
@@ -1636,13 +1651,15 @@ function convertLegacyMessage(legacy: AgentMessage): SDKMessage {
     } as unknown as SDKMessage
   }
 
-  if (legacy.role === 'status' && legacy.proferFileChanges?.length) {
+  if (legacy.role === 'status' && (legacy.proferFileChanges?.length || legacy.errorCode === undefined)) {
+    // 后台命令完成通知（含修复前误写成 role='status' 的历史通知）：旧错误卡一定带 errorCode，
+    // 无 errorCode 的 status 是通知，不能当成 assistant error 显示。
     return {
       type: 'system',
       subtype: 'background_task_notice',
       uuid: legacy.id,
       content: [legacy.content],
-      proferFileChanges: legacy.proferFileChanges,
+      ...(legacy.proferFileChanges?.length ? { proferFileChanges: legacy.proferFileChanges } : {}),
       _legacy: true,
       _createdAt: legacy.createdAt,
     } as unknown as SDKMessage

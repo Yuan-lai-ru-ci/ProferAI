@@ -45,6 +45,20 @@ export function convertLegacyMessage(legacy: AgentMessage): SDKMessage {
     } as unknown as SDKMessage
   }
 
+  if (legacy.role === 'status' && (legacy.proferFileChanges?.length || legacy.errorCode === undefined)) {
+    // 后台命令完成通知（含修复前误写成 role='status' 的历史通知）：旧错误卡一定带 errorCode，
+    // 无 errorCode 的 status 是通知，不能当成 assistant error 显示。
+    return {
+      type: 'system',
+      subtype: 'background_task_notice',
+      uuid: legacy.id,
+      content: [legacy.content],
+      ...(legacy.proferFileChanges?.length ? { proferFileChanges: legacy.proferFileChanges } : {}),
+      _legacy: true,
+      _createdAt: legacy.createdAt,
+    } as unknown as SDKMessage
+  }
+
   if (legacy.role === 'status') {
     // 错误消息转换为 assistant error 格式
     return {
