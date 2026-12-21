@@ -41,7 +41,7 @@ import {
   automationToDraft,
   type AutomationDraft,
 } from '@/atoms/automation-atoms'
-import { agentWorkspacesAtom, agentSessionsAtom, agentChannelIdsAtom, currentAgentWorkspaceIdAtom } from '@/atoms/agent-atoms'
+import { agentWorkspacesAtom, agentSessionsAtom, currentAgentWorkspaceIdAtom } from '@/atoms/agent-atoms'
 import { getVisibleAgentWorkspaces } from '@/lib/product-feature-flags'
 import { activeSessionIdAtom } from '@/atoms/tab-atoms'
 import { activeViewAtom } from '@/atoms/active-view'
@@ -53,8 +53,8 @@ import type {
   AutomationRun,
   AutomationFeishuDestination,
 } from '@profer/shared'
-import type { AgentPreset, AgentRuntime } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, DEFAULT_PRESET_ID } from '@profer/shared'
+import type { AgentPreset } from '@profer/shared'
+import { DEFAULT_PRESET_ID } from '@profer/shared'
 import { selectableAgentPresets } from '@/components/agent/preset-selector-utils'
 
 import {
@@ -156,7 +156,6 @@ export function AutomationFormView(): React.ReactElement | null {
   const allWorkspaces = useAtomValue(agentWorkspacesAtom)
   const workspaces = React.useMemo(() => getVisibleAgentWorkspaces(allWorkspaces), [allWorkspaces])
   const automations = useAtomValue(automationsAtom)
-  const agentChannelIds = useAtomValue(agentChannelIdsAtom)
   const [agentSessions, setAgentSessions] = useAtom(agentSessionsAtom)
   const activeSessionId = useAtomValue(activeSessionIdAtom)
   const currentAgentWorkspaceId = useAtomValue(currentAgentWorkspaceIdAtom)
@@ -240,7 +239,9 @@ export function AutomationFormView(): React.ReactElement | null {
   const routeToCheck = follows ? defaultRoute : form?.channelId && form.modelId
     ? { channelId: form.channelId, modelId: form.modelId } : undefined
   const checking = !!routeToCheck && !channels && !preferenceError
-  const unavailable = form && !waiting && (routeToCheck ? available(routeToCheck, form.agentRuntime) === false : follows)
+  // 旧任务引擎未声明 pi（旧 claude 或缺省）一律不可执行，需显式改用 Pi；其余按 Pi 的模型资格判定。
+  const legacyEngine = !!form && form.agentRuntime !== 'pi'
+  const unavailable = form && !waiting && (legacyEngine || (routeToCheck ? available(routeToCheck, 'pi') === false : follows))
   const blocked = waiting || checking || unavailable || formScope.current !== scope
   React.useEffect(() => {
     if (!formState.open || !form?.workspaceId || form.bindToSession || !preferences || !workspace) return
@@ -557,6 +558,8 @@ export function AutomationFormView(): React.ReactElement | null {
   const compatibleBoundSessions = agentSessions.filter((session) =>
     session.workspaceId === form.workspaceId && session.channelId && session.modelId && !session.archived
     && !session.draft && !session.sourceDelegationId && !session.parentSessionId
+    // 单引擎：只允许绑定 Pi 会话；旧 Claude / 未声明引擎的历史会话只读，不得再作为执行目标。
+    && session.agentRuntime === 'pi'
     && (!session.permissionMode || session.permissionMode === 'bypassPermissions'),
   )
   const mode = form.bindToSession ? 'bind' : form.sessionMode
@@ -1092,7 +1095,8 @@ export function AutomationFormView(): React.ReactElement | null {
                 const target = compatibleBoundSessions.find((session) => session.id === id)
                 if (target?.channelId && target.modelId) update({ boundSessionId: id, bindingPending: true,
                   modelPolicy: 'fixed', channelId: target.channelId, modelId: target.modelId,
-                  agentRuntime: target.agentRuntime ?? DEFAULT_AGENT_RUNTIME, presetId: target.presetId })
+                  // 绑定只允许 Pi 会话（候选已过滤），引擎写 Pi 而不把旧值带回来。
+                  agentRuntime: 'pi', presetId: target.presetId })
               }}>
                 <SelectTrigger><SelectValue placeholder="选择目标会话" /></SelectTrigger>
                 <SelectContent>
@@ -1114,24 +1118,25 @@ export function AutomationFormView(): React.ReactElement | null {
             <p className="text-xs text-muted-foreground">{{ daily: '跨日或上下文占用达到 70% 时新建。', reuse: '跨天延续任务会话，配置不兼容时新建。', fresh: '不带入旧对话，保留运行记录。', bind: '沿用会话配置，忙碌时排队。切换模式可解除绑定。' }[mode]}</p>
           </div>
 
-          {/* 运行时决定模型协议，切换时清空旧模型，避免把 Claude 模型带给 Pi（或反向）。 */}
+          {/* Pi 是唯一执行内核：不再提供引擎选择；旧任务的 Claude 字段只读保留，保存前需显式改用 Pi。 */}
           <div className="flex flex-col gap-2">
             <Label>运行时</Label>
-            <Select
-              disabled={form.bindToSession}
-              value={form.agentRuntime}
-              onValueChange={(value) => {
-                const agentRuntime = value as AgentRuntime
-                if (agentRuntime === form.agentRuntime) return
-                update({ agentRuntime, modelPolicy: 'fixed', channelId: '', modelId: undefined })
-              }}
-            >
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="claude">Claude</SelectItem>
-                <SelectItem value="pi">Pi</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground" data-automation-runtime={form.agentRuntime ?? 'unset'}>
+              <span className="shrink-0">Pi</span>
+              <span className="min-w-0 flex-1">唯一执行内核</span>
+            </div>
+            {legacyEngine && (
+              <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <span className="min-w-0 flex-1 break-words">{form.agentRuntime === 'claude' ? '此任务保存时使用已退役的 Claude 引擎' : '此旧任务未声明执行引擎'}，不能继续派发。改用 Pi 后需重新选择模型。</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={form.bindToSession}
+                  onClick={() => update({ agentRuntime: 'pi', modelPolicy: 'fixed', channelId: '', modelId: undefined })}
+                >改用 Pi</Button>
+              </div>
+            )}
           </div>
 
           {/* 选择模型（Claude 仅显示 Agent 兼容渠道；Pi 使用 OpenAI 协议模型）。 */}
@@ -1141,8 +1146,8 @@ export function AutomationFormView(): React.ReactElement | null {
             {waiting && !preferenceError && <p role="status" className="text-xs text-muted-foreground">正在加载执行偏好…</p>}
             {checking && <p role="status" className="text-xs text-muted-foreground">正在核对模型目录…</p>}
             {unavailable && (form.bindToSession
-              ? <p role="alert" className="text-xs text-destructive">绑定会话的模型不可用。请更换执行会话，或先解除绑定再选择模型。</p>
-              : <ModelRecovery scope="automation" channels={channels} runtime={form.agentRuntime} original={routeToCheck}
+              ? <p role="alert" className="text-xs text-destructive">绑定会话的模型不可用（或绑定的是旧 Claude 会话）。请更换执行会话，或先解除绑定再选择模型。</p>
+              : <ModelRecovery scope="automation" channels={channels} runtime="pi" original={routeToCheck}
                   preferred={follows ? snapshot?.preferences.automationModel : defaultRoute}
                   onChoose={route => update({ ...route, modelPolicy: 'fixed' })} />)}
             <Select disabled={form.bindToSession} value={form.modelPolicy ?? 'fixed'}
@@ -1155,30 +1160,15 @@ export function AutomationFormView(): React.ReactElement | null {
                 <SelectItem value="fixed">{form.bindToSession ? '沿用会话' : '固定模型'}</SelectItem>
               </SelectContent>
             </Select>
-            {coreTarget.currentId === 'local' && form.agentRuntime === 'claude' && agentChannelIds.length === 0 ? (
-              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-foreground">
-                <Settings size={14} className="shrink-0" />
-                <span>尚未启用任何 Agent 兼容渠道</span>
-                <button
-                  type="button"
-                  className="ml-auto text-xs underline underline-offset-2 hover:text-foreground transition-colors"
-                  onClick={() => {
-                    setSettingsTab('channels')
-                    setSettingsOpen(true)
-                  }}
-                >
-                  前往渠道设置
-                </button>
-              </div>
-            ) : (
+            {!legacyEngine && (
               <ModelSelector
-                filterChannelIds={coreTarget.currentId !== 'local' || form.agentRuntime === 'pi' ? undefined : agentChannelIds}
+                filterChannelIds={undefined}
                 disabled={form.bindToSession || form.modelPolicy === 'workspace'}
                 externalSelectedModel={selectedModel}
                 showChannelInTrigger
-                preferredProtocol={form.agentRuntime === 'pi' ? 'openai' : 'anthropic'}
+                preferredProtocol="openai"
                 strictProtocolFilter
-                runtime={form.agentRuntime}
+                runtime="pi"
                 onModelSelect={(opt) => update({ modelPolicy: 'fixed', channelId: opt.channelId, modelId: opt.modelId })}
               />
             )}
@@ -1196,10 +1186,10 @@ export function AutomationFormView(): React.ReactElement | null {
               </SelectContent>
             </Select>
             {childMode === 'fixed' && <ModelSelector
-              filterChannelIds={coreTarget.currentId !== 'local' || form.agentRuntime === 'pi' ? undefined : agentChannelIds}
+              filterChannelIds={undefined}
               externalSelectedModel={form.childModelPolicy?.mode === 'fixed' ? form.childModelPolicy.route : null}
-              showChannelInTrigger runtime={form.agentRuntime} strictProtocolFilter
-              preferredProtocol={form.agentRuntime === 'pi' ? 'openai' : 'anthropic'}
+              showChannelInTrigger runtime="pi" strictProtocolFilter
+              preferredProtocol="openai"
               onModelSelect={({ channelId, modelId }) => update({ childPending: false, childModelPolicy: { mode: 'fixed', route: { channelId, modelId } } })}
             />}
           </div>
@@ -1378,7 +1368,7 @@ export function AutomationFormView(): React.ReactElement | null {
         {/* 底部运行一次按钮 */}
         <div className="flex-shrink-0 px-4 py-6 border-t border-border/50 bg-content-area">
           <div className="mb-3 text-xs leading-5 text-muted-foreground">
-            <p className="truncate">{workspaceOptions.find(item => item.id === form.workspaceId)?.name ?? '请选择工作区'} · {form.agentRuntime} · {form.bindToSession ? compatibleBoundSessions.find(s => s.id === form.boundSessionId)?.title ?? '目标不可用' : sessionLabels[mode]}</p>
+            <p className="truncate">{workspaceOptions.find(item => item.id === form.workspaceId)?.name ?? '请选择工作区'} · {legacyEngine ? (form.agentRuntime === 'claude' ? '旧 Claude 引擎（待改用 Pi）' : '未声明引擎（待改用 Pi）') : 'Pi'} · {form.bindToSession ? compatibleBoundSessions.find(s => s.id === form.boundSessionId)?.title ?? '目标不可用' : sessionLabels[mode]}</p>
             <p className="truncate">{form.channelId || '待选渠道'} · {form.modelId || '待选模型'}{form.modelPolicy === 'workspace' && '（跟随工作区）'}</p>
             {linkedCreation && <p>无人值守执行 · {form.scheduleType === 'once' && form.scheduledAt ? new Date(form.scheduledAt).toLocaleString() : '按所选频率调度'}</p>}
           </div>

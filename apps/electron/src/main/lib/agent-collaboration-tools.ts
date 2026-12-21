@@ -17,7 +17,7 @@ import type {
   ProferPermissionMode,
   SDKMessage,
 } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, filterDisabledTools } from '@profer/shared'
+import { DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import {
   DelegationBlockedRegistry,
   decideDelegationBlockedWake,
@@ -35,10 +35,6 @@ import {
   runRegisteredHeadlessAgent,
   stopRegisteredAgent,
 } from './agent-headless-runner-registry'
-import {
-  isAgentSessionActive,
-  runAgentHeadless,
-} from './agent-service'
 import {
   resolveDelegationModel, assertDelegationModelSnapshot,
   MAX_RUNNING_DELEGATIONS_PER_PARENT,
@@ -61,7 +57,6 @@ import { getAgentWorkspace } from './agent-workspace-manager'
 import { resolveDelegationPreset, resolveNewDelegationPreset } from './agent-delegation-preset'
 import {
   buildTypeBoxDelegationPresetReferenceSchema,
-  buildZodDelegationPresetReferenceSchema,
 } from './agent-delegation-preset-schema'
 import { buildAgentBehaviorAgentSteer, resolveAgentBehaviorRole } from './agent-behavior-recipe'
 
@@ -108,7 +103,6 @@ interface DelegationRecord {
   resolveCompletion: () => void
 }
 
-type ZodModule = typeof import('zod')
 
 const MAX_WAIT_SECONDS = 2 * 60 * 60
 
@@ -495,6 +489,8 @@ function scheduleParentAutoContinuation(parentSessionId: string): void {
     && !acknowledgedDelegationResultIds.has(record.delegationId))
   if (completed.length === 0) return
 
+  // 仅在真实唤醒时解析宿主，避免编排器初始化期间反向构造服务单例。
+  const { isAgentSessionActive, runAgentHeadless } = require('./agent-service') as typeof import('./agent-service')
   const parent = getAgentSessionMeta(parentSessionId)
   // 历史会话可能缺少渠道；无渠道无法安全启动父会话，必须跳过而非将 undefined 传入运行器。
   if (!parent || !parent.channelId || parent.stoppedByUser || isAgentSessionActive(parentSessionId)) {
@@ -578,6 +574,7 @@ function wakeParentForBlockedDelegations(parentSessionId: string): void {
       && record.status === 'running')
   if (records.length === 0) return
 
+  const { isAgentSessionActive, runAgentHeadless } = require('./agent-service') as typeof import('./agent-service')
   const parent = getAgentSessionMeta(parentSessionId)
   const parentChannelId = parent?.channelId
   const pending = blockedEvents.pendingFor(records.map((record) => record.delegationId))
@@ -1312,367 +1309,6 @@ function startDelegation(
   }
 }
 
-function buildCollaborationSchemas(z: ZodModule['z']) {
-  const nonBlankString = z.string().trim().min(1)
-  const role = z.enum(['explore', 'research', 'implement', 'review', 'custom'])
-  const delegateFields = {
-    title: z.string().optional().describe('子会话标题，简短说明子任务'),
-    role: role.optional().describe('子任务角色：explore/research/implement/review/custom'),
-    task: nonBlankString.describe('发送给子 Agent 的完整任务说明，必须自包含必要上下文'),
-    taskKey: nonBlankString.max(200).optional().describe('可选显式业务任务键；同来源会话和工作区内命中则只返回原 Worker，不执行本次 task；追加用 continue_delegation'),
-    forceNew: z.boolean().optional().describe('显式新建并让同 taskKey 后续定位新 Worker；不停止或删除原 Worker'),
-    expectedOutput: z.string().optional().describe('希望子 Agent 最终返回的格式或要点'),
-    channelId: nonBlankString.optional().describe('指定渠道须同时提供对应的 modelId'),
-    modelId: nonBlankString.optional().describe('覆盖目标预设或默认模型'),
-    presetReference: buildZodDelegationPresetReferenceSchema(z),
-    placement: z.enum(['current', 'child', 'independent']).optional().describe('承接位置：current 为父时间线投影且执行上下文隔离；child 为子会话（省略兼容旧调用）；independent 为独立工作会话'),
-    relation: z.enum(['subtask', 'independent']).optional().describe('工作关系：subtask 随父停止；independent 保留来源且不随来源会话停止'),
-  }
-  const delegateItem = z.object(delegateFields)
-  return {
-    availableModels: { channelId: delegateFields.channelId, presetReference: delegateFields.presetReference },
-    delegate: delegateFields,
-    delegateBatch: {
-      sharedContext: z.string().optional().describe('批量子任务共用背景，会自动拼接到每个子任务前'),
-      items: z.array(delegateItem).min(1).max(MAX_RUNNING_DELEGATIONS_PER_PARENT).describe('要创建的子会话列表，最多 50 个'),
-    },
-    wait: {
-      delegationIds: z.array(z.string()).optional().describe('要等待的委派 ID；不传则等待当前父会话当前运行中的全部委派'),
-      mode: z.enum(['all', 'any']).optional().describe('等待模式：all 等全部完成，any 等至少 minCompleted 个完成'),
-      minCompleted: z.number().int().min(1).max(MAX_RUNNING_DELEGATIONS_PER_PARENT).optional().describe('mode=any 时至少等待完成的数量，默认 1'),
-      timeoutSeconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe('最长等待秒数，默认 1800，最大 7200'),
-    },
-    list: {
-      includeCompleted: z.boolean().optional().describe('是否包含已完成委派，默认 true'),
-    },
-    results: {
-      delegationIds: z.array(z.string()).min(1).max(MAX_RUNNING_DELEGATIONS_PER_PARENT).describe('要读取结果的委派 ID 列表'),
-    },
-    stop: {
-      delegationId: z.string().describe('要停止的委派 ID'),
-    },
-    stopBatch: {
-      delegationIds: z.array(z.string()).min(1).max(MAX_RUNNING_DELEGATIONS_PER_PARENT).describe('要停止的委派 ID 列表'),
-    },
-    answer: {
-      delegationId: nonBlankString.describe('子会话所属的委派 ID'),
-      blockedEventId: nonBlankString.describe('要回答的阻塞事件 ID（从 delegation 的 pendingBlockedEvents 中获取）'),
-      answers: z.record(z.string(), z.string()).optional().describe('AskUserQuestion 的回答（问题文本 → 答案文本）'),
-      permissionBehavior: z.enum(['allow', 'deny']).optional().describe('Permission 请求的回复行为，默认 allow'),
-    },
-    continueD: {
-      delegationId: nonBlankString.describe('要续跑的原委派 ID（已完成/失败/取消/中断；运行中须先等待结束）'),
-      message: nonBlankString.describe('追加给子 Agent 的后续指令'),
-    },
-  }
-}
-
-export async function injectAgentCollaborationMcpServer(
-  sdk: typeof import('@anthropic-ai/claude-agent-sdk'),
-  mcpServers: Record<string, Record<string, unknown>>,
-  ctx: CollaborationToolContext,
-  disabledTools?: string[],
-): Promise<void> {
-  // Electron ASAR 环境下动态 ESM import 可能间歇性失败（Issue #1108），
-  // 回退到 CommonJS require 兜底，避免 MCP 工具族在会话中途消失。
-  let z: ZodModule['z']
-  try {
-    ({ z } = await import('zod') as ZodModule)
-  } catch {
-    z = require('zod').z
-  }
-  const schemas = buildCollaborationSchemas(z)
-
-  const tools = [
-      sdk.tool(
-        'list_available_agent_models',
-        '按目标预设或渠道列出可用模型。指定型号前先查此目录。',
-        schemas.availableModels,
-        async (args) => {
-          return jsonResult(getAvailableAgentModels(ctx, args))
-        },
-        { annotations: { readOnlyHint: true } },
-      ),
-      sdk.tool(
-        'delegate_agent',
-        DELEGATE_AGENT_DESCRIPTION,
-        schemas.delegate,
-        async (args) => {
-          const parent = assertCanCreateDelegation(ctx, 0)
-          const result = startDelegation(ctx, parent, args)
-
-          return jsonResult({
-            delegation: getDelegationSummary(result.record),
-            effectivePermissionMode: result.effectivePermissionMode,
-            effectiveModelId: result.effectiveModelId,
-            effectivePresetReference: result.effectivePresetReference,
-            reused: result.reused === true,
-            note: result.reused
-              ? '已定位原 Worker，本次 task 未执行。运行中请等待；追加或重试请调用 continue_delegation。'
-              : '子会话已启动。需要结果时调用 wait_for_delegations。',
-          })
-        },
-      ),
-      sdk.tool(
-        'delegate_agents',
-        DELEGATE_AGENTS_DESCRIPTION,
-        schemas.delegateBatch,
-        async (args) => {
-          const parent = assertCanCreateDelegation(ctx, 0)
-          const created: StartDelegationResult[] = []
-          const failures: Array<{ index: number; title?: string; error: string }> = []
-          args.items.forEach((item, index) => {
-            try {
-              created.push(startDelegation(ctx, parent, {
-                ...item,
-                task: buildDelegationTaskWithSharedContext({
-                  sharedContext: args.sharedContext,
-                  task: item.task,
-                }),
-              }))
-            } catch (error) {
-              failures.push({
-                index,
-                title: item.title,
-                error: error instanceof Error ? error.message : '未知错误',
-              })
-            }
-          })
-
-          return jsonResult({
-            delegations: created.map((item) => ({ ...getDelegationSummary(item.record), reused: item.reused === true })),
-            effectivePermissionModes: created.map((item) => ({
-              delegationId: item.record.delegationId,
-              permissionMode: item.effectivePermissionMode,
-            })),
-            effectiveModels: created.map((item) => ({
-              delegationId: item.record.delegationId,
-              modelId: item.effectiveModelId,
-            })),
-            effectivePresets: created.map((item) => ({
-              delegationId: item.record.delegationId,
-              presetReference: item.effectivePresetReference,
-            })),
-            failures,
-            createdCount: created.filter((item) => !item.reused).length,
-            reusedCount: created.filter((item) => item.reused).length,
-            failedCount: failures.length,
-            maxRunningDelegations: MAX_RUNNING_DELEGATIONS_PER_PARENT,
-            note: '批量派工已处理；每项 reused=true 表示 task 未执行，追加请用 continue_delegation。新建项可用 wait_for_delegations 等待；失败项见 failures。',
-          })
-        },
-      ),
-      sdk.tool(
-        'wait_for_delegations',
-        '等待一个或多个 Profer 协作子会话完成，并返回结构化结果摘要。支持 all 等全部完成，或 any 等部分完成。子会话被阻塞（提问/权限）时提前返回 status=blocked 与 blockedEvent，先决定代答或交给用户。',
-        schemas.wait,
-        async (args) => {
-          const ids = args.delegationIds?.length
-            ? args.delegationIds
-            : Array.from(delegations.values())
-              .filter((item) => item.parentSessionId === ctx.sessionId && item.status === 'running')
-              .map((item) => item.delegationId)
-          const { liveRecords, settled } = resolveWaitTargets(ids, ctx.sessionId)
-          const totalTargets = liveRecords.length + settled.length
-          if (totalTargets === 0) {
-            return jsonResult({ delegations: [], note: '没有找到可等待的协作委派' })
-          }
-
-          const mode = args.mode ?? 'all'
-          const minCompleted = args.minCompleted ?? 1
-          const timeoutSeconds = Math.min(args.timeoutSeconds ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS)
-          const targetCompleted = mode === 'all'
-            ? totalTargets
-            : Math.max(1, Math.min(minCompleted, totalTargets))
-          const liveTarget = Math.max(0, targetCompleted - settled.length)
-          const waitResult: DelegationProgressWaitResult = liveRecords.length > 0
-            ? await waitForLiveRecords(liveRecords, timeoutSeconds, liveTarget)
-            : { status: 'completed' }
-
-          const allDelegations = [...liveRecords.map(getDelegationSummary), ...settled]
-          for (const item of allDelegations) {
-            if (item.status !== 'running' && typeof item.delegationId === 'string') acknowledgedDelegationResultIds.add(item.delegationId)
-          }
-          return jsonResult({
-            status: waitResult.status,
-            blockedEvent: waitResult.status === 'blocked' ? waitResult.event : undefined,
-            mode,
-            completedCount: allDelegations.filter((item) => item.status !== 'running').length,
-            runningCount: allDelegations.filter((item) => item.status === 'running').length,
-            delegations: allDelegations,
-            behaviorSteer: completedDelegationSteer(ctx.sessionId, allDelegations),
-            note: waitResult.status === 'blocked'
-              ? '子会话被阻塞：能确定答案就调用 answer_delegation_question 代答；确定不了就交给用户，问题已在用户界面等待回答。'
-              : undefined,
-          })
-        },
-        { annotations: { readOnlyHint: true } },
-      ),
-      sdk.tool(
-        'list_delegations',
-        '列出当前父会话创建的 Profer 协作子会话及状态。',
-        schemas.list,
-        async (args) => {
-          const items = listKnownDelegations(ctx.sessionId)
-          const delegationsResult = args.includeCompleted === false
-            ? items.filter((item) => item.status === 'running')
-            : items
-          return jsonResult({
-            maxRunningDelegations: MAX_RUNNING_DELEGATIONS_PER_PARENT,
-            runningCount: delegationsResult.filter((item) => item.status === 'running').length,
-            delegations: delegationsResult,
-          })
-        },
-        { annotations: { readOnlyHint: true } },
-      ),
-      sdk.tool(
-        'get_delegation_results',
-        '按委派 ID 读取一个或多个 Profer 协作子会话的结果摘要。适合先 list 后按需取结果，或父会话恢复后读取已完成子会话。',
-        schemas.results,
-        async (args) => {
-          const results = args.delegationIds.map((delegationId) => getDelegationResult(ctx.sessionId, delegationId))
-          for (const item of results) {
-            if (item.status !== 'running' && typeof item.delegationId === 'string') acknowledgedDelegationResultIds.add(item.delegationId)
-          }
-          return jsonResult({ delegations: results, behaviorSteer: completedDelegationSteer(ctx.sessionId, results) })
-        },
-        { annotations: { readOnlyHint: true } },
-      ),
-      sdk.tool(
-        'stop_delegation',
-        '停止一个正在运行的 Profer 协作子会话。',
-        schemas.stop,
-        async (args) => {
-          return jsonResult(stopDelegation(ctx.sessionId, args.delegationId))
-        },
-      ),
-      sdk.tool(
-        'stop_delegations',
-        '批量停止多个正在运行的 Profer 协作子会话。',
-        schemas.stopBatch,
-        async (args) => {
-          return jsonResult({
-            results: args.delegationIds.map((delegationId) => stopDelegation(ctx.sessionId, delegationId)),
-          })
-        },
-      ),
-      sdk.tool(
-        'answer_delegation_question',
-        '代答协作子会话的阻塞问题（AskUserQuestion）或审批权限请求（Permission）。只有在能从用户指令或已核验上下文直接推出唯一答案时才代答；需要用户偏好、取舍或高风险授权时不要代答，问题会留在用户界面等待用户回答。从 blockedEvent 或 delegation 的 pendingBlockedEvents 获取 blockedEventId。',
-        schemas.answer,
-        async (args) => {
-          const blocked = getBlockedEventById(args.blockedEventId)
-          if (!blocked) throw new Error(`阻塞事件不存在: ${args.blockedEventId}`)
-          if (blocked.resolvedAt) return jsonResult({ answered: false, note: '该阻塞事件已被解决' })
-
-          const record = delegations.get(blocked.delegationId)
-          if (record && record.parentSessionId !== ctx.sessionId) {
-            throw new Error(`委派不属于当前父会话: ${blocked.delegationId}`)
-          }
-
-          if (blocked.kind === 'ask_user') {
-            const { askUserService } = await import('./agent-ask-user-service')
-            const answers = args.answers ?? {}
-            const sessionId = await askUserService.respondToAskUser(blocked.requestId, answers)
-            const answered = !!sessionId
-            if (answered) blockedEvents.resolve(blocked.id, 'answered_by_parent')
-            if (answered && _eventBusRef) {
-              _eventBusRef.emit(blocked.childSessionId, {
-                kind: 'profer_event',
-                event: { type: 'ask_user_resolved', requestId: blocked.requestId },
-              })
-            }
-            return jsonResult({ answered, type: 'ask_user' })
-          }
-
-          if (blocked.kind === 'permission') {
-            const { permissionService } = await import('./agent-permission-service')
-            const behavior = args.permissionBehavior ?? 'allow'
-            const sessionId = permissionService.respondToPermission(blocked.requestId, behavior, false)
-            const answered = !!sessionId
-            if (answered) blockedEvents.resolve(blocked.id, 'answered_by_parent')
-            if (answered && _eventBusRef) {
-              _eventBusRef.emit(blocked.childSessionId, {
-                kind: 'profer_event',
-                event: { type: 'permission_resolved', requestId: blocked.requestId, behavior },
-              })
-            }
-            return jsonResult({ answered, type: 'permission', behavior })
-          }
-
-          return jsonResult({ answered: false, note: '无法匹配阻塞事件类型' })
-        },
-      ),
-      sdk.tool(
-        'continue_delegation',
-        CONTINUE_DELEGATION_DESCRIPTION,
-        schemas.continueD,
-        async (args) => {
-          const record = getDelegationRecordForContinuation(ctx, args.delegationId)
-          if (!record) throw new Error(`未找到当前会话下的委派: ${args.delegationId}`)
-          if (record.status === 'running') {
-            throw new Error(`委派正在运行中，无法追加指令。请先等待完成或停止后再继续: ${args.delegationId}`)
-          }
-
-          const child = prepareDelegationContinuation(ctx, record)
-          const startedAt = record.startedAt
-
-          runRegisteredHeadlessAgent(
-            {
-              sessionId: record.childSessionId,
-              ...buildDelegationDispatchFacts({ sessionId: ctx.sessionId, sourceRunId: ctx.sourceRunId, delegationId: record.delegationId, triggerId: record.triggerId! }),
-              userMessage: args.message,
-              channelId: record.channelId,
-              modelId: record.modelId,
-              workspaceId: child.workspaceId ?? record.workspaceId ?? ctx.workspaceId,
-              permissionModeOverride: record.permissionMode,
-              triggeredBy: 'delegation',
-              startedAt,
-            },
-            {
-              source: 'delegation',
-              onError: (error) => {
-                markDelegationFinished(record, 'failed', { error })
-              },
-              onComplete: (messages, opts) => {
-                if (opts?.backgroundTasksPending === true) return
-                if (record.status === 'running') {
-                  const resultSummary = summarizeChildResult(record.childSessionId, messages, opts?.messagesScope === 'run')
-                  markDelegationFinished(record, resolveDelegationTerminalStatus(opts ?? {}), { resultSummary, executionRunId: opts?.runId })
-                }
-              },
-              onTitleUpdated: () => {},
-            },
-          ).catch((error: unknown) => {
-            markDelegationFinished(record, 'failed', {
-              error: error instanceof Error ? error.message : '未知错误',
-            })
-          })
-
-          const waitResult = await waitForLiveRecords([record], DEFAULT_WAIT_SECONDS, 1)
-
-          const delegation = getDelegationSummary(record)
-          if (delegation.status !== 'running') acknowledgedDelegationResultIds.add(record.delegationId)
-          return jsonResult({
-            delegation,
-            blockedEvent: waitResult.status === 'blocked' ? waitResult.event : undefined,
-            note: waitResult.status === 'blocked'
-              ? '子会话被阻塞：能确定答案就代答，确定不了就交给用户。'
-              : delegation.status === 'running' ? '子会话仍在运行中（等待超时），可稍后用 wait_for_delegations 等待结果。' : undefined,
-          })
-        },
-      ),
-  ]
-
-  const server = sdk.createSdkMcpServer({
-    name: 'collaboration',
-    version: '1.0.0',
-    tools: filterDisabledTools(tools, disabledTools),
-  })
-
-  mcpServers.collaboration = server as unknown as Record<string, unknown>
-  console.log('[Agent 编排] 已注入内置协作会话工具 (collaboration)')
-}
 export function buildPiCollaborationTools(
   sdk: typeof import('@earendil-works/pi-coding-agent'),
   ctx: CollaborationToolContext,

@@ -75,7 +75,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在没有 El
     expect(added).toMatchObject({ code: 0, stderr: '' })
     expect(added.stdout).not.toContain(oldKey)
     const channel = JSON.parse(added.stdout)
-    expect(channel).toMatchObject({ name: '离线', provider: 'anthropic', agentRuntimes: ['pi', 'claude'], models: [{ id: model, enabled: true }] })
+    expect(channel).toMatchObject({ name: '离线', provider: 'anthropic', agentRuntimes: ['pi'], models: [{ id: model, enabled: true }] })
     expect(channel).not.toHaveProperty('apiKey')
     let terminalOutput = ''
     const terminal = new TextDecoder()

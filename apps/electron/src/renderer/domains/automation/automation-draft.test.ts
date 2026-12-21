@@ -19,10 +19,10 @@ test('旧 Atom 入口转发同一组草稿函数，默认对象各自独立', ()
   expect(second).toMatchObject({ agentRuntime: 'pi', permissionMode: 'bypassPermissions', sessionMode: 'daily' })
 })
 
-test('旧任务缺省配置按原表单规则映射，显式空数组保留', () => {
+test('旧任务缺省配置按原表单规则映射，显式空数组保留；引擎缺省不归一为 pi', () => {
   expect(automationToDraft(task)).toMatchObject({
     timeOfDay: ['09:00'], dayOfWeek: [1], dayOfMonth: [1],
-    agentRuntime: 'pi', permissionMode: 'bypassPermissions', sessionMode: 'daily',
+    agentRuntime: undefined, permissionMode: 'bypassPermissions', sessionMode: 'daily',
   })
   expect(automationToDraft({ ...task, timeOfDay: [], dayOfWeek: [], dayOfMonth: [] })).toMatchObject({
     timeOfDay: [], dayOfWeek: [], dayOfMonth: [],

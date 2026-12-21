@@ -80,7 +80,7 @@ describe('STREAM_COMPLETE IPC 载荷脱敏（P1-4）', () => {
 
 describe('LIST_SESSIONS 会话列表投影裁剪（P1-4）', () => {
   function seed(): import('@profer/shared').AgentSessionMeta {
-    const session = manager.createAgentSession('列表瘦身', 'channel-1', 'ws-1', 'model-1', 'claude')
+    const session = manager.createAgentSession('列表瘦身', 'channel-1', 'ws-1', 'model-1', 'pi')
     const updated = manager.updateAgentSessionMeta(session.id, {
       delegationGoal: '委派目标'.repeat(500),
       piSessionFile: '/tmp/pi/session.jsonl',

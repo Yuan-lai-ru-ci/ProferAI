@@ -6,7 +6,7 @@ import { createEffectiveAgentPresetPolicy } from '@profer/shared'
 import { prepareCoreWorkspaceSkills } from './skill-resources'
 import { parseCoreMessageOptions } from './message-input'
 import { createCoreAgentRuntime } from './runtime'
-import { createClaudeSdkDouble } from '../../../packages/agent-provider-claude/test-hosts/claude-sdk-double'
+import { importClaudeHistory } from './pi-query-fixture'
 import { ModelRuntime, createScriptedTransport } from '../../../packages/agent-provider-pi/test/pi-scripted-transport'
 
 async function fixture() {
@@ -54,42 +54,48 @@ test('同一会话跨Run的Skill投影与system prompt完全稳定，不破坏pr
   } finally { await rm(f.root, { recursive: true, force: true }) }
 })
 
-test.each([false, true])('Claude Core 显式 Skill 引用进入 SDK 查询，单轮跳过=%s', async skip => {
+test.each([false, true])('Core 显式 Skill 引用经 Pi 真实装配进入查询，单轮跳过=%s', async skip => {
   const f = await fixture()
-  const sdk = createClaudeSdkDouble()
-  const { promise: queryStarted, resolve: markQueryStarted } = Promise.withResolvers<void>()
-  const runtime = createCoreAgentRuntime({ ...f.config, channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com' }] },
-    { claude: { sdkLoader: async () => ({ ...sdk.module, query(input) { const result = sdk.module.query(input); markQueryStarted(); return result } }), spawnProcess: sdk.spawnProcess } })
+  const prototype = ModelRuntime.prototype as unknown as Record<string, unknown>
+  const original = { stream: prototype.stream, streamSimple: prototype.streamSimple }
+  const transport = createScriptedTransport([{ textChunks: ['fixture done'] }, { textChunks: ['fixture done two'] }])
+  prototype.stream = transport.streamSimple; prototype.streamSimple = transport.streamSimple
+  const runtime = createCoreAgentRuntime({ ...f.config, channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused', baseUrl: 'https://api.anthropic.com' }] })
   try {
-    const project = join(f.root, 'claude-project')
+    const project = join(f.root, 'skill-project')
     await mkdir(join(project, '.profer', 'skills', 'fixture-skill'), { recursive: true })
-    await writeFile(join(project, '.profer', 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Harmless Core Claude resource fixture\n---\n\nCORE_CLAUDE_SKILL_BODY_SENTINEL\n')
+    await writeFile(join(project, '.profer', 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Harmless Core Pi resource fixture\n---\n\nCORE_PI_SKILL_REF_BODY_SENTINEL\n')
     const workspace = runtime.workspaces.bindProject({ rootPath: project }).workspace
-    const session = runtime.sessions.create({ title: 'Claude skills', runtime: 'claude', workspaceId: workspace.id, channelId: 'offline', permissionMode: 'auto' })
+    const session = runtime.sessions.create({ title: 'Pi skills', runtime: 'pi', workspaceId: workspace.id, channelId: 'offline', permissionMode: 'auto' })
     const trigger = { schemaVersion: 1 as const, id: 'fixture-user-message', createdAt: Date.now(), kind: 'user_message' as const, actor: { type: 'user' as const } }
     const options = parseCoreMessageOptions(skip ? { skipSkillsOnce: true, context: { trigger } } : { context: { trigger } }, true)
+    // 运行中的冻结工作策略只在运行态可读（结束/预览回落到预设），用事件抓运行开始那一刻的快照。
+    let runningSkipSkills: unknown
+    runtime.subscribe(event => {
+      if (event.sessionId === session.id && (event.payload as { type?: string })?.type === 'runtime_started') runningSkipSkills = runtime.getWorkPolicy(session)?.skipSkillsOnce
+    })
     const handle = runtime.coordinator.run(runtime.createQuery(session, '/skill:fixture-skill inspect fixture', {
       ...options,
       ...(skip && { skipMemoryReadOnce: true, skipAutomationOnce: true, skipDelegationOnce: true }),
     }))
-    await Promise.race([queryStarted, handle.promise.then(result => { throw new Error(`Claude query ended before SDK entry: ${result.status}`) })])
-    expect(String(sdk.state.options?.systemPrompt).includes('<skill_catalog>')).toBe(!skip)
-    expect(runtime.getWorkPolicy(session)?.skipSkillsOnce).toBe(skip ? true : undefined)
-    if (skip) {
-      expect(sdk.state.options?.settings).toMatchObject({ autoMemoryEnabled: false })
-      expect(sdk.state.options?.disallowedTools).toEqual(expect.arrayContaining(['read_global_memory', 'create_automation', 'delegate_agent', 'Agent', 'Task']))
-      expect(sdk.state.options?.disallowedTools).not.toContain('append_global_memory')
-      expect(sdk.state.options?.disallowedTools).not.toContain('Read')
-      expect(sdk.state.options?.mcpServers).not.toHaveProperty('automation')
-    }
-    expect(sdk.state.options?.skills).toEqual([])
-    expect(sdk.state.options?.plugins).toEqual([])
-    const prompt = await sdk.nextPromptInput()
-    expect(JSON.stringify(prompt).includes('CORE_CLAUDE_SKILL_BODY_SENTINEL')).toBe(!skip)
-    sdk.push({ type: 'result', subtype: 'success', session_id: 'fixture-sdk', terminal_reason: 'completed' })
     expect(await handle.promise).toEqual({ status: 'completed' })
+    expect(runningSkipSkills).toBe(skip ? true : undefined)
+    // Pi 真实装配：Skill 目录与正文只在本轮未跳过时进入 system/user 文本。
+    expect(String(transport.calls[0]?.systemPrompt).includes('<skill_catalog>')).toBe(!skip)
+    expect(JSON.stringify(transport.calls[0]?.userTexts).includes('CORE_PI_SKILL_REF_BODY_SENTINEL')).toBe(!skip)
+    if (skip) {
+      const names = transport.calls[0]?.toolNames.map(name => name.split('__').at(-1)) ?? []
+      expect(names).toContain('append_global_memory')
+      for (const tool of ['read_global_memory', 'create_automation', 'delegate_agent']) expect(names).not.toContain(tool)
+    }
+    // 反例：显式 Claude 历史会话不得进入 provider。
+    const claudeHistory = await importClaudeHistory(runtime, workspace.id, { title: 'claude history' })
+    expect(claudeHistory.agentRuntime).toBe('claude')
+    expect(() => runtime.createQuery(claudeHistory, '/skill:fixture-skill x')).toThrow('请新建 Pi 会话')
+    expect(transport.calls).toHaveLength(1)
   } finally {
-    await runtime.shutdown(); sdk.dispose(); await rm(f.root, { recursive: true, force: true })
+    await runtime.shutdown(); prototype.stream = original.stream; prototype.streamSimple = original.streamSimple; transport.releasePending()
+    await rm(f.root, { recursive: true, force: true })
   }
 })
 

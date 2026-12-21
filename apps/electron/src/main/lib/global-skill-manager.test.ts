@@ -325,13 +325,13 @@ version: 1.0.1
     expect(existsSync(join(second.path, 'skills', 'cache-demo', 'SKILL.md'))).toBe(true)
   })
 
-  test('有效投影同时满足 Claude plugin root 与 Pi skill root，且不重复加载', () => {
+  test('有效投影是 Pi skill root（skills/<slug>/SKILL.md），不再主动创建 Claude plugin 清单', () => {
     setup()
     const builtin = listGlobalSkills()[0]!
     const projection = prepareRuntimeSkills('a')
     expect(projection.skills).toHaveLength(1)
-    expect(existsSync(join(projection.path, '.claude-plugin', 'plugin.json'))).toBe(true)
     expect(existsSync(join(projection.path, 'skills', builtin.slug, 'SKILL.md'))).toBe(true)
+    expect(existsSync(join(projection.path, '.claude-plugin', 'plugin.json'))).toBe(false)
   })
 
   test('目录替换失败时恢复原目录，原目录内容仍可读', () => {

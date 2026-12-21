@@ -231,20 +231,21 @@ describe('Bot 建会话使用全局 Agent 内核', () => {
     expect(handler.getBinding('chat-2')?.agentRuntime).toBe('pi')
   })
 
-  test('Given 默认渠道只勾选 Claude 而全局内核是 Pi When 建会话 Then 回退到 Pi 可用渠道并提示', async () => {
+  test('Given 默认渠道只留旧 Claude 勾选而全局内核是 Pi When 建会话 Then 直接使用该渠道', async () => {
     settings = { agentRuntime: 'pi', agentChannelId: 'claude-only' }
     const { handler, sent } = createHandler()
 
     await handler.handleIncomingMessage('chat-3', '/new')
 
-    expect(createdSessionCalls[0]?.channelId).toBe('pi-only')
+    expect(createdSessionCalls[0]?.channelId).toBe('claude-only')
     expect(createdSessionCalls[0]?.agentRuntime).toBe('pi')
-    expect(sent.some((line) => line.includes('已自动改用其它可用渠道'))).toBe(true)
+    expect(createdSessionCalls[0]?.modelId).toBe('claude-only-model')
+    expect(sent.some((line) => line.includes('已自动改用其它可用渠道'))).toBe(false)
   })
 })
 
 describe('/model 按会话内核过滤', () => {
-  test('Given Pi 会话 When 查看渠道列表 Then 不出现只勾选 Claude 的渠道', async () => {
+  test('Given Pi 会话 When 查看渠道列表 Then 列出全部启用渠道（旧勾选不隐藏）', async () => {
     const { handler, sent } = createHandler()
     await handler.handleIncomingMessage('chat-4', 'hi')
 
@@ -253,35 +254,44 @@ describe('/model 按会话内核过滤', () => {
     const listMessage = sent.at(-1) ?? ''
     expect(listMessage).toContain('pi-only')
     expect(listMessage).toContain('dual')
-    expect(listMessage).not.toContain('claude-only')
+    expect(listMessage).toContain('claude-only')
     expect(listMessage).toContain('当前内核: Pi')
   })
 
-  test('Given 旧 binding 无 agentRuntime When 会话元数据是 Claude Then 按 Claude 过滤并允许切换', async () => {
+  test('Given 旧 binding 无 agentRuntime When 会话元数据是历史 Claude Then 只读不可执行且不提供可切换渠道', async () => {
     const { handler, sent } = createHandler()
-    // 先用 Pi 建会话，再模拟旧持久化数据：binding 没有 agentRuntime，会话元数据是 Claude
+    // 先用 Pi 建会话，再模拟旧持久化数据：binding 没有 agentRuntime，会话元数据是历史 Claude
     const binding = handler.ensureBinding('chat-5')
     expect(binding).not.toBeNull()
     delete binding!.agentRuntime
     seedSession({ id: binding!.sessionId, agentRuntime: 'claude', channelId: 'pi-only' })
 
+    // 历史 Claude 只读：/model 不能再把它挂到 claude-only 上切换
     await handler.handleIncomingMessage('chat-5', '/model')
     const listMessage = sent.at(-1) ?? ''
-    expect(listMessage).toContain('当前内核: Claude')
-    expect(listMessage).toContain('claude-only')
-    expect(listMessage).not.toContain('pi-only')
+    expect(listMessage).toContain('暂无同时启用该内核的可用渠道')
+    expect(listMessage).toContain('Claude')
 
-    // 序号 1 在 Claude 列表里是 claude-only，切换必须成功
+    const before = handler.getBinding('chat-5')?.channelId
     await handler.handleIncomingMessage('chat-5', '/model 1 1')
-    expect(handler.getBinding('chat-5')?.channelId).toBe('claude-only')
+    // Claude 渠道已达不可切换：序号不会解析到任何渠道（不会挂到 claude-only/pi-only）
+    expect(sent.at(-1) ?? '').not.toContain('已切换模型')
+    expect(sent.at(-1) ?? '').toContain('暂无同时启用该内核的可用渠道')
+    expect(handler.getBinding('chat-5')?.channelId).toBe(before)
+
+    // 普通消息同样不得落到 runAgentHeadless，也不能写入处理中/缓冲
+    await handler.handleIncomingMessage('chat-5', '继续这个会话')
+    expect(headlessCalls).toHaveLength(0)
+    expect(sent.at(-1) ?? '').toContain('旧 Claude Code 历史')
+    expect(sent.some((line) => line.includes('Agent 处理中'))).toBe(false)
   })
 
   test('Given Pi 会话 When 选择不存在的序号 Then 明确提示当前内核而不是静默失败', async () => {
     const { handler, sent } = createHandler()
     await handler.handleIncomingMessage('chat-6', 'hi')
 
-    // Pi 可用渠道只有 2 个，序号 3 越界
-    await handler.handleIncomingMessage('chat-6', '/model 3')
+    // Pi 可用渠道有 3 个，序号 4 越界
+    await handler.handleIncomingMessage('chat-6', '/model 4')
 
     const reply = sent.at(-1) ?? ''
     expect(reply).toContain('未找到渠道')
@@ -307,19 +317,17 @@ describe('/model 按会话内核过滤', () => {
 })
 
 describe('旧 binding 发送时渠道回退', () => {
-  test('Given binding 指向未启用当前内核的渠道 When 发送消息 Then 回退到可用渠道而不是报错', async () => {
+  test('Given binding 指向旧 Claude 勾选渠道 When 发送消息 Then 直接使用该渠道，不误回退', async () => {
     const { handler } = createHandler()
     const binding = handler.ensureBinding('chat-8')
     expect(binding).not.toBeNull()
-    // 旧数据：会话是 Pi，但渠道被改成了只勾选 Claude 的渠道
     binding!.channelId = 'claude-only'
     binding!.agentRuntime = 'pi'
 
     await handler.handleIncomingMessage('chat-8', '继续')
 
-    expect(headlessCalls[0]?.channelId).toBe('pi-only')
-    // 回退后必须按新渠道重新解析模型，不能把 undefined/旧渠道模型交给 orchestrator。
-    expect(headlessCalls[0]?.modelId).toBe('pi-only-model')
+    expect(headlessCalls[0]?.channelId).toBe('claude-only')
+    expect(headlessCalls[0]?.modelId).toBe('claude-only-model')
   })
 })
 
@@ -397,7 +405,8 @@ describe('卡片渲染钩子', () => {
     expect(card.kind).toBe('channelList')
     const names = card.input.items.map((item) => item.name)
     expect(names).toContain('pi-only')
-    expect(names).not.toContain('claude-only')
+    expect(names).toContain('claude-only')
+    expect(names).toContain('dual')
   })
 })
 
@@ -539,5 +548,140 @@ describe('建会话失败必须回可见原因', () => {
 
     expect(sent.at(-1)).toContain('无法创建 Agent 会话')
     expect(handler.getBinding('fail-2')).toBeUndefined()
+  })
+})
+
+describe('历史 Claude 会话不得被 /switch 归一成 Pi 执行', () => {
+  test('Given /list 含旧 Claude 会话 When /switch 到它 Then 明确只读拒绝且不落任何可执行 binding', async () => {
+    const { handler, sent } = createHandler()
+    seedSession({ id: 'legacy-claude-switch', title: '旧 Claude 会话', agentRuntime: 'claude', channelId: 'pi-only' })
+    // 先建立一条 Pi 绑定，确保 /switch 走的是「清理旧绑定并改指向」的真实路径
+    await handler.handleIncomingMessage('switch-legacy-1', 'hi')
+    const piBinding = handler.getBinding('switch-legacy-1')
+    expect(piBinding?.agentRuntime).toBe('pi')
+
+    // /list 的第 1 条是旧 Claude 会话（listAgentSessions 返回全部）
+    await handler.handleIncomingMessage('switch-legacy-1', '/list')
+    expect(sent.at(-1) ?? '').toContain('旧 Claude 会话')
+
+    await handler.handleIncomingMessage('switch-legacy-1', '/switch 1')
+
+    // 历史 Claude 只读：不会出现「已切换到会话」的成功回复
+    expect(sent.at(-1) ?? '').not.toContain('已切换到会话')
+    // 必须是「历史只读」的明确拒绝，不能只说「Claude 内核暂无可用渠道」误导用户去重启用退役引擎。
+    expect(sent.at(-1) ?? '').toContain('仅可查看')
+    // 也不得把 binding 改指向旧 Claude 会话（更不能把它归一成可执行 Pi）
+    expect(handler.getBinding('switch-legacy-1')?.sessionId).not.toBe('legacy-claude-switch')
+    expect(handler.getBinding('switch-legacy-1')?.agentRuntime).toBe('pi')
+  })
+})
+
+describe('历史 Claude 绑定的 /now 不得把内核显示成 Pi', () => {
+  test('Given binding 指向旧 Claude 会话 When /now Then 内核一栏必须暴露出历史只读身份而非 Pi', async () => {
+    const { handler, sent } = createHandler()
+    const binding = handler.ensureBinding('now-legacy-1')
+    expect(binding).not.toBeNull()
+    // 旧持久化数据：binding 没 agentRuntime，会话元数据是历史 claude
+    delete binding!.agentRuntime
+    seedSession({ id: binding!.sessionId, agentRuntime: 'claude', channelId: 'pi-only' })
+
+    await handler.handleIncomingMessage('now-legacy-1', '/now')
+
+    const reply = sent.at(-1) ?? ''
+    // 旧实现把 binding>session>settings 用 normalizeAgentRuntime 折成 Pi，显示「内核: Pi」误导用户。
+    expect(reply).not.toContain('内核: Pi')
+    expect(reply).toContain('Claude')
+  })
+})
+
+describe('Core IM 命令不把历史会话绑定成可执行 Pi', () => {
+  test('Given Core 有旧 Claude 与身份未确认的历史会话 When /switch 到它们 Then 只读拒绝、不 bind，Pi 会话仍可切换', async () => {
+    const { executeCoreIMCommand } = await import('./core-im-commands')
+    const legacy = { id: 'legacy-claude', title: '旧 Claude', workspaceId: 'ws', channelId: 'ch', modelId: 'old', agentRuntime: 'claude', revision: 4 }
+    const unknown = { id: 'unknown-hist', title: '身份未知', workspaceId: 'ws', channelId: 'ch', modelId: 'old', revision: 4 }
+    const piSession = { id: 'pi-live', title: 'Pi 会话', workspaceId: 'ws', channelId: 'ch', modelId: 'm', agentRuntime: 'pi', revision: 4 }
+    const sessions = [legacy, unknown, piSession]
+    const client = {
+      listSessions: async () => sessions,
+      listWorkspaces: async () => [{ id: 'ws', name: 'W', slug: 'w' }] as never,
+      listChannels: async () => [{ id: 'ch', name: 'Ch', provider: 'anthropic', agentRuntimes: ['pi'], models: [{ id: 'm2', name: 'M2', enabled: true }] }] as never,
+      getSessionDetail: async (id: string) => ({ active: false, session: sessions.find(s => s.id === id)! }),
+      searchFiles: async () => ({ entries: [], total: 0, sessionEntries: [], workspaceEntries: [] }) as never,
+      updateSessionMeta: async (_id: string, patch: Record<string, unknown>) => ({ ...(sessions[0] as object), ...patch }) as never,
+    }
+    let bound: string | undefined
+    const ports = {
+      async assertCore() { return 'core' },
+      bind(meta: { id: string }) { bound = meta.id },
+      switchWorkspace() {},
+    }
+    const bot = (c: string, a = '') => executeCoreIMCommand(client as never, c, a, undefined, ports as never)
+
+    // 旧 Claude 与缺字段未确认的历史：不得 bind（否则 /model 会把它们折成 Pi 换模型）
+    expect(await bot('/switch', 'legacy-claude')).toContain('仅可查看')
+    expect(bound).toBeUndefined()
+    expect(await bot('/switch', 'unknown-hist')).toContain('仅可查看')
+    expect(bound).toBeUndefined()
+    // Pi 会话正常：可切换并绑定
+    expect(await bot('/switch', 'pi-live')).toBe('已切换到：Pi 会话')
+    expect(bound).toBe('pi-live')
+  })
+
+  test('Given 绑定到旧 Claude Core 会话 When /now 或 /model Then 显示历史只读且不列出可切换渠道', async () => {
+    const { executeCoreIMCommand } = await import('./core-im-commands')
+    const legacy = { id: 'legacy-claude', title: '旧 Claude', workspaceId: 'ws', channelId: 'ch', modelId: 'old', agentRuntime: 'claude', revision: 4 }
+    const client = {
+      listSessions: async () => [legacy],
+      listWorkspaces: async () => [{ id: 'ws', name: 'W', slug: 'w' }] as never,
+      listChannels: async () => [{ id: 'ch', name: 'Ch', provider: 'anthropic', agentRuntimes: ['pi'], models: [{ id: 'm2', name: 'M2', enabled: true }] }] as never,
+      getSessionDetail: async () => ({ active: false, session: legacy }),
+      searchFiles: async () => ({ entries: [], total: 0, sessionEntries: [], workspaceEntries: [] }) as never,
+      updateSessionMeta: async () => { throw new Error('历史只读不得写元数据') },
+    }
+    const ports = { async assertCore() { return 'core' }, bind() {}, switchWorkspace() {} }
+    const binding = { chatId: 'bot', sessionId: 'legacy-claude', workspaceId: 'ws', channelId: 'ch', modelId: 'old', coreId: 'core' } as never
+    const bot = (c: string, a = '') => executeCoreIMCommand(client as never, c, a, binding, ports as never)
+
+    const now = await bot('/now')
+    expect(now).toContain('Claude（历史只读）')
+    expect(now).not.toContain('内核：claude')
+    // 历史只读：/model 不列表、不换模型
+    expect(await bot('/model')).toContain('仅可查看')
+    expect(await bot('/model', '1 1')).toContain('仅可查看')
+  })
+})
+
+describe('/model 对身份未确认的历史会话不得折成 Pi 提供切换', () => {
+  test('Given binding 与会话元数据都缺 agentRuntime When /model Then 只读拒绝而不是按 Pi 列出可切换渠道', async () => {
+    const { handler, sent } = createHandler()
+    const binding = handler.ensureBinding('model-unknown-1')
+    expect(binding).not.toBeNull()
+    delete binding!.agentRuntime
+    const session = seedSession({ id: binding!.sessionId, channelId: 'pi-only' })
+    delete (session as { agentRuntime?: unknown }).agentRuntime
+
+    await handler.handleIncomingMessage('model-unknown-1', '/model')
+
+    const reply = sent.at(-1) ?? ''
+    // 身份未确认不能回落到全局设置折成 Pi 去列渠道/切模型
+    expect(reply).toContain('仅可查看')
+    expect(reply).not.toContain('已切换')
+    expect(handler.getBinding('model-unknown-1')?.modelId).toBe(binding!.modelId)
+  })
+})
+
+describe('/switch 对身份未确认的会话同样只读拒绝', () => {
+  test('Given 历史会话缺 agentRuntime When /switch 到它 Then 只读拒绝且不改绑定', async () => {
+    const { handler, sent } = createHandler()
+    const s = seedSession({ id: 'unknown-identity-switch', title: '未知内核会话', channelId: 'pi-only' })
+    delete (s as { agentRuntime?: unknown }).agentRuntime
+    await handler.handleIncomingMessage('sw-unknown-1', 'hi')
+    const before = handler.getBinding('sw-unknown-1')?.sessionId
+
+    await handler.handleIncomingMessage('sw-unknown-1', '/switch 1')
+
+    expect(sent.at(-1) ?? '').toContain('仅可查看')
+    expect(sent.at(-1) ?? '').not.toContain('已切换到会话')
+    expect(handler.getBinding('sw-unknown-1')?.sessionId).toBe(before)
   })
 })

@@ -25,13 +25,14 @@ mock.module('./agent-service', () => ({
 const { AgentOrchestrator } = await import('./agent-orchestrator')
 const sessions = await import('./agent-session-manager')
 const paths = await import('./config-paths')
+const { AgentExecutionRejectedError } = await import('@profer/shared')
 let root = ''
 const previousConfig = process.env.PROFER_CONFIG_DIR
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'profer-title-')); process.env.PROFER_CONFIG_DIR = root })
 afterEach(() => { mock.restore(); if (previousConfig === undefined) delete process.env.PROFER_CONFIG_DIR; else process.env.PROFER_CONFIG_DIR = previousConfig; rmSync(root, { recursive: true, force: true }) })
 
-test.each(['claude', 'pi'] as const)('%s：真实落盘用户消息可以重新生成标题', async (runtime) => {
-  const meta = sessions.createAgentSession('新 Agent 会话', undefined, undefined, undefined, runtime)
+test('Pi 会话：真实落盘用户消息可以重新生成标题', async () => {
+  const meta = sessions.createAgentSession('新 Agent 会话', undefined, undefined, undefined, 'pi')
   mkdirSync(paths.getAgentSessionsDir(), { recursive: true })
   writeFileSync(paths.getAgentSessionMessagesPath(meta.id), [
     { type: 'user', message: { content: [{ type: 'text', text: '给我谈谈grok和gpt' }] }, parent_tool_use_id: null },
@@ -43,6 +44,13 @@ test.each(['claude', 'pi'] as const)('%s：真实落盘用户消息可以重新�
   expect(await orchestrator.regenerateTitle(meta.id, 'fixture', 'model')).toBe('Grok与GPT比较')
   expect(generate.mock.calls[0]?.[0].contextMessages).toEqual(['给我谈谈grok和gpt'])
   expect(sessions.getAgentSessionMeta(meta.id)?.title).toBe('Grok与GPT比较')
+})
+
+test('旧 Claude 历史只读：拒绝新建可执行会话且不落任何会话记录', () => {
+  const request = () => sessions.createAgentSession('退役引擎会话', undefined, undefined, undefined, 'claude')
+  expect(request).toThrow(AgentExecutionRejectedError)
+  expect(request).toThrow('不支持指定的执行引擎')
+  expect(sessions.listAgentSessions(true)).toEqual([])
 })
 
 test('手动重新生成标题：模型没有返回结果时抛错，且绝不写入本地兜底标题', async () => {

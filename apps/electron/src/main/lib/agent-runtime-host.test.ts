@@ -57,7 +57,7 @@ mock.module('./agent-runtime-credentials', () => ({
 }))
 const fixtureChannelModels: Array<{ id: string; name: string; enabled: boolean; context1m?: boolean }> = []
 const fixtureChannelById = (id: string) =>
-  id === 'channel-1' ? { id, provider: 'custom', baseUrl: 'https://api.fixture.invalid', models: fixtureChannelModels } : undefined
+  id === 'channel-1' ? { id, provider: 'custom', baseUrl: 'https://api.fixture.invalid', models: fixtureChannelModels, enabled: true, agentRuntimes: ['pi'] as const } : undefined
 mock.module('./channel-manager', () => ({
   getChannelById: fixtureChannelById,
   // 宿主现在走可见变体；OSS 语义下可见性由契约决定，测试里两者等价。
@@ -79,33 +79,8 @@ mock.module('./agent-workspace-manager', () => ({
   getWorkspaceAttachedFiles: () => [],
 }))
 
-/**
- * 内置 7 服务器的注入器替身。
- *
- * 为什么在这里 mock：真实注入器会把 `agent-collaboration-tools → agent-service → agent-orchestrator`
- * 整条旧链拉进来（本文件已有模块 mock，不匹配时只会看到一堆无关的 `injector-failed` 噪声）。
- * 「默认端口确实接线到生产注入器」的证据在 `agent-runtime-mcp-injection.test.ts`。
- */
-for (const [modulePath, exportName, serverId] of [
-  ['./automation-agent-tools', 'injectAutomationMcpServer', 'automation'],
-  ['./memory-archive-agent-tools', 'injectMemoryArchiveMcpServer', 'memory-archive'],
-  ['./agent-collaboration-tools', 'injectAgentCollaborationMcpServer', 'collaboration'],
-  ['./task-graph-agent-tools', 'injectTaskGraphMcpServer', 'task-graph'],
-  ['./goal-tools', 'injectGoalMcpServer', 'goal'],
-  ['./agent-preset-tools', 'injectAgentPresetMcpServer', 'agent-presets'],
-  ['./planning-agent-tools', 'injectPlanningMcpServer', 'planning'],
-] as const) {
-  mock.module(modulePath, () => ({
-    [exportName]: async (_sdk: unknown, table: Record<string, Record<string, unknown>>, ...args: readonly unknown[]) => {
-      void args
-      table[serverId] = { fixture: true }
-    },
-  }))
-}
 
-const { createElectronAgentHost, createElectronEventPort, createElectronPreviewPort, createElectronToolAssemblyPort, createElectronAgentRuntimeQuery, createElectronProductMcpCapabilities, createElectronResourcePort, loadBuiltinMcpResources, loadProductMcpResources, isRuntimeRunActive, getAgentRuntimeRunFacts, setAgentRuntimeRunFacts, clearAgentRuntimeRunFacts } = await import('./agent-runtime-host')
-const { BUILTIN_MCP_INJECTION_ORDER, createElectronBuiltinMcpInjectionPort } = await import('./agent-runtime-mcp-injection')
-const { PRODUCT_MCP_INJECTION_ORDER, createElectronProductMcpInjectionPort } = await import('./agent-runtime-product-mcp-injection')
+const { createElectronAgentHost, createElectronEventPort, createElectronPreviewPort, createElectronToolAssemblyPort, createElectronAgentRuntimeQuery, createElectronProductMcpCapabilities, createElectronResourcePort, withPiProductToolAssemblyFields, isRuntimeRunActive, getAgentRuntimeRunFacts, setAgentRuntimeRunFacts, clearAgentRuntimeRunFacts } = await import('./agent-runtime-host')
 const { agentRuntimePolicyRuns } = await import('./agent-runtime-policy-snapshot')
 
 describe('Electron Agent host ports', () => {
@@ -115,7 +90,7 @@ describe('Electron Agent host ports', () => {
       { id: 'small-model', name: 'Small', enabled: true, context1m: false },
     )
     try {
-      const makeQuery = (sessionId: string, modelId: string, runtime: 'pi' | 'claude' = 'pi') =>
+      const makeQuery = (sessionId: string, modelId: string, runtime: 'pi' = 'pi') =>
         createElectronAgentRuntimeQuery({
           sessionId, userMessage: 'fixture', channelId: 'channel-1', modelId,
         }, { runtime })
@@ -123,7 +98,8 @@ describe('Electron Agent host ports', () => {
       expect(makeQuery('pi-context-on', 'fixture-model').providerInput?.context1m).toBe(true)
       expect(makeQuery('pi-context-off', 'small-model').providerInput?.context1m).toBe(false)
       expect(makeQuery('pi-context-unmatched', 'other-model').providerInput?.context1m).toBeUndefined()
-      expect(makeQuery('claude-context', 'fixture-model', 'claude').providerInput?.context1m).toBeUndefined()
+      // 单引擎：旧引擎请求在读被拒绝，不再产出 query。
+      expect(() => createElectronAgentRuntimeQuery({ sessionId: 'claude-context', userMessage: 'fixture', channelId: 'channel-1', modelId: 'fixture-model' }, { runtime: 'claude' })).toThrow()
     } finally {
       fixtureChannelModels.splice(0)
     }
@@ -185,7 +161,7 @@ describe('Electron Agent host ports', () => {
         channelId: 'channel-1',
         permissionModeOverride: 'bypassPermissions',
       } as never, {
-        runtime: 'claude',
+        runtime: 'pi',
         providerInput: { permissionMode: 'bypassPermissions' },
       })
       expect(snapshot.policy.permissionMode).toBe('auto')
@@ -260,7 +236,7 @@ describe('Electron Agent host ports', () => {
     })
   })
 
-  test('GAP-4：有冻结策略快照时宿主注入内置 MCP 服务器（键名与顺序与旧链一致；无快照不猜）', async () => {
+  test('Pi 单引擎：有冻结策略快照时资源加载返回真实工作区资源（外部 MCP / Skill / 项目说明），且不再注入 Claude 内置 MCP', async () => {
     const preset: AgentPreset = { id: 'preset-policy', name: '内置 MCP 预设', description: '', isBuiltin: false, createdAt: 0, updatedAt: 0 }
     agentRuntimePolicyRuns.resolveForRun('session-1', {
       preset,
@@ -268,37 +244,18 @@ describe('Electron Agent host ports', () => {
     })
     setAgentRuntimeRunFacts('session-1', { triggeredBy: 'user', userMessage: 'hello', sourceRunId: 'host-run' })
 
-    const injected: string[] = []
-    const sourceRuns: unknown[] = []
-    const injectors = Object.fromEntries(
-      BUILTIN_MCP_INJECTION_ORDER.map(id => [
-        id,
-        async (_sdk: unknown, table: Record<string, Record<string, unknown>>, ctx: { sourceRunId?: string }) => {
-          injected.push(id)
-          if (id === 'automation' || id === 'collaboration') sourceRuns.push(ctx.sourceRunId)
-          table[id] = { type: 'sdk', name: id }
-        },
-      ]),
-    ) as NonNullable<Parameters<typeof createElectronBuiltinMcpInjectionPort>[0]>['injectors']
-    const port = createElectronBuiltinMcpInjectionPort({
-      injectors,
-      resolveMemoryArchivePath: async () => '/tmp/parity-memory-archive',
-    })
-
-    // meta 无 agentRuntime ⇒ 默认 claude；goal 因未提供报告回调而不注入，其余 6 个按旧链顺序注入；
-    // global-memory 走独立的 injectGlobalMemoryTools，追加在旧链之后（不在 BUILTIN_MCP_INJECTION_ORDER 内）。
-    const withSnapshot = await loadBuiltinMcpResources('session-1', meta, 'fixture-workspace', port)
-    expect(withSnapshot.map(entry => entry.name)).toEqual([
-      'automation', 'memory-archive', 'collaboration', 'task-graph', 'agent-presets', 'planning', 'global-memory',
-    ])
-    expect(injected).toEqual(['automation', 'memory-archive', 'collaboration', 'task-graph', 'agent-presets', 'planning'])
-    expect(sourceRuns).toEqual(['host-run', 'host-run'])
-
-    // 无策略快照：不猜、不注入（与「策略缺失不得静默放行」同一原则）。
-    agentRuntimePolicyRuns.releaseRun('session-1')
-    const withoutSnapshot = await loadBuiltinMcpResources('session-1', meta, 'fixture-workspace', port)
-    expect(withoutSnapshot).toEqual([])
+    const resources = await createElectronResourcePort().load({ sessionId: 'session-1' })
+    // 真实的外部资源：项目说明、启用的 skill、工作区 MCP（禁用项被过滤）。
+    expect(resources.projectInstructions).toEqual(['project instructions'])
+    expect(resources.skills).toEqual(['skill-a'])
+    expect((resources.mcpResources ?? []).map(resource => (resource as { name?: string }).name)).toEqual(['fixture'])
+    // 内置 7 服务器已由 Pi 原生工具链装配，不再出现在 mcpResources；也不存在 Claude SDK 注入路径。
+    const names = (resources.mcpResources ?? []).map(resource => (resource as { name?: string }).name)
+    for (const id of ['automation', 'memory-archive', 'collaboration', 'task-graph', 'agent-presets', 'planning', 'global-memory']) {
+      expect(names).not.toContain(id)
+    }
     clearAgentRuntimeRunFacts('session-1')
+    agentRuntimePolicyRuns.releaseRun('session-1')
   })
 
   test('Given a channel When credentials resolve Then the host returns runtime-safe credential fields', async () => {
@@ -519,7 +476,7 @@ describe('Electron Agent host ports', () => {
       canUseTool,
     })
   })
-  test('Given prepared Claude policy When provider query preparation runs Then SDK options preserve prompt, MCP, plugins, skills and permissions', async () => {
+  test('Given prepared Claude policy When provider query preparation runs Then the retired engine is rejected instead of building Claude SDK options', async () => {
     const host = createElectronAgentHost()
     const canUseTool = async () => ({ behavior: 'allow' as const, updatedInput: {} })
     await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'claude', prompt: 'fixture', providerInput: { permissionMode: 'plan' } }, {
@@ -531,17 +488,7 @@ describe('Electron Agent host ports', () => {
       allowedTools: ['Read'],
       disallowedTools: ['Bash'],
       canUseTool,
-    }, new AbortController().signal)).resolves.toMatchObject({
-      sdkPermissionMode: 'plan',
-      allowDangerouslySkipPermissions: false,
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'prepared policy' },
-      mcpServers: { fixture: { url: 'https://mcp.invalid' } },
-      plugins: [{ type: 'local', path: '/plugin' }],
-      skills: ['skill-a'],
-      allowedTools: ['Read'],
-      disallowedTools: ['Bash'],
-      canUseTool,
-    })
+    }, new AbortController().signal)).rejects.toThrow('不支持指定的执行引擎')
   })
   test('Given advanced providerInput options When provider query preparation runs Then resume, transport and output settings survive', async () => {
     const host = createElectronAgentHost()
@@ -564,16 +511,14 @@ describe('Electron Agent host ports', () => {
       outputFormat: { type: 'json_schema' },
     })
   })
-  test('Given runtime session resume inputs When provider query preparation runs Then Claude and Pi preserve resume targets', async () => {
+  test('Given runtime session resume inputs When provider query preparation runs Then Pi preserves resume targets', async () => {
     const host = createElectronAgentHost()
     const prepared = { credentials: { apiKey: 'fixture', baseUrl: undefined, provider: 'custom' as const, forceBearerAuth: false }, systemPrompt: 'prompt' }
-    for (const runtime of ['claude', 'pi'] as const) {
-      await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime, prompt: 'fixture', runtimeSessionId: 'session-1', providerInput: { resumeSessionAt: 'message-1' } }, prepared, new AbortController().signal)).resolves.toMatchObject({ resumeSessionId: 'session-1', resumeSessionAt: 'message-1' })
-    }
+    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture', runtimeSessionId: 'session-1', providerInput: { resumeSessionAt: 'message-1' } }, prepared, new AbortController().signal)).resolves.toMatchObject({ resumeSessionId: 'session-1', resumeSessionAt: 'message-1' })
   })
-  test('Given session lifecycle providerInput When provider query preparation runs Then fork/persist/sdk session options survive and runtime session wins resume', async () => {
+  test('Given session lifecycle providerInput When provider query preparation runs Then Pi keeps fork/persist session options and runtime session wins resume', async () => {
     const host = createElectronAgentHost()
-    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'claude', prompt: 'fixture', runtimeSessionId: 'runtime-session', providerInput: {
+    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture', runtimeSessionId: 'runtime-session', providerInput: {
       resumeSessionId: 'stale-session',
       sdkSessionId: 'sdk-session',
       forkSession: true,
@@ -585,7 +530,7 @@ describe('Electron Agent host ports', () => {
       persistSession: false,
     })
   })
-  test('Given reasoning budget and output providerInput When provider query preparation runs Then Claude and Pi preserve advanced model options', async () => {
+  test('Given reasoning budget and output providerInput When provider query preparation runs Then Pi preserves advanced model options', async () => {
     const host = createElectronAgentHost()
     const advanced = {
       thinking: { type: 'adaptive' },
@@ -594,12 +539,10 @@ describe('Electron Agent host ports', () => {
       outputFormat: { type: 'json_schema', schema: { type: 'object', properties: { ok: { type: 'boolean' } } } },
     }
     const prepared = { credentials: { apiKey: 'fresh-key', baseUrl: undefined, provider: 'custom' as const, forceBearerAuth: false }, systemPrompt: 'fresh prompt' }
-    for (const runtime of ['claude', 'pi'] as const) {
-      await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime, prompt: 'fixture', providerInput: advanced }, prepared, new AbortController().signal)).resolves.toMatchObject({
-        ...advanced,
-        systemPrompt: 'fresh prompt',
-      })
-    }
+    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture', providerInput: advanced }, prepared, new AbortController().signal)).resolves.toMatchObject({
+      ...advanced,
+      systemPrompt: 'fresh prompt',
+    })
   })
   test('Given explicit empty prepared arrays When provider query preparation runs Then disabled tool and skill semantics are preserved', async () => {
     const host = createElectronAgentHost()
@@ -619,9 +562,9 @@ describe('Electron Agent host ports', () => {
       disallowedTools: [],
     })
   })
-  test('Given explicit empty MCP and plugin policy When provider query preparation runs Then empty containers are preserved', async () => {
+  test('Given explicit empty MCP and plugin policy When provider query preparation runs Then empty containers are preserved for Pi', async () => {
     const host = createElectronAgentHost()
-    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'claude', prompt: 'fixture' }, {
+    await expect(host.ports.providerQueryPreparation!.prepare({ sessionId: 's', runtime: 'pi', prompt: 'fixture' }, {
       credentials: { apiKey: 'fixture', baseUrl: undefined, provider: 'anthropic', forceBearerAuth: false },
       systemPrompt: 'prompt', mcpServers: {}, plugins: [], skills: [],
     }, new AbortController().signal)).resolves.toMatchObject({ mcpServers: {}, plugins: [], skills: [] })
@@ -677,8 +620,8 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     return (resources.mcpResources ?? []).map(entry => (entry as { name?: string }).name ?? '')
   }
 
-  test('Given 完整宿主能力 When 资源加载 Then 外部 MCP → 内置 → 产品 三段顺序与旧链一致', async () => {
-    prepareRun('session-1')
+  test('Pi 单引擎：资源加载返回真实工作区资源（外部 MCP / Skill / 项目说明 + Pi Skill 目录），不返回 Claude 内置/产品服务器', async () => {
+    prepareRun('pi-session')
     const host = createElectronAgentHost({
       eventBus: { emit() {} } as never,
       productCapabilityDeps: {
@@ -696,116 +639,77 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     const projection = spyOn(skillManager, 'prepareRuntimeSkills').mockReturnValue({
       path: root, diagnostics: [], skills: [{ slug, name: slug, path, scope: 'workspace', actualSource: 'workspace' }],
     })
-    let names: string[]
+    let resources: Awaited<ReturnType<typeof host.resources.load>>
     try {
-      names = namesOf(await host.resources.load({ sessionId: 'session-1', cwd: sessionCwd }))
+      resources = await host.resources.load({ sessionId: 'pi-session', cwd: sessionCwd })
     } finally {
       projection.mockRestore()
       rmSync(root, { recursive: true, force: true })
     }
-    const productNames = names.filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(names[0]).toBe('fixture')
-    // 内置：meta 无 agentRuntime ⇒ claude，goal 因无报告回调不注入。
-    expect(names.slice(1, 7)).toEqual(['automation', 'memory-archive', 'collaboration', 'task-graph', 'agent-presets', 'planning'])
-    // 产品：八条全部按旧链顺序追加在内置之后。
-    expect(productNames).toEqual([...PRODUCT_MCP_INJECTION_ORDER])
-    expect(names.indexOf('fixture')).toBeLessThan(names.indexOf('automation'))
-    expect(names.indexOf('planning')).toBeLessThan(names.indexOf('visualization'))
-    clearAgentRuntimeRunFacts('session-1')
-    agentRuntimePolicyRuns.releaseRun('session-1')
+    // 真实资源：项目说明、启用的 skill、工作区 MCP（禁用项被过滤）。
+    expect(resources.projectInstructions).toEqual(['project instructions'])
+    expect(resources.skills).toEqual(['skill-a'])
+    expect(namesOf(resources)).toEqual(['fixture'])
+    // Pi 的 Skill catalog 由 Profer 提供（Pi 没有 SDK 侧发现）。
+    expect(resources.skillCatalog ?? '').not.toBe('')
+    clearAgentRuntimeRunFacts('pi-session')
+    agentRuntimePolicyRuns.releaseRun('pi-session')
   })
 
-  test('Given 预设禁用产品工具组 When 资源加载 Then 对应服务器消失，其余不受影响（不放宽门禁）', async () => {
-    const disabledPolicy = {
-      ...enabledPolicy,
-      preset: { ...preset, disabledToolGroups: ['preview', 'image', 'clipboard', 'browser'] satisfies import('@profer/shared').AgentPresetToolGroup[] },
-    }
-    prepareRun('session-1', disabledPolicy)
-    const host = createElectronAgentHost({
-      eventBus: { emit() {} } as never,
-      productCapabilityDeps: { isGptImageAvailable: () => true, isPlanModeActive: () => false, isRuntimeRunActive: () => true },
-    })
-    const productNames = namesOf(await host.resources.load({ sessionId: 'session-1', cwd: sessionCwd }))
-      .filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['ppt-delivery', 'computer'])
-    clearAgentRuntimeRunFacts('session-1')
-    agentRuntimePolicyRuns.releaseRun('session-1')
-  })
-
-  test('Given 宿主不提供任何产品能力 When 资源加载 Then 逐条记为能力不可用，不静默、不整体失败', async () => {
+  test('Pi 工具装配投影：产品能力表投影为 Pi 装配字段（授权根 / 可视化 / 预览回调 / 生图存储根）', async () => {
     prepareRun('session-1')
-    const warnings: string[] = []
-    const originalWarn = console.warn
-    console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
-    try {
-      const resources = await createElectronResourcePort({ productCapabilities: () => ({}) })
-        .load({ sessionId: 'session-1', cwd: sessionCwd })
-      const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-      // ppt-delivery 不需要宿主资源，因此仍然注入（与旧链一致）；其余七条全部被记录。
-      expect(productNames).toEqual(['ppt-delivery'])
-      expect(warnings.some(line => line.includes('[Agent 产品 MCP] 能力不可用'))).toBe(true)
-      expect(warnings.join('\n')).toContain('"reason":"capability-missing"')
-    } finally {
-      console.warn = originalWarn
-      clearAgentRuntimeRunFacts('session-1')
-      agentRuntimePolicyRuns.releaseRun('session-1')
-    }
-  })
-
-  test('Given 只提供剪贴板能力 When 资源加载 Then 只有 clipboard 注入（能力粒度是逐条的）', async () => {
-    prepareRun('session-1')
-    const resources = await createElectronResourcePort({
-      productCapabilities: () => ({ clipboard: true }),
-    }).load({ sessionId: 'session-1', cwd: sessionCwd })
-    const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['ppt-delivery', 'clipboard'])
+    const capabilities = await createElectronProductMcpCapabilities({
+      events: { emit() {} },
+      preview: { open: async () => { throw new Error('fixture open') }, inspect: async () => { throw new Error('fixture inspect') } },
+      isGptImageAvailable: () => true,
+      isPlanModeActive: () => false,
+      isRuntimeRunActive: () => true,
+    })({ sessionId: 'session-1', workspaceId: 'workspace-1', workspaceSlug: 'fixture-workspace', cwd: sessionCwd })
+    const context = await withPiProductToolAssemblyFields(
+      { sessionId: 'session-1', workspaceId: 'workspace-1', workspaceSlug: 'fixture-workspace', agentCwd: sessionCwd },
+      () => capabilities,
+    ) as Record<string, unknown>
+    expect(context.allowedRoots).toContain(sessionCwd)
+    expect(context.visualizationStorageDir).toBeString()
+    expect(context.onVisualizationUpdate).toBeFunction()
+    expect(context.assertCanPresentVisualization).toBeFunction()
+    expect(context.onPreviewRequest).toBeFunction()
+    expect(context.onPreviewInspectRequest).toBeFunction()
+    expect(context.storageDir).toBe('/tmp/fixture-workspace/session-1')
+    // 调用方已给的字段不被覆盖（strict no-op）。
+    const kept = await withPiProductToolAssemblyFields(
+      { sessionId: 'session-1', workspaceId: 'workspace-1', workspaceSlug: 'fixture-workspace', allowedRoots: ['/kept'] },
+      () => capabilities,
+    ) as Record<string, unknown>
+    expect(kept.allowedRoots).toEqual(['/kept'])
     clearAgentRuntimeRunFacts('session-1')
     agentRuntimePolicyRuns.releaseRun('session-1')
   })
 
-  test('Given 没有冻结策略快照 When 资源加载 Then 一个产品服务器都不注入（不猜禁用工具组）', async () => {
-    agentRuntimePolicyRuns.releaseRun('session-1')
-    const resources = await createElectronAgentHost({
-      eventBus: { emit() {} } as never,
-      productCapabilityDeps: { isGptImageAvailable: () => true, isPlanModeActive: () => false, isRuntimeRunActive: () => true },
-    }).resources.load({ sessionId: 'session-1', cwd: sessionCwd })
-    const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual([])
-    clearAgentRuntimeRunFacts('session-1')
+  test('资源加载保留预设取消副作用：取消消息在冻结快照下清掉待确认预设提案', async () => {
+    prepareRun('cancel-session')
+    setAgentRuntimeRunFacts('cancel-session', { triggeredBy: 'user', userMessage: '取消' })
+    // 提案需先存在才会被取消：用真实提案 API 写入待确认状态（内置标准预设）。
+    const ops = await import('./agent-preset-operations')
+    ops.proposeAgentPresetDefaultFromAgent(
+      { sessionId: 'cancel-session', workspaceSlug: 'ws-a', source: 'user', allowedOperations: ['propose_default'], userMessage: '把标准设为默认预设' },
+      { presetId: 'standard', presetScope: 'builtin-meta' },
+    )
+    expect(ops.getPendingPresetChange('cancel-session')).toBeDefined()
+    await createElectronResourcePort().load({ sessionId: 'cancel-session', workspaceSlug: 'fixture-workspace', cwd: sessionCwd })
+    expect(ops.getPendingPresetChange('cancel-session')).toBeUndefined()
+    clearAgentRuntimeRunFacts('cancel-session')
+    agentRuntimePolicyRuns.releaseRun('cancel-session')
   })
 
-  test('Given 无工作区 When 资源加载 Then 仍走内置路径但不注入依赖工作区的产品服务器', async () => {
+  test('Given 无工作区 When 资源加载 Then 返回空（无工作区就没有工作区资源）', async () => {
     prepareRun('no-workspace-session')
-    const resources = await createElectronResourcePort({
-      productCapabilities: createElectronProductMcpCapabilities({
-        events: { emit() {} },
-        isGptImageAvailable: () => true,
-        isPlanModeActive: () => false,
-        isRuntimeRunActive: () => true,
-      }),
-    }).load({ sessionId: 'no-workspace-session' })
-    // 该会话有 meta 但没有 workspaceId / cwd ⇒ 只剩不依赖工作区的服务器。
-    const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['ppt-delivery', 'clipboard', 'browser', 'computer'])
+    const resources = await createElectronResourcePort().load({ sessionId: 'no-workspace-session' })
+    expect(resources).toEqual({})
     clearAgentRuntimeRunFacts('no-workspace-session')
     agentRuntimePolicyRuns.releaseRun('no-workspace-session')
   })
 
-  test('Given runtime 为 pi When 资源加载 Then 只有 image-output 与 ppt-delivery（旧链同样没有 claude 门禁）', async () => {
-    prepareRun('pi-session')
-    const resources = await createElectronResourcePort({
-      productCapabilities: createElectronProductMcpCapabilities({
-        events: { emit() {} },
-        isGptImageAvailable: () => true,
-        isPlanModeActive: () => false,
-        isRuntimeRunActive: () => true,
-      }),
-    }).load({ sessionId: 'pi-session', cwd: sessionCwd })
-    const productNames = namesOf(resources).filter(name => (PRODUCT_MCP_INJECTION_ORDER as readonly string[]).includes(name))
-    expect(productNames).toEqual(['agent-image-output', 'ppt-delivery'])
-    clearAgentRuntimeRunFacts('pi-session')
-    agentRuntimePolicyRuns.releaseRun('pi-session')
-  })
 
   test('Given 运行级附加目录与权限覆盖 When 构造 runtime query Then 写入宿主 per-run 注册表并进入产品授权根', async () => {
     const query = createElectronAgentRuntimeQuery({
@@ -822,14 +726,15 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     })
     // 入口先写 triggeredBy/userMessage，query 构造只做合并（不覆盖入口事实）。
     setAgentRuntimeRunFacts('merge-session', { triggeredBy: 'automation', userMessage: 'scheduled' })
-    createElectronAgentRuntimeQuery({ sessionId: 'merge-session', userMessage: 'scheduled', channelId: 'channel-1' }, { runtime: 'claude' })
+    createElectronAgentRuntimeQuery({ sessionId: 'merge-session', userMessage: 'scheduled', channelId: 'channel-1' }, { runtime: 'pi' })
     expect(getAgentRuntimeRunFacts('merge-session')).toEqual({ triggeredBy: 'automation', userMessage: 'scheduled' })
 
-    // 能力提供器收到的输入包含运行级附加目录（授权根采集的输入，不是第二份判定）。
+    // 能力提供器（Pi 工具装配投影）仍会收到运行级附加目录（授权根采集的输入，不是第二份判定）。
     let captured: { additionalDirectories?: readonly string[] } | undefined
-    await createElectronResourcePort({
-      productCapabilities: (input) => { captured = input; return {} },
-    }).load({ sessionId: 'facts-session', cwd: sessionCwd })
+    await withPiProductToolAssemblyFields(
+      { sessionId: 'facts-session', workspaceSlug: 'fixture-workspace' },
+      (input) => { captured = input; return {} },
+    )
     expect(captured?.additionalDirectories).toEqual(['/tmp/extra-dir'])
 
     clearAgentRuntimeRunFacts('facts-session')
@@ -909,7 +814,7 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
     expect(noEvents.browser).toBeDefined()
   })
 
-  test('Given 本轮冻结权限为 plan When 内置 collaboration 注入 Then 继承冻结快照而不重算权限', async () => {
+  test('Given 本轮冻结权限为 plan When 构造 runtime query Then 运行事实继承冻结快照，资源加载仍返回真实工作区资源', async () => {
     prepareRun('collab-session', { ...enabledPolicy, permissionModeOverride: 'plan' })
     // 入口顺序：先由 createRuntimeEntryQuery 写基本事实，再由 query 构造补运行级事实。
     createElectronAgentRuntimeQuery({
@@ -917,72 +822,25 @@ describe('B8 · 产品 MCP 注入的宿主接线', () => {
       userMessage: 'delegate',
       channelId: 'channel-1',
       permissionModeOverride: 'plan',
-    }, { runtime: 'claude' })
+    }, { runtime: 'pi' })
 
-    const captured: Array<{ serverId: string; args: readonly unknown[] }> = []
-    const injectors = Object.fromEntries(BUILTIN_MCP_INJECTION_ORDER.map(id => [
-      id,
-      async (_sdk: unknown, table: Record<string, Record<string, unknown>>, ...args: readonly unknown[]) => {
-        captured.push({ serverId: id, args })
-        table[id] = { fixture: true }
-      },
-    ]))
-    const port = createElectronBuiltinMcpInjectionPort({
-      injectors: injectors as never,
-      resolveMemoryArchivePath: async () => '/tmp/fixture-memory-archive',
-    })
-    await loadBuiltinMcpResources('collab-session', { ...meta, id: 'collab-session' }, 'fixture-workspace', port)
+    // 冻结的 plan 权限仍在 per-run 注册表里（Pi 权限端口按它判定）。
+    expect(getAgentRuntimeRunFacts('collab-session')?.permissionModeOverride).toBe('plan')
 
-    const collaboration = captured.find(call => call.serverId === 'collaboration')
-    expect((collaboration?.args[0] as { permissionMode?: string } | undefined)?.permissionMode).toBe('plan')
-    // 其他来源字段仍保持本轮原有事实。
-    const automation = captured.find(call => call.serverId === 'automation')
-    expect((automation?.args[0] as { triggeredBy?: string } | undefined)?.triggeredBy).toBe('user')
+    // 资源加载仍返回真实工作区资源（工作区 MCP / Skill / 项目说明）；内置 7 服务器不在其中。
+    const resources = await createElectronResourcePort().load({ sessionId: 'collab-session', workspaceSlug: 'fixture-workspace', cwd: sessionCwd })
+    expect(resources.projectInstructions).toEqual(['project instructions'])
+    expect(resources.skills).toEqual(['skill-a'])
+    expect((resources.mcpResources ?? []).map(resource => (resource as { name?: string }).name)).toEqual(['fixture'])
     clearAgentRuntimeRunFacts('collab-session')
     agentRuntimePolicyRuns.releaseRun('collab-session')
   })
 
-  test('Given 产品注入端口默认实现 When 注入真实服务器 Then 注入顺序与键名与旧链一致', async () => {
-    prepareRun('session-1')
-    const port = createElectronProductMcpInjectionPort()
-    const mcpServers: Record<string, Record<string, unknown>> = {}
-    const context = {
-      sessionId: 'session-1',
-      workspaceId: 'workspace-1',
-      workspaceSlug: 'fixture-workspace',
-      agentCwd: sessionCwd,
-      triggeredBy: 'user' as const,
-    }
-    const { runProductMcpInjection, productMcpPlanInputFromContext } = await import('./agent-runtime-product-mcp-injection')
-    const outcome = await runProductMcpInjection(port, {
-      context,
-      mcpServers,
-      sdk: (await import('@anthropic-ai/claude-agent-sdk')) as never,
-      planInput: productMcpPlanInputFromContext(context, 'claude', 'standard', [], true),
-      capabilities: {
-        visualization: { storageDir: '/tmp/visualizations', allowedRoots: [sessionCwd], onUpdate: () => {}, assertCanPresent: () => {} },
-        'file-preview': { allowedRoots: [sessionCwd], open: async () => ({}) as never, inspect: async () => ({}) as never },
-        'image-output-roots': { allowedRoots: [sessionCwd] },
-        'ai-image-generation': { isGptImageAvailable: () => true, onGenerationUpdate: () => {} },
-        clipboard: true,
-        browser: { allowedRoots: [sessionCwd] },
-        computer: true,
-      },
-    })
-    // standard 能力计划包含 computer；皮肤安装仍需实际可见的制作 Skill，因此按真实注入结果断言。
-    const expectedOrder = PRODUCT_MCP_INJECTION_ORDER.filter(id => id !== 'agent-skin')
-    expect(outcome.injected).toEqual([...expectedOrder])
-    expect(Object.keys(mcpServers)).toEqual([...expectedOrder])
-    clearAgentRuntimeRunFacts('session-1')
+  test('Given 没有冻结策略快照 When 资源加载 Then 仍返回真实工作区资源（不应用策略裁剪，不因缺快照阻断）', async () => {
     agentRuntimePolicyRuns.releaseRun('session-1')
-  })
-
-  test('Given loadProductMcpResources When 无快照 Then 不注入（保守默认，不猜禁用工具组）', async () => {
-    agentRuntimePolicyRuns.releaseRun('session-1')
-    const resources = await loadProductMcpResources('session-1', meta, sessionCwd, 'fixture-workspace', {
-      clipboard: true,
-    })
-    expect(resources).toEqual([])
+    const resources = await createElectronResourcePort().load({ sessionId: 'session-1', cwd: sessionCwd })
+    expect(resources.skills).toEqual(['skill-a'])
+    expect((resources.mcpResources ?? []).map(resource => (resource as { name?: string }).name)).toEqual(['fixture'])
   })
 })
 

@@ -9,7 +9,6 @@ import { ipcMain } from 'electron'
 import { runCoreSender } from './core-window-scope'
 import {
   AUTOMATION_IPC_CHANNELS,
-  DEFAULT_AGENT_RUNTIME,
   RECOMMENDATION_IPC_CHANNELS,
   type Automation,
   type CreateAutomationInput,
@@ -130,7 +129,8 @@ export function registerAutomationIpc(): void {
     const automation = {
       workspaceId,
       channelId,
-      agentRuntime: input.agentRuntime ?? existing?.agentRuntime ?? DEFAULT_AGENT_RUNTIME,
+      // 只有显式 Pi 才能绑定目标会话；旧记录缺字段时保持未核实，不沿用默认值。
+      agentRuntime: input.agentRuntime ?? existing?.agentRuntime,
       presetId: input.presetId !== undefined ? (input.presetId || undefined) : existing?.presetId,
     }
     const session: AgentSessionMeta | undefined = getAgentSessionMeta(requested)

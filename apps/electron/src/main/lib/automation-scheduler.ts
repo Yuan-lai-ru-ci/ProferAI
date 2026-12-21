@@ -25,10 +25,10 @@ import {
   AUTOMATION_IPC_CHANNELS,
   RECOMMENDATION_IPC_CHANNELS,
   type AgentRuntime,
+  normalizeAgentRuntime,
   type AgentSendInput,
   type Automation,
   type AutomationRun,
-  normalizeAgentRuntime,
 } from '@profer/shared'
 import {
   listAutomations,
@@ -221,7 +221,13 @@ export async function runAutomation(automation: Automation, manual = false): Pro
     automation = resolveAutomationRoute(automation, automationWorkspace, globalExecutionPreferences)
     assertAutomationTarget(automation, trigger)
     checkAutomationTodo(automation, id => getTodo(id))
-    const agentRuntime: AgentRuntime = normalizeAgentRuntime(automation.agentRuntime)
+    // Pi 单引擎：来源未核实（缺字段/未知/冲突）或非 Pi 的旧任务不新建、不复用、不启动，也不套用当前默认引擎。
+    // 显式绑定或等待锁定的目标沿用既有「目标会话不可用」blocked 语义；其余直接拒绝，不产生新会话或派发。
+    if (automation.agentRuntime !== 'pi') {
+      const target = automation.boundSessionId ?? trigger.lockedSessionId
+      if (!target) throw new Error('该定时任务未核实为 Pi 来源，不能执行；请新建任务')
+    }
+    const agentRuntime: AgentRuntime = automation.agentRuntime === 'pi' ? 'pi' : normalizeAgentRuntime(automation.agentRuntime)
     const last = automation.lastSessionId ? getAgentSessionMeta(automation.lastSessionId) : undefined
     const reason = trigger.execution?.sessionReason ?? (automation.boundSessionId ? '指定会话' : automationSessionReason(automation, last, runAt, getSessionContextUsageRatio))
     const execution = automationExecution(automation, reason)

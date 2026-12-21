@@ -75,7 +75,8 @@ export function assertProjectRelocationHistory(workspace: AgentWorkspace, root: 
       const oldRewind = join(workspace.rootPath, '.profer', 'rewind', meta.id)
       if (existsSync(oldRewind)) assertMatchingTree(workspace.rootPath, root, oldRewind, join(root, '.profer', 'rewind', meta.id))
     }
-    if ((meta.sdkSessionId || meta.forkSourceSdkSessionId) && (meta.agentRuntime ?? 'claude') === 'claude') throw new Error(`Claude会话需要原生恢复迁移后才能重新定位：${meta.id}`)
+    // 旧 Claude 历史只读；其原生文件不在本 Core 搬迁范围，阻断整项目重定位而不是半搬。
+    if ((meta.sdkSessionId || meta.forkSourceSdkSessionId) && meta.agentRuntime !== 'pi') throw new Error(`Claude会话需要原生恢复迁移后才能重新定位：${meta.id}`)
     // 不改写原生身份或猜测旧绝对路径。迁移原生资产是独立流程。
     for (const path of [meta.piSessionFile, meta.forkSourceDir, ...Object.values(meta.piFileCheckpoints ?? {})]) {
       if (path && !existsSync(path)) throw new Error(`会话原生恢复资产不可用：${meta.id}；需先完成原生会话迁移`)

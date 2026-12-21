@@ -5,13 +5,14 @@ process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
  * P0-A3-3c：串行「一轮」写入后 project 根零污染
  *
  * 锁住四条验收：
- * 1. project 下会话准备（SDK settings + 计划目录）与一轮生图（产物 + jsonl）全部落在中央
+ * 1. project 下会话准备（计划目录）与一轮生图（产物 + jsonl）全部落在中央
  *    storageDir，rootPath 目录树与之前逐字一致（不出现 `.claude`、`.context`、
  *    `agent-output-images`、`session-errors.log`）；
  * 2. 计划模式白名单以 storageDir 的 plansDir 为准：storage 计划文件通过，rootPath 的
  *    `.context/plan` 被拒；
  * 3. managed 全部保持原行为（storageDir === cwd，plansDirectory 仍是 `.context`）；
- * 4. SDK settings 准备是幂等的：同一布局重复调用不再改写文件。
+ * 4. 反向验收：单引擎下会话创建不再生成 SDK 专属的 `.claude/settings.json`，
+ *    已存在的历史 settings 文件保持原样不被改写。
  */
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -43,8 +44,8 @@ const configRoot = join(sandbox, 'config')
 process.env.PROFER_DEV = '1'
 process.env.PROFER_CONFIG_DIR = configRoot
 
-const { createAgentSession, resolveAgentSessionWriteLayout } = await import('./agent-session-manager')
-const { ensureAgentSessionSdkSettings, isPlanModeMarkdownPath } = await import('./agent-orchestrator-p0-guards')
+const { createAgentSession, resolveAgentSessionWriteLayout, ensureAgentSessionWriteLayout } = await import('./agent-session-manager')
+const { isPlanModeMarkdownPath } = await import('./agent-orchestrator-p0-guards')
 const { createPlanModeToolPolicy } = await import('./plan-mode-tool-policy')
 const { sendAgentLocalImage, writeAgentImageOutput } = await import('./agent-image-output-service')
 const { createImageGenerationRecord, listImageGenerationCards, transitionImageGenerationRecord } =
@@ -135,28 +136,19 @@ function pngBytes(): Buffer {
   return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00])
 }
 
-function readSettings(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
-}
-
 describe('project：一轮写入后 rootPath 零污染', () => {
   test('Given project 会话 When 准备写入布局 + 生图一轮 Then 项目根目录树与之前完全一致', async () => {
     const root = makeProject('round-trip')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
     const before = snapshotTree(root)
 
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     expect(layout.storageDir.startsWith(join(root, '.profer', 'sessions'))).toBe(true)
 
-    // 1) orchestrator 9.5：SDK settings（含 autoMemoryDirectory）
-    const settings = ensureAgentSessionSdkSettings({
-      storageDir: layout.storageDir,
-      plansDirectory: layout.plansDirectory,
-      autoMemoryDirectory: join(root, '.profer', 'memory'),
-    })
-    expect(settings.settingsPath).toBe(layout.claudeSettingsPath)
-    expect(existsSync(layout.claudeSettingsPath)).toBe(true)
+    // 1) 反向验收：会话创建不再生成 SDK 专属 settings（单引擎已无 SDK 读它）
+    expect(existsSync(layout.claudeSettingsPath)).toBe(false)
+    expect(existsSync(join(layout.storageDir, '.claude'))).toBe(false)
 
     // 2) orchestrator 计划目录准备（storageDir/.context/plan）
     if (!existsSync(layout.plansDir)) mkdirSync(layout.plansDir, { recursive: true })
@@ -215,25 +207,21 @@ describe('project：一轮写入后 rootPath 零污染', () => {
     expect(layout.errorsLogPath.startsWith(layout.storageDir)).toBe(true)
   })
 
-  test('Given 同一 project 布局 When 重复准备 SDK settings Then 不再改写文件（每轮无写入）', () => {
+  test('Given 同一 project 布局 When 会话已建 Then 不生成 SDK settings；既有历史 settings 不被逐轮改写', () => {
     const root = makeProject('settings-idempotent')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
-    const input = {
-      storageDir: layout.storageDir,
-      plansDirectory: layout.plansDirectory,
-      autoMemoryDirectory: join(root, '.profer', 'memory'),
-    }
 
-    ensureAgentSessionSdkSettings(input)
-    const snapshot = readSettings(layout.claudeSettingsPath)
-    const second = ensureAgentSessionSdkSettings(input)
-
-    expect(second.wrote).toBe(false)
-    expect(readSettings(layout.claudeSettingsPath)).toEqual(snapshot)
+    // 反向验收：会话创建与写入布局准备都不产生 `.claude/settings.json`
+    expect(existsSync(layout.claudeSettingsPath)).toBe(false)
+    const snapshot = JSON.stringify({ plansDirectory: layout.plansDirectory, model: 'legacy-user-value' })
+    mkdirSync(dirname(layout.claudeSettingsPath), { recursive: true })
+    writeFileSync(layout.claudeSettingsPath, snapshot, 'utf-8')
+    ensureAgentSessionWriteLayout('p1', meta.id)
+    expect(readFileSync(layout.claudeSettingsPath, 'utf-8')).toBe(snapshot)
     // plansDirectory 必须解析回 storageDir，两种 join/resolve 语义都成立
-    expect(resolve(root, snapshot.plansDirectory as string)).toBe(layout.contextDir)
+    expect(resolve(root, layout.plansDirectory as string)).toBe(layout.contextDir)
   })
 })
 
@@ -241,7 +229,7 @@ describe('计划模式：白名单以 storageDir 的 plansDir 为准', () => {
   test('Given project 会话 When 写 storageDir 计划目录 Then 放行；写 rootPath/.context/plan Then 拒绝', () => {
     const root = makeProject('plan-mode')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     const policy = createPlanModeToolPolicy(root, layout.plansDir)
 
@@ -263,7 +251,7 @@ describe('计划模式：白名单以 storageDir 的 plansDir 为准', () => {
 
   test('Given managed 会话 When 计划模式写入 Then 仍是 cwd/.context/plan 且计划落点不在项目根', () => {
     writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
     expect(layout.plansDirectory).toBe('.context')
 
@@ -275,13 +263,14 @@ describe('计划模式：白名单以 storageDir 的 plansDir 为准', () => {
 })
 
 describe('managed：写入落点保持改造前行为', () => {
-  test('Given managed 会话 When 准备 settings + 生图一轮 Then 产物仍在会话目录', async () => {
+  test('Given managed 会话 When 准备布局 + 生图一轮 Then 产物仍在会话目录且不生成 SDK settings', async () => {
     writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
 
-    ensureAgentSessionSdkSettings({ storageDir: layout.storageDir, plansDirectory: layout.plansDirectory })
-    expect(readSettings(join(layout.storageDir, '.claude', 'settings.json')).plansDirectory).toBe('.context')
+    // 反向验收：managed 会话创建后也不再写 SDK 专属设置
+    expect(existsSync(layout.claudeSettingsPath)).toBe(false)
+    expect(layout.plansDirectory).toBe('.context')
 
     const output = await writeAgentImageOutput(pngBytes(), 'image/png', {
       agentCwd: layout.storageDir,

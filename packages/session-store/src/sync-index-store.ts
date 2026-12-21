@@ -19,6 +19,7 @@ import {
   splitSessionIndex,
   type PiStateFile,
 } from './pi-state-split'
+import { harnessFileOwnsSession } from './pi-harness-ownership'
 import { notifySessionStoreWrite, type SessionStoreWriteObserver } from './write-observer'
 
 const nowMs = (): number => globalThis.performance.now()
@@ -488,7 +489,14 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     return { title, createdAt }
   }
 
-  /** 从 agent-sessions 目录的 jsonl 重建最小索引（id/标题/时间/runtime）。 */
+  /**
+   * 从 agent-sessions 目录的 jsonl 重建最小索引（id/标题/时间/来源）。
+   *
+   * 来源只据“校验过的 Pi 证据”填写：同目录 harness 账本首条事件必须是真实 Pi harness 事件，
+   * 且精确归属本会话（共用 pi-harness-ownership 校验：version/type 白名单、非符号链接、非空）。
+   * 仅存在文件、空账本或指向别的会话都不算证据；无证据时留空（缺省），既不推断成 Claude，
+   * 也不推断成 Pi，留给宿主/读取方按 unknown 只读辨认。
+   */
   const rebuildIndexFromJsonl = (): AgentSessionsIndex => {
     const filePath = getPath()
     const root = join(dirname(filePath), 'agent-sessions')
@@ -510,12 +518,14 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
         try { info = statSync(full) } catch { continue }
         const head = readSessionHead(full)
         const title = (head.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 30) || '未命名会话'
+        const harness = join(dirname(full), `${id}-pi-harness.jsonl`)
         sessions.push({
           id,
           title,
           createdAt: head.createdAt ?? Math.round(info.birthtimeMs || info.mtimeMs),
           updatedAt: Math.round(info.mtimeMs),
-          agentRuntime: existsSync(join(dirname(full), `${id}-pi-harness.jsonl`)) ? 'pi' : 'claude',
+          // 只有账本首条事件精确归属本会话时才写入 Pi；否则留缺省，绝不推断成 Claude。
+          ...(harnessFileOwnsSession(harness, id, root) ? { agentRuntime: 'pi' as const } : {}),
         })
       }
     }

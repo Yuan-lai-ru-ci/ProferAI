@@ -1,5 +1,5 @@
 import {
-  normalizeAgentRuntime,
+  assertPiExecution,
   type AgentErrorHelpers,
   type AgentProviderAdapter,
   type GetTaskOutputResult,
@@ -17,6 +17,12 @@ function unavailableRuntimeError(runtime: AgentRuntime): Error {
 }
 
 /**
+ * 旧调用方可能不带 runtime 上下文：单引擎下只为 Pi 服务。
+ * 显式 Claude 或其他原始值必须先由 query 的准入拒绝，这里只是读写帮助的无上下文入口。
+ */
+const SINGLE_ENGINE_RUNTIME: AgentRuntime = 'pi'
+
+/**
  * 按会话路由 Provider adapter。停止、队列和权限变更都使用 query 时固定的 runtime，
  * 避免运行中设置变化导致 P0 stop-and-wait 中止错误的底层进程。
  */
@@ -32,11 +38,11 @@ export class RuntimeRoutingAgentAdapter implements AgentProviderAdapter {
   constructor(private readonly adapters: Partial<Record<AgentRuntime, AgentProviderAdapter>>) {}
 
   /**
-   * 兼容没有 runtime 上下文的旧调用方；编排器在请求路径必须调用
-   * getErrorHelpers(runtime)，避免把 Pi 错误按 Claude 规则映射。
+   * 兼容没有 runtime 上下文的旧调用方：单引擎下使用 Pi，不再回退到 Claude。
+   * 编排器在请求路径仍应调用 getErrorHelpers(runtime)。
    */
   get errorHelpers(): AgentErrorHelpers {
-    return this.requireAdapter('claude').errorHelpers
+    return this.requireAdapter(SINGLE_ENGINE_RUNTIME).errorHelpers
   }
 
   getErrorHelpers(runtime: AgentRuntime): AgentErrorHelpers {
@@ -44,11 +50,12 @@ export class RuntimeRoutingAgentAdapter implements AgentProviderAdapter {
   }
 
   isAnthropicProxyProvider(provider: string): boolean {
-    return this.requireAdapter('claude').isAnthropicProxyProvider?.(provider) ?? true
+    return this.requireAdapter(SINGLE_ENGINE_RUNTIME).isAnthropicProxyProvider?.(provider) ?? true
   }
 
   async *query(input: AgentQueryInput): AsyncIterable<SDKMessage> {
-    const runtime = normalizeAgentRuntime(input.agentRuntime)
+    // 原始请求值直接进入准入，不先套默认值；显式 Claude 和未知值被拒绝，省略值按 Pi 执行。
+    const runtime = assertPiExecution(input.agentRuntime)
     const adapter = this.adapters[runtime]
     if (!adapter) throw unavailableRuntimeError(runtime)
 
@@ -81,16 +88,31 @@ export class RuntimeRoutingAgentAdapter implements AgentProviderAdapter {
   }
 
   getRuntimeCapabilities(runtime: AgentRuntime): AgentRuntimeCapabilities {
-    const adapter = this.adapters[runtime]
+    // Claude 只是历史记录标记：即使宿主还留着旧适配器，也永不宣告可用或任何 Claude 专属能力。
+    if (runtime !== 'pi') {
+      return {
+        runtime,
+        available: false,
+        supportsTaskOutput: false,
+        supportsTaskStop: false,
+        supportsRewind: false,
+        supportsInterrupt: false,
+        supportsQueuedMessage: false,
+        supportsBackgroundWakeup: false,
+        supportsNativeMcp: false,
+        runtimeSupportsSubagents: false,
+      }
+    }
+    const adapter = this.adapters.pi
     const inferred = {
       supportsTaskOutput: Boolean(adapter?.getTaskOutput),
       supportsTaskStop: Boolean(adapter?.stopTask),
-      supportsRewind: runtime === 'claude',
+      supportsRewind: false,
       supportsInterrupt: Boolean(adapter?.interruptQuery),
       supportsQueuedMessage: Boolean(adapter?.sendQueuedMessage),
-      supportsBackgroundWakeup: runtime === 'claude',
-      supportsNativeMcp: runtime === 'claude',
-      runtimeSupportsSubagents: runtime === 'claude' || Boolean(adapter),
+      supportsBackgroundWakeup: false,
+      supportsNativeMcp: false,
+      runtimeSupportsSubagents: Boolean(adapter),
     }
     return {
       runtime,

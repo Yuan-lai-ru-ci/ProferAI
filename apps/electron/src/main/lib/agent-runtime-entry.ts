@@ -39,7 +39,7 @@ import type {
   AgentRunOutcome,
   SessionPort,
 } from '@profer/agent-runtime'
-import { normalizeAgentRuntime, turnResourceOptions } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, turnResourceOptions } from '@profer/shared'
 import { createAgentRunRejectionError, resolveAgentInputOperationSource } from '@profer/agent-runtime'
 import { createElectronAgentRuntimeQuery, clearAgentRuntimeRunFacts, resolveRuntimeSessionWriteLayout, setAgentRuntimeRunFacts } from './agent-runtime-host'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
@@ -330,10 +330,11 @@ export async function runRuntimeHeadlessEntry(
   callbacks: AgentRuntimeCallbacks,
   deps: RuntimeHeadlessEntryDeps,
 ): Promise<AgentRunOutcome> {
+  const meta = deps.sessions.getMeta(input.sessionId)
+  const runtime = assertPiExecution(input.agentRuntime, meta && classifyAgentHistory(meta.agentRuntime))
   const execution = deps.execution
   const token = execution ? Symbol(`runtime-entry:${input.sessionId}`) : undefined
   if (execution && token) {
-    const runtime = normalizeAgentRuntime(input.agentRuntime ?? deps.sessions.getMeta(input.sessionId)?.agentRuntime)
     const claim = execution.ownership.claim({ sessionId: input.sessionId, runtime, token })
     if (!claim.ok) throw createAgentRunRejectionError(claim, { stopping: execution.isRunning(input.sessionId) })
   }

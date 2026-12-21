@@ -1,27 +1,37 @@
-/** 观察已注册的 SDK MCP 工具；外部 MCP 复用现有连接管理器的 listTools。 */
-import { discoverExternalMcpTools } from './adapters/pi-mcp-tools'
-import type { PiMcpServers } from './adapters/pi-mcp-tools'
-import type * as ClaudeSdk from '@anthropic-ai/claude-agent-sdk'
+/**
+ * Skill 路由使用的「最终可用工具名」口径。
+ *
+ * 旧实现通过包装 Claude SDK 的 `createSdkMcpServer` 观察 in-process 注册清单；
+ * Pi 没有 SDK 侧 MCP server，最终工具集在装配完成后就是一份 `ToolDefinition[]`。
+ * 这里改为纯函数：调用方传入本轮真正交给 SDK 的最终工具名，再按冻结策略过滤。
+ */
 import { isEffectiveAgentPresetToolDisabled, type EffectiveAgentPresetPolicy } from '@profer/shared'
 
-export function captureSkillToolInventory(sdk: typeof ClaudeSdk) {
-  const registered = new Map<string, string[]>()
-  return {
-    sdk: {
-      ...sdk,
-      createSdkMcpServer(options: Parameters<typeof ClaudeSdk.createSdkMcpServer>[0]) {
-        const server = sdk.createSdkMcpServer(options)
-        registered.set(options.name, options.tools?.map(tool => tool.name) ?? [])
-        return server
-      },
-    },
-    async getToolNames(mcpServers: Record<string, Record<string, unknown>>, policy: EffectiveAgentPresetPolicy): Promise<string[]> {
-      const native = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'WebSearch', 'WebFetch']
-      // 不调用 MCP tool；仅列出已经授权注入的外部服务器，复用 Pi 的连接缓存与超时。
-      const externalNames = (await discoverExternalMcpTools(mcpServers as PiMcpServers))
-        .map(({ serverName, tool }) => `mcp__${serverName}__${tool.name}`)
-      return [...native, ...Object.keys(mcpServers).flatMap(server => (registered.get(server) ?? []).map(tool => `mcp__${server}__${tool}`)), ...externalNames]
-        .filter(tool => !isEffectiveAgentPresetToolDisabled(policy, tool) && !policy.disabledTools?.includes(tool))
-    },
+/** Pi 基础工具名（联网工具由实际装配结果提供）（Skill 依赖匹配用）。 */
+export const SKILL_ROUTING_NATIVE_TOOL_NAMES: readonly string[] = Object.freeze([
+  'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash',
+])
+
+/** 按冻结策略过滤最终工具名集合，并去重保序。 */
+export function filterSkillToolNames(
+  toolNames: readonly string[],
+  policy: EffectiveAgentPresetPolicy,
+): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const tool of toolNames) {
+    if (seen.has(tool)) continue
+    if (isEffectiveAgentPresetToolDisabled(policy, tool) || policy.disabledTools?.includes(tool)) continue
+    seen.add(tool)
+    result.push(tool)
   }
+  return result
+}
+
+/** Pi 的最终工具名：原生内置 + 实际装配出的 customTools 名字（含 MCP 与插件桥接）。 */
+export function buildPiSkillToolNames(
+  customTools: readonly { name: string }[] | undefined,
+  policy: EffectiveAgentPresetPolicy,
+): string[] {
+  return filterSkillToolNames([...SKILL_ROUTING_NATIVE_TOOL_NAMES, ...(customTools?.map(tool => tool.name) ?? [])], policy)
 }

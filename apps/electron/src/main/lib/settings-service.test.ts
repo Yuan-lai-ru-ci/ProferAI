@@ -386,3 +386,17 @@ describe('建议新开会话的轮数阈值', () => {
     expect(readSettingsFile(configDir).handoffSuggestTurnCount).toBe(13)
   })
 })
+
+
+test('旧引擎偏好只在内存投影 Pi，改无关设置不迁移旧字段', () => {
+  const root = process.env.PROFER_CONFIG_DIR!
+  for (const original of [undefined, 'claude', 'pi', 'unknown']) {
+    writeSettingsFile(root, { agentRuntime: original, agentModelId: 'claude-sonnet-4-5' })
+    clearSettingsCache()
+    expect(getSettings().agentRuntime).toBe('pi')
+    expect(() => updateSettings({ agentRuntime: 'claude' })).toThrow('Pi')
+    updateSettings({ notificationsEnabled: false })
+    expect(readSettingsFile(root).agentRuntime).toBe(original)
+    expect(readSettingsFile(root).agentModelId).toBe('claude-sonnet-4-5')
+  }
+})

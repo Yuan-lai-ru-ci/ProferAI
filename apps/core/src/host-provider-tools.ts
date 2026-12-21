@@ -1,19 +1,10 @@
-import { createRequire } from 'node:module'
-import type { AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk'
 import { resolvePreviewCapability } from '@profer/shared'
-import { HOST_TOOL_NAMES, HOST_TOOL_DESCRIPTIONS, loadPiHostToolDefinitions, type HostToolName, type HostToolResult } from '@profer/agent-provider-pi/host-tools'
-import type { RuntimeCanUseTool } from '@profer/agent-runtime'
+import { HOST_TOOL_NAMES, loadPiHostToolDefinitions, type HostToolName, type HostToolResult } from '@profer/agent-provider-pi/host-tools'
 import type { CoreHostTools, CoreHostToolContext } from './host-tools'
 
-type ClaudeSdk = Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'tool' | 'createSdkMcpServer'>
 export const CORE_HOST_MCP_SERVER_NAME = 'host'
-export const CORE_HOST_CLAUDE_TOOL_NAMES = HOST_TOOL_NAMES.map(name => `mcp__${CORE_HOST_MCP_SERVER_NAME}__${name}`)
 export interface CoreHostProviderContext extends CoreHostToolContext {
   disabledTools?: readonly string[]
-}
-export interface CoreClaudeHostProviderContext extends CoreHostProviderContext {
-  /** 传入本次运行的 prepared.canUseTool，不能绕过 Core 统一权限。 */
-  canUseTool: RuntimeCanUseTool
 }
 
 type ContentBlock = HostToolResult['content'][number]
@@ -88,40 +79,4 @@ export async function loadCorePiHostTools(tools: CoreHostTools, context: CoreHos
     disabledTools: HOST_TOOL_NAMES.filter(name => disabled(context, name)),
     execute: (name, input, signal) => execute(tools, context, name, input, signal),
   })
-}
-
-/** 传 inventorySdk 即可让现有 skills inventory 收集实际注册名。 */
-export async function createCoreClaudeHostMcpServer(sdk: ClaudeSdk, tools: CoreHostTools, context: CoreClaudeHostProviderContext) {
-  // Zod 随 Claude SDK 安装，按 SDK 所在位置解析，不依赖 Core 的扁平 node_modules。
-  interface SchemaBuilder {
-    min(value: number): SchemaBuilder
-    max(value: number): SchemaBuilder
-    int(): SchemaBuilder
-    positive(): SchemaBuilder
-    optional(): SchemaBuilder
-    describe(value: string): SchemaBuilder
-  }
-  const { z } = createRequire(import.meta.resolve('@anthropic-ai/claude-agent-sdk'))('zod') as {
-    z: { string(): SchemaBuilder; number(): SchemaBuilder; boolean(): SchemaBuilder; enum(values: string[]): SchemaBuilder }
-  }
-  const filePath = z.string().min(1).max(4096)
-  const scope = z.enum(['overview', 'page', 'all']).optional()
-  const page = z.number().int().positive().optional()
-  const schemas = {
-    open_file_preview: { filePath, readOnly: z.boolean().optional() },
-    inspect_file_preview: { filePath, scope, page },
-    inspect_preview: { filePath, mode: z.enum(['content', 'visual', 'both']).optional(), scope, page, previousRevision: z.string().min(1).max(200).optional() },
-    clipboard_write_text: { text: z.string().min(1).describe('要写入系统剪贴板的完整文本。') },
-  }
-  const entries = HOST_TOOL_NAMES.filter(name => !disabled(context, name)).map(name => sdk.tool(name, HOST_TOOL_DESCRIPTIONS[name], schemas[name] as unknown as AnyZodRawShape, async (args, extra) => {
-    const extraSignal = extra && typeof extra === 'object' && 'signal' in extra && extra.signal instanceof AbortSignal ? extra.signal : undefined
-    const signal = extraSignal ? AbortSignal.any([context.signal, extraSignal]) : context.signal
-    signal.throwIfAborted()
-    const input = name === 'open_file_preview' ? { ...args, readOnly: true } : args
-    const decision = await context.canUseTool(`mcp__${CORE_HOST_MCP_SERVER_NAME}__${name}`, input, { signal })
-    if (decision.behavior !== 'allow') throw new Error(decision.message)
-    const response = await execute(tools, context, name, decision.updatedInput ?? input, signal)
-    return { content: response.content, ...(response.isError ? { isError: true } : {}) }
-  }))
-  return sdk.createSdkMcpServer({ name: CORE_HOST_MCP_SERVER_NAME, version: '1.0.0', tools: entries })
 }

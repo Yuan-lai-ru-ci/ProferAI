@@ -26,8 +26,8 @@ import { saveCoreAttachment, saveCoreSessionFile, type CoreSavedAttachment } fro
 import { createCoreNativeOperations, type CoreNativeOperations } from './native-operations'
 import { resolveCoreProjectContext } from './project-context'
 import { createCoreTaskGraphService } from './task-graph-service'
-import { loadCorePiTaskGraphTools, createCoreClaudeTaskGraphMcpServer, CORE_TASK_GRAPH_REPLACED_TOOL_NAMES } from './task-graph-provider-tools'
-import { loadCorePiMemoryTools, createCoreClaudeMemoryMcpServers } from './memory-tools'
+import { loadCorePiTaskGraphTools, CORE_TASK_GRAPH_REPLACED_TOOL_NAMES } from './task-graph-provider-tools'
+import { loadCorePiMemoryTools } from './memory-tools'
 import { createCoreHarnessRuntime } from './harness-runtime'
 import { createCoreRewindRuntime } from './rewind-runtime'
 import type { AgentRuntimeAdapter } from '@profer/agent-runtime'
@@ -36,16 +36,16 @@ import { CoreDesktopHostBridge } from './host-bridge'
 import { resolveHostBinding } from './host-availability'
 import { createCoreProfileAccess } from './profile-access'
 import { CoreHostTools, buildHostPreviewContent, MAX_HOST_PREVIEW_BYTES } from './host-tools'
-import { loadCorePiHostTools, createCoreClaudeHostMcpServer } from './host-provider-tools'
-import { loadCorePiComputerTools, createCoreClaudeComputerMcpServer } from './computer-provider-tools'
+import { loadCorePiHostTools } from './host-provider-tools'
+import { loadCorePiComputerTools } from './computer-provider-tools'
 import { COMPUTER_TOOL_NAMES } from '@profer/agent-provider-pi/computer-tools'
 import { CoreBrowserHost } from './browser-host'
 import { CoreBrowserTools, CORE_BROWSER_TOOL_NAMES, type CoreBrowserDesktopPort } from './browser-tools'
-import { loadCorePiBrowserTools, createCoreClaudeBrowserMcpServer } from './browser-provider-tools'
-import { loadPiCoreWebTools, injectClaudeCoreWebTools } from './web-tools'
-import { CORE_PPT_MCP_SERVER_NAME, createCoreClaudePptMcpServer, loadCorePiPptTools } from './ppt-delivery-tools'
-import { CORE_IMAGE_OUTPUT_MCP_SERVER_NAME, createCoreClaudeImageOutputMcpServer, loadCorePiImageOutputTools } from './image-output-tools'
-import { CORE_VISUALIZATION_MCP_SERVER_NAME, createCoreClaudeVisualizationMcpServer, loadCorePiVisualizationTools, type CoreVisualizationToolContext } from './visualization-tools'
+import { loadCorePiBrowserTools } from './browser-provider-tools'
+import { loadPiCoreWebTools } from './web-tools'
+import { CORE_PPT_MCP_SERVER_NAME, loadCorePiPptTools } from './ppt-delivery-tools'
+import { CORE_IMAGE_OUTPUT_MCP_SERVER_NAME, loadCorePiImageOutputTools } from './image-output-tools'
+import { CORE_VISUALIZATION_MCP_SERVER_NAME, loadCorePiVisualizationTools, type CoreVisualizationToolContext } from './visualization-tools'
 import { coreVisualizationStorageDir } from './visualization-operations'
 import { loadCoreWebServiceConfig } from './web-service'
 import { createCoreAutomationNotificationHost } from './automation-notification-host'
@@ -56,14 +56,11 @@ import { CoreWorkspaceOperationStore } from './workspace-operation-store'
 import { CoreSessionDeletionService } from './session-deletion-service'
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path'
-import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import type { AgentRuntime, AgentSessionMeta, AgentWorkspace, AgentEffort, SDKMessage, CodexOAuthCredentials, ProviderType, XaiOAuthCredentials, ConversationMeta, AgentSessionHandoffResult } from '@profer/shared'
-import { HANDOFF_DOCUMENT_PROMPT, evaluatePptCapability, resolveAgentSdk1MSelection, inferAgentSdkContextWindow } from '@profer/shared'
+import { HANDOFF_DOCUMENT_PROMPT, evaluatePptCapability } from '@profer/shared'
 import type { AgentRuntimeQuery, AgentRuntimePorts, SessionPort, RuntimeHostPort, CredentialPort, RuntimeCredential } from '@profer/agent-runtime'
 import { createFileWriteChipLedger, AgentRunLedger, AgentRuntimeCoordinator, AgentRuntimePreparationError, createAgentRunContext, createAgentRuntimeProviderAdapter, createAgentQueryPreparationPort } from '@profer/agent-runtime'
-import { injectGoalMcpServer } from '@profer/agent-provider-claude/goal-tools'
-import { injectClaudePlanningMcpServer, ClaudeAgentAdapter, applyAgentSdkAuthEnv } from '@profer/agent-provider-claude'
 import { loadPiPlanningToolDefinitions, PiAgentAdapter, type PiAgentQueryOptions } from '@profer/agent-provider-pi'
 import type { AgentRuntimeEnv } from '@profer/agent-provider-pi/pi/runtime-env'
 import type { CoreChannelConfig, CoreConfig } from './config'
@@ -88,7 +85,7 @@ import { extractCorePdfText } from './chat-pdf-parser'
 import { createCoreChatTools } from './chat-tools'
 import { createCoreChatPayloadHost, CHAT_PAYLOAD_WRITER_ID } from './chat-payload-host'
 import { loadCoreMcpServers } from './mcp-resources'
-import { buildPiMcpTools, discoverExternalMcpTools, PiMcpClientManager, type PiMcpServers } from '@profer/agent-provider-pi/pi/mcp-tools'
+import { buildPiMcpTools, PiMcpClientManager, type PiMcpServers } from '@profer/agent-provider-pi/pi/mcp-tools'
 import { applyTurnResourcePolicy, projectWorkPolicy, withLoadedMcpServerNames, type WorkPolicySummary } from '@profer/shared'
 import { prepareCoreWorkspaceSkills } from './skill-resources'
 import { resolveCorePreset } from './preset-resources'
@@ -97,7 +94,6 @@ import { reference as validatePresetReference } from './resource-preset-validati
 import { createCorePresetBindingPort } from './core-preset-bindings'
 import { getEffectiveDisabledToolNames, isEffectiveAgentPresetToolDisabled, resolveEffectivePermissionMode, isProferPermissionMode, canonicalAgentToolName } from '@profer/shared'
 import { loadPiAutomationToolDefinitions } from '@profer/agent-provider-pi/automation-tools'
-import { injectAutomationMcpServer } from '@profer/agent-provider-claude/automation-tools'
 import type { AutomationToolOperations } from '@profer/agent-runtime/automation-tool-operations'
 import { LegacyTodoLinks } from '@profer/agent-runtime'
 import { CoreAutomationService } from './automation-service'
@@ -105,9 +101,8 @@ import { CoreDelegationService } from './delegation-service'
 import { CoreDelegationStore } from './delegation-store'
 import { CorePermissionService } from './permission-service'
 import { loadPiCollaborationTools } from '@profer/agent-provider-pi/delegation-tools'
-import { injectClaudeDelegationTools } from '@profer/agent-provider-claude/delegation-tools'
 import { buildAgentSessionUiUpdates, buildAgentSessionUiProjection, parseAgentSessionUiAction, shouldClearSessionUnreadOnRunStart, shouldMarkSessionUnreadOnCompletion, type AgentSessionUiAction, type AgentUnreadPolicyMode } from '@profer/shared'
-import { canSelectAgentSessionRuntime, normalizeAgentRuntime, isAgentRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, normalizeAgentPresetReference, resolvePiThinkingLevel } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, isChannelEnabledForRuntime, resolveProviderNativeProtocol, normalizeAgentPresetReference, resolvePiThinkingLevel } from '@profer/shared'
 import type { DelegationToolOperations, CollaborationToolContext } from '@profer/agent-runtime/delegation-tool-operations'
 import { createCoreNativeSessionPorts } from './native-session-store'
 import { createCorePayloadReader } from './payload-read-service'
@@ -253,7 +248,7 @@ export interface CoreSessionStore extends SessionPort {
   upsertNativeSession(meta: AgentSessionMeta): void
 }
 
-function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime, workspaces: CoreWorkspaceStore, deletions: CoreSessionDeletionService, isWorkspaceDeleting: (workspaceId: string) => boolean, onChanged: (meta: AgentSessionMeta) => void, payloadHost: CoreAgentPayloadHost): CoreSessionStore {
+function createCoreSessionStore(config: CoreConfig, workspaces: CoreWorkspaceStore, deletions: CoreSessionDeletionService, isWorkspaceDeleting: (workspaceId: string) => boolean, onChanged: (meta: AgentSessionMeta) => void, payloadHost: CoreAgentPayloadHost): CoreSessionStore {
   const configDir = config.configDir
   const paths = createSessionStorePaths(configDir)
   const metrics = corePerfMetrics()
@@ -330,6 +325,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     return readMeta(sessionId)!
   }
   const createSession = (input: { title: string; runtime?: AgentRuntime; draft?: boolean; modelId?: string; channelId?: string; cwd?: string; workspaceId?: string; presetId?: string; presetReference?: AgentSessionMeta['presetReference']; permissionMode?: AgentSessionMeta['permissionMode'] }): AgentSessionMeta => {
+    const engine = assertPiExecution(input.runtime)
     if (!input.workspaceId || !workspaceFor(input.workspaceId)) throw new Error('会话必须显式指定合法Core工作区')
     if (input.workspaceId && isWorkspaceDeleting(input.workspaceId)) throw new Error('工作区正在删除，不能创建会话')
     reconcileProjects()
@@ -341,7 +337,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
     const meta: AgentSessionMeta = {
       id: crypto.randomUUID(),
       title: input.title,
-      agentRuntime: input.runtime ?? defaultRuntime,
+      agentRuntime: engine,
       agentRuntimeLocked: false,
       ...(input.draft ? { draft: true } : {}),
       ...(input.channelId ? { channelId: input.channelId } : {}),
@@ -386,7 +382,7 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
       if (deletions.isDeleting(sessionId)) throw new Error('会话正在删除，不能启动新运行')
       const current = readMeta(sessionId)
       if (!current) throw new Error(`session not found: ${sessionId}`)
-      if (normalizeAgentRuntime(current.agentRuntime) !== runtime) throw new Error(`session runtime is locked to ${normalizeAgentRuntime(current.agentRuntime)}`)
+      assertPiExecution(runtime, classifyAgentHistory(current.agentRuntime))
       const updated = { ...current, agentRuntime: runtime, agentRuntimeLocked: true, updatedAt: Date.now(), revision: (current.revision ?? 0) + 1 }
       writeIndex(index.list(true).map(item => item.id === sessionId ? updated : item), true)
       onChanged(updated)
@@ -425,10 +421,30 @@ function createCoreSessionStore(config: CoreConfig, defaultRuntime: AgentRuntime
   }
 }
 
+function validateChannelConfirmation(channel: CoreChannelConfig): void {
+  const confirmed = channel.confirmedPiAgentBaseUrl
+  if (confirmed !== undefined && (!confirmed || confirmed !== channel.agentBaseUrl?.trim())) {
+    throw new Error('Pi 独立地址确认无效：需与当前 agentBaseUrl 一致')
+  }
+}
+
+/** 既有 Core 曾向 Chat 地址发送凭据。只有确认了具体地址，才能将其切到另一端点。 */
+function piCredentialEndpoint(channel: CoreChannelConfig): string | undefined {
+  if (!isChannelEnabledForRuntime({ ...channel, enabled: channel.enabled !== false }, 'pi')) {
+    throw new AgentRuntimePreparationError('渠道未启用 Pi，请重新选择渠道', 'channel_not_found', 'credentials')
+  }
+  const target = channel.agentBaseUrl?.trim()
+  if (channel.serverManaged || !target || resolveProviderNativeProtocol(channel.provider, channel.baseUrl, channel.apiProtocol) !== 'anthropic-messages') return channel.baseUrl
+  if (target.replace(/\/+$/, '') !== channel.baseUrl?.trim().replace(/\/+$/, '') && channel.confirmedPiAgentBaseUrl !== target) {
+    throw new AgentRuntimePreparationError('请先在渠道设置中确认 Pi Agent 的独立地址，再运行任务。', 'channel_not_found', 'credentials')
+  }
+  return target
+}
+
 function channelCredential(channel: CoreChannelConfig): RuntimeCredential {
   return {
     apiKey: channel.apiKey,
-    baseUrl: channel.baseUrl,
+    baseUrl: piCredentialEndpoint(channel),
     provider: channel.provider,
     forceBearerAuth: channel.forceBearerAuth === true || channel.provider === 'openai-codex' || channel.provider === 'openai-responses',
     ...(channel.codexOAuthCredentials ? { codexOAuthCredentials: channel.codexOAuthCredentials as unknown as CodexOAuthCredentials } : {}),
@@ -442,7 +458,8 @@ const hasChannelCredential = (channel: CoreChannelConfig) => Boolean(channel.pro
   ? channel.codexOAuthCredentials || channel.apiKey
   : channel.provider === 'xai' && channel.credentialMode === 'oauth' ? channel.xaiOAuthCredentials || channel.apiKey : channel.apiKey)
 
-function createCredentialPort(channels: readonly CoreChannelConfig[], account?: CoreAccountService): CredentialPort {  return {
+function createCredentialPort(channels: readonly CoreChannelConfig[], account?: CoreAccountService): CredentialPort {
+  return {
     async resolve(input) {
       await account?.ready
       if (account && (input.channelId ? channels.find(channel => channel.id === input.channelId)?.serverManaged : channels[0]?.serverManaged)) {
@@ -469,18 +486,11 @@ function createMockCredentialPort(): CredentialPort {
   }
 }
 
-function resolveClaudeCliPath(): string {
-  const packageName = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`
-  const sdkEntry = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk')
-  const sdkRequire = createRequire(sdkEntry)
-  return join(dirname(sdkRequire.resolve(`${packageName}/package.json`)), process.platform === 'win32' ? 'claude.exe' : 'claude')
-}
-
 function channelFor(channels: readonly CoreChannelConfig[], channelId: string | undefined): CoreChannelConfig | undefined {
-  return (channelId ? channels.find(channel => channel.id === channelId) : undefined) ?? channels[0]
+  return channelId ? channels.find(channel => channel.id === channelId) : channels[0]
 }
 
-export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; mockAgentDelay?: (ms: number) => Promise<void>; claude?: ConstructorParameters<typeof ClaudeAgentAdapter>[0]; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
+export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; mockAgentDelay?: (ms: number) => Promise<void>; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
   const ownedChannels = readCoreChannelStore(config.configDir, config.channels ?? [])
   const listeners = new Set<(event: CoreEvent) => void>()
   const publish = (event: CoreEvent): void => { for (const listener of listeners) listener(event) }
@@ -502,7 +512,6 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     refreshChannels()
   }
   mkdirSync(config.workspaceRoot, { recursive: true })
-  const defaultRuntime: AgentRuntime = config.mockAgent || channels.length > 0 ? 'pi' : 'claude'
   let sessions: CoreSessionStore
   const workspaces = createCoreWorkspaceStore(config.configDir, config.workspaceRoot, config.desktopWorkspaceIndexPath, () => sessions?.list(true) ?? [],
     () => publish({ type: 'workspace', sessionId: '', payload: { type: 'changed' } }), workspace => {
@@ -516,7 +525,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     sessions: { getMetaReadOnly: id => sessions?.getMetaReadOnly(id) }, workspaces })
   const deletions = new CoreSessionDeletionService(config)
   const workspaceOperations = new CoreWorkspaceOperationStore(join(config.configDir, 'core-workspace-operations.json'))
-  sessions = createCoreSessionStore(config, defaultRuntime, workspaces, deletions,
+  sessions = createCoreSessionStore(config, workspaces, deletions,
     workspaceId => !!workspaceOperations.active(workspaceId),
     meta => {
       if (deletions.isDeleting(meta.id)) return
@@ -539,7 +548,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const meta = sessions.getMeta(sessionId)
       if (!meta) throw new Error('会话不存在')
       const token = Symbol(`native:${sessionId}`)
-      const claimed = coordinator.ownership.claim({ sessionId, runtime: meta.agentRuntime ?? 'claude', token })
+      const claimed = coordinator.ownership.claim({ sessionId, runtime: assertPiExecution('pi', classifyAgentHistory(meta.agentRuntime)), token })
       if (!claimed.ok) throw new Error('会话已有执行者')
       nativeTokens.set(sessionId, token)
       return () => { coordinator.ownership.release(sessionId, token); if (nativeTokens.get(sessionId) === token) nativeTokens.delete(sessionId) }
@@ -979,7 +988,6 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     permissions: {
       createCanUseTool: input => {
         const gate = permissions.createCanUseTool(input)
-        // Claude Planning MCP 在操作层调用同一 gate；SDK 外层不重复展示审批。
         return async (toolName, toolInput, options) => {
           const signal = input.signal ? AbortSignal.any([input.signal, options.signal]) : options.signal
           if (signal.aborted) return { behavior: 'deny', message: '操作已中止' }
@@ -1009,9 +1017,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
             signal,
             request => publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'ask_user_request', request } } }),
             { runId: input.runId, lifecycle: input.runLifecycle })
-          return sessions.getMeta(input.sessionId)?.agentRuntime === 'claude' && (toolName.startsWith('mcp__planning__') || toolName.startsWith('mcp__automation__') || toolName.startsWith('mcp__collaboration__') || toolName.startsWith('mcp__host__') || toolName.startsWith('mcp__browser__') || toolName.startsWith('mcp__web__') || toolName.startsWith('mcp__task-graph__') || toolName.startsWith('mcp__global-memory__') || toolName.startsWith('mcp__memory-archive__'))
-            ? Promise.resolve({ behavior: 'allow', updatedInput: toolInput })
-            : gate(toolName, toolInput, options)
+          return gate(toolName, toolInput, options)
         }
       },
     },
@@ -1021,6 +1027,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     async prepare(input, prepared, signal) {
       const session = sessions.getMeta(input.sessionId)
       if (!session || deletions.isDeleting(input.sessionId)) throw new Error('会话不存在或正在删除')
+      assertPiExecution(input.runtime, classifyAgentHistory(session.agentRuntime))
       const resources = presetRuns.get(input.sessionId)?.resources
       if (!resources) throw new Error('Core运行缺少冻结预设策略')
       const disabledTools = [...getEffectiveDisabledToolNames(resources.policy), ...CORE_TASK_GRAPH_REPLACED_TOOL_NAMES]
@@ -1132,191 +1139,76 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       runEvidence.set(input.runId, evidence)
       const credential = prepared.credentials
       if (!credential) throw new Error('Agent channel credential is missing')
-      if (input.runtime === 'pi') {
-        mcp.tools ??= buildPiMcpTools(mcp.servers, resources.policy, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}`, signal })
-        const mcpTools = await mcp.tools
-        // Pi 的工具包装已执行同一个 prepared.canUseTool；写入前仍校验 plan，避免双重审批。
-        const planningOperations = createPlanningOperations(undefined, true)
-        const planningTools = await loadPiPlanningToolDefinitions({ sessionId: session.id, workspaceId: session.workspaceId }, planningOperations)
-        const automationTools = resources.policy.skipAutomationOnce ? [] : await loadPiAutomationToolDefinitions(automationContext, automationOperations)
-        const collaborationTools = await loadPiCollaborationTools(delegationContext, delegations, disabledTools)
-        const hostTools = hostConnectionId ? await loadCorePiHostTools(hostToolsFor(session), hostContext) : []
-        const computerTools = hostConnectionId
-          ? await loadCorePiComputerTools(hostToolsFor(session), { ...hostContext, disabledTools })
-          : []
-        const browserTools = await loadCorePiBrowserTools(browserFor(session), { disabledTools, signal })
-        const webTools = await loadPiCoreWebTools(webConfig, webContext)
-        const memoryTools = await loadCorePiMemoryTools(memoryContext)
-        const pptTools = pptCapabilityActive ? await loadCorePiPptTools({ files: authorizedHostFiles(session), signal, disabledTools }) : []
-        const imageOutputTools = imageOutputContext ? await loadCorePiImageOutputTools(imageOutputContext) : []
-        const visualizationTools = visualizationContext ? await loadCorePiVisualizationTools({ ...visualizationContext, disabledTools }) : []
-        const taskGraphTools = await loadCorePiTaskGraphTools(graphTools, toolContext)
-        const scope = harness.shouldStartPiHarness(input.runtime) ? harness.startPiHarnessRun({ sessionId: session.id, userMessage: input.prompt, prompt: input.prompt, permissionMode: effectiveMode(session.id) }) : undefined
-        const piOptions: PiAgentQueryOptions = {
-          ...evidence.pi,
-          additionalDirectories: projectContext.additionalDirectories,
-          onHarnessLifecycle: event => scope?.observeLifecycle(event),
-          projectInstructionFiles: projectContext.projectInstructionFiles,
-          sessionId: input.sessionId,
-          compactRequest: (input.providerInput as { compactRequest?: boolean } | undefined)?.compactRequest,
-          prompt: input.prompt,
-          model: input.modelId,
-          agentRuntime: 'pi',
-          runtimeEnv: createCorePiRuntimeEnv(),
-          cwd,
-          apiKey: credential.apiKey,
-          baseUrl: credential.baseUrl,
-          provider: credential.provider,
-          channelId: input.channelId,
-          channelName: channelFor(channels, input.channelId)?.name,
-          // 渠道模型上的 1M 偏好必须随查询下发：缺了它 Pi 按自动判定注册窗口，
-          // 勾了 1M 的网关模型（如 `global:deepseek-v4.1-flash`）会一律退回 200K。
-          context1m: channels.find(channel => channel.id === input.channelId)?.models?.find(model => model.id === input.modelId)?.context1m ?? null,
-          onContextWindow: contextWindow => runtimeWindows.set(input.sessionId, contextWindow),
-          permissionMode: effectiveMode(input.sessionId),
-          thinkingLevel: resolvePiThinkingLevel(session.openAIThinkingLevel, { agentThinking: settings.agentThinking?.type !== 'disabled', agentEffort: effort ?? undefined }, credential.provider),
-          ...(session.openAIThinkingLevel != null ? { openAIThinkingLevel: session.openAIThinkingLevel } : {}),
-          codexFastMode: session.codexFastMode ?? false,
-          goalReport: input.goalRunId ? { iteration: input.goalIteration ?? 0, report: result => input.onGoalResult?.(result) } : undefined,
-          onGoalResult: input.onGoalResult,
-          getPermissionMode: () => effectiveMode(input.sessionId),
-          disallowedTools: disabledTools,
-          skillSlugs: [],
-          preparePromptForTools: async toolNames => {
-            const skills = await loadSkills(toolNames)
-            return { systemPrompt: [corePrompt, skills.system].filter(Boolean).join('\n\n'), taskPrompt: skills.task || undefined,
-              prompt: [skills.task, scope?.prompt ?? input.prompt].filter(Boolean).join('\n\n') }
-          },
-          systemPrompt: typeof prepared.systemPrompt === 'string' ? prepared.systemPrompt : corePrompt,
-          piAgentDir: join(config.configDir, 'pi'),
-          piSessionDir: resolveCorePiSessionDir(config.configDir, session.sdkSessionId),
-          ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId, resumeSessionFile: resolveNativePiSessionFile(config.configDir, session.sdkSessionId) } : {}),
-          ...(credential.codexOAuthCredentials ? { codexOAuthCredentials: credential.codexOAuthCredentials } : {}),
-          ...(credential.xaiOAuthCredentials ? { xaiOAuthCredentials: credential.xaiOAuthCredentials } : {}),
-          ...(credential.xaiCredentialMode ? { xaiCredentialMode: credential.xaiCredentialMode } : {}),
-          ...(credential.xaiApiProtocol ? { xaiApiProtocol: credential.xaiApiProtocol } : {}),
-          customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...computerTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
-          prepared,
-          onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: mergePiEntryBindings(sessions.getMeta(input.sessionId)?.piEntryBindings, bindings) }) },
-          onSessionId: (sdkSessionId, sessionFile) => {
-            sessions.updateMeta(input.sessionId, { sdkSessionId, ...(sessionFile ? { piSessionFile: sessionFile } : {}) })
-          },
-        }
-        return piOptions as unknown as Record<string, unknown>
-      }
-      const planningGate = permissions.createCanUseTool({ sessionId: input.sessionId, runId: input.runId, signal, runLifecycle: input.runLifecycle,
-        sendPermissionRequest: request => publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'permission_request', request } } }),
-      })
-      const planningOperations = createPlanningOperations(async (toolName, toolInput) => {
-        const decision = await planningGate(toolName, toolInput, { signal })
-        if (decision.behavior !== 'allow') throw new Error(decision.message ?? 'Planning 写入被拒绝')
-        signal.throwIfAborted()
-      })
-      const externalTools = await discoverExternalMcpTools(mcp.servers, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}`, signal })
-      const mcpServers: Record<string, Record<string, unknown>> = { ...mcp.servers }
-      const sdk = await import('@anthropic-ai/claude-agent-sdk')
-      const registered: string[] = []
-      const inventorySdk = { ...sdk, createSdkMcpServer: (options: Parameters<typeof sdk.createSdkMcpServer>[0]) => {
-        registered.push(...(options.tools ?? []).map(tool => `mcp__${options.name}__${tool.name}`))
-        return sdk.createSdkMcpServer(options)
-      } }
-      await injectClaudePlanningMcpServer(inventorySdk, mcpServers, { sessionId: session.id, workspaceId: session.workspaceId }, planningOperations)
-      const automationSdk: Pick<typeof sdk, 'tool' | 'createSdkMcpServer'> = {
-        createSdkMcpServer: inventorySdk.createSdkMcpServer,
-        tool: (name, description, schema, handler, extra) => sdk.tool(name, description, schema, async (args, context) => {
-          if (!['list_automations', 'get_automation'].includes(name)) {
-            const decision = await planningGate(`mcp__automation__${name}`, args, { signal })
-            if (decision.behavior !== 'allow') throw new Error(decision.message ?? 'Automation操作被拒绝')
-            signal.throwIfAborted()
-          }
-          return handler(args, context)
-        }, extra),
-      }
-      if (!resources.policy.skipAutomationOnce) await injectAutomationMcpServer(automationSdk, mcpServers, automationContext, disabledTools, automationOperations)
-      const collaborationSdk: Pick<typeof sdk, 'tool' | 'createSdkMcpServer'> = {
-        createSdkMcpServer: inventorySdk.createSdkMcpServer,
-        tool: (name, description, schema, handler, extra) => sdk.tool(name, description, schema, async (args, context) => {
-          if (!['list_available_agent_models', 'list_delegations', 'get_delegation_results', 'wait_for_delegations'].includes(name)) {
-            const decision = await planningGate(`mcp__collaboration__${name}`, args, { signal })
-            if (decision.behavior !== 'allow') throw new Error(decision.message ?? '委派操作被拒绝')
-          }
-          signal.throwIfAborted()
-          return handler(args, context)
-        }, extra),
-      }
-      await injectClaudeDelegationTools(collaborationSdk, mcpServers, delegationContext, delegations, disabledTools)
-      const gate = planningGate
-      mcpServers['task-graph'] = createCoreClaudeTaskGraphMcpServer(inventorySdk, graphTools, { ...toolContext, canUseTool: gate }) as unknown as Record<string, unknown>
-      Object.assign(mcpServers, await createCoreClaudeMemoryMcpServers(inventorySdk, { ...memoryContext, canUseTool: gate }))
-      if (hostConnectionId) {
-        mcpServers.host = await createCoreClaudeHostMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, canUseTool: gate }) as unknown as Record<string, unknown>
-      } else {
-        // 保持既有覆盖语义：无宿主时也要把同名外部 MCP server 压掉，不能让它"复活"。
-        delete mcpServers.host
-      }
-      if (hostConnectionId) {
-        mcpServers.computer = await createCoreClaudeComputerMcpServer(inventorySdk, hostToolsFor(session), { ...hostContext, disabledTools, canUseTool: gate }) as unknown as Record<string, unknown>
-      } else {
-        // 无宿主时压掉同名外部 MCP server，避免它绕过桌面执行端"复活"。
-        delete mcpServers.computer
-      }
-      mcpServers.browser = await createCoreClaudeBrowserMcpServer(inventorySdk, browserFor(session), { disabledTools, signal, canUseTool: gate }) as unknown as Record<string, unknown>
-      if (pptCapabilityActive) {
-        mcpServers[CORE_PPT_MCP_SERVER_NAME] = await createCoreClaudePptMcpServer(inventorySdk, { files: authorizedHostFiles(session), signal, disabledTools }) as unknown as Record<string, unknown>
-      }
-      if (imageOutputContext) {
-        mcpServers[CORE_IMAGE_OUTPUT_MCP_SERVER_NAME] = await createCoreClaudeImageOutputMcpServer(inventorySdk, imageOutputContext) as unknown as Record<string, unknown>
-      }
-      if (visualizationContext) {
-        mcpServers[CORE_VISUALIZATION_MCP_SERVER_NAME] = await createCoreClaudeVisualizationMcpServer(inventorySdk, { ...visualizationContext, disabledTools }) as unknown as Record<string, unknown>
-      }
-      await injectClaudeCoreWebTools(inventorySdk, mcpServers, webConfig, webContext)
-      if (input.goalRunId && input.onGoalResult) await injectGoalMcpServer(inventorySdk, mcpServers, { iteration: input.goalIteration ?? 0, report: input.onGoalResult })
-      const toolNames = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...registered, ...externalTools.map(item => `mcp__${item.serverName}__${item.tool.name}`)]
-        .filter(tool => !toolDisabled(session.id, tool))
-      const skills = await loadSkills(toolNames)
-      prepared.systemPrompt = [corePrompt, skills.system].filter(Boolean).join('\n\n')
-      if (skills.task) prepared.prompt = `${skills.task}\n\n${input.prompt}`
-      const env: Record<string, string | undefined> = { ...process.env, CLAUDE_CONFIG_DIR: join(config.configDir, 'sdk-config') }
-      for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']) env[key] = ''
-      applyAgentSdkAuthEnv(env, credential.provider, credential.apiKey, credential.forceBearerAuth, '0.1.1')
-      const claudeBaseUrl = channelFor(channels, input.channelId)?.agentBaseUrl ?? credential.baseUrl
-      if (claudeBaseUrl && claudeBaseUrl !== 'https://api.anthropic.com') env.ANTHROPIC_BASE_URL = claudeBaseUrl.replace(/\/+$/, '')
-      // 渠道模型上的 1M 偏好：模型变体（`[1m]`）与 beta 必须一起决定，否则会变成「有后缀无 beta」的伪 1M。
-      const claudeChannelModel = channels.find(channel => channel.id === input.channelId)
-        ?.models?.find(model => model.id.toLowerCase() === (input.modelId ?? '').toLowerCase())
-      const context1mPreference = claudeChannelModel?.context1m ?? null
-      const sdk1MSelection = resolveAgentSdk1MSelection(input.modelId ?? '', credential.provider, context1mPreference)
-      const plannedContextWindow = inferAgentSdkContextWindow(input.modelId, credential.provider, context1mPreference)
-      if (plannedContextWindow != null) {
-        runtimeWindows.set(input.sessionId, plannedContextWindow)
-        // 兼容网关可能剥掉 `[1m]` 后缀或不返回 modelUsage；启动时先同步本轮最终窗口。
-        publish({ type: 'runtime', sessionId: input.sessionId, payload: { kind: 'profer_event', event: { type: 'context_window', contextWindow: plannedContextWindow } } })
-      }
-      return {
-        ...evidence.claude,
-        // 会话模型必须随查询下发，否则适配器会回落到默认模型。
-        ...(input.modelId ? { model: sdk1MSelection.modelId } : {}),
-        ...(sdk1MSelection.oneMillionContextEnabled ? { betas: ['context-1m-2025-08-07'] } : {}),
-        onContextWindow: (contextWindow: number) => runtimeWindows.set(input.sessionId, contextWindow),
-        ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
-        ...(session.resumeAtMessageUuid ? { resumeSessionAt: session.resumeAtMessageUuid } : {}),
-        onSessionId: (sdkSessionId: string) => { sessions.updateMeta(session.id, { sdkSessionId }) },
+      mcp.tools ??= buildPiMcpTools(mcp.servers, resources.policy, { strict: true, manager: mcpManager, workspaceSlug: `${config.configDir}:${session.workspaceId ?? 'none'}`, signal })
+      const mcpTools = await mcp.tools
+      // Pi 的工具包装已执行同一个 prepared.canUseTool；写入前仍校验 plan，避免双重审批。
+      const planningOperations = createPlanningOperations(undefined, true)
+      const planningTools = await loadPiPlanningToolDefinitions({ sessionId: session.id, workspaceId: session.workspaceId }, planningOperations)
+      const automationTools = resources.policy.skipAutomationOnce ? [] : await loadPiAutomationToolDefinitions(automationContext, automationOperations)
+      const collaborationTools = await loadPiCollaborationTools(delegationContext, delegations, disabledTools)
+      const hostTools = hostConnectionId ? await loadCorePiHostTools(hostToolsFor(session), hostContext) : []
+      const computerTools = hostConnectionId
+        ? await loadCorePiComputerTools(hostToolsFor(session), { ...hostContext, disabledTools })
+        : []
+      const browserTools = await loadCorePiBrowserTools(browserFor(session), { disabledTools, signal })
+      const webTools = await loadPiCoreWebTools(webConfig, webContext)
+      const memoryTools = await loadCorePiMemoryTools(memoryContext)
+      const pptTools = pptCapabilityActive ? await loadCorePiPptTools({ files: authorizedHostFiles(session), signal, disabledTools }) : []
+      const imageOutputTools = imageOutputContext ? await loadCorePiImageOutputTools(imageOutputContext) : []
+      const visualizationTools = visualizationContext ? await loadCorePiVisualizationTools({ ...visualizationContext, disabledTools }) : []
+      const taskGraphTools = await loadCorePiTaskGraphTools(graphTools, toolContext)
+      const scope = harness.shouldStartPiHarness(input.runtime) ? harness.startPiHarnessRun({ sessionId: session.id, userMessage: input.prompt, prompt: input.prompt, permissionMode: effectiveMode(session.id) }) : undefined
+      const piOptions: PiAgentQueryOptions = {
+        ...evidence.pi,
         additionalDirectories: projectContext.additionalDirectories,
-        sdkCliPath: resolveClaudeCliPath(), env, cwd, processLifecycle: claudeProcessLifecycle,
-        effort: effort ?? 'high',
-        sdkPermissionMode: effectiveMode(input.sessionId), allowDangerouslySkipPermissions: true,
-        systemPrompt: typeof prepared.systemPrompt === 'string' ? prepared.systemPrompt : corePrompt,
-        settings: {
-          ...((resources.policy.skipMemoryReadOnce || resources.policy.disabledToolGroups.includes('memory')) && { autoMemoryEnabled: false }),
-          sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: projectContext.additionalDirectories, denyRead: [] } }, persistSession: true,
+        onHarnessLifecycle: event => scope?.observeLifecycle(event),
+        projectInstructionFiles: projectContext.projectInstructionFiles,
+        sessionId: input.sessionId,
+        compactRequest: (input.providerInput as { compactRequest?: boolean } | undefined)?.compactRequest,
+        prompt: input.prompt,
+        model: input.modelId,
+        agentRuntime: 'pi',
+        runtimeEnv: createCorePiRuntimeEnv(),
+        cwd,
+        apiKey: credential.apiKey,
+        baseUrl: credential.baseUrl,
+        provider: credential.provider,
+        channelId: input.channelId,
+        channelName: channelFor(channels, input.channelId)?.name,
+        // 渠道模型上的 1M 偏好必须随查询下发：缺了它 Pi 按自动判定注册窗口，
+        // 勾了 1M 的网关模型（如 `global:deepseek-v4.1-flash`）会一律退回 200K。
+        context1m: channels.find(channel => channel.id === input.channelId)?.models?.find(model => model.id === input.modelId)?.context1m ?? null,
+        onContextWindow: contextWindow => runtimeWindows.set(input.sessionId, contextWindow),
+        permissionMode: effectiveMode(input.sessionId),
+        thinkingLevel: resolvePiThinkingLevel(session.openAIThinkingLevel, { agentThinking: settings.agentThinking?.type !== 'disabled', agentEffort: effort ?? undefined }, credential.provider),
+        ...(session.openAIThinkingLevel != null ? { openAIThinkingLevel: session.openAIThinkingLevel } : {}),
+        codexFastMode: session.codexFastMode ?? false,
+        goalReport: input.goalRunId ? { iteration: input.goalIteration ?? 0, report: result => input.onGoalResult?.(result) } : undefined,
+        onGoalResult: input.onGoalResult,
+        getPermissionMode: () => effectiveMode(input.sessionId),
+        disallowedTools: disabledTools,
+        skillSlugs: [],
+        preparePromptForTools: async toolNames => {
+          const skills = await loadSkills(toolNames)
+          return { systemPrompt: [corePrompt, skills.system].filter(Boolean).join('\n\n'), taskPrompt: skills.task || undefined,
+            prompt: [skills.task, scope?.prompt ?? input.prompt].filter(Boolean).join('\n\n') }
         },
-        skills: [], plugins: [],
-        mcpServers,
-        // 写工具不得通过 allowedTools 绕过 auto 的 canUseTool 审批。
-        allowedTools: ['Read', 'Glob', 'Grep'],
-        disallowedTools: [...disabledTools, 'WebFetch', 'WebSearch', ...(resources.policy.skipDelegationOnce ? ['Agent', 'Task'] : [])],
+        systemPrompt: typeof prepared.systemPrompt === 'string' ? prepared.systemPrompt : corePrompt,
+        piAgentDir: join(config.configDir, 'pi'),
+        piSessionDir: resolveCorePiSessionDir(config.configDir, session.sdkSessionId),
+        ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId, resumeSessionFile: resolveNativePiSessionFile(config.configDir, session.sdkSessionId) } : {}),
+        ...(credential.codexOAuthCredentials ? { codexOAuthCredentials: credential.codexOAuthCredentials } : {}),
+        ...(credential.xaiOAuthCredentials ? { xaiOAuthCredentials: credential.xaiOAuthCredentials } : {}),
+        ...(credential.xaiCredentialMode ? { xaiCredentialMode: credential.xaiCredentialMode } : {}),
+        ...(credential.xaiApiProtocol ? { xaiApiProtocol: credential.xaiApiProtocol } : {}),
+        customTools: [...planningTools, ...automationTools, ...collaborationTools, ...hostTools, ...computerTools, ...browserTools, ...webTools, ...memoryTools, ...pptTools, ...imageOutputTools, ...visualizationTools, ...taskGraphTools, ...mcpTools],
+        prepared,
+        onPiEntryBindings: bindings => { sessions.updateMeta(input.sessionId, { piEntryBindings: mergePiEntryBindings(sessions.getMeta(input.sessionId)?.piEntryBindings, bindings) }) },
+        onSessionId: (sdkSessionId, sessionFile) => {
+          sessions.updateMeta(input.sessionId, { sdkSessionId, ...(sessionFile ? { piSessionFile: sessionFile } : {}) })
+        },
       }
+      return piOptions as unknown as Record<string, unknown>
     },
   }
   const titles = new CoreSessionTitleService({
@@ -1340,8 +1232,6 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     onChanged: sessionId => publish({ type: 'runtime', sessionId, payload: { kind: 'profer_event', event: { type: 'runtime_processes_changed', sessionId } } }),
   })
   const backgroundTasks = new CoreBackgroundTaskHost(join(config.configDir, 'core-runtime'), processes)
-  const claudeProcessLifecycle = backgroundTasks.createClaudeLifecycle()
-  const claude = new ClaudeAgentAdapter({ ...dependencies.claude, processLifecycle: claudeProcessLifecycle })
   const piInProcess = new PiAgentAdapter({ processRegistration: processes, backgroundTasks, toolResultPersist: createCoreToolResultPersist(join(config.configDir, 'core-runtime'), payloadHost.fileWriter('toolResult')) })
   // P2：Local 执行器进程化（env 开关，默认关闭）。无法桥接的查询回退进程内 adapter。
   const piExecutorLaunch = process.env.PROFER_CORE_PI_EXECUTOR === '1' && process.argv[1]
@@ -1420,7 +1310,6 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   const coordinator = new AgentRuntimeCoordinator({
     runLedger,
     adapters: {
-      claude: withEvidenceFinalizer(createAgentRuntimeProviderAdapter('claude', claude)),
       pi: config.mockAgent
         ? createMockAgentAdapter(dependencies.mockAgentDelay)
         : withEvidenceFinalizer(createAgentRuntimeProviderAdapter('pi', pi, {
@@ -1463,28 +1352,21 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (patch.codexFastMode !== undefined && typeof patch.codexFastMode !== 'boolean') throw new Error('无效的 Codex Fast Mode 状态')
       if (patch.openAIThinkingLevel !== undefined && !validOpenAiThinkingLevels.includes(patch.openAIThinkingLevel)) throw new Error('无效的推理档位')
       if (patch.agentEffort !== undefined && !validAgentEfforts.includes(patch.agentEffort)) throw new Error('无效的推理强度')
-      const runtime = patch.agentRuntime ?? current.agentRuntime ?? 'claude'
+      if (Object.keys(patch).some(key => key !== 'title')) assertPiExecution(patch.agentRuntime, classifyAgentHistory(current.agentRuntime))
       if (patch.channelId !== undefined) {
         const channel = channels.find(item => item.id === patch.channelId)
         if (!channel || channel.enabled === false) throw new Error('渠道不可用或不存在')
-        if (channel.agentRuntimes && !channel.agentRuntimes.includes(runtime)) throw new Error(`当前会话内核不支持该渠道: ${runtime}`)
+        if (!isChannelEnabledForRuntime({ ...channel, enabled: true }, 'pi')) throw new Error('当前渠道没有启用 Pi')
         if (patch.modelId !== undefined && channel.models && !channel.models.some(model => model.id === patch.modelId && model.enabled)) throw new Error('模型不属于当前渠道或未启用')
       } else if (patch.modelId !== undefined) throw new Error('模型必须绑定到有效渠道')
       if (patch.title !== undefined) {
         if (typeof patch.title !== 'string' || !patch.title.trim() || patch.title.length > 200) throw new Error('无效的会话标题')
         patch.title = patch.title.trim()
       }
-      if (patch.agentRuntime !== undefined && !isAgentRuntime(patch.agentRuntime)) throw new Error('无效的 Agent runtime')
-      // 已选引擎的幂等重选不触碰恢复资产、不制造新revision。
-      if (Object.keys(patch).length === 1 && patch.agentRuntime === normalizeAgentRuntime(current.agentRuntime)) return current
+      if (Object.keys(patch).length === 1 && patch.agentRuntime === 'pi') return current
       const changesExecution = Object.keys(patch).some(key => key !== 'permissionMode' && key !== 'title')
       if (coordinator.ownership.getOwner(sessionId) && changesExecution) {
         throw new Error('Agent 正在运行，完成后再修改模型或预设')
-      }
-      if (patch.agentRuntime !== undefined && patch.agentRuntime !== normalizeAgentRuntime(current.agentRuntime)) {
-        if (!canSelectAgentSessionRuntime(current) || sessions.readMessages(sessionId).some(message => message.type === 'user')) {
-          throw new Error(AGENT_SESSION_RUNTIME_LOCKED_MESSAGE)
-        }
       }
       const workspace = workspaces.list().find(item => item.id === current.workspaceId)
       if ('presetId' in patch || 'presetReference' in patch) {
@@ -1515,30 +1397,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         const candidate = { ...current, ...patch, permissionModeSource: source }
         if (modeForResources(candidate, resources) !== mode) throw new Error('预设或父级权限上限不允许此模式；不会放宽实际执行权限')
       }
-      const ownerToken = coordinator.ownership.getOwner(sessionId)?.token
-      const stopOriginalOwner = async () => {
-        if (ownerToken !== undefined && coordinator.ownership.getOwner(sessionId)?.token === ownerToken) await coordinator.stopAndWait(sessionId)
-      }
-      const needsSdkSync = mode !== undefined && (current.agentRuntime ?? 'claude') === 'claude' && coordinator.isRunning(sessionId)
-      if (needsSdkSync) {
-        try { await claude.setPermissionMode(sessionId, mode, true) }
-        catch (error) {
-          // 无法证实权限收紧已生效时不继续运行，也不提交误导性 metadata。
-          await stopOriginalOwner()
-          throw error
-        }
-      }
-      try {
-        // SDK 异步同步期间其他宿主回写不能被旧 revision 覆盖。
-        if (!isCurrent()) throw new Error('请求所属Run已失效')
-        if (changesExecution && coordinator.ownership.getOwner(sessionId)) throw new Error('Agent 已开始运行，不能修改本轮执行前提')
-        if (needsSdkSync && coordinator.ownership.getOwner(sessionId)?.token !== ownerToken) throw new Error('权限同步的运行已结束或被替换')
-        if (needsSdkSync && (sessions.getMeta(sessionId)?.revision ?? 0) !== (current.revision ?? 0)) throw new Error('REVISION_CONFLICT: 权限同步期间会话已变化')
-        sessions.updateMeta(sessionId, { ...patch, ...(restoreBinding ? { presetId: restoreBinding.presetId, presetReference: restoreBinding.presetReference, permissionMode: restoreBinding.permissionMode, permissionModeSource: restoreBinding.permissionModeSource } : mode !== undefined ? { permissionModeSource: source } : {}), ...(patch.title !== undefined ? { titleLockedAt: Date.now() } : {}) })
-      } catch (error) {
-        if (needsSdkSync) await stopOriginalOwner()
-        throw error
-      }
+      if (!isCurrent()) throw new Error('请求所属Run已失效')
+      if (changesExecution && coordinator.ownership.getOwner(sessionId)) throw new Error('Agent 已开始运行，不能修改本轮执行前提')
+      sessions.updateMeta(sessionId, { ...patch, ...(restoreBinding ? { presetId: restoreBinding.presetId, presetReference: restoreBinding.presetReference, permissionMode: restoreBinding.permissionMode, permissionModeSource: restoreBinding.permissionModeSource } : mode !== undefined ? { permissionModeSource: source } : {}), ...(patch.title !== undefined ? { titleLockedAt: Date.now() } : {}) })
       const updated = sessions.getMeta(sessionId)!
       if (mode === 'plan') permissions.invalidatePending(sessionId)
       if (mode !== undefined) publish({ type: 'runtime', sessionId, payload: { kind: 'profer_event', event: { type: 'permission_mode_changed', mode } } })
@@ -1677,7 +1538,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   }
   /**
    * Chat → Agent 迁移：只把 user/assistant 文本复制成展示历史，与桌面旧链一致。
-   * 不复制附件/工具活动，也不伪造原生 resume 状态（下一轮仍由 Pi/Claude 原生会话决定）。
+   * 不复制附件/工具活动，也不伪造原生 resume 状态（下一轮仍由 Pi 原生会话决定）。
    */
   const migrateChatToSession = async (conversationId: string, sessionId: string): Promise<number> => {
     // 对话 id 非法与不存在都按「对话不存在」处理，不把索引错误伪装成 404。
@@ -1867,6 +1728,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       const id = input.id?.trim() || randomUUID()
       if (channels.some(channel => channel.id === id)) throw new Error(`渠道 ID 已存在: ${id}`)
       const channel = { ...input, id }
+      validateChannelConfirmation(channel)
       ownedChannels.push(channel)
       try { persistChannels() } catch (error) { ownedChannels.pop(); throw error }
       return structuredClone(channel)
@@ -1877,6 +1739,11 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (index < 0) throw new Error(`渠道不存在: ${id}`)
       const previous = ownedChannels[index]!
       const updated = { ...previous, ...patch, id }
+      // HTTP 之外也有本地调用；改址后不得因换回旧地址而恢复曾经的授权。
+      if (updated.agentBaseUrl !== previous.agentBaseUrl && patch.confirmedPiAgentBaseUrl === undefined) {
+        delete updated.confirmedPiAgentBaseUrl
+      }
+      validateChannelConfirmation(updated)
       ownedChannels[index] = updated
       try { persistChannels() } catch (error) { ownedChannels[index] = previous; throw error }
       return structuredClone(updated)
@@ -1943,10 +1810,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
         workspaceCwd({ workspaceId: resolved.workspaceId } as AgentSessionMeta)
         return sessions.create({ ...resolved, draft: true })
       }
-      const path = join(config.configDir, 'settings.json')
-      const settings = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as { agentRuntime?: unknown } : {}
       const candidate: AgentSessionMeta = { id: '', title: '新 Agent 会话', workspaceId: workspace.id,
-        agentRuntime: isAgentRuntime(settings.agentRuntime) ? settings.agentRuntime : defaultRuntime, createdAt: 0, updatedAt: 0 }
+        agentRuntime: 'pi', createdAt: 0, updatedAt: 0 }
       workspaceCwd(candidate)
       const resources = resolveResources(candidate, workspace)
       return sessions.create({ ...input, title: candidate.title, runtime: candidate.agentRuntime, draft: true,
@@ -2029,35 +1894,43 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       if (!session || deletions.isDeleting(sessionId)) throw new Error('Agent会话不存在或正在删除')
       if (!taskId || taskId.length > 200) throw new Error('后台任务标识无效')
       if (options?.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0 || options.timeoutMs > 30_000)) throw new Error('后台任务等待时限无效')
-      return (session.agentRuntime === 'claude' ? claude : pi).getTaskOutput(sessionId, taskId, options)
+      assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
+      return pi.getTaskOutput(sessionId, taskId, options)
     },
     stopTask: async (sessionId, taskId, expectedType) => {
       const session = sessions.getMeta(sessionId)
       if (!session || deletions.isDeleting(sessionId)) throw new Error('Agent会话不存在或正在删除')
       if (!taskId || taskId.length > 200) throw new Error('后台任务标识无效')
-      await (session.agentRuntime === 'claude' ? claude : pi).stopTask(sessionId, taskId, expectedType)
+      assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
+      await pi.stopTask(sessionId, taskId, expectedType)
     },
     queueMessage: (sessionId, prompt, options = {}) => {
       assertAcceptingRuns()
       const session = sessions.getMeta(sessionId)
       if (!session) throw new Error('Agent会话不存在')
+      assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
       const uuid = options.uuid ?? randomUUID()
       const context = createAgentRunContext({ sessionId, uuid, initiator: 'user' }, randomUUID)
       const message = { type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: [{ type: 'text', text: options.rawUserMessage ?? prompt }] }, _createdAt: Date.now() } as SDKMessage
       return coordinator.queueMessage({ sessionId, context, message, receive: async queued => {
-        const provider = session.agentRuntime === 'claude' ? claude : pi
-        if (options.interrupt && session.agentRuntime === 'claude') await provider.interruptQuery(sessionId)
         assertAcceptingRuns()
         if (!queued.isCurrent()) throw new Error('原运行已经结束，不能追加到新运行')
-        await provider.sendQueuedMessage(sessionId, { type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
+        await pi.sendQueuedMessage(sessionId, { type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
           message: { role: 'user', content: prompt }, priority: 'next' }, { interrupt: options.interrupt, isCurrent: queued.isCurrent })
       } })
     },
     createQuery: (session, prompt, options) => {
       assertAcceptingRuns()
+      assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
+      const selected = channelFor(channels, options?.channelId ?? session.channelId)
+      // 桌面提供的逐轮凭据已经按其自身确认的目标解析；本地持有的凭据须单独校验。
+      if (selected && !config.mockAgent) {
+        if (!isChannelEnabledForRuntime({ ...selected, enabled: selected.enabled !== false }, 'pi')) throw new Error('渠道未启用 Pi')
+        if (!options?.credentials) piCredentialEndpoint(selected)
+      }
       return ({
-      ...createRuntimeQuery(session, prompt, { ...config, channels }, { ...options, modelId: options?.modelId ?? session.modelId ?? channelFor(channels, options?.channelId ?? session.channelId)?.models?.find(model => model.enabled)?.id }),
+      ...createRuntimeQuery(session, prompt, { ...config, channels }, { ...options, modelId: options?.modelId ?? session.modelId ?? selected?.models?.find(model => model.enabled)?.id }),
       cwd: workspaceCwd(session).cwd,
       onBeforeOwnerRelease: async admitted => {
         await mcpRuns.get(admitted.runId ?? '')?.release?.()
@@ -2149,7 +2022,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       shutdownPromise ??= (async () => { account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; await Promise.all([...browserSessions.values()].map(tools => tools.host.dispose())); await mcpManager.dispose(); runtime.dispose() })()
       return shutdownPromise
     },
-    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; runtime.todoScheduler.dispose(); desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); claude.dispose(); pi.dispose() },
+    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; runtime.todoScheduler.dispose(); desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); pi.dispose() },
   }
   // 恢复必须在所有busy依赖初始化后、任何调度器绑定前进行。
   nativePorts.recover()
@@ -2176,9 +2049,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
 }
 
 export function createRuntimeQuery(session: AgentSessionMeta, prompt: string, config?: CoreConfig, options: CoreMessageOptions = {}): AgentRuntimeQuery {
-  const runtime = session.agentRuntime ?? ((config?.channels ?? []).length ? 'pi' : 'claude')
+  const runtime = assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
   if (options.compactRequest !== undefined && typeof options.compactRequest !== 'boolean') throw new Error('invalid compact request')
-  if (options.compactRequest && runtime !== 'pi') throw new Error(`compact_not_supported:${runtime}`)
   const compactRequest = options.compactRequest ?? (runtime === 'pi' && prompt.trim() === '/compact' ? true : undefined)
   const uuid = options.uuid || crypto.randomUUID()
   const context = options.context ?? createAgentRunContext({ sessionId: session.id, uuid, initiator: 'external' }, () => crypto.randomUUID())

@@ -38,8 +38,8 @@ test('Core真实鉴权WebSocket CRUD/运行与Automation事件，重连读取权
     const workspace = runtime.workspaces.createManaged('fixture')
     await connect()
     const operationId = crypto.randomUUID()
-    const created = await command<Automation>('create', { operationId, input: { name: 'idempotent', prompt: 'fixture only', scheduleType: 'interval', intervalMinutes: 10, workspaceId: workspace.id, channelId: 'offline', active: false } })
-    const retried = await command<Automation>('create', { operationId, input: { name: 'idempotent', prompt: 'fixture only', scheduleType: 'interval', intervalMinutes: 10, workspaceId: workspace.id, channelId: 'offline', active: false } })
+    const created = await command<Automation>('create', { operationId, input: { name: 'idempotent', prompt: 'fixture only', scheduleType: 'interval', intervalMinutes: 10, workspaceId: workspace.id, channelId: 'offline', agentRuntime: 'pi', active: false } })
+    const retried = await command<Automation>('create', { operationId, input: { name: 'idempotent', prompt: 'fixture only', scheduleType: 'interval', intervalMinutes: 10, workspaceId: workspace.id, channelId: 'offline', agentRuntime: 'pi', active: false } })
     expect(retried.id).toBe(created.id)
     expect((await command<Automation[]>('list')).filter(item => item.name === 'idempotent')).toHaveLength(1)
     let conflict: unknown

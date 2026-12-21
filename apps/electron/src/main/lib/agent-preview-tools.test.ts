@@ -9,44 +9,21 @@ import {
   executeOpenFilePreviewImmediately,
   executeOpenFilePreviewTool,
   formatAgentPreviewToolResult,
-  injectAgentPreviewMcpServer,
 } from './agent-preview-tools'
 
-describe('Agent preview Claude adapter', () => {
-  test('registers the shared inspect_preview MCP tool with its content and visual schema', async () => {
-    const captured: Array<{ name: string; description: string; schema: unknown }> = []
-    const servers: Record<string, Record<string, unknown>> = {}
-    const sdk = {
-      tool(name: string, description: string, schema: unknown) {
-        captured.push({ name, description, schema })
-        return { name }
-      },
-      createSdkMcpServer(input: { name: string; version: string; tools: unknown[] }) { return input },
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-
-    await injectAgentPreviewMcpServer(sdk, servers, {
-      sessionId: 'session-1',
-      agentCwd: '/safe/session',
-      allowedRoots: ['/safe/attached'],
-      onRequest: async (event) => ({
-        requestId: event.requestId,
-        sessionId: event.sessionId,
-        filePath: event.filePath,
-        revision: event.revision,
-        status: 'ready',
-        slideCount: 1,
-        currentSlide: 1,
-      }),
-      onInspectRequest: async (request) => ({ ...request, slideCount: 1, currentSlide: 1, images: [] }),
+describe('Agent preview Pi adapter', () => {
+  test('registers the shared inspect_preview tool with its complete schema', async () => {
+    const { buildPiAgentPreviewTools } = await import('./adapters/pi-builtin-tools')
+    const captured = buildPiAgentPreviewTools(await import('@earendil-works/pi-coding-agent'), {
+      sessionId: 'session-1', channelId: 'fixture', workspaceSlug: 'fixture', agentCwd: '/safe/session', allowedRoots: ['/safe/attached'],
     })
 
-    expect(Object.keys(servers)).toEqual(['agent-preview'])
     expect(captured.map((tool) => tool.name)).toContain('open_file_preview')
     expect(captured.map((tool) => tool.name)).toContain('inspect_file_preview')
     expect(captured.map((tool) => tool.name)).toContain(AGENT_INSPECT_PREVIEW_TOOL_NAME)
     const inspectTool = captured.find((tool) => tool.name === AGENT_INSPECT_PREVIEW_TOOL_NAME)
-    expect(JSON.stringify(inspectTool?.schema)).toContain('previousRevision')
-    expect(JSON.stringify(inspectTool?.schema)).toContain('overview')
+    expect(JSON.stringify(inspectTool?.parameters)).toContain('previousRevision')
+    expect(JSON.stringify(inspectTool?.parameters)).toContain('overview')
   })
 
   test('routes PPTX away from the generic screenshot inspector', async () => {

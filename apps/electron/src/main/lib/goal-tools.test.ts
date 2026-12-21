@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { normalizeGoalToolResult } from './goal-tools'
+import { normalizeGoalToolResult } from '@profer/agent-runtime/goal-result'
 
 describe('goal tools', () => {
   test('normalizes structured tool results', () => {

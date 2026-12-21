@@ -303,6 +303,8 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
   // 跟踪 IME 输入状态（中文输入法等）
   const isComposingRef = useRef(false)
   // 保持 onSubmit 引用最新
+  const placeholderRef = useRef(placeholder)
+  placeholderRef.current = placeholder
   const onSubmitRef = useRef(onSubmit)
   onSubmitRef.current = onSubmit
   // 保持 onPasteFiles 引用最新
@@ -432,7 +434,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         },
       }),
       Placeholder.configure({
-        placeholder,
+        placeholder: () => placeholderRef.current,
         emptyEditorClass: 'is-editor-empty',
       }),
       // 内联引用节点：与 Mention 同理始终注册，纯文本模式也保留
@@ -968,17 +970,9 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
     }
   }, [editor, disabled])
 
-  // 动态更新 placeholder 文本
+  // TipTap 的插件会保存初始化选项；通过回调读最新提示，刷新装饰而不重建编辑器或清空草稿。
   useEffect(() => {
-    if (!editor) return
-    const placeholderExt = editor.extensionManager.extensions.find(
-      (ext) => ext.name === 'placeholder'
-    )
-    if (placeholderExt) {
-      placeholderExt.options.placeholder = placeholder
-      // 触发 TipTap 重新渲染 placeholder
-      editor.view.dispatch(editor.state.tr)
-    }
+    if (editor && !editor.isDestroyed && editor.isEmpty) editor.view.dispatch(editor.state.tr)
   }, [editor, placeholder])
 
   // 自动聚焦：组件挂载时 + autoFocusTrigger 变化时。

@@ -96,7 +96,7 @@ function harness(script: Array<(callbacks: AgentRuntimeCallbacks) => AgentRunOut
 
 function deps(h: Harness, outerErrors: string[]): Parameters<typeof entry.runRuntimeHeadlessEntry>[2] {
   return {
-    resolveRunContext: () => ({ runtime: 'claude' as const, cwd: root, toolAssemblyContext: {} }),
+    resolveRunContext: () => ({ runtime: 'pi' as const, cwd: root, toolAssemblyContext: {} }),
     run: h.run,
     sessions: {
       getMeta: sessions.getAgentSessionMeta,
@@ -126,7 +126,7 @@ const notice = {
 
 describe('runtime headless entry warm start', () => {
   test('resumes the persisted native session and injects the rewind notice once', async () => {
-    const meta = sessions.createAgentSession('热启动', 'channel-1', undefined, 'model-1', 'claude')
+    const meta = sessions.createAgentSession('热启动', 'channel-1', undefined, 'model-1', 'pi')
     sessions.updateAgentSessionMeta(meta.id, {
       sdkSessionId: 'sdk-existing',
       resumeAtMessageUuid: 'a-boundary',
@@ -156,7 +156,7 @@ describe('runtime headless entry warm start', () => {
   })
 
   test('isolated sessions use the caller-provided runtime session and ignore rewind state', async () => {
-    const meta = sessions.createAgentSession('隔离', 'channel-1', undefined, 'model-1', 'claude')
+    const meta = sessions.createAgentSession('隔离', 'channel-1', undefined, 'model-1', 'pi')
     sessions.updateAgentSessionMeta(meta.id, {
       sdkSessionId: 'sdk-session',
       resumeAtMessageUuid: 'a-boundary',
@@ -177,7 +177,7 @@ describe('runtime headless entry warm start', () => {
   })
 
   test('a stale native session is cleared and retried once with the recovery prompt', async () => {
-    const meta = sessions.createAgentSession('resume 失效', 'channel-1', undefined, 'model-1', 'claude')
+    const meta = sessions.createAgentSession('resume 失效', 'channel-1', undefined, 'model-1', 'pi')
     sessions.updateAgentSessionMeta(meta.id, { sdkSessionId: 'sdk-stale', resumeAtMessageUuid: 'a-boundary' })
 
     const h = harness([
@@ -206,7 +206,7 @@ describe('runtime headless entry warm start', () => {
   })
 
   test('a non-resume failure is replayed to the caller unchanged', async () => {
-    const meta = sessions.createAgentSession('普通失败', 'channel-1', undefined, 'model-1', 'claude')
+    const meta = sessions.createAgentSession('普通失败', 'channel-1', undefined, 'model-1', 'pi')
     sessions.updateAgentSessionMeta(meta.id, { sdkSessionId: 'sdk-ok' })
 
     const h = harness([(callbacks) => {
@@ -218,5 +218,22 @@ describe('runtime headless entry warm start', () => {
     expect(outcome.status).toBe('failed')
     expect(h.queries).toHaveLength(1)
     expect(h.outerErrors).toEqual(['模型返回 500'])
+  })
+
+  test('legacy claude history is rejected before any provider call', async () => {
+    const meta = sessions.createAgentSession('旧引擎', 'channel-1', undefined, 'model-1', 'pi')
+    // 直接模拟存量旧引擎元数据（createAgentSession/updateMeta 已拒绝写入 claude）。
+    const indexFile = join(root, 'agent-sessions.json')
+    const { readFileSync, writeFileSync } = await import('node:fs')
+    const index = JSON.parse(readFileSync(indexFile, 'utf8')) as { sessions: Array<Record<string, unknown>> }
+    const row = index.sessions.find((item) => item.id === meta.id)
+    if (!row) throw new Error('fixture session missing')
+    row.agentRuntime = 'claude'
+    writeFileSync(indexFile, JSON.stringify(index), 'utf8')
+
+    const h = harness([() => ({ status: 'completed' })])
+    await expect(entry.runRuntimeHeadlessEntry(sendInput(meta.id), { onEvent: () => {} }, deps(h, h.outerErrors)))
+      .rejects.toThrow('此历史会话仅可查看或导出')
+    expect(h.queries).toHaveLength(0)
   })
 })

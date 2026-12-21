@@ -3,7 +3,6 @@ import { dirname, join, resolve, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { resolveEffectivePermissionMode, readSessionBlobRefs, parseSessionBlobPath } from '@profer/shared'
 import { createSessionStorePaths, registerOwnedSessionLayout, resolveOwnedSessionLayout, sessionMessagesPathForLayout, sessionGraphPath, sessionHarnessPath } from '@profer/session-store'
-import { locateClaudeNativeSession, relocateClaudeNativeSession } from '@profer/agent-provider-claude'
 import { replacePiNativeTranscript } from '@profer/agent-provider-pi'
 import type { AgentSessionMeta, SDKMessage } from '@profer/shared'
 import { CoreDelegationStore } from './delegation-store'
@@ -136,7 +135,9 @@ export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOpti
     if (kind === 'graph') return sessionGraphPath(paths, id)
     if (kind === 'harness') return sessionHarnessPath(paths, id)
     const state = read(id)
-    return (identity?.runtime ?? state.meta.agentRuntime) === 'pi' ? resolveNativePiSessionFile(config.configDir, identity?.nativeSessionId ?? state.meta.sdkSessionId ?? '') : locateClaudeNativeSession(sdkConfigDir, identity?.nativeSessionId ?? state.meta.sdkSessionId ?? '')
+    // 旧 Claude 历史只读：不再定位或重写其原生 artifact，避免原子提交失败时覆盖旧文件。
+    if ((identity?.runtime ?? state.meta.agentRuntime) !== 'pi') throw new Error('Claude 历史只读，不参与原生 artifact 写入')
+    return resolveNativePiSessionFile(config.configDir, identity?.nativeSessionId ?? state.meta.sdkSessionId ?? '')
   }
   const persistArtifacts = (id: string, artifacts: CommitJournal['artifacts'], side: 'before' | 'after') => {
     for (const artifact of artifacts ?? []) {
@@ -268,9 +269,8 @@ export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOpti
           lines[0] = JSON.stringify({ ...header, cwd: destinationCwd })
           replacePiNativeTranscript(nativeFile, lines.join('\n'))
           meta.piSessionFile = nativeFile
-        } else if (meta.sdkSessionId) {
-          relocateClaudeNativeSession({ sdkConfigDir, sessionId: meta.sdkSessionId, sourceCwd: cwd(source), destinationCwd })
         }
+        // 旧 Claude 分叉保留只读原生引用，不复制、不重定位其原生文件。
         // 检查点归新会话所有；只接管已保留 entry 的引用，不保留源会话路径。
         if (source.piFileCheckpoints && meta.piEntryBindings) {
           const kept = new Set(Object.values(meta.piEntryBindings))
@@ -315,7 +315,8 @@ export function createCoreNativeSessionPorts(options: CoreNativeSessionStoreOpti
   return { read, busy: options.busy, commit, createFork, recover, sdkConfigDir, matchesStoredMessages,
     projectMode: meta => workspace(meta)?.storageMode === 'project',
     locate: meta => { register(meta); return { cwd: cwd(meta), sessionDir: join(config.configDir, 'pi-sessions'),
-      file: meta.agentRuntime === 'pi' ? resolveNativePiSessionFile(config.configDir, meta.sdkSessionId ?? '')
-        : locateClaudeNativeSession(sdkConfigDir, meta.sdkSessionId ?? '') } },
+      file: meta.agentRuntime === 'pi'
+        ? resolveNativePiSessionFile(config.configDir, meta.sdkSessionId ?? '')
+        : (() => { throw new Error('Claude 历史只读，不能定位其原生执行文件') })() } },
   }
 }

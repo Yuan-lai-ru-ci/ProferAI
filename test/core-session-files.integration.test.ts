@@ -81,7 +81,7 @@ for (const remote of [false, true]) for (const project of [false, true]) {
       mkdirSync(join(root, 'project'))
       const workspace = project ? runtime.workspaces.bindProject({ rootPath: join(root, 'project') }).workspace : runtime.workspaces.createManaged('Files')
       const session = runtime.sessions.create({ workspaceId: workspace.id, title: 'files', runtime: 'pi' })
-      const other = runtime.sessions.create({ workspaceId: workspace.id, title: 'other', runtime: 'claude' })
+      const other = runtime.sessions.create({ workspaceId: workspace.id, title: 'other', runtime: 'pi' })
       const id = remote ? `core:core-a:${session.id}` : session.id
       const { deps } = routes(client, remote)
       const call = (channel: keyof typeof AGENT_IPC_CHANNELS, ...args: unknown[]) => registeredHandler(channel, deps)(...args)

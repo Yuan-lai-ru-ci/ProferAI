@@ -17,6 +17,16 @@ mock.module('@earendil-works/pi-coding-agent', () => ({
 }))
 const { PiAgentAdapter } = await import('./pi-agent-adapter')
 
+test('显式退役引擎不能借 Pi 适配器注册，即使模型本身是 Claude', async () => {
+  const adapter = new PiAgentAdapter()
+  let registered = false
+  const query = adapter.query({ sessionId: 'retired', prompt: 'fixture', agentRuntime: 'claude', model: 'claude-sonnet-4-5',
+    apiKey: 'fixture', provider: 'anthropic', systemPrompt: 'fixture', permissionMode: 'auto',
+    cwd: tmpdir(), piAgentDir: tmpdir(), piSessionDir: tmpdir(), onRuntimeRegistered: () => { registered = true } })
+  await expect(query[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: 'AGENT_EXECUTION_REJECTED' })
+  expect(registered).toBe(false)
+})
+
 for (const permissionMode of ['auto', 'bypassPermissions'] as const) {
   test(`真实 Pi adapter ${permissionMode}: SDK 最终集排除 native/custom/alias`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'profer-final-tools-'))
@@ -30,7 +40,7 @@ for (const permissionMode of ['auto', 'bypassPermissions'] as const) {
         sessionId: `policy-${permissionMode}`, prompt: 'fixture', provider: 'anthropic', apiKey: 'fake', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5',
         permissionMode, systemPrompt: 'fixture', cwd: root, piAgentDir: root, piSessionDir: root,
         disallowedTools: ['Bash', 'Read', 'Glob', 'blocked'],
-        prepared: { tools: [tool('mcp__demo__blocked'), tool('visible')], disallowedTools: ['Write'] },
+        prepared: { tools: [tool('mcp__demo__blocked'), tool('visible'), tool('mcp__planning__list_todos'), tool('mcp__global-memory__search_global_memory'), tool('mcp__collaboration__list_delegations')], disallowedTools: ['Write'] },
         })) { /* 不涉及网络 */ }
       } catch (error) {
         expect(String(error)).toContain('fixture captured final registration')
@@ -39,7 +49,9 @@ for (const permissionMode of ['auto', 'bypassPermissions'] as const) {
       expect(captured!.noTools).toBe('builtin')
       const names = captured!.customTools.map(tool => tool.name)
       for (const name of ['bash', 'read', 'find', 'write', 'mcp__demo__blocked']) expect(names).not.toContain(name)
-      expect(names).toContain('visible')
+      for (const name of ['visible', 'mcp__planning__list_todos', 'mcp__global-memory__search_global_memory', 'mcp__collaboration__list_delegations']) {
+        expect(names.filter(item => item === name)).toHaveLength(1)
+      }
       expect(names).toContain('ls')
       expect(executions).toBe(0)
     } finally {

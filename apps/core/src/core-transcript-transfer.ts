@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import type { AgentSessionMeta, SDKMessage } from '@profer/shared'
-import { validateSessionBlobRefs } from '@profer/shared'
+import { isAgentRuntime, validateSessionBlobRefs } from '@profer/shared'
 import { createAgentPayloadCodec } from '../../../packages/session-store/src/payload-codec'
 import type { createCorePayloadReader } from './payload-read-service'
 
 const MAX_HISTORY_BYTES = 1024 * 1024
 const MAX_TITLE = 200
-function digest(text: string): string { return createHash('sha256').update(text, 'utf8').digest('hex') }
-interface TranscriptArchive { format: 'profer.core.transcript.v1'; title: string; runtime: 'pi' | 'claude'; messages: SDKMessage[]; checksum: string }
+function digest(text: string): string { return createHash('sha256').update(text).digest('hex') }
+export type TranscriptArchiveRuntime = 'pi' | 'claude'
+interface TranscriptArchive { format: 'profer.core.transcript.v1'; title: string; runtime: TranscriptArchiveRuntime; messages: SDKMessage[]; checksum: string }
 const codec = createAgentPayloadCodec({ read: async () => null, write: () => { throw new Error('READ_ONLY_CODEC') } })
 function transferable(m: SDKMessage) {
   // This format transfers a conversation transcript, not host/native/checkpoint or UI bindings.
@@ -25,17 +26,31 @@ function transferable(m: SDKMessage) {
   }
   scan(m)
 }
+
+/**
+ * 导出侧的历史来源解析：只认显式合法值，缺省/未知/非字符串一律拒绝。
+ *
+ * 未标明来源的旧历史不能落成一个可被再次导入为 Pi（或 Claude）的可执行归档：
+ * 宁可拒绝导出，也不替用户猜引擎、不套用新建默认值。
+ */
+export function resolveExportRuntime(meta: Pick<AgentSessionMeta, 'agentRuntime'>): TranscriptArchiveRuntime {
+  if (!isAgentRuntime(meta.agentRuntime)) throw new Error('LAYOUT_TRANSFER_RUNTIME_UNKNOWN')
+  return meta.agentRuntime
+}
+
 /** Data-only, credential-free portable transcript. Clients never supply local filesystem paths. */
 export function createCoreTranscriptTransfer(ports: {
   payloads: Pick<ReturnType<typeof createCorePayloadReader>, 'history'>
   getMeta(id: string): AgentSessionMeta | undefined
   busy(id: string): boolean
-  importTranscript(input: { workspaceId: string; title: string; runtime: 'pi' | 'claude'; messages: SDKMessage[]; importId: string; checksum: string }): AgentSessionMeta
+  importTranscript(input: { workspaceId: string; title: string; runtime: TranscriptArchiveRuntime; messages: SDKMessage[]; importId: string; checksum: string }): AgentSessionMeta
 }) {
   async function exportTranscript(id: unknown): Promise<TranscriptArchive> {
     if (typeof id !== 'string' || !id || ports.busy(id)) throw new Error('INVALID_DOMAIN_REQUEST')
     const meta = ports.getMeta(id)
     if (!meta) throw new Error('SESSION_NOT_FOUND')
+    // 先定来源，再读历史：来源不明的旧记录不进入任何导出路径。
+    const runtime = resolveExportRuntime(meta)
     const history = ports.payloads.history(id), messages: SDKMessage[] = []
     let bytes = 0
     for (const stored of history.messages()) {
@@ -49,7 +64,7 @@ export function createCoreTranscriptTransfer(ports: {
     }
     history.assertCurrent()
     if (ports.busy(id)) throw new Error('LAYOUT_TRANSFER_BUSY')
-    const payload = { format: 'profer.core.transcript.v1' as const, title: meta.title, runtime: meta.agentRuntime === 'pi' ? 'pi' as const : 'claude' as const, messages }
+    const payload = { format: 'profer.core.transcript.v1' as const, title: meta.title, runtime, messages }
     return { ...payload, checksum: digest(JSON.stringify(payload)) }
   }
   function importTranscript(value: unknown, workspaceId: unknown, importId: unknown) {
@@ -69,6 +84,7 @@ export function createCoreTranscriptTransfer(ports: {
       if (uuid && (typeof uuid !== 'string' || ids.has(uuid))) throw new Error('LAYOUT_TRANSFER_DUPLICATE_MESSAGE')
       if (uuid) ids.add(uuid)
     }
+    // 导入落的是全新会话（新 ID、新目录），不带原生恢复凭据；旧引擎的条目原样保留为只读历史。
     return ports.importTranscript({ workspaceId, importId, title: d.title, runtime: d.runtime, messages: d.messages, checksum: d.checksum! })
   }
   return { exportTranscript, importTranscript }

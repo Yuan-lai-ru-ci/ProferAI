@@ -1,9 +1,11 @@
-import type {
-  AgentProviderAdapter,
-  AgentQueryInput,
-  AgentRuntime,
-  AgentRuntimeCapabilities,
-  SDKMessage,
+import {
+  AgentExecutionRejectedError,
+  assertPiExecution,
+  type AgentProviderAdapter,
+  type AgentQueryInput,
+  type AgentRuntime,
+  type AgentRuntimeCapabilities,
+  type SDKMessage,
 } from '@profer/shared'
 import type { AgentRuntimeAdapter, AgentRuntimeQuery } from './contract'
 import type { AgentRunOutcome } from './events'
@@ -48,6 +50,18 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * bridge 直接入口（stream/query）与 mapInput 之后的输入都必须仍是 Pi。
+ * 适配器按创建时的 runtime 固定：传入非 Pi、适配器本身不是 Pi、或 mapInput 把 agentRuntime 改写成
+ * 旧引擎，一律在调用 provider 之前以 Pi 执行准入错误拒绝。
+ */
+function assertProviderExecution(adapterRuntime: AgentRuntime, requested: unknown): void {
+  const accepted = assertPiExecution(requested)
+  if (accepted !== adapterRuntime) {
+    throw new AgentExecutionRejectedError('不支持指定的执行引擎，请使用 Pi 或新建 Pi 会话。')
+  }
+}
+
+/**
  * 将 shared provider async iterable 适配为 runtime adapter。
  * provider 的进程、权限和 SDK 仍由宿主实现；runtime 只统一 stream/stop/dispose 边界。
  */
@@ -66,7 +80,13 @@ export function createAgentRuntimeProviderAdapter(
       activeAttempts.set(input.sessionId, attempt)
       const base = toProviderInput(input)
       let source: AsyncIterable<SDKMessage>
-      try { source = provider.query(options.mapInput?.(input, base) ?? base) }
+      try {
+        // 直接入口（不经过 coordinator）也要先做 Pi 准入；mapInput 后的输入仍是 Pi 才允许调用 provider。
+        assertProviderExecution(runtime, input.runtime)
+        const mapped = options.mapInput?.(input, base) ?? base
+        assertProviderExecution(runtime, mapped.agentRuntime)
+        source = provider.query(mapped)
+      }
       catch (error) {
         if (activeAttempts.get(input.sessionId) === attempt) activeAttempts.delete(input.sessionId)
         finish()
@@ -89,8 +109,11 @@ export function createAgentRuntimeProviderAdapter(
     },
     async query(input, callbacks): Promise<AgentRunOutcome> {
       try {
+        assertProviderExecution(runtime, input.runtime)
+        const mapped = options.mapInput?.(input, toProviderInput(input)) ?? toProviderInput(input)
+        assertProviderExecution(runtime, mapped.agentRuntime)
         const mapMessage = options.mapMessage
-        for await (const message of provider.query(options.mapInput?.(input, toProviderInput(input)) ?? toProviderInput(input))) {
+        for await (const message of provider.query(mapped)) {
           await callbacks.onMessage?.(mapMessage ? mapMessage(message, input) : message)
         }
         return { status: 'completed' }

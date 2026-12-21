@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SDKMessage, AgentSessionMeta } from '@profer/shared'
 import { createCoreAgentRuntime } from './runtime'
+import { importClaudeHistory } from './pi-query-fixture'
 import { createCoreSessionHandoff } from './session-handoff'
 
 test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前提', async () => {
@@ -16,7 +17,7 @@ test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前
     const workspace = runtime.workspaces.createManaged('交接工作区')
     const attached = join(root, 'attached-fixture')
     mkdirSync(attached, { recursive: true })
-    const source = runtime.sessions.create({ workspaceId: workspace.id, title: '长会话', runtime: 'claude' })
+    const source = runtime.sessions.create({ workspaceId: workspace.id, title: '长会话', runtime: 'pi' })
     // 没有渠道时不会尝试模型撰写，直接走确定性转录摘要。
     runtime.sessions.updateMeta(source.id, { permissionMode: 'plan', attachedDirectories: [attached] })
     runtime.sessions.appendMessages(source.id, [
@@ -49,6 +50,17 @@ test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前
     expect(runtime.sessions.readMessages(result.session.id)).toEqual([])
 
     await expect(runtime.domainOperation('createHandoffSession', ['missing'])).rejects.toThrow('SESSION_NOT_FOUND')
+
+    // 旧 Claude 历史可读可导出，但不得起模型撰写（已退役引擎不可执行），也不得借用旧引擎绑定的渠道/模型新建会话。
+    const legacy = await importClaudeHistory(runtime, workspace.id, { title: '旧历史', messages: [
+      { type: 'user', uuid: 'legacy-u1', session_id: 'legacy-claude', parent_tool_use_id: null, message: { role: 'user', content: '旧问题' } },
+    ] })
+    expect(legacy.agentRuntime).toBe('claude')
+    const count = runtime.sessions.list().length
+    await expect(runtime.domainOperation('createHandoffSession', [legacy.id])).rejects.toThrow('仅可查看或导出')
+    expect(runtime.sessions.list()).toHaveLength(count)
+    expect(runtime.sessions.getMeta(legacy.id)?.agentRuntime).toBe('claude')
+    expect(runtime.sessions.readMessages(legacy.id)).toHaveLength(1)
   } finally {
     await runtime.shutdown()
     rmSync(root, { recursive: true, force: true })
@@ -58,7 +70,7 @@ test('Core 会话交接：无可用模型时按转录兜底，并沿用执行前
 function handoffFixture(onWrite: (messages: SDKMessage[]) => void) {
   const root = mkdtempSync(join(tmpdir(), 'profer-handoff-anchor-'))
   const source = {
-    id: 'source', title: '源会话', workspaceId: 'workspace', channelId: 'channel', modelId: 'model', agentRuntime: 'claude',
+    id: 'source', title: '源会话', workspaceId: 'workspace', channelId: 'channel', modelId: 'model', agentRuntime: 'pi',
   } as AgentSessionMeta
   const created = { ...source, id: 'created', title: '源会话 · 交接' } as AgentSessionMeta
   const messages: SDKMessage[] = [{
@@ -75,6 +87,25 @@ function handoffFixture(onWrite: (messages: SDKMessage[]) => void) {
   })
   return { root, handoff }
 }
+
+test('Core 会话交接拒绝非 Pi 源会话：不起模型撰写、不新建会话', async () => {
+  for (const agentRuntime of ['claude', undefined] as const) {
+    let writes = 0
+    let created = 0
+    const source = { id: 'legacy', title: '旧会话', workspaceId: 'workspace', channelId: 'channel', modelId: 'legacy-model', agentRuntime } as AgentSessionMeta
+    const handoff = createCoreSessionHandoff({
+      configDir: mkdtempSync(join(tmpdir(), 'profer-handoff-reject-')),
+      getMeta: id => id === 'legacy' ? source : undefined,
+      readTail: async () => [],
+      writeDocument: async () => { writes += 1 },
+      createSession: () => { created += 1; throw new Error('不得新建') },
+      updateMeta: (_id, patch) => ({ ...source, ...patch }),
+    })
+    await expect(handoff.handoff('legacy')).rejects.toThrow('仅可查看或导出')
+    expect(writes).toBe(0)
+    expect(created).toBe(0)
+  }
+})
 
 test('Core 会话交接只认本轮撰写产生的文档，旧回复不能顶替', async () => {
   const { root, handoff } = handoffFixture(messages => {

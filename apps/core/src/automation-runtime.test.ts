@@ -354,3 +354,77 @@ test('跟随任务下次派发读取全局；无效模型和显式清空均阻�
   runtime.automations.runNow(fixed.id)
   await waitFor(() => runtime.automations.list().find(item => item.id === fixed.id)?.runCount === 1)
 }))
+
+test('旧任务（缺 agentRuntime）与 claude 任务在 Core 到点、手动运行和创建时都被拒绝且不新建会话', async () => fixture(async (runtime, root) => {
+  const input = definition(runtime)
+  const { agentRuntime: _previous, ...withoutRuntime } = input
+  const legacy = { ...withoutRuntime, id: 'legacy-task', name: '旧任务', active: true, scheduleType: 'interval' as const, intervalMinutes: 10,
+    nextRunAt: Date.now() - 1000, runHistory: [], createdAt: 1, updatedAt: 1 }
+  const store = runtime.automations['store'] as { read(): { automations: unknown[]; triggers?: unknown[] }; write(index: unknown): void }
+  const index = store.read()
+  index.automations.push(legacy)
+  store.write(index)
+  const before = runtime.sessions.list().length
+  runtime.automations.tick()
+  expect(runtime.planning.listTodoExecutions('pending')).toEqual([])
+  expect(runtime.sessions.list()).toHaveLength(before)
+  expect(runtime.listRuns()).toHaveLength(0)
+  const trigger = runtime.automations.listTriggers().find(item => item.automationId === 'legacy-task')
+  expect(trigger).toMatchObject({ status: 'blocked' })
+  expect(trigger?.error).toContain('仅可查看或导出')
+  // 手动运行同样不新建会话
+  runtime.automations.runNow('legacy-task')
+  expect(runtime.sessions.list()).toHaveLength(before)
+  expect(runtime.listRuns()).toHaveLength(0)
+  // 新建 claude 任务在 validateRoute 拒绝（不落盘）
+  const count = runtime.automations.list().length
+  expect(() => runtime.automations.create({ ...input, agentRuntime: 'claude' })).toThrow('仅可查看或导出')
+  expect(runtime.automations.list()).toHaveLength(count)
+}))
+
+test('旧任务可保留只读，也可通过显式更新 agentRuntime=pi 修复后执行', async () => fixture(async runtime => {
+  const input = definition(runtime)
+  const store = runtime.automations['store'] as { read(): { automations: unknown[]; triggers?: unknown[] }; write(index: unknown): void }
+  const index = store.read()
+  index.automations.push({ ...input, id: 'legacy-task', name: '旧任务', active: false, scheduleType: 'interval', intervalMinutes: 10,
+    nextRunAt: 1, runHistory: [], createdAt: 1, updatedAt: 1, agentRuntime: undefined })
+  store.write(index)
+  expect(runtime.automations.list().find(item => item.id === 'legacy-task')?.agentRuntime).toBeUndefined()
+  // 修复前启用被拒绝
+  expect(() => runtime.automations.update({ id: 'legacy-task', active: true })).toThrow('仅可查看或导出')
+  // 显式声明 Pi 后可启用并派发
+  const fixed = runtime.automations.update({ id: 'legacy-task', agentRuntime: 'pi', active: true })
+  expect(fixed?.agentRuntime).toBe('pi')
+  runtime.automations.manager.setNextRunAt('legacy-task', Date.now() - 1000)
+  runtime.automations.tick()
+  await waitFor(() => runtime.automations.list().find(item => item.id === 'legacy-task')?.runCount === 1)
+}))
+
+
+test('新建任务可省略引擎，持久化为 Pi，不改变 Claude 模型 ID', async () => fixture(async runtime => {
+  const { agentRuntime: _previous, ...input } = definition(runtime)
+  expect(runtime.automations.create(input)).toMatchObject({ agentRuntime: 'pi', modelId: input.modelId })
+}))
+
+test('旧 Automation 的省略引擎更新不被隐式升级为 Pi，修复前只可暂停或只读', async () => fixture(async (runtime, root) => {
+  const input = definition(runtime)
+  const store = runtime.automations['store']
+  const index = store.read()
+  const before = index.automations.length
+  index.automations.push({ ...input, id: 'legacy-update', name: '旧更新任务', active: false, scheduleType: 'interval', intervalMinutes: 10,
+    nextRunAt: 1, runHistory: [], createdAt: 1, updatedAt: 1, agentRuntime: undefined })
+  store.write(index)
+  expect(() => runtime.automations.update({ id: 'legacy-update', name: '改名但未选引擎' })).toThrow('仅可查看或导出')
+  expect(() => runtime.automations.update({ id: 'legacy-update', channelId: 'fixture', modelId: 'claude-sonnet-4-5' })).toThrow('仅可查看或导出')
+  expect(runtime.automations.list().find(item => item.id === 'legacy-update')?.name).toBe('旧更新任务')
+  expect(runtime.automations.list().find(item => item.id === 'legacy-update')?.agentRuntime).toBeUndefined()
+  expect(runtime.automations.listTriggers()).toEqual([])
+  expect(runtime.automations.manager.updateAutomation({ id: 'legacy-update', active: false })).toBeDefined()
+  const fixed = runtime.automations.update({ id: 'legacy-update', name: '显式修复', agentRuntime: 'pi' })
+  expect(fixed).toMatchObject({ name: '显式修复', agentRuntime: 'pi' })
+  const persisted = JSON.parse(await readFile(join(root, 'core-automations.json'), 'utf8')) as { automations: Array<{ id: string; agentRuntime?: string; runHistory: unknown[] }> }
+  expect(persisted.automations.find(item => item.id === 'legacy-update')?.agentRuntime).toBe('pi')
+  expect(persisted.automations.find(item => item.id === 'legacy-update')?.runHistory).toEqual([])
+  expect(runtime.listRuns()).toHaveLength(0)
+  expect(runtime.automations.list()).toHaveLength(before + 1)
+}))

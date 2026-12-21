@@ -274,7 +274,7 @@ describe('ModelSelector 跨内核选项', () => {
     && element.props.children.some((child) => React.isValidElement<{ children?: unknown }>(child) && child.props.children === modelName)
   ))!
 
-  test('会话内核为 Pi 时，Claude 专属渠道仍展示但置灰并标出原因', () => {
+  test('会话内核为 Pi 时，旧 Claude 勾选的启用渠道同样可选（配置并启用即用于 Agent）', () => {
     const selected: string[] = []
     const scope = mount([fixture, claudeOnly], { ...meta, channelId: 'fixture' }, {
       hideTrigger: true,
@@ -286,18 +286,29 @@ describe('ModelSelector 跨内核选项', () => {
       onModelSelect: (option) => selected.push(`${option.channelId}:${option.modelId}`),
     })
 
-    const incompatible = row(scope, 'ClaudeModel')
-    expect(incompatible).toBeDefined()
-    expect(incompatible.props.disabled).toBe(true)
-    expect(incompatible.props.title).toBe('仅支持 Claude 引擎')
+    const legacy = row(scope, 'ClaudeModel')
+    expect(legacy).toBeDefined()
+    expect(legacy.props.disabled).toBe(false)
+    ;(legacy.props.onClick as () => void)()
+    expect(selected).toEqual(['claude-only:claude-model'])
 
     const compatible = row(scope, 'Model')
     expect(compatible.props.disabled).toBe(false)
-    ;(compatible.props.onClick as () => void)()
-    expect(selected).toEqual(['fixture:model'])
-    // 即使程序化触发跨内核行，也不会产生选择。
-    ;(incompatible.props.onClick as () => void)()
-    expect(selected).toEqual(['fixture:model'])
+  })
+
+  test('旧 Claude 会话（只读历史）下任何渠道模型均不可选，仍指向 Pi', () => {
+    const scope = mount([fixture, claudeOnly], { ...meta, channelId: 'fixture' }, {
+      hideTrigger: true,
+      open: true,
+      onOpenChange: () => {},
+      runtime: 'claude',
+      preferredProtocol: 'openai',
+      strictProtocolFilter: true,
+    })
+    const rowModel = row(scope, 'Model')
+    expect(rowModel).toBeDefined()
+    expect(rowModel.props.disabled).toBe(true)
+    expect(rowModel.props.title).toBe('此渠道未启用 Agent')
   })
 
   test('不传 runtime 时保持旧行为：跨内核渠道不出现在列表里', () => {

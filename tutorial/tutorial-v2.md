@@ -214,18 +214,18 @@ Profer 可以先以本地工作区使用，不必因为看不到团队页面而�
 如果当前构建和账号允许自行配置：
 
 1. 新增或编辑渠道。
-2. 选择供应商类型，确认原生协议和需要启用的 Pi/Claude 模式。
+2. 选择供应商类型，确认原生协议；配置并启用后该渠道同时用于 Chat 与 Agent。
 3. 填写名称、端点与 API Key；订阅授权走下文的专用登录入口，Ollama 与本地模型的 Key 可选。
 4. 获取或手动添加模型 ID，逐个启用需要的模型，创建并检查保存状态。
 5. 回到 Chat 或 Agent 输入区选择模型。
 
-当前配置页列出 24 个 provider 类型，包含 API、Coding Plan、兼容协议、订阅、Ollama 与本地 OpenAI 兼容服务；类型数量不是每个账号能用的模型数量，也不代表所有类型都支持 Chat、Claude 和 Pi。**Agent-only** 订阅渠道是 ChatGPT 订阅（Codex）和 xAI 的 Grok/X 订阅 OAuth：只供 Pi Agent，不会进入 Chat 选择器；xAI API Key 可以用于 Chat，Pi Agent 属实验能力；xAI/Codex 均不支持 Claude。
+当前配置页列出 24 个 provider 类型，包含 API、Coding Plan、兼容协议、订阅、Ollama 与本地 OpenAI 兼容服务；类型数量不是每个账号能用的模型数量，也不代表所有类型都支持 Chat 和 Pi。渠道配置并启用后同时用于 Chat 与 Agent，没有单独的 Agent 开关。**Agent-only** 订阅渠道是 ChatGPT 订阅（Codex）和 xAI 的 Grok/X 订阅 OAuth：只供 Pi Agent，不会进入 Chat 选择器；xAI API Key 同时用于 Chat 与 Agent；xAI/Codex 均不支持 Claude。
 
-自定义 OpenAI 兼容格式应填写完整 `/chat/completions` 请求端点；Anthropic 兼容格式按其 Messages 端点配置。Claude 使用独立的 Anthropic 端点，留空的推导方式见字段提示；不要以为勾选 Claude 就能把 OpenAI-only 服务变成 Anthropic 服务。DeepSeek 的 Chat 与 Agent 端点路径可能不同，修改地址后分别核对测试结果和实际模式。
+自定义 OpenAI 兼容格式应填写完整 `/chat/completions` 请求端点；Anthropic 兼容格式按其 Messages 端点配置。Anthropic 协议的 Agent 使用独立的 Anthropic 端点，留空的推导方式见字段提示；不要把 OpenAI-only 服务当作 Anthropic 服务。DeepSeek 的 Chat 与 Agent 端点路径可能不同，修改地址后分别核对测试结果和实际模式。
 
-Chat 和模型发现直接请求允许带查询参数的完整端点；当前 Pi/Claude SDK 的 Agent 地址不支持 query/hash 路由，含 `?` 或 `#` 时会明确拒绝，不会静默删除参数。Agent 应使用供应商提供的不带 query/hash 的协议地址。
+Chat 和模型发现直接请求允许带查询参数的完整端点；当前 Pi Agent 的 Agent 地址不支持 query/hash 路由，含 `?` 或 `#` 时会明确拒绝，不会静默删除参数。Agent 应使用供应商提供的不带 query/hash 的协议地址。
 
-Ollama 读取的是已安装模型目录，不会自动下载模型；只有地址确实指向本机时才是本地请求，远程地址会离开本机。本地模型渠道统一连接 LM Studio、Unsloth Studio、llama.cpp、vLLM 等服务的 OpenAI 兼容 `/v1` 端点，表单预设只填默认端口；服务需由用户自行启动，Profer 不会拉起服务或下载模型。若本地服务同时提供 Anthropic 兼容入口，可另勾 Claude 内核。Chat 与 Agent 的过滤规则不同，Agent 还会按运行时、协议、渠道启用状态和 `agentRuntimes` 过滤。
+Ollama 读取的是已安装模型目录，不会自动下载模型；只有地址确实指向本机时才是本地请求，远程地址会离开本机。本地模型渠道统一连接 LM Studio、Unsloth Studio、llama.cpp、vLLM 等服务的 OpenAI 兼容 `/v1` 端点，表单预设只填默认端口；服务需由用户自行启动，Profer 不会拉起服务或下载模型。若本地服务同时提供 Anthropic 兼容入口，可另建 Anthropic 兼容格式渠道。启用的渠道同时用于 Chat 与 Agent，各自按实际协议与凭据判定可用性。
 
 **推理档位**：官方模型按模型维度声明推理能力（如 Mistral 等），已开通推理的账号能用上思考档位；同渠道第三方模型 id 的推理档位保持禁用，不要手动启用。
 
@@ -233,8 +233,8 @@ Ollama 读取的是已安装模型目录，不会自动下载模型；只有地�
 
 在允许自配渠道的模型配置页操作：
 
-1. **Codex**：新增渠道选“ChatGPT 订阅 (Codex)”，确认名称、Pi 模式和模型，然后点“登录并创建”或“创建时登录 ChatGPT 订阅”。授权在系统浏览器完成，成功后才创建渠道；已有渠道可点“重新授权 ChatGPT 订阅”。
-2. **xAI**：选“xAI / Grok”，再选 API Key 或“Grok/X 订阅 OAuth”。API Key 使用 xAI API 计费；订阅入口使用 SuperGrok 或 X Premium，点“登录并创建 Grok/X 订阅”，按系统浏览器中的设备授权流程完成。已有渠道可重新授权；想在 Agent 使用时检查 Pi 模式及“启用实验性 Agent”。
+1. **Codex**：新增渠道选“ChatGPT 订阅 (Codex)”，确认名称和模型，然后点“登录并创建”或“创建时登录 ChatGPT 订阅”。授权在系统浏览器完成，成功后才创建渠道；已有渠道可点“重新授权 ChatGPT 订阅”。
+2. **xAI**：选“xAI / Grok”，再选 API Key 或“Grok/X 订阅 OAuth”。API Key 使用 xAI API 计费；订阅入口使用 SuperGrok 或 X Premium，点“登录并创建 Grok/X 订阅”，按系统浏览器中的设备授权流程完成。已有渠道可重新授权；渠道配置并启用后即同时用于 Chat 与 Agent，订阅 OAuth 凭据只供 Agent。
 3. 等待期间可点“取消授权”。取消或授权失败不是创建成功；已有渠道重新授权失败不会被失败结果替换。
 
 OAuth 凭据由专用授权流程在本机加密管理，不需要你复制 access/refresh token 到聊天或文件。xAI 的订阅渠道不能直接改作 Chat Key 使用；切换到 API Key 认证要填新的 Key，切回订阅要先完成授权。
@@ -527,7 +527,7 @@ Bot 收发消息与飞书云端能力是不同功能：普通 Bot 配置用于�
 | 找不到教程 | 从设置 → 应用与支持 → Profer 教程打开；确认资源已随当前构建复制 |
 | 模型不在选择器中 | 置灰项先看内核兼容性说明；再查 Chat/Agent 模式、登录状态、认证方式、渠道/模型启用、协议和 runtime 资格 |
 | 商业模型不能新增渠道 | 开源版构建隐藏账号/额度/订阅界面；团队账号按构建和权限显示，刷新权限或联系管理员 |
-| Codex/xAI 目录有模型但不能调用 | 目录只是 Pi catalog；检查订阅授权、账号可用范围、Pi 模式和模型启用状态 |
+| Codex/xAI 目录有模型但不能调用 | 目录只是 Pi catalog；检查订阅授权、账号可用范围、渠道启用状态和模型启用状态 |
 | 渠道保存失败或无法离开 | 留在表单修正并重试保存；保存成功才离开，放弃只影响尚未提交内容 |
 | 旧 Key 解密失败或降级后不能用 | 保留原数据，在原设备恢复或替换 Key/重新授权；不要把密文当明文回填 |
 | Agent 无法读取文件 | 是否选择 Agent 工作区、文件是否正确引用、附加目录是否授权、路径是否正确 |

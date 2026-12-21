@@ -52,6 +52,16 @@ describe('parseCoreConfig', () => {
       .toMatchObject({ desktopWorkspaceIndexPath: resolve('/desktop/agent-workspaces.json'), desktopWorkspaceIndexWritable: true })
   })
 
+  test('显式渠道配置只保留与 Agent 地址匹配的确认，不自动批准旧地址', () => {
+    const channel = { provider: 'anthropic', baseUrl: 'https://chat.invalid', agentBaseUrl: 'https://agent.invalid' }
+    const env = { PROFER_CORE_CHANNELS_JSON: JSON.stringify([
+      channel, { ...channel, confirmedPiAgentBaseUrl: channel.agentBaseUrl },
+      { ...channel, confirmedPiAgentBaseUrl: 'https://obsolete.invalid' },
+    ]) }
+    expect(parseCoreConfig({ env }).channels?.map(item => item.confirmedPiAgentBaseUrl))
+      .toEqual([undefined, channel.agentBaseUrl, undefined])
+  })
+
   test('parses configured Pi channels', () => {
     expect(parseCoreConfig({
       env: {

@@ -1,5 +1,5 @@
 import type { Channel, ChannelModel, ChannelsConfig, ProviderType } from '@profer/shared'
-import { PROVIDER_DEFAULT_URLS, inferAgentRuntimeModes } from '@profer/shared'
+import { PROVIDER_DEFAULT_URLS } from '@profer/shared'
 import { inferAgentBaseUrl, isOfficialDeepSeekAgentUrl, isOfficialDeepSeekV1Url, normalizeBaseUrl } from '@profer/core'
 
 export { inferAgentBaseUrl }
@@ -61,13 +61,8 @@ export function normalizeChannelForCurrentSchema(channel: Channel): { channel: C
     changed = true
   }
 
-  // 静默迁移：老配置没有勾选字段，按现有 provider 规则推导一次并写回。
-  // 推导结果与迁移前的门禁行为等价，用户不会感知到能力变化。
-  if (!next.agentRuntimes) {
-    next = { ...next, agentRuntimes: inferAgentRuntimeModes(next) }
-    changed = true
-  }
-
+  // agentRuntimes / agentExperimentalEnabled 只是旧配置保留字段，不参与资格判定：
+  // 渠道配置并启用即同时用于 Chat 与 Agent。
   return { channel: next, changed }
 }
 

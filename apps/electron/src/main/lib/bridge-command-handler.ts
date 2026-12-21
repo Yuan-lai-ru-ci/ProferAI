@@ -11,6 +11,8 @@ import { BrowserWindow } from 'electron'
 import type { AgentExternalRunSource, AgentRuntime, AgentStreamPayload } from '@profer/shared'
 import {
   AGENT_IPC_CHANNELS,
+  assertPiExecution,
+  classifyAgentHistory,
   isChannelEnabledForRuntime,
   isVisibleAgentSession,
   normalizeAgentRuntime,
@@ -557,6 +559,30 @@ export class BridgeCommandHandler {
     return normalizeAgentRuntime(binding?.agentRuntime ?? sessionRuntime ?? getSettings().agentRuntime)
   }
 
+  /** 解析历史身份（binding > 会话元数据）；缺省时返回 undefined 供 classifyAgentHistory 判为 unknown。 */
+  private chatRuntimeIdentity(binding: BridgeChatBinding): unknown {
+    return binding.agentRuntime ?? getAgentSessionMeta(binding.sessionId)?.agentRuntime
+  }
+
+  /** /now 展示：Pi 可执行内核显示 Pi；其余历史身份显示只读标签，不把缺字段折成 Pi 误导用户。 */
+  private describeChatRuntimeLabel(binding: BridgeChatBinding): string {
+    const identity = classifyAgentHistory(this.chatRuntimeIdentity(binding))
+    if (identity === 'pi') return describeAgentRuntime('pi')
+    if (identity === 'claude') return 'Claude（历史只读）'
+    return '未确认（历史只读）'
+  }
+
+  /**
+   * 历史记录只读：Claude Code 执行内核已退役，旧 binding / 会话元数据里的 `claude` 是历史标记。
+   * 发送前按共享合同验证并拒绍，不能因为 `normalizeAgentRuntime` 把它折成 Pi 就改跑。
+   */
+  private assertChatRuntimeExecutable(binding?: BridgeChatBinding): AgentRuntime {
+    const history = binding
+      ? classifyAgentHistory(this.chatRuntimeIdentity(binding))
+      : undefined
+    return assertPiExecution(undefined, history)
+  }
+
   /**
    * 为指定内核挑选建会话用的渠道。
    *
@@ -761,6 +787,18 @@ export class BridgeCommandHandler {
       return
     }
 
+    // 历史只读：已退役 Claude / 身份未确认的会话只能查看，不得绑成可执行（不清理旧绑定、不改指向）。
+    try {
+      this.assertChatRuntimeExecutable({ chatId, sessionId: match.id, workspaceId: match.workspaceId ?? '', channelId: match.channelId ?? '', modelId: match.modelId, agentRuntime: match.agentRuntime } as BridgeChatBinding)
+    } catch (error) {
+      await this.send(
+        chatId,
+        `❌ 会话「${match.title}」是旧 Claude Code 历史，仅可查看。请 /new 新建 Pi 会话继续。（${error instanceof Error ? error.message : String(error)}）`,
+        contextData,
+      )
+      return
+    }
+
     // 清理旧绑定
     const oldBinding = this.chatBindings.get(chatId)
     if (oldBinding) {
@@ -923,7 +961,7 @@ export class BridgeCommandHandler {
         modelName: modelInfo.modelName,
         valid: modelInfo.valid,
       }
-      snapshot.runtimeLabel = describeAgentRuntime(this.resolveChatRuntime(binding))
+      snapshot.runtimeLabel = this.describeChatRuntimeLabel(binding)
     }
 
     // 工作区信息
@@ -1027,6 +1065,13 @@ export class BridgeCommandHandler {
    */
   private async handleModelCommand(chatId: string, arg: string, contextData?: unknown): Promise<void> {
     const binding = this.chatBindings.get(chatId)
+    // 历史只读：身份未确认（缺字段/未知）的绑定不能折成 Pi 去列渠道或换模型（共享合同）。
+    // 已退役 Claude 保留原有「Claude 内核无可用渠道」提示（见下方 listSwitchableChannels），
+    // 仍然不提供任何可切换渠道。
+    if (binding && classifyAgentHistory(this.chatRuntimeIdentity(binding)) === 'unknown') {
+      await this.send(chatId, '❌ 当前会话内核身份未确认，仅可查看。请 /new 新建 Pi 会话继续。', contextData)
+      return
+    }
     // 渠道列表必须按当前会话内核过滤：否则会把 Pi 会话切到只勾了 Claude 的渠道
     const agentRuntime = this.resolveChatRuntime(binding)
     const runtimeLabel = describeAgentRuntime(agentRuntime)
@@ -1201,6 +1246,15 @@ export class BridgeCommandHandler {
       return
     }
 
+    // 历史只读：旧 Claude Code 绑定不可静默换内核/渠道执行；拒绝前不写消息、不确认。
+    let executableRuntime: AgentRuntime
+    try {
+      executableRuntime = this.assertChatRuntimeExecutable(binding)
+    } catch (error) {
+      await this.send(chatId, `❌ 当前会话为旧 Claude Code 历史，仅可查看。请 /new 新建 Pi 会话继续。（${error instanceof Error ? error.message : String(error)}）`, contextData)
+      return
+    }
+
     // 即时确认：[workspace_name]->[session_title]: ⏳ Agent 处理中...
     const workspace = binding.workspaceId ? getAgentWorkspace(binding.workspaceId) : undefined
     const session = getAgentSessionMeta(binding.sessionId)
@@ -1254,6 +1308,7 @@ export class BridgeCommandHandler {
       channelId: latestChannelId,
       modelId,
       workspaceId: binding.workspaceId,
+      agentRuntime: executableRuntime,
       permissionModeOverride: 'bypassPermissions' as const,
     }
 

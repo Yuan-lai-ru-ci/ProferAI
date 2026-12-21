@@ -14,7 +14,7 @@ writeFileSync(resolve(output, 'index.html'), `<!doctype html><meta charset="utf-
 await build({
   entryPoints: [resolve(root, 'scripts/browser-controller-smoke.ts')],
   outfile: resolve(output, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
-  external: ['electron', '@anthropic-ai/claude-agent-sdk', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai'],
+  external: ['electron', '@earendil-works/pi-coding-agent', '@earendil-works/pi-agent-core', '@earendil-works/pi-ai'],
   define: { __PROFER_BUILD_TARGET__: '"oss"' },
 })
 const executable: unknown = require('electron')

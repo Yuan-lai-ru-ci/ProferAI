@@ -58,9 +58,8 @@ async function main(): Promise<void> {
   const models = await contents.executeJavaScript('window.profer.models.list()')
   assert.equal(models[0].modelId, 'smoke-model'); assert.equal(JSON.stringify(models).includes('smoke-secret'), false)
   await contents.executeJavaScript(`window.profer.storage.set('model',${JSON.stringify({ channelId: channel.id, modelId: 'smoke-model' })})`)
-  const servers: Record<string, Record<string, unknown>> = {}
-  const piTools = await buildPluginAgentTools(await import('@anthropic-ai/claude-agent-sdk'), servers, () => true)
-  assert.equal(Object.keys(servers).length, 1)
+  const piTools = await buildPluginAgentTools(() => true)
+  assert(piTools.length > 0)
   const uppercase = piTools.find((tool) => tool.name.endsWith('__uppercase'))!
   assert(uppercase && uppercase.name.length <= 64)
   const piResult = await uppercase.execute('pi-call', { text: 'hello' }, undefined, undefined, {} as never)

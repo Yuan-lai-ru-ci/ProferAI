@@ -77,7 +77,7 @@ const toolResultMsg = () => ({ type: 'user', uuid: 'tr-1', message: { content: [
 
 describe('clearSDKMessages', () => {
   test('清空会话消息文件，会话本身保留', () => {
-    const meta = sessions.createAgentSession('首轮失败', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('首轮失败', undefined, undefined, undefined, 'pi')
     const file = seedMessages(meta.id, [userMsg('第一条'), assistantMsg('a1')])
     expect(sessions.getAgentSessionSDKMessages(meta.id)).toHaveLength(2)
 
@@ -103,9 +103,14 @@ describe('resolveFirstUserUuidFromSDK', () => {
   })
 })
 
-describe('resetClaudeSession', () => {
+describe('resetClaudeSession（仅历史文件兼容）', () => {
+  function seedHistory(title: string) {
+    const meta = { id: 'legacy', title, agentRuntime: 'claude', createdAt: 1, updatedAt: 1 }
+    writeFileSync(configPaths.getAgentSessionsIndexPath(), JSON.stringify({ version: 1, sessions: [meta] }))
+    return meta
+  }
   test('清空对话并清掉 sdkSessionId，避免下一轮 resume 出被清掉的失败轮', () => {
-    const meta = sessions.createAgentSession('首轮就错', undefined, undefined, undefined, 'claude')
+    const meta = seedHistory('首轮就错')
     const sdkSessionId = 'sdk-reset-1'
     sessions.updateAgentSessionMeta(meta.id, { sdkSessionId, resumeAtMessageUuid: 'a-old' })
     seedMessages(meta.id, [userMsg('第一条就失败'), assistantMsg('a-err')])
@@ -125,7 +130,7 @@ describe('resetClaudeSession', () => {
   })
 
   test('会话还没有 SDK session 时也清空对话，并说明文件未回退', () => {
-    const meta = sessions.createAgentSession('从未成功启动', undefined, undefined, undefined, 'claude')
+    const meta = seedHistory('从未成功启动')
     seedMessages(meta.id, [userMsg('第一条就失败')])
 
     const result = sessions.resetClaudeSession(meta.id, sessions.getAgentSessionMeta(meta.id)!)

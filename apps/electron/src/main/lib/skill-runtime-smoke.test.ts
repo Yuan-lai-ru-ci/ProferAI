@@ -53,14 +53,16 @@ afterEach(() => {
 })
 
 describe('全局 Skill 运行时加载链路冒烟（Claude + Pi）', () => {
-  test('同一个 projection 同时满足 Claude plugin root 与 Pi additionalSkillPaths', () => {
+  test('同一个 projection 满足 Pi additionalSkillPaths，且不再生成 Claude plugin 清单', () => {
     setup()
     const projection = prepareRuntimeSkills('ws-a')
     const piRoot = getRuntimeSkillsPath(projection)
     const skill = makePiSkill(piRoot, 'demo')
     const result = createProferSkillsOverride([piRoot], undefined)({ skills: [skill], diagnostics: [] })
 
-    expect(existsSync(join(projection.path, '.claude-plugin', 'plugin.json'))).toBe(true)
+    // 反向验收：单引擎不再主动写 SDK 专属 `.claude-plugin/plugin.json`，Pi skill root 仍成立
+    expect(existsSync(join(projection.path, '.claude-plugin', 'plugin.json'))).toBe(false)
+    expect(existsSync(join(projection.path, 'skills', 'demo', 'SKILL.md'))).toBe(true)
     expect(existsSync(join(piRoot, 'demo', 'SKILL.md'))).toBe(true)
     // 旧会话/工具使用的扁平路径也必须持续可读，并指向当前 fingerprint 投影。
     const compatibilityAlias = join(projection.path, '..', 'demo')

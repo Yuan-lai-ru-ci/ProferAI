@@ -31,6 +31,11 @@ test('Core 装配存储回收、会话迁移与 Chat 归档域端口', async () 
     const imported = await runtime.domainOperation('importCoreTranscript', [archive, target.id, 'fixture-import-1']) as { id: string; workspaceId: string }
     expect(imported.workspaceId).toBe(target.id)
     expect(imported.id).not.toBe(session.id)
+    // 导入保留原来源标记 pi，不带原生恢复凭据，且重复导入同一 ID 命中同一会话。
+    expect((imported as { agentRuntime?: string }).agentRuntime).toBe('pi')
+    expect((imported as { sdkSessionId?: string }).sdkSessionId).toBeUndefined()
+    const importedAgain = await runtime.domainOperation('importCoreTranscript', [archive, target.id, 'fixture-import-1']) as { id: string }
+    expect(importedAgain.id).toBe(imported.id)
 
     // 托管→托管整表迁移：一次 CAS 写入并返回新工作区。
     const moved = await runtime.domainOperation('moveManagedSession', [session.id, target.id, 'fixture-move-1']) as { id: string; workspaceId: string }

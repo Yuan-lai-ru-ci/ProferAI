@@ -13,8 +13,9 @@ let forwarded: typeof takeTodoWrapUp | undefined
 const sent: AgentSendInput[] = []
 const waitingStates: Array<{ id: string; waiting: boolean }> = []
 mock.module('./agent-workspace-manager', () => ({ getAgentWorkspace: () => ({ id: 'w', slug: 'work' }) }))
+let sessionMeta: Record<string, unknown> = { ...target, presetId: 'default', id: 's', workspaceId: 'w' }
 mock.module('./agent-session-manager', () => ({
-  getAgentSessionMeta: () => ({ ...target, presetId: 'default', id: 's', workspaceId: 'w' }),
+  getAgentSessionMeta: () => sessionMeta,
   createAgentSession: () => ({ id: 'new' }), updateAgentSessionMeta: () => ({}),
 }))
 const testBus = new AgentEventBus()
@@ -69,4 +70,24 @@ test('直接发送且不提权，Promise 正常返回不等于成功；已有账
   ledger = completed
   expect(await host.dispatch(todo, execution, '执行', takeTodoWrapUp)).toMatchObject({ status: 'succeeded', finishedAt: 50, summary: 'ledger 摘要' })
   expect(sent).toHaveLength(1)
+})
+
+test('旧会话缺 agentRuntime 或显式 claude 不再当作可执行目标，不派发也不新建会话', async () => {
+  // 历史会话元数据缺 agentRuntime：last 会话目标必须拒绝，而不是回落 claude
+  const legacyTodo = { ...todo, lastExecutionSessionId: 's' }
+  sessionMeta = { ...sessionMeta, agentRuntime: undefined }
+  expect(() => resolveDesktopTodoTarget(legacyTodo)).toThrow('仅可查看或导出')
+  sessionMeta = { ...target, presetId: 'default', id: 's', workspaceId: 'w' }
+  expect(() => resolveDesktopTodoTarget(todo, { channelId: 'channel', modelId: 'model', agentRuntime: 'claude' as never })).toThrow('不支持指定的执行引擎')
+  expect(() => resolveDesktopTodoTarget(todo, { channelId: 'channel', modelId: 'model', agentRuntime: 'pi' })).not.toThrow()
+  expect(() => host.prepare(todo, { ...execution, target: { ...target, agentRuntime: 'claude' as never } })).toThrow('不支持指定的执行引擎')
+})
+
+test('dispatch 对缺 agentRuntime 的旧执行目标在调用运行前阻断，不发送消息', async () => {
+  ledger = undefined
+  const sentBefore = sent.length
+  const legacyExecution = { ...execution, id: 'legacy-e', target: { channelId: 'channel', modelId: 'model' } }
+  const result = await host.dispatch(todo, legacyExecution, '执行', takeTodoWrapUp)
+  expect(result.status).toBe('interrupted')
+  expect(sent).toHaveLength(sentBefore)
 })

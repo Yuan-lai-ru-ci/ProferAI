@@ -1,8 +1,19 @@
-import { isChannelEnabledForRuntime, normalizeAgentRuntime, isVisibleAgentSession } from '@profer/shared'
+import { classifyAgentHistory, isChannelEnabledForRuntime, normalizeAgentRuntime, isVisibleAgentSession } from '@profer/shared'
 import type { BridgeChatBinding } from './bridge-command-handler'
 import type { CoreClient, CoreSession } from './core-client'
 
 export const CORE_IM_COMMANDS = new Set(['/list', '/ls', '/switch', '/sw', '/workspace', '/ws', '/model', '/m', '/now'])
+/** 历史只读：身份不是 Pi（已退役 Claude、缺字段/未知、冲突）的会话只能查看，不能绑定/换模型。 */
+const READ_ONLY_SESSION = '此历史会话仅可查看或导出。请新建 Pi 会话继续。'
+function isExecutablePi(session: Pick<CoreSession, 'agentRuntime'>): boolean {
+  return classifyAgentHistory(session.agentRuntime) === 'pi'
+}
+function historyRuntimeLabel(session: Pick<CoreSession, 'agentRuntime'>): string {
+  const identity = classifyAgentHistory(session.agentRuntime)
+  if (identity === 'pi') return 'Pi'
+  if (identity === 'claude') return 'Claude（历史只读）'
+  return '未确认（历史只读）'
+}
 function select<T>(items: readonly T[], key: string, match: (item: T) => boolean): T | undefined {
   if (/^[1-9]\d*$/.test(key)) return items[Number(key) - 1]
   const matched = items.filter(match)
@@ -26,6 +37,8 @@ export async function executeCoreIMCommand(client: Pick<CoreClient, 'listSession
     if (command === '/list' || command === '/ls') return sessionRows(sessions, binding?.sessionId).join('\n') || '当前 Core 没有会话。使用 /new 创建。'
     const session = select(sessions, arg, item => !!arg && item.id.startsWith(arg))
     if (!session) return '未找到唯一会话。使用 /list 查看后输入序号或完整 ID。'
+    // 历史只读：不得把已退役 Claude / 身份未确认的 Core 会话绑成可执行（否则 /model 会把它折成 Pi 换模型）。
+    if (!isExecutablePi(session)) return READ_ONLY_SESSION
     ports.bind(session, coreId)
     return `已切换到：${session.title}`
   }
@@ -44,11 +57,13 @@ export async function executeCoreIMCommand(client: Pick<CoreClient, 'listSession
     const [workspaces, channels, files] = await Promise.all([client.listWorkspaces(), client.listChannels(), client.searchFiles(session.id, '', 15)])
     await check()
     const fileLines = files.sessionEntries.map(file => `${file.type === 'dir' ? '[目录] ' : ''}${file.name}`)
-    return [`会话：${session.title}`, `状态：${active ? '运行中' : '空闲'}`, `内核：${normalizeAgentRuntime(session.agentRuntime)}`,
+    return [`会话：${session.title}`, `状态：${active ? '运行中' : '空闲'}`, `内核：${historyRuntimeLabel(session)}`,
       `工作区：${workspaces.find(item => item.id === session.workspaceId)?.name ?? '无'}`,
       `模型：${channels.find(item => item.id === session.channelId)?.name ?? '无'} / ${session.modelId ?? '无'}`,
       ...(fileLines.length ? ['会话文件：', ...fileLines] : [])].join('\n')
   }
+  // 历史只读：不把已退役/未确认的内核归一到 Pi 去列出或切换模型。
+  if (!isExecutablePi(session)) return READ_ONLY_SESSION
   const channels = (await client.listChannels()).filter(item => isChannelEnabledForRuntime({ ...item, enabled: item.enabled !== false }, normalizeAgentRuntime(session.agentRuntime)))
   await check()
   const [channelKey, ...rest] = arg.split(/\s+/)

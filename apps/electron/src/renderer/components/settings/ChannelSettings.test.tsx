@@ -202,6 +202,34 @@ describe('ChannelSettings 实际事件回归（fixture IPC）', () => {
     await first; await scope.flush()
     expect(scope.row().props.busy).toBe(false)
   })
+  test('Given 渠道行 When 渲染 Then 只有启用开关，不再有「用于 Agent」开关', async () => {
+    const scope = mount()
+    await scope.flush()
+    const row = scope.row()
+    expect(row.props.onToggleAgent).toBeUndefined()
+    // 旧双模式徽章与「用于 Agent」开关不再出现在源码里。
+    const source = require('node:fs').readFileSync(new URL('./ChannelSettings.tsx', import.meta.url), 'utf8')
+    expect(source).not.toContain('AgentCoreChips')
+    expect(source).not.toContain('>Claude<')
+    expect(source).not.toContain('用于 Agent')
+    expect(source).not.toContain('AgentUsageControl')
+    const rendered = JSON.stringify(scope.elements().map((element) => element.props.children))
+    expect(rendered).not.toContain('Pi 实验')
+  })
+
+  test('Given 启用开关 When 切换 Then 只写 enabled，不写旧 agentRuntimes', async () => {
+    const scope = mount()
+    await scope.flush()
+    await (scope.row().props.onToggle as () => Promise<void>)()
+    await scope.flush()
+    const last = scope.updates.at(-1)
+    expect(last).toEqual({ enabled: false })
+    expect(last).not.toHaveProperty('agentRuntimes')
+    expect(last).not.toHaveProperty('agentBaseUrl')
+    expect(last).not.toHaveProperty('confirmedPiAgentBaseUrl')
+    expect(last).not.toHaveProperty('apiKey')
+  })
+
   test('Given A 列表未返回 When 切 B 且 B 已返回 Then A 不覆盖新账号目录', async () => {
     const old = deferred<Channel[]>()
     let calls = 0

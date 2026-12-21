@@ -25,7 +25,7 @@ import { CORE_USER_PROFILE_OPERATIONS } from './user-profile-operations'
 import { validateProfileAccessPassword } from './profile-access'
 import { CORE_HOST_CAPABILITIES } from './host-capabilities'
 import { createCoreDirectory, describeCoreFileSystem, listCoreDirectories, planCoreProject, probeCoreDirectory } from './core-fs-service'
-import { parseExecutionPreferences, buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES } from '@profer/shared'
+import { parseExecutionPreferences, buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES, assertPiExecution, classifyAgentHistory } from '@profer/shared'
 import { projectSessionForTransport } from './session-transport'
 
 export interface CoreHealth {
@@ -199,7 +199,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
             'agent.turn-skills.v1',
             'agent.work-contract.v1',
             'agent.turn-user-mcp.v1',
-            'agent.pi', 'agent.claude', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
+            'agent.pi', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
             'planning', 'planning.todo-execution.v1', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
           // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
           // 账号凭据、渠道写入与用户画像不在此列（画像由领域操作单独管控）。
@@ -412,10 +412,19 @@ export function createCoreServer(options: CoreServerOptions): Server {
         if (typeof body.name !== 'string' || typeof body.provider !== 'string' || !Object.hasOwn(PROVIDER_CAPABILITIES, body.provider) || typeof body.apiKey !== 'string') {
           sendJson(response, 400, { error: 'invalid_channel' }); return
         }
+        // 显式确认的 Pi 独立 Agent 地址：只接受与本次保存的 agentBaseUrl 完全相等的非空字符串，
+        // 不匹配/空值/清空一律拒绝，不创建渠道也不改任何已确认数据。
+        const hasConfirmation = body.confirmedPiAgentBaseUrl !== undefined
+        const confirmed = body.confirmedPiAgentBaseUrl
+        const agentBaseUrl = typeof body.agentBaseUrl === 'string' ? body.agentBaseUrl : undefined
+        if (hasConfirmation && !(typeof confirmed === 'string' && confirmed !== '' && agentBaseUrl !== undefined && confirmed === agentBaseUrl)) {
+          throw new Error('Pi 独立地址确认无效：需与当前 agentBaseUrl 一致')
+        }
         const created = runtime.createChannel({
           name: body.name.trim(), provider: body.provider as ChannelCreateInput['provider'], apiKey: body.apiKey,
           baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
-          ...(typeof body.agentBaseUrl === 'string' ? { agentBaseUrl: body.agentBaseUrl } : {}),
+          ...(agentBaseUrl !== undefined ? { agentBaseUrl } : {}),
+          ...(hasConfirmation ? { confirmedPiAgentBaseUrl: confirmed as string } : {}),
           ...(body.credentialMode === 'api-key' || body.credentialMode === 'oauth' ? { credentialMode: body.credentialMode } : {}),
           ...(body.apiProtocol === 'responses' || body.apiProtocol === 'chat-completions' ? { apiProtocol: body.apiProtocol } : {}),
           ...(typeof body.agentExperimentalEnabled === 'boolean' ? { agentExperimentalEnabled: body.agentExperimentalEnabled } : {}),
@@ -453,6 +462,19 @@ export function createCoreServer(options: CoreServerOptions): Server {
           if (typeof body.apiKey === 'string' && body.apiKey) patch.apiKey = body.apiKey
           if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
           if (typeof body.agentExperimentalEnabled === 'boolean') patch.agentExperimentalEnabled = body.agentExperimentalEnabled
+          if (typeof body.agentBaseUrl === 'string' && body.agentBaseUrl !== runtime.listChannelConfigs().find(channel => channel.id === id)?.agentBaseUrl) {
+            // 地址变化后旧确认自动失效：同一次请求下发的新确认只对最终地址生效，否则不继承旧值。
+            patch.confirmedPiAgentBaseUrl = undefined
+          }
+          // 仅接受显式确认且与最终 agentBaseUrl 完全相等（同次修改时对新地址）的 Pi 独立端点；不匹配/旧值/清空都拒绝，不写本次任何变更。
+          if (body.confirmedPiAgentBaseUrl !== undefined) {
+            const existing = runtime.listChannelConfigs().find(channel => channel.id === id)
+            if (!existing) throw new Error('渠道不存在')
+            const target = patch.agentBaseUrl !== undefined ? patch.agentBaseUrl : existing.agentBaseUrl
+            const confirmed = body.confirmedPiAgentBaseUrl
+            if (typeof confirmed === 'string' && target !== undefined && confirmed === target) patch.confirmedPiAgentBaseUrl = confirmed
+            else throw new Error('Pi 独立地址确认无效：需与当前 agentBaseUrl 一致')
+          }
           if (body.credentialMode === 'api-key' || body.credentialMode === 'oauth') patch.credentialMode = body.credentialMode
           if (body.apiProtocol === 'responses' || body.apiProtocol === 'chat-completions') patch.apiProtocol = body.apiProtocol
           if (Array.isArray(body.agentRuntimes)) patch.agentRuntimes = body.agentRuntimes.filter((item): item is 'claude' | 'pi' => item === 'claude' || item === 'pi')
@@ -520,11 +542,12 @@ export function createCoreServer(options: CoreServerOptions): Server {
         if (presetReference && body.presetId !== undefined && body.presetId !== presetReference.presetId) throw new Error('预设ID与严格引用不一致')
         if ('permissionModeSource' in body || 'userPermissionMode' in body) throw new Error('权限来源仅可由Core写入')
         if (body.useCoreDefaults !== undefined && typeof body.useCoreDefaults !== 'boolean') throw new Error('invalid useCoreDefaults')
+        // 新会话只允许 Pi：显式传来的旧引擎/未知值在创建前拒绝，不按缺省回退，也不落任何会话或设置。
+        assertPiExecution(body.runtime)
         if (url.pathname === '/sessions/configured' || body.useCoreDefaults === true) {
           for (const key of ['title', 'workspaceId', 'channelId', 'modelId', 'presetId', 'runtime', 'permissionMode'] as const) {
             if (body[key] !== undefined && typeof body[key] !== 'string') throw new Error(`invalid ${key}`)
           }
-          if (body.runtime !== undefined && body.runtime !== 'claude' && body.runtime !== 'pi') throw new Error('invalid runtime')
           if (body.permissionMode !== undefined && body.permissionMode !== 'auto' && body.permissionMode !== 'plan' && body.permissionMode !== 'bypassPermissions') throw new Error('invalid permission mode')
           const session = runtime.createConfiguredSession({ title: body.title as string | undefined, workspaceId,
             channelId: body.channelId as string | undefined, modelId: body.modelId as string | undefined, presetId: body.presetId as string | undefined, presetReference,
@@ -532,10 +555,8 @@ export function createCoreServer(options: CoreServerOptions): Server {
           sendJson(response, 201, session)
           return
         }
-        const requestedRuntime = body.runtime === 'claude' || body.runtime === 'pi' ? body.runtime : undefined
         const session = runtime.sessions.create({
           title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'New session',
-          ...(requestedRuntime ? { runtime: requestedRuntime } : {}),
           modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
           channelId: typeof body.channelId === 'string' ? body.channelId : undefined,
           workspaceId,
@@ -660,8 +681,12 @@ export function createCoreServer(options: CoreServerOptions): Server {
           patch.presetReference = body.presetReference as AgentSessionMeta['presetReference']
         }
         if (body.agentRuntime !== undefined) {
-          if (body.agentRuntime !== 'claude' && body.agentRuntime !== 'pi') throw new Error('无效的 Agent runtime')
-          patch.agentRuntime = body.agentRuntime
+          if (body.agentRuntime !== 'pi') throw new Error(body.agentRuntime === 'claude' ? '不支持指定的执行引擎，请使用 Pi 或新建 Pi 会话。' : '无效的 Agent runtime')
+          // 引擎已不可改：只允许显式 pi 的幂等声明（不改记录、不推进 revision），历史与未知来源保持只读。
+          const current = runtime.sessions.getMeta(sessionId)
+          if (!current) throw new Error('Agent 会话不存在')
+          if (classifyAgentHistory(current.agentRuntime) !== 'pi') throw new Error('此历史会话仅可查看或导出，不能修改引擎。')
+          patch.agentRuntime = 'pi'
         }
         if (body.permissionMode === 'auto' || body.permissionMode === 'plan' || body.permissionMode === 'bypassPermissions') patch.permissionMode = body.permissionMode
         if (body.permissionMode !== undefined && !['auto', 'plan', 'bypassPermissions'].includes(String(body.permissionMode))) throw new Error('invalid permission mode')
@@ -902,6 +927,8 @@ export function createCoreServer(options: CoreServerOptions): Server {
         const body = await readJson(request)
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
         if (!prompt) { sendJson(response, 400, { error: 'prompt_required' }); return }
+        // 历史来源在解析选项、准备 Goal 或取得执行权前先拒绝：旧引擎/未知来源只读，不写消息不发终态。
+        assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
         // 共享入口已经校验了设备绑定，但它不是 owner。允许桌面发起用户轮次，
         // 由 Core 按真实会话生成来源；不采用客户端声明的身份、授权或凭据。
         const pairedContext = principal === 'paired'

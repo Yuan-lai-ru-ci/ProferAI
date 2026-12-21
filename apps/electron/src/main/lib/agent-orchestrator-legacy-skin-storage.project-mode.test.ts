@@ -4,7 +4,7 @@ process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
 /**
  * P0 收尾：旧链（`agent-orchestrator.ts` 内联注入）skin 授权必须覆盖 project 的 storageDir
  *
- * 背景：旧链调 `injectAgentSkinMcpServer` 只传 agentCwd / allowedRoots / workspaceSlug，
+ * 背景：旧链调 `buildPiAgentSkinTools` 只传 agentCwd / allowedRoots / workspaceSlug，
  * `imageOutputAllowedRoots` 也不含 storageDir。project 下 cwd 是用户项目根、生成图在中央
  * storageDir，于是「拿本会话生成图做皮肤壁纸」会被 `readAuthorizedAgentImage` 判越权。
  *
@@ -13,7 +13,7 @@ process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
  * 2. project 反例：去掉 storageDir（旧行为）时同一次 create_skin 必须失败（证明这个缺口真实存在）；
  * 3. managed：storageDir === cwd，图片授权根数组逐字不变（不追加重复根），create_skin 照旧可用。
  *
- * 走的是真实链路：真实会话写入布局 + 真实生图落盘 + 真实 `injectAgentSkinMcpServer`，
+ * 走的是真实链路：真实会话写入布局 + 真实生图落盘 + 真实 `buildPiAgentSkinTools`，
  * 只替身两处外部依赖（Electron 单例、皮肤安装器），不重测 skin-manager 的安全校验。
  */
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test'
@@ -65,7 +65,7 @@ const { composeImageOutputAllowedRoots } = await import('./agent-runtime-product
 const { createAgentSession, resolveAgentSessionWriteLayout, ensureAgentSessionWriteLayout, resolveAgentSessionCwd } =
   await import('./agent-session-manager')
 const { writeAgentImageOutput } = await import('./agent-image-output-service')
-const { injectAgentSkinMcpServer } = await import('./agent-skin-tools')
+const { buildPiAgentSkinTools } = await import('./agent-skin-tools')
 const { invalidateWorkspaceLocation } = await import('./workspace-locator')
 // orchestrator 与 agent-service 是已知模块环（service 在模块顶层 new AgentOrchestrator）：
 // 先完成 service 侧初始化再取 orchestrator 的纯函数，否则 class 还处在 TDZ。
@@ -144,7 +144,7 @@ function validSkinCss(wallpaperFilename: string): string {
 
 type SkinToolResult = { content: Array<{ text: string }>; isError?: boolean }
 
-/** 用最小 SDK 替身注入真实 skin 工具，拿回可执行的 create_skin 结果。 */
+/** 通过 Pi 装配真实 skin 工具，拿回可执行的 create_skin 结果。 */
 async function runLegacyCreateSkin(input: {
   context: {
     agentCwd?: string
@@ -153,23 +153,14 @@ async function runLegacyCreateSkin(input: {
     workspaceSlug?: string
   }
   wallpaperPath: string
-}): Promise<{ result: SkinToolResult; servers: Record<string, Record<string, unknown>> }> {
+}): Promise<{ result: SkinToolResult }> {
   const legacyContext = buildLegacySkinToolContext(input.context)
   expect(legacyContext).toBeDefined()
 
-  let handler: ((args: Record<string, unknown>) => Promise<SkinToolResult>) | undefined
-  const sdk = {
-    tool: (_name: string, _description: string, _parameters: unknown, nextHandler: typeof handler) => {
-      handler = nextHandler
-      return { name: _name }
-    },
-    createSdkMcpServer: (server: unknown) => server,
-  } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-  const servers: Record<string, Record<string, unknown>> = {}
-  await injectAgentSkinMcpServer(sdk, servers, legacyContext!)
-  expect(Object.keys(servers)).toEqual(['agent-skin'])
-  expect(handler).toBeDefined()
-
+  const [tool] = buildPiAgentSkinTools(await import('@earendil-works/pi-coding-agent'), legacyContext!)
+  expect(tool).toBeDefined()
+  const handler = (args: Record<string, unknown>): Promise<SkinToolResult> =>
+    Reflect.apply(tool!.execute, tool, ['skin-call', args, undefined, undefined, {}])
   const result = await handler!({
     id: 'legacy-storage-skin',
     name: 'Legacy storage skin',
@@ -179,14 +170,14 @@ async function runLegacyCreateSkin(input: {
     previewPath: input.wallpaperPath,
     apply: false,
   })
-  return { result, servers }
+  return { result }
 }
 
 describe('旧链 project：skin 参考图能读 storageDir 里的生成图', () => {
   test('Given project 会话 When 用 storageDir 里的生成图做皮肤 Then 授权通过且安装链路跑通', async () => {
     const root = makeProject('legacy-skin')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('legacy skin session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('legacy skin session', undefined, 'id-p1', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('p1', meta.id)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     // 旧链里 agentCwd 来自 resolveAgentSessionCwd：project 下就是项目根。
@@ -236,7 +227,7 @@ describe('旧链 project：skin 参考图能读 storageDir 里的生成图', () 
   test('Given 项目外的生成图 When 不传 storageDir 做皮肤 Then 判越权', async () => {
     const root = makeProject('legacy-skin-negative')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('legacy skin negative', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('legacy skin negative', undefined, 'id-p1', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('p1', meta.id)
     const agentCwd = resolveAgentSessionCwd('p1', meta.id)
 
@@ -263,7 +254,7 @@ describe('旧链 project：skin 参考图能读 storageDir 里的生成图', () 
 describe('旧链 managed：storageDir 与 cwd 重合，旧行为逐字不变', () => {
   test('Given managed 会话 When 组合图片授权根 Then 不追加重复根且皮肤照旧可用', async () => {
     writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed skin session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed skin session', undefined, 'id-default', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('default', meta.id)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
     const agentCwd = resolveAgentSessionCwd('default', meta.id)

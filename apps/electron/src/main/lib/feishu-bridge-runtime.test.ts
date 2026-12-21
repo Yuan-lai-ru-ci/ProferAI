@@ -204,7 +204,7 @@ describe('飞书 Bot 建会话使用全局 Agent 内核', () => {
     expect(persisted[0]?.agentRuntime).toBe('pi')
   })
 
-  test('Given Bot 默认渠道只勾选 Claude 而全局内核是 Pi When 建会话 Then 回退到 Pi 可用渠道', async () => {
+  test('Given Bot 默认渠道只留旧 Claude 勾选而全局内核是 Pi When 建会话 Then 直接使用该渠道', async () => {
     const bridge = new FeishuBridge({ ...botConfig, defaultChannelId: 'claude-only' })
 
     ;(bridge as unknown as BridgeInternals).commandHandler.ensureBinding('oc_2', {
@@ -213,11 +213,10 @@ describe('飞书 Bot 建会话使用全局 Agent 内核', () => {
       chatType: 'p2p',
     })
 
-    expect(createdSessionCalls[0]?.channelId).toBe('pi-only')
+    expect(createdSessionCalls[0]?.channelId).toBe('claude-only')
     expect(createdSessionCalls[0]?.agentRuntime).toBe('pi')
-    // 回退后必须按新渠道重新解析模型，不能把 undefined 交给 orchestrator。
-    expect(createdSessionCalls[0]?.modelId).toBe('pi-only-model')
-    expect(bridge.listBindings()[0]?.channelId).toBe('pi-only')
+    expect(createdSessionCalls[0]?.modelId).toBe('claude-only-model')
+    expect(bridge.listBindings()[0]?.channelId).toBe('claude-only')
   })
 
   test('Given 旧持久化 binding 无 agentRuntime When 加载 Then 从会话元数据回填', () => {
@@ -242,6 +241,70 @@ describe('飞书 Bot 建会话使用全局 Agent 内核', () => {
 
 
 describe('飞书消息进桌面端的展示文本', () => {
+  test('Given 历史 Claude 绑定的旧会话 When 收到消息 Then 明确拒绝、不串到 Pi 执行、也不登记历史源', async () => {
+    const bridge = createBridge()
+    ;(bridge as unknown as Record<string, unknown>).sendMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendCardMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).client = null
+    const legacySession = seedSession({ id: 'legacy-claude-session', agentRuntime: 'claude', channelId: 'claude-only' })
+    writeFileSync(
+      getFeishuBotBindingsPath(botConfig.id),
+      JSON.stringify([{
+        chatId: 'oc_legacy_claude', botId: botConfig.id, userId: 'ou_1', sessionId: legacySession.id,
+        workspaceId: 'ws-1', channelId: 'claude-only', modelId: 'claude-only-model', agentRuntime: 'claude', createdAt: 1,
+      }], null, 2),
+      'utf-8',
+    )
+    ;(bridge as unknown as BridgeInternals).loadBindings()
+
+    const before = headlessInputs.length
+    await (bridge as unknown as {
+      handleUserMessage(
+        ctx: { chatId: string; senderOpenId: string; chatType: 'p2p' | 'group'; messageId: string },
+        text: string,
+      ): Promise<void>
+    }).handleUserMessage(
+      { chatId: 'oc_legacy_claude', senderOpenId: 'ou_1', chatType: 'p2p', messageId: 'm1' },
+      '继续这个旧会话',
+    )
+
+    expect(headlessInputs.length).toBe(before)
+    const { getFeishuGroupChatHistory } = await import('./feishu-pi-tools')
+    expect(getFeishuGroupChatHistory(legacySession.id)).toBeUndefined()
+  })
+
+  test('Given 群聊轮次已发送 When 桥停止 Then 会话历史源被清理，不会留给下一个会话', async () => {
+    const bridge = createBridge()
+    ;(bridge as unknown as Record<string, unknown>).sendMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendCardMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendTextMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendCard = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendAgentReply = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).client = null
+
+    await (bridge as unknown as {
+      handleUserMessage(
+        ctx: { chatId: string; senderOpenId: string; chatType: 'p2p' | 'group'; messageId: string },
+        text: string,
+      ): Promise<void>
+    }).handleUserMessage(
+      { chatId: 'oc_group_runtime', senderOpenId: 'ou_1', chatType: 'group', messageId: 'm1' },
+      '看看群里在聊什么',
+    )
+
+    const { getFeishuGroupChatHistory } = await import('./feishu-pi-tools')
+    const sessionId = (bridge as unknown as BridgeInternals).commandHandler
+      ? (bridge as unknown as { listBindings(): Array<{ sessionId: string }> }).listBindings().at(-1)?.sessionId
+      : undefined
+    expect(sessionId).toBeTruthy()
+    // 群聊轮次登记了本会话的授权群历史源
+    expect(getFeishuGroupChatHistory(sessionId!)).toMatchObject({ chatId: 'oc_group_runtime' })
+
+    bridge.stop()
+    // 桥停止后不保留历史源，免泄漏给后续会话
+    expect(getFeishuGroupChatHistory(sessionId!)).toBeUndefined()
+  })
+
   test('userMessage 带 bridge 工程块，rawUserMessage 只保留用户原文', async () => {
     const bridge = createBridge()
     ;(bridge as unknown as Record<string, unknown>).sendMessage = async () => {}
@@ -261,5 +324,43 @@ describe('飞书消息进桌面端的展示文本', () => {
     expect(input?.userMessage).toContain('<bridge_context>')
     expect(input?.rawUserMessage).toBe('帮我看下这个报错')
     expect(input?.titleSourceText).toBe('帮我看下这个报错')
+  })
+})
+
+describe('飞书绑定回填不得把身份未确认的会话折成可执行 Pi', () => {
+  test('Given 旧 binding 无 agentRuntime 且会话元数据也缺 agentRuntime When loadBindings 后收到消息 Then 不得当作 Pi 执行', async () => {
+    const bridge = createBridge()
+    ;(bridge as unknown as Record<string, unknown>).sendMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).sendCardMessage = async () => {}
+    ;(bridge as unknown as Record<string, unknown>).client = null
+    // 历史会话：binding 没有 agentRuntime，会话元数据也缺字段 → 身份 unknown，只读
+    const unknownSession = seedSession({ id: 'unknown-runtime-session', channelId: 'pi-only' })
+    delete (unknownSession as { agentRuntime?: unknown }).agentRuntime
+    writeFileSync(
+      getFeishuBotBindingsPath(botConfig.id),
+      JSON.stringify([{
+        chatId: 'oc_unknown_runtime', botId: botConfig.id, userId: 'ou_1', sessionId: unknownSession.id,
+        workspaceId: 'ws-1', channelId: 'pi-only', modelId: 'pi-only-model', createdAt: 1,
+      }], null, 2),
+      'utf-8',
+    )
+    ;(bridge as unknown as BridgeInternals).loadBindings()
+
+    // 回填后 binding.agentRuntime 不得是 'pi'（会把只读身份洗成可执行）
+    const binding = bridge.listBindings()[0]
+    expect(binding?.agentRuntime).not.toBe('pi')
+
+    const before = headlessInputs.length
+    await (bridge as unknown as {
+      handleUserMessage(
+        ctx: { chatId: string; senderOpenId: string; chatType: 'p2p' | 'group'; messageId: string },
+        text: string,
+      ): Promise<void>
+    }).handleUserMessage(
+      { chatId: 'oc_unknown_runtime', senderOpenId: 'ou_1', chatType: 'p2p', messageId: 'm1' },
+      '继续这个未知内核会话',
+    )
+
+    expect(headlessInputs.length).toBe(before)
   })
 })

@@ -7,8 +7,9 @@ process.env.PROFER_LOCAL_CORE_MODE = 'legacy'
  * 锁住三条不变量：
  * - I1 managed：会话私有写入布局与改造前逐字一致（storageDir = cwd = `<configDir>/<sessionId>`，
  *   `plansDirectory` 仍是 `.context`）；
- * - I3 project：会话产物（`.claude/settings.json`、`.context/`、`.context/plan/`、生图输出、
+ * - I3 project：会话产物（`.context/`、`.context/plan/`、生图输出、
  *   诊断日志）全部落在中央 storageDir，rootPath 内**不出现任何一个**；
+ * - 反向验收：单引擎下会话创建不再生成 SDK 专属的 `<storageDir>/.claude/settings.json`；
  * - 计划目录只有一套真相：`agent-session-manager` 的写入布局与提示词里给模型的计划路径相同。
  */
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
@@ -121,10 +122,6 @@ function snapshotTree(root: string): string[] {
   return entries.sort()
 }
 
-function readSettings(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
-}
-
 /** project 会话数据现在落在项目内 `.profer/sessions`（随文件夹迁移）。 */
 function projectSessionsDir(root: string): string {
   return join(root, '.profer', 'sessions')
@@ -144,7 +141,7 @@ describe('project：会话创建写入项目内 `.profer/sessions`', () => {
     const before = snapshotProjectTree(root)
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
 
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
 
     // 用户项目文件一个字节都没动：没有根级 .claude/、没有根级 .context/
     expect(snapshotProjectTree(root)).toEqual(before)
@@ -160,24 +157,23 @@ describe('project：会话创建写入项目内 `.profer/sessions`', () => {
     expect(resolveAgentSessionCwd('p1', meta.id)).toBe(root)
   })
 
-  test('Given project 工作区 When 创建会话 Then settings / context / plan 全部落在项目内 storageDir', () => {
+  test('Given project 工作区 When 创建会话 Then context / plan 落在项目内 storageDir，不生成 SDK settings', () => {
     const root = makeProject('write-layout')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
 
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
 
     expect(layout.storageDir).toBe(join(projectSessionsDir(root), meta.id))
     expect(layout.storageDir.startsWith(projectSessionsDir(root))).toBe(true)
 
-    // 1) SDK settings
-    expect(existsSync(layout.claudeSettingsPath)).toBe(true)
-    const settings = readSettings(layout.claudeSettingsPath)
-    expect(settings.skipWebFetchPreflight).toBe(true)
+    // 1) 反向验收：会话创建不再写 SDK 专属 `.claude/settings.json`
+    expect(existsSync(layout.claudeSettingsPath)).toBe(false)
+    expect(existsSync(join(layout.storageDir, '.claude'))).toBe(false)
 
-    // 2) plansDirectory 必须能在「相对项目根」语义下解析回 storageDir：
+    // 2) plansDirectory 未写盘，但布局仍能在「相对项目根」语义下解析回 storageDir：
     //    join 与 resolve 两种实现都要落到项目内 `.profer/sessions`
-    const plansDirectory = settings.plansDirectory
+    const plansDirectory = layout.plansDirectory
     expect(typeof plansDirectory).toBe('string')
     expect(isAbsolute(plansDirectory as string)).toBe(false)
     expect(resolve(root, plansDirectory as string)).toBe(layout.contextDir)
@@ -200,7 +196,7 @@ describe('project：会话创建写入项目内 `.profer/sessions`', () => {
     const root = makeProject('write-plan')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
 
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     const prompt = buildSystemPrompt({
       workspaceName: 'write-plan',
@@ -230,7 +226,7 @@ describe('managed：写入布局与改造前逐字一致（I1）', () => {
   test('Given managed 工作区 When 创建会话 Then storageDir = cwd = <configDir>/<sessionId> 且 plansDirectory 仍是 .context', () => {
     writeWorkspacesIndex([managedEntry('default')])
 
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'pi', false)
     const storageDir = join(workspacesDir, 'default', meta.id)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
 
@@ -239,8 +235,9 @@ describe('managed：写入布局与改造前逐字一致（I1）', () => {
     expect(layout.contextDir).toBe(join(storageDir, '.context'))
     expect(layout.plansDir).toBe(join(storageDir, '.context', 'plan'))
 
-    expect(existsSync(join(storageDir, '.claude', 'settings.json'))).toBe(true)
-    expect(readSettings(join(storageDir, '.claude', 'settings.json')).plansDirectory).toBe('.context')
+    // 反向验收：managed 也不再生成 SDK 专属 settings；布局值本身不变
+    expect(existsSync(join(storageDir, '.claude', 'settings.json'))).toBe(false)
+    expect(layout.plansDirectory).toBe('.context')
     expect(existsSync(join(storageDir, '.context'))).toBe(true)
     expect(existsSync(join(storageDir, '.context', 'plan'))).toBe(true)
   })
@@ -248,7 +245,7 @@ describe('managed：写入布局与改造前逐字一致（I1）', () => {
   test('Given managed 工作区 When 提示词处于计划模式 Then 文案与改造前一致（相对 cwd）', () => {
     writeWorkspacesIndex([managedEntry('default')])
 
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'pi', false)
     const prompt = buildSystemPrompt({
       workspaceName: 'default',
       workspaceSlug: 'default',
@@ -261,21 +258,21 @@ describe('managed：写入布局与改造前逐字一致（I1）', () => {
 })
 
 describe('布局辅助函数的边界', () => {
-  test('Given 重复调用 When 准备布局 Then 保留 settings 中既有键（幂等合并）', () => {
+  test('Given 重复调用 When 准备布局 Then 不改写既有历史 settings 文件（幂等）', () => {
     const root = makeProject('write-idempotent')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('project session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
 
-    // 模拟用户/SDK 后续写入的字段
-    const settings = readSettings(layout.claudeSettingsPath)
-    writeFileSync(layout.claudeSettingsPath, JSON.stringify({ ...settings, model: 'keep-me' }, null, 2), 'utf-8')
+    // 反向验收：新会话不产生 SDK settings；如果存在历史文件，写布局也不逐轮改写它
+    expect(existsSync(layout.claudeSettingsPath)).toBe(false)
+    const snapshot = JSON.stringify({ plansDirectory: layout.plansDirectory, model: 'keep-me' }, null, 2)
+    mkdirSync(dirname(layout.claudeSettingsPath), { recursive: true })
+    writeFileSync(layout.claudeSettingsPath, snapshot, 'utf-8')
 
     ensureAgentSessionWriteLayout('p1', meta.id)
 
-    const after = readSettings(layout.claudeSettingsPath)
-    expect(after.model).toBe('keep-me')
-    expect(after.plansDirectory).toBe(settings.plansDirectory)
+    expect(readFileSync(layout.claudeSettingsPath, 'utf-8')).toBe(snapshot)
   })
 
   test('Given project rootPath 不存在 When 解析布局 Then 抛错而不是回退到项目根', () => {
@@ -294,7 +291,7 @@ describe('project：创建失败与只读回退', () => {
     rmSync(root, { recursive: true, force: true })
     invalidateWorkspaceLocation()
 
-    expect(() => createAgentSession('gone session', undefined, 'id-p-gone', undefined, 'claude', false)).toThrow()
+    expect(() => createAgentSession('gone session', undefined, 'id-p-gone', undefined, 'pi', false)).toThrow()
 
     const sessions = existsSync(sessionsIndexPath)
       ? (JSON.parse(readFileSync(sessionsIndexPath, 'utf-8')) as { sessions?: unknown[] }).sessions ?? []
@@ -315,7 +312,7 @@ describe('project：创建失败与只读回退', () => {
       return mkdir(path, options)
     })
     try {
-      const meta = createAgentSession('readonly session', undefined, 'id-p-ro', undefined, 'claude', false)
+      const meta = createAgentSession('readonly session', undefined, 'id-p-ro', undefined, 'pi', false)
 
       // 会话数据落在中央 runtimeDir，项目内没有半成品
       expect(existsSync(join(workspacesDir, 'p-ro', 'sessions', meta.id, '.context', 'plan'))).toBe(true)

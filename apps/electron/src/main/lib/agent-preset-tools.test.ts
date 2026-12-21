@@ -1,28 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { injectAgentPresetMcpServer } from './agent-preset-tools'
+import { buildPiAgentPresetTools } from './adapters/pi-builtin-tools'
 
-interface CapturedTool {
-  name: string
-  execute?: (args: Record<string, unknown>) => Promise<unknown>
-}
-
-function createSdkStub(): typeof import('@anthropic-ai/claude-agent-sdk') {
-  return {
-    tool(name: string, _description: string, _schema: unknown, execute: CapturedTool['execute']) {
-      return { name, execute }
-    },
-    createSdkMcpServer(input: { name: string; version: string; tools: CapturedTool[] }) {
-      return input
-    },
-  } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-}
-
-async function registeredTools(
-  context: Parameters<typeof injectAgentPresetMcpServer>[2],
-): Promise<CapturedTool[]> {
-  const servers: Record<string, Record<string, unknown>> = {}
-  await injectAgentPresetMcpServer(createSdkStub(), servers, context)
-  return (servers['agent-presets'] as unknown as { tools: CapturedTool[] }).tools
+async function registeredTools(context: Parameters<typeof buildPiAgentPresetTools>[1]) {
+  return buildPiAgentPresetTools(await import('@earendil-works/pi-coding-agent'), context)
+    .map(tool => ({ ...tool, name: tool.name.replace('mcp__agent-presets__', '') }))
 }
 
 describe('Agent preset MCP intent gate', () => {
@@ -30,8 +11,8 @@ describe('Agent preset MCP intent gate', () => {
     const tools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: [],
+      triggeredBy: 'user',
+      allowedPresetOperations: [],
     })
     expect(tools.map((tool) => tool.name)).toEqual(['preset_list'])
   })
@@ -40,16 +21,16 @@ describe('Agent preset MCP intent gate', () => {
     const createTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['create'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['create'],
     })
     expect(createTools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_create'])
 
     const copyTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['copy'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['copy'],
     })
     expect(copyTools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_copy'])
   })
@@ -58,18 +39,18 @@ describe('Agent preset MCP intent gate', () => {
     const tools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['switch'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['switch'],
       currentPresetReference: { presetId: 'minimal', presetScope: 'builtin-meta' },
-      userMessage: '切换到标准预设',
+      presetOperationUserMessage: '切换到标准预设',
     })
     expect(tools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_switch_session'])
 
     const missingSnapshot = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['switch'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['switch'],
     })
     expect(missingSnapshot.map((tool) => tool.name)).toEqual(['preset_list'])
   })
@@ -78,18 +59,18 @@ describe('Agent preset MCP intent gate', () => {
     const updateTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['propose_update'],
-      userMessage: '请修改研究预设',
+      triggeredBy: 'user',
+      allowedPresetOperations: ['propose_update'],
+      presetOperationUserMessage: '请修改研究预设',
     })
     expect(updateTools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_propose_update'])
 
     const defaultTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['propose_default'],
-      userMessage: '把研究预设设为默认',
+      triggeredBy: 'user',
+      allowedPresetOperations: ['propose_default'],
+      presetOperationUserMessage: '把研究预设设为默认',
     })
     expect(defaultTools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_request_default_change'])
   })
@@ -98,10 +79,10 @@ describe('Agent preset MCP intent gate', () => {
     const tools = await registeredTools({
       sessionId: 'pending-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['commit_change'],
-      userMessage: '确认',
-      pendingChange: {
+      triggeredBy: 'user',
+      allowedPresetOperations: ['commit_change'],
+      presetOperationUserMessage: '确认',
+      pendingPresetChange: {
         proposalId: 'proposal-1',
         kind: 'default',
         sessionId: 'pending-session',
@@ -115,30 +96,30 @@ describe('Agent preset MCP intent gate', () => {
     expect(tools.map((tool) => tool.name)).toEqual(['preset_list', 'preset_commit_change'])
     const commit = tools.find((tool) => tool.name === 'preset_commit_change')!
     expect(commit.execute).toBeFunction()
-    expect(commit).not.toHaveProperty('parameters.targetId')
+    expect(commit).not.toHaveProperty('parameters.properties.targetId')
   })
 
   test('Given automation, delegation, or no workspace Then mutation tools stay unavailable', async () => {
     const automationTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'automation',
-      allowedOperations: ['create', 'copy'],
+      triggeredBy: 'automation',
+      allowedPresetOperations: ['create', 'copy'],
     })
     expect(automationTools.map((tool) => tool.name)).toEqual(['preset_list'])
 
     const delegationTools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'delegation',
-      allowedOperations: ['create', 'copy'],
+      triggeredBy: 'delegation',
+      allowedPresetOperations: ['create', 'copy'],
     })
     expect(delegationTools.map((tool) => tool.name)).toEqual(['preset_list'])
 
     const noWorkspaceTools = await registeredTools({
       sessionId: 'missing-session',
-      source: 'user',
-      allowedOperations: ['create', 'copy'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['create', 'copy'],
     })
     expect(noWorkspaceTools.map((tool) => tool.name)).toEqual(['preset_list'])
   })
@@ -147,10 +128,10 @@ describe('Agent preset MCP intent gate', () => {
     const tools = await registeredTools({
       sessionId: 'missing-session',
       workspaceSlug: 'demo',
-      source: 'user',
-      allowedOperations: ['create', 'copy', 'switch'],
+      triggeredBy: 'user',
+      allowedPresetOperations: ['create', 'copy', 'switch'],
       currentPresetReference: { presetId: 'minimal', presetScope: 'builtin-meta' },
-      userMessage: '切换到标准预设',
+      presetOperationUserMessage: '切换到标准预设',
     })
     const names = tools.map((tool) => tool.name)
     expect(names).not.toContain('preset_update')

@@ -18,7 +18,7 @@ describe('composer toolbar preferences', () => {
     expect(preferences.chat?.model).toEqual({ visible: true, order: 99 })
     expect(preferences.chat?.attach).toEqual({ visible: true, order: 4 })
     expect(preferences.chat?.thinking).toEqual({ visible: false, order: 0 })
-    expect(preferences.agent?.graph).toEqual({ visible: true, order: 7 })
+    expect(preferences.agent?.graph).toEqual({ visible: true, order: 6 })
   })
 
   test('applies user ordering to core tools while keeping them visible in the main row', () => {
@@ -49,7 +49,7 @@ describe('composer toolbar preferences', () => {
   test.each(['chat', 'agent'] as const)('%s saves and restores core positions without allowing them to be hidden', (surface) => {
     const order = surface === 'chat'
       ? ['clear', 'attach', 'context', 'tools', 'model', 'thinking', 'speech']
-      : ['graph', 'attach', 'runtime', 'permission-mode', 'model', 'preset', 'speech', 'context-usage']
+      : ['graph', 'attach', 'preset', 'permission-mode', 'model', 'speech', 'context-usage']
     const current = normalizeComposerToolbarPreferences(undefined)
     const next = updateComposerToolbarSurfacePreferences(current, surface, order, new Set([order[0]!]))
     const restored = normalizeComposerToolbarPreferences(JSON.parse(JSON.stringify(next)))
@@ -61,4 +61,10 @@ describe('composer toolbar preferences', () => {
     expect(applyComposerToolbarPreferences(surface, items, restored).map((item) => item.key)).toEqual(order)
     expect(next[surface === 'chat' ? 'agent' : 'chat']).toEqual(current[surface === 'chat' ? 'agent' : 'chat'])
   })
+})
+
+test('旧偏好中的 runtime 项不再出现在工具栏设置，保留其余自定义顺序', () => {
+  const agent = normalizeComposerToolbarPreferences({ agent: { runtime: { visible: true, order: 1 }, model: { visible: true, order: 4 } } }).agent
+  expect(agent?.runtime).toBeUndefined()
+  expect(agent?.model?.order).toBe(4)
 })

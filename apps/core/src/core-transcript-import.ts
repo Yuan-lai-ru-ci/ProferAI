@@ -74,6 +74,8 @@ export function createCoreTranscriptImport(ports: {
       return existing
     }
     if (existing && (existing.workspaceId !== workspace.id || existing.createdAt !== meta.createdAt || existing.storageLayout !== layout)) throw new Error('LAYOUT_IMPORT_CONFLICT')
+    // 旧归档来源必须与已发布会话一致才能复用同一 importId；不能把一个可执行来源静默挂到别的历史上。
+    if (existing && existing.agentRuntime !== meta.agentRuntime) throw new Error('LAYOUT_IMPORT_CONFLICT')
     const writer = ports.host.beginFor(meta)
     try {
       const sessionLayout = resolveOwnedSessionLayout(meta, workspace)

@@ -1,9 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import type { AgentRuntime, Channel, ProviderType, SDKMessage } from '@profer/shared'
+import type { AgentRuntime, Channel, SDKMessage } from '@profer/shared'
 import { isChannelEnabledForRuntime } from '@profer/shared'
-import { normalizeAnthropicBaseUrlForSdk } from '@profer/core'
-import { applyAgentSdkAuthEnv } from './agent-sdk-auth-env'
 
 /**
  * 本次发送未获得运行所有权；它不是 owner run 的流式错误或终态。
@@ -46,11 +42,7 @@ export function shouldPreInterruptQueuedMessage(runtime: AgentRuntime, interrupt
 /**
  * xAI 渠道能否服务指定 Agent 内核 —— Agent 预检的唯一判据。
  *
- * 必须按「用户在渠道上勾选的 Agent 内核」判定，不能沿用 `isAgentEnabledForChannel`：
- * 后者已是 `@deprecated` 兼容别名，语义收敛为「是否勾选 Claude 内核」，而 xAI 按设计
- * （无 Anthropic 端点）永远不获得 claude 内核，于是任何 xAI 渠道都会被判为「未开启
- * 实验性 Agent」，即使开关真的开着 —— 这会让 xAI + Pi 的实验链路永久无法启动。
- *
+ * Pi 是唯一执行内核：xAI 渠道配置并启用即可用于 Pi，不再需要额外的实验开关。
  * 非 xAI 渠道不受本规则约束，由各自的 provider 门禁负责。
  */
 export function isXaiChannelAvailableForRuntime(
@@ -73,80 +65,6 @@ export function isXaiChannelAvailableForRuntime(
  * storageDir 内的绝对路径，两种形式都能正确命中。
  */
 export { isPlanModeMarkdownPath } from '@profer/agent-runtime/plan-mode-guards'
-
-/** `ensureAgentSessionSdkSettings` 的输入：全部取自会话写入布局，调用方不得自己拼 cwd。 */
-export interface AgentSessionSdkSettingsInput {
-  /** 会话私有存储根：managed = cwd；project = 中央 storageDir（**永不**是项目根）。 */
-  storageDir: string
-  /** 写入 `plansDirectory` 的值；`undefined` 表示删除该键（跨盘符时无合法相对路径）。 */
-  plansDirectory?: string
-  /** 工作区自动记忆目录；无工作区时保持 undefined。 */
-  autoMemoryDirectory?: string
-}
-
-/**
- * 准备 SDK 项目设置（`<storageDir>/.claude/settings.json`）。
- *
- * 为什么目标不是 cwd：project 下 cwd 是用户项目根，写 `<root>/.claude/settings.json` 会覆盖
- * 用户自己的 Claude 配置、并在仓库里留下 `.claude/`（违反 I3）。managed 下 storageDir === cwd，
- * 文件路径与内容与改造前逐字一致。
- *
- * 如实记录：SDK 的项目设置只从 **cwd** 读取，且 Claude provider 没有透传
- * `queryOptions.settings` 内联对象，所以 project 下这份副本对 SDK 是惰性的。计划落点由
- * 提示词（storageDir 绝对路径）+ `isPlanModeMarkdownPath(agentCwd, path, plansDir)` 保证。
- */
-export function ensureAgentSessionSdkSettings(input: AgentSessionSdkSettingsInput): { settingsPath: string; wrote: boolean } {
-  const settingsPath = join(input.storageDir, '.claude', 'settings.json')
-  const claudeDir = dirname(settingsPath)
-  if (!existsSync(claudeDir)) mkdirSync(claudeDir, { recursive: true })
-
-  let sdkSettings: Record<string, unknown> = {}
-  try {
-    sdkSettings = JSON.parse(readFileSync(settingsPath, 'utf-8'))
-  } catch {
-    /* 文件不存在或解析失败：按空设置重建 */
-  }
-
-  let needsWrite = false
-  if (input.plansDirectory === undefined) {
-    if ('plansDirectory' in sdkSettings) {
-      delete sdkSettings.plansDirectory
-      needsWrite = true
-    }
-  } else if (sdkSettings.plansDirectory !== input.plansDirectory) {
-    sdkSettings.plansDirectory = input.plansDirectory
-    needsWrite = true
-  }
-  if (sdkSettings.skipWebFetchPreflight !== true) {
-    sdkSettings.skipWebFetchPreflight = true
-    needsWrite = true
-  }
-  if (sdkSettings.autoMemoryDirectory !== input.autoMemoryDirectory) {
-    sdkSettings.autoMemoryDirectory = input.autoMemoryDirectory
-    needsWrite = true
-  }
-  if (!needsWrite) return { settingsPath, wrote: false }
-
-  writeFileSync(settingsPath, JSON.stringify(sdkSettings, null, 2))
-  return { settingsPath, wrote: true }
-}
-
-/**
- * 仅向本轮 query env 写入凭证，绝不改动 process.env。
- * 调用方负责先准备好从 process.env 过滤过的基础环境。
- */
-export function applySdkCredentials(
-  sdkEnv: Record<string, string | undefined>,
-  apiKey: string,
-  baseUrl: string | undefined,
-  provider: ProviderType,
-  forceBearerAuth = false,
-): void {
-  applyAgentSdkAuthEnv(sdkEnv, provider, apiKey, forceBearerAuth)
-  if (baseUrl && baseUrl !== 'https://api.anthropic.com') {
-    sdkEnv.ANTHROPIC_BASE_URL = normalizeAnthropicBaseUrlForSdk(baseUrl)
-  }
-}
 
 /** Pi 流式预览仅用于实时 UI，绝不能进入会话历史。 */
 export function isPartialSDKMessage(message: SDKMessage): boolean {

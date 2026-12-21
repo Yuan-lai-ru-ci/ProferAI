@@ -26,7 +26,7 @@ test('Core 领域操作把 Chat 文本历史复制到 Agent 会话', async () =>
     await runtime.chat.operation(C.SEND_MESSAGE, [{ conversationId: conversation.id, runId: 'run-1', userMessage: 'hello', messageHistory: [], channelId: 'mock', modelId: 'test-model', thinkingEnabled: true }])
     for (let i = 0; i < 200 && runtime.chat.snapshot().activeRuns.length; i++) await Bun.sleep(5)
 
-    const target = runtime.sessions.create({ workspaceId: workspace.id, title: '迁移目标会话', runtime: 'claude' })
+    const target = runtime.sessions.create({ workspaceId: workspace.id, title: '迁移目标会话', runtime: 'pi' })
     const moved = await runtime.domainOperation('migrateChatToSession', [conversation.id, target.id]) as number
     expect(moved).toBe(2)
     const messages = runtime.sessions.readMessages(target.id)

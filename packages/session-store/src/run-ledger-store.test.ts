@@ -28,7 +28,7 @@ function countDiskReads<T>(run: () => T): { result: T; reads: number } {
 }
 
 describe('Run ledger file port', () => {
-  test.each(['pi', 'claude'] as const)('Given %s 文件端口最小headless装配 When 重建宿主投递同trigger Then 不重复provider且来源已持久化', async runtime => {
+  test.each(['pi', 'claude'] as const)('Given %s 文件端口最小headless装配 When 重建宿主投递同trigger Then Pi 去重持久化，退役引擎无副作用', async runtime => {
     const path = fixture()
     const trigger = { schemaVersion: 1 as const, id: `headless:${runtime}`, kind: 'automation' as const, actor: { type: 'automation' as const, id: 'scheduled' }, createdAt: 1 }
     const messages: SDKMessage[] = []
@@ -39,6 +39,13 @@ describe('Run ledger file port', () => {
       ports: { sessions: { getMeta: () => undefined, updateMeta() {}, appendMessages: (_id, next) => { messages.push(...next) } } },
     })
     const input = { sessionId: 'logical-session', runtime, prompt: '执行任务', context: { trigger, messageAuthor: { type: 'user' as const } }, persistedUserMessage: { type: 'user', uuid: 'original', message: { content: [{ type: 'text', text: '定时正文' }] } } as SDKMessage }
+    if (runtime === 'claude') {
+      await expect(host().run(input).promise).rejects.toMatchObject({ code: 'AGENT_EXECUTION_REJECTED' })
+      expect(calls).toBe(0)
+      expect(messages).toHaveLength(0)
+      expect(new AgentRunLedger(createFileRunLedgerPort(path)).list()).toHaveLength(0)
+      return
+    }
     expect(await host().run(input).promise).toEqual({ status: 'completed' })
     expect(await host().run(input).promise).toEqual({ status: 'completed' })
     expect(calls).toBe(1)

@@ -469,6 +469,13 @@ export function getVisibleChannelById(id: string): Channel | undefined {
  * @param input 渠道创建数据（apiKey 为明文，会自动加密）
  * @returns 创建后的渠道（apiKey 为加密态）
  */
+function checkedAgentConfirmation(target?: string, confirmed?: string): string | undefined {
+  if (confirmed !== undefined && (!confirmed || confirmed !== target?.trim())) {
+    throw new Error('独立 Agent 地址与确认值不一致')
+  }
+  return confirmed
+}
+
 export function createChannel(input: ChannelCreateInput): Channel {
   if (input.provider === 'xai' && input.credentialMode === 'oauth' && !parseXaiCredentials(input.apiKey)) {
     throw new Error('xAI OAuth 渠道必须先完成订阅登录')
@@ -486,6 +493,7 @@ export function createChannel(input: ChannelCreateInput): Channel {
     ...(input.provider === 'xai' && input.credentialMode !== 'oauth' && input.apiProtocol ? { apiProtocol: input.apiProtocol } : {}),
     ...(input.provider === 'xai' && input.agentExperimentalEnabled ? { agentExperimentalEnabled: true } : {}),
     agentBaseUrl: input.agentBaseUrl,
+    confirmedPiAgentBaseUrl: checkedAgentConfirmation(input.agentBaseUrl, input.confirmedPiAgentBaseUrl),
     ...(input.agentRuntimes ? { agentRuntimes: input.agentRuntimes } : {}),
     apiKey: encryptApiKey(input.apiKey),
     models: input.models,
@@ -585,6 +593,9 @@ export function updateChannel(id: string, input: ChannelUpdateInput): Channel {
         }
       : { credentialMode: undefined, apiProtocol: undefined, agentExperimentalEnabled: undefined }),
     agentBaseUrl: nextAgentBaseUrl,
+    confirmedPiAgentBaseUrl: input.confirmedPiAgentBaseUrl !== undefined
+      ? checkedAgentConfirmation(nextAgentBaseUrl, input.confirmedPiAgentBaseUrl)
+      : !endpointChanged && nextAgentBaseUrl === existing.agentBaseUrl ? existing.confirmedPiAgentBaseUrl : undefined,
     // 未显式传入时保留原勾选；老配置的推导由 normalizeChannelForCurrentSchema 负责。
     agentRuntimes: input.agentRuntimes !== undefined ? input.agentRuntimes : existing.agentRuntimes,
     apiKey: input.apiKey ? encryptApiKey(input.apiKey) : existing.apiKey,
@@ -1573,14 +1584,15 @@ export async function getChannelPlanQuota(channelId: string): Promise<import('@p
 
 // ===== 直接测试连接 =====
 
+/** Claude 引擎已退役：探测不接受 claude 作为 Agent 目的，直接拒绝。 */
+const RETIRED_CLAUDE_PROBE_MESSAGE = 'Claude 内核已退役，探测不支持该引擎；请使用 Pi'
+
 /**
  * Agent 测试/发现必须使用运行时真正消费的 Base URL（与 agent-runtime-credentials 对齐）。
  *
- * Claude 恒用 inferAgentBaseUrl；Pi 只有 Anthropic 协议渠道才吃 agentBaseUrl，
- * 其余协议直接用原生 Base URL。
+ * Pi 只有 Anthropic 协议渠道才吃 agentBaseUrl，其余协议直接用原生 Base URL。
  */
 function resolveAgentRuntimeBaseUrl(input: FetchModelsInput): string | undefined {
-  if (input.runtime === 'claude') return inferAgentBaseUrl(input.provider, input.baseUrl, input.agentBaseUrl)
   return resolveProviderNativeProtocol(input.provider, input.baseUrl, input.apiProtocol) === 'anthropic-messages'
     ? inferAgentBaseUrl(input.provider, input.baseUrl, input.agentBaseUrl)
     : input.baseUrl
@@ -1592,6 +1604,13 @@ function piUsesAnthropicProtocol(input: FetchModelsInput): boolean {
     && resolveProviderNativeProtocol(input.provider, input.baseUrl, input.apiProtocol) === 'anthropic-messages'
 }
 
+function needsAgentProbeConfirmation(input: FetchModelsInput): boolean {
+  if (!piUsesAnthropicProtocol(input) || !input.baseUrl.trim()) return false
+  const target = resolveAgentRuntimeBaseUrl(input)?.trim()
+  return !!target && target.replace(/\/+$/, '') !== input.baseUrl.trim().replace(/\/+$/, '')
+    && input.confirmedPiAgentBaseUrl !== target
+}
+
 /**
  * 直接测试连接（无需已保存渠道）
  *
@@ -1601,10 +1620,14 @@ function piUsesAnthropicProtocol(input: FetchModelsInput): boolean {
 export async function testChannelDirect(input: FetchModelsInput, signal?: AbortSignal): Promise<ChannelTestResult> {
   try {
     signal?.throwIfAborted()
+    // r2：Claude 已退役，探测不接受 claude 作为 Agent 目的，也不发请求。
+    if (input.runtime === 'claude') {
+      return { success: false, message: RETIRED_CLAUDE_PROBE_MESSAGE }
+    }
+    if (needsAgentProbeConfirmation(input)) return { success: false, message: '请先确认独立 Agent 地址' }
     // Agent 测试不能把直接 fetch 成功误报为 SDK 路由可用。
     // 测试地址必须与运行时实际消费的派生地址一致（resolveRuntimeBaseUrl 的分派）：
-    // Claude 用 inferAgentBaseUrl；Pi 对 Anthropic 协议渠道也吃 agentBaseUrl，
-    // 不能只用 input.baseUrl——否则「测试通过 ≠ Agent 可用」。
+    // Pi 对 Anthropic 协议渠道吃 agentBaseUrl，不能只用 input.baseUrl。
     const agentRuntimeUrl = input.runtime ? resolveAgentRuntimeBaseUrl(input) : undefined
     if (input.runtime) {
       try {
@@ -1617,24 +1640,6 @@ export async function testChannelDirect(input: FetchModelsInput, signal?: AbortS
     signal?.throwIfAborted()
     if (input.modelId !== undefined && !input.modelId.trim()) {
       return { success: false, message: '测试模型 ID 不能为空' }
-    }
-    if (input.runtime === 'claude') {
-      if (input.provider === 'xai' || input.provider === 'openai-codex') {
-        return { success: false, message: '此供应商不支持 Claude 内核测试' }
-      }
-      if (!agentRuntimeUrl) return { success: false, message: '未配置 Claude 端点' }
-      // 与 Claude SDK 的实际请求地址对齐：SDK 把 ANTHROPIC_BASE_URL 规范化后自行拼 /v1/messages，
-      // 不能用 Chat 的 /messages 推导（否则 /anthropic 这类路径会测到不存在的端点）。
-      const result = await testAnthropicCompatible(
-        agentRuntimeUrl,
-        input.apiKey,
-        proxyUrl,
-        claudeProtocolProvider(input.provider),
-        input.modelId,
-        signal,
-        'sdk',
-      )
-      return { ...result, message: `Claude 端点：${result.message}` }
     }
     // Pi 的 Anthropic 协议渠道同理：Pi 的 SDK 也自行拼 /v1/messages，
     // 测试必须打同一地址，否则「Chat 能用、Agent 404」这类漂移无法被发现。
@@ -1683,34 +1688,16 @@ export async function testChannelDirect(input: FetchModelsInput, signal?: AbortS
  * 直接使用传入的凭证（无需已保存渠道），支持创建渠道时预先拉取模型。
  * 针对不同供应商使用不同的 API 端点和响应解析。
  */
-/** Claude 协议请求时，兼容网关统一按 Anthropic 协议处理；目录拉取与连接测试共用。 */
-function claudeProtocolProvider(provider: ProviderType): ProviderType {
-  return ['custom', 'openai', 'openai-responses', 'google', 'zhipu', 'doubao', 'qwen', 'opencode-go-openai'].includes(provider)
-    ? 'anthropic' : provider
-}
-
 export async function fetchModels(input: FetchModelsInput, signal?: AbortSignal): Promise<FetchModelsResult> {
   try {
     signal?.throwIfAborted()
+    // r2：Claude 已退役，探测不接受 claude 作为 Agent 目的，也不发请求。
+    if (input.runtime === 'claude') {
+      return { success: false, message: RETIRED_CLAUDE_PROBE_MESSAGE, models: [] }
+    }
+    if (needsAgentProbeConfirmation(input)) return { success: false, message: '请先确认独立 Agent 地址', models: [] }
     const proxyUrl = await getEffectiveProxyUrl()
     signal?.throwIfAborted()
-    // Claude-only 渠道的目录必须来自 Claude 端点，与运行时、连接测试使用同一地址推导。
-    if (input.runtime === 'claude') {
-      if (input.provider === 'xai' || input.provider === 'openai-codex') {
-        return { success: false, message: '此供应商不支持 Claude 内核', models: [] }
-      }
-      const claudeUrl = inferAgentBaseUrl(input.provider, input.baseUrl, input.agentBaseUrl)
-      if (!claudeUrl) return { success: false, message: '未配置 Claude 端点', models: [] }
-      // SDK 自行拼接 /v1/models，目录发现必须与 Claude 实际请求地址一致。
-      return await fetchAnthropicCompatibleModels(
-        claudeUrl,
-        input.apiKey,
-        proxyUrl,
-        claudeProtocolProvider(input.provider),
-        signal,
-        'sdk',
-      )
-    }
     // Pi 的 Anthropic 协议渠道：Pi SDK 同样自行拼 /v1/messages、/v1/models，
     // 目录发现不能走 Chat 的 /models 语义。
     // 本机 Ollama 例外：它虽然有 Anthropic 兼容的 /v1/messages，但模型目录仍以

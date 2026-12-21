@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentSessionMeta } from '@profer/shared'
-import { normalizeAgentRuntime } from '@profer/shared'
 import { normalizeSessionIndexData } from './index-normalize'
 
 function session(overrides: Record<string, unknown> = {}): AgentSessionMeta {
@@ -19,15 +18,28 @@ describe('会话索引归一', () => {
     expect(result.index.sessions).toEqual([])
   })
 
-  test('缺失 agentRuntime 时补成规范值', () => {
+  test('缺失 agentRuntime 保持缺省，不套用新建默认值 Pi', () => {
     const result = normalizeSessionIndexData({ version: 1, sessions: [session()] })
-    expect(result.index.sessions[0]?.agentRuntime).toBe(normalizeAgentRuntime(undefined))
+    expect(Object.prototype.hasOwnProperty.call(result.index.sessions[0]!, 'agentRuntime')).toBe(false)
+    expect(result.index.sessions[0]?.agentRuntime).toBeUndefined()
   })
 
-  test('无需改动的会话保持同一引用', () => {
-    const clean = session({ agentRuntime: normalizeAgentRuntime(undefined) })
-    const result = normalizeSessionIndexData({ version: 1, sessions: [clean] })
-    expect(result.index.sessions[0]).toBe(clean)
+  test('未知/非字符串 agentRuntime 原样保留，不被改写成 Pi 或 Claude', () => {
+    for (const raw of ['legacy-engine', '', null, 0]) {
+      const original = session({ agentRuntime: raw })
+      const result = normalizeSessionIndexData({ version: 1, sessions: [original] })
+      expect(result.index.sessions[0]).toBe(original)
+      expect(result.index.sessions[0]?.agentRuntime as unknown).toBe(raw)
+    }
+  })
+
+  test('显式 claude / pi 原样保留，引用不变', () => {
+    const claude = session({ id: 'c', agentRuntime: 'claude' })
+    const pi = session({ id: 'p', agentRuntime: 'pi' })
+    const result = normalizeSessionIndexData({ version: 1, sessions: [claude, pi] })
+    expect(result.index.sessions[0]).toBe(claude)
+    expect(result.index.sessions[1]).toBe(pi)
+    expect(result.index.sessions.map(item => item.agentRuntime)).toEqual(['claude', 'pi'])
   })
 
   test('保留文件顶层的其他字段', () => {

@@ -38,6 +38,12 @@ function metaWith(imports: { path: string; kind: string; external?: boolean }[])
 }
 
 describe('verify-build-target：发行版断言', () => {
+  test.each(['@anthropic-ai/claude-agent-sdk', '@profer/agent-provider-claude/runtime'])('拒绝打包遗留的动态导入 %s', name => {
+    const result = runVerify(['oss', writeFixture(ossBundle(`import('${name}')`))])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('Claude Code')
+  })
+
   test('干净的 oss bundle 通过', () => {
     const result = runVerify(['oss', writeFixture(ossBundle(''))])
     expect(result.status).toBe(0)

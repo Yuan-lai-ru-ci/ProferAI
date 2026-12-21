@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, isAgentRuntime, isProferPermissionMode, buildAgentSessionUiProjection } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, isAgentRuntime, isProferPermissionMode, buildAgentSessionUiProjection } from '@profer/shared'
 import { projectRemoteRunEvent } from './core-run-projection'
 
 // 执行实际注册代码，避免测试里重复实现 Core/桌面分支。
@@ -11,13 +11,13 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
   const marker = `  ipcMain.handle(\n    ${group}.${name},`
   const inlineMarker = `  ipcMain.handle(${group}.${name},`
   const start = Math.max(source.indexOf(marker), source.indexOf(inlineMarker))
-  const inline = group === 'AGENT_PRESET_IPC_CHANNELS' && source.indexOf(inlineMarker) >= 0
+  const inline = source.indexOf(inlineMarker) >= 0
   const end = inline ? source.indexOf('\n  })', start) : source.indexOf('\n  )', start)
   if (start < 0 || end < start) throw new Error(`IPC 注册边界不存在：${channel}`)
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end + (inline ? 5 : 4)))
   let invoke: ((...args: unknown[]) => Promise<unknown>) | undefined
   const deps = {
-    AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, isAgentRuntime, isProferPermissionMode,
+    AGENT_IPC_CHANNELS, AGENT_PRESET_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, isAgentRuntime, isProferPermissionMode,
     isLocalCoreEnabled: () => false,
     getCurrentCoreTargetId: () => 'local',
     getCoreTargetGeneration: () => 1,
@@ -46,7 +46,7 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
   return (...args: unknown[]) => invoke!({}, ...args)
 }
 
-const session = { id: 'core-session', title: 'Core', agentRuntime: 'claude', createdAt: 1, updatedAt: 1 }
+const session = { id: 'core-session', title: 'Core', agentRuntime: 'pi', createdAt: 1, updatedAt: 1 }
 const noDesktop = () => { throw new Error('不应访问桌面存储') }
 
 describe('桌面 Pi 后台命令 IPC', () => {
@@ -196,7 +196,20 @@ describe('本机 Core 会话 IPC 归属', () => {
     await expect(failed(session.id)).rejects.toThrow('Core failed')
   })
 
-  test.each(['PRESET:UPDATE_SESSION_PRESET', 'PRESET:REBIND_SESSION_REFERENCE', 'UPDATE_SESSION_AGENT_RUNTIME'])('%s 只提交Core，不读写桌面会话和默认设置', async channel => {
+  test('旧客户端更新内核只读 Core，不发送重绑请求', async () => {
+    let history = 'pi'
+    const client = { listSessions: async () => [{ ...session, agentRuntime: history }] }
+    const invoke = handler('UPDATE_SESSION_AGENT_RUNTIME', {
+      resolveSessionCoreRoute: () => ({ sessionId: session.id, client }),
+      routeSessionMetaToCore: noDesktop, updateAgentSessionMeta: noDesktop,
+    })
+    expect(await invoke(session.id, 'pi')).toEqual(session)
+    await expect(invoke(session.id, 'claude')).rejects.toThrow('不支持指定的执行引擎')
+    history = 'claude'
+    await expect(invoke(session.id, 'pi')).rejects.toThrow('仅可查看或导出')
+  })
+
+  test.each(['PRESET:UPDATE_SESSION_PRESET', 'PRESET:REBIND_SESSION_REFERENCE'])('%s 只提交Core，不读写桌面会话和默认设置', async channel => {
     const reference = { presetId: 'code', presetScope: 'builtin-meta' }
     let submitted: unknown
     const invoke = handler(channel, {
@@ -204,11 +217,10 @@ describe('本机 Core 会话 IPC 归属', () => {
       getAgentSessionMeta: noDesktop, updateAgentSessionMeta: noDesktop, updateSettings: noDesktop,
       rebindAgentSessionPreset: noDesktop, publishAgentSessionProjection: noDesktop,
     })
-    const preset = channel.startsWith('PRESET:')
-    expect(await invoke(session.id, preset ? channel.includes('REBIND') ? reference : 'code' : 'pi', 7)).toEqual(session)
-    expect(submitted).toEqual({ id: session.id, patch: preset
-      ? channel.includes('REBIND') ? { presetReference: reference, expectedRevision: 7 } : { presetId: 'code', expectedRevision: 7 }
-      : { agentRuntime: 'pi' } })
+    const rebind = channel.includes('REBIND')
+    expect(await invoke(session.id, rebind ? reference : 'code', 7)).toEqual(session)
+    expect(submitted).toEqual({ id: session.id, patch: rebind
+      ? { presetReference: reference, expectedRevision: 7 } : { presetId: 'code', expectedRevision: 7 } })
   })
 
   test('三个会话推理设置由当前Core写入，不读取桌面metadata；Core错误不回落', async () => {
@@ -306,6 +318,34 @@ describe('本机 Core 会话 IPC 归属', () => {
     expect(received).toEqual({ id: session.id, action: { type: 'set_interruption', state: null } })
   })
 
+  test('桌面新建时工作区尚未恢复：先选可用工作区，再解析其默认预设', async () => {
+    const workspaces = [{ id: 'gone', archived: true }, { id: 'p', slug: 'project' }, { id: 'w', slug: 'default' }]
+    let saved = 'gone'
+    const create = handler('CREATE_SESSION', {
+      getLocalCoreClient: () => null, DEFAULT_AGENT_RUNTIME: 'pi',
+      getSettings: () => ({ agentWorkspaceId: saved }), listAgentWorkspaces: () => workspaces,
+      getAgentWorkspace: (id: string) => workspaces.find(w => w.id === id), getDefaultPresetId: (slug: string) => slug,
+      createAgentSession: (...args: unknown[]) => ({ workspaceId: args[2], presetId: args[6] }),
+      feishuBridgeManager: { ensureSessionMirror: async () => {} },
+    })
+    expect(await create()).toEqual({ workspaceId: 'w', presetId: 'default' })
+    saved = 'p'
+    expect(await create()).toEqual({ workspaceId: 'p', presetId: 'project' })
+    expect(await create(undefined, undefined, 'w')).toEqual({ workspaceId: 'w', presetId: 'default' })
+    workspaces.length = 0
+    await expect(create()).rejects.toThrow('没有可用工作区')
+  })
+
+  test('桌面回退：IPC 只保留错误文本时仍能区分文件能力缺失与目标失效', async () => {
+    for (const code of ['CAPABILITY_UNAVAILABLE', 'EVIDENCE_UNAVAILABLE', 'TARGET_NOT_FOUND']) {
+      const prepare = handler('REWIND_PREPARE', {
+        invokeCoreNative: async () => null,
+        prepareAgentRewind: async () => { throw Object.assign(new Error('不可用'), { code }) },
+      })
+      await expect(prepare({ sessionId: 's', mode: 'both' })).rejects.toThrow(code === 'TARGET_NOT_FOUND' ? /^不可用$/ : code)
+    }
+  })
+
   test('Given 已连接 Core When 新建会话 Then 默认runtime/预设由Core解析，不读取桌面配置', async () => {
     let submitted: unknown
     const client = { createSession: async (input: unknown) => { submitted = input; return session } }
@@ -315,7 +355,7 @@ describe('本机 Core 会话 IPC 归属', () => {
       presetReferenceForId: noDesktop, createAgentSession: noDesktop,
     })
     expect(await invoke('Title', 'channel', 'workspace', 'model')).toEqual(session)
-    expect(submitted).toEqual({ useCoreDefaults: true, title: 'Title', channelId: 'channel', workspaceId: 'workspace', modelId: 'model', presetId: undefined })
+    expect(submitted).toEqual({ useCoreDefaults: true, runtime: 'pi', title: 'Title', channelId: 'channel', workspaceId: 'workspace', modelId: 'model', presetId: undefined })
     expect(await invoke('Title', 'channel', 'workspace', 'model', 'explicit-preset')).toEqual(session)
     expect(submitted).toMatchObject({ presetId: 'explicit-preset' })
   })
@@ -477,8 +517,8 @@ describe('本机 Core 会话 IPC 归属', () => {
     const start = source.indexOf('function projectCoreSessionMeta(')
     const end = source.indexOf('\nasync function routeSessionUiActionToCore', start)
     const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end))
-    const project = new Function('buildAgentSessionUiProjection', 'projectRemoteRunEvent', 'namespaceCoreSessionId', `${js}; return projectCoreSessionMeta`)(
-      buildAgentSessionUiProjection, projectRemoteRunEvent, (id: string, coreId: string) => `core:${coreId}:${id}`,
+    const project = new Function('isAgentRuntime', 'buildAgentSessionUiProjection', 'projectRemoteRunEvent', 'namespaceCoreSessionId', `${js}; return projectCoreSessionMeta`)(
+      isAgentRuntime, buildAgentSessionUiProjection, projectRemoteRunEvent, (id: string, coreId: string) => `core:${coreId}:${id}`,
     ) as (value: object, coreId: string) => Record<string, unknown>
     const metadata = { ...session, codexFastMode: true, agentEffort: 'max', openAIThinkingLevel: 'xhigh', permissionMode: 'plan',
       completedButUnconfirmed: true, parentSessionId: 'parent', rootSessionId: 'parent', sdkSessionId: 'private', piSessionFile: 'private-file' }

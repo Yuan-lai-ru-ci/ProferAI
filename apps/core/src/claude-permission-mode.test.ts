@@ -4,95 +4,101 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRunLedger } from '@profer/agent-runtime'
 import { createFileRunLedgerPort } from '@profer/session-store'
+import { capturePiQueries, importClaudeHistory } from './pi-query-fixture'
 import { writeCoreChannelStore } from './channel-store'
 import { createCoreAgentRuntime } from './runtime'
-import type { ClaudeAgentQueryOptions } from '@profer/agent-provider-claude'
-import { createClaudeSdkDouble } from '../../../packages/agent-provider-claude/test-hosts/claude-sdk-double'
 
-// 外部SDK和进程替身；真实Core、Coordinator、adapter和文件账本。无网络/真实模型。
-test('Core Claude 模式同步成功才保存，失败停止原Run并保留权威模式', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'profer-core-claude-mode-'))
-  const sdk = createClaudeSdkDouble()
+// Pi 真实装配 + 脚本化 provider 入口（capturePiQueries 只替换 PiAgentAdapter.prototype.query）。
+// 真实 Core、Coordinator、provider bridge、权限端口与文件账本；无 SDK double、无网络、无真实模型。
+test('Core 权限模式修改成功才保存；运行中的 Pi 会话按权威模式读取并在创建前获得 canUseTool', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-permission-mode-'))
   const apiKey = 'fixture-core-owned-key'
-  writeCoreChannelStore(root, [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey, agentRuntimes: ['claude'],
+  writeCoreChannelStore(root, [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey, agentRuntimes: ['pi'],
     models: [{ id: 'claude-sonnet-4-5', name: 'Claude', enabled: true }] }])
-  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces') },
-    { independent: true, claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } })
+  const capture = capturePiQueries()
+  const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces') }, { independent: true })
   const workspace = runtime.workspaces.createManaged('测试工作区')
   await writeFile(join(root, 'workspaces', workspace.slug, 'agent-presets.json'), JSON.stringify({ presets: [{ id: 'plan-only', name: 'Plan', description: 'strict fixture', version: '1', permissionMode: 'plan', createdAt: 0, updatedAt: 0 }] }))
   const session = runtime.createConfiguredSession({ workspaceId: workspace.id,
-    title: 'Claude mode fixture', runtime: 'claude', channelId: 'offline', presetId: 'plan-only' })
+    title: 'Pi permission mode fixture', runtime: 'pi', channelId: 'offline', presetId: 'plan-only' })
   try {
-    const handle = runtime.coordinator.run(runtime.createQuery(session, 'offline fixture', { permissionModeOverride: 'bypassPermissions', userPermissionMode: 'bypassPermissions', permissionModeSource: 'user' } as never))
-    const deadline = Date.now() + 3000
-    while (!sdk.state.options && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
-    // 官方 anthropic 渠道 + claude-sonnet-4 代际属于已验证 1M 组合：Core 与桌面一样下发 `[1m]` 变体和 beta。
-    expect(sdk.state.options).toMatchObject({ model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'], env: { ANTHROPIC_API_KEY: apiKey } })
-    expect(sdk.state.options!.permissionMode).toBe('plan')
-    expect(sdk.state.options!.allowedTools).not.toContain('Write')
-    expect(sdk.state.options!.allowedTools).not.toContain('mcp__planning__*')
-    const canUseTool = sdk.state.options!.canUseTool as NonNullable<ClaudeAgentQueryOptions['canUseTool']>
-    expect((await canUseTool('EnterPlanMode', {}, { signal: new AbortController().signal })).behavior).toBe('allow')
-    expect(runtime.sessions.getMeta(session.id)?.permissionModeSource).toBe('preset')
-    const revision = runtime.sessions.getMeta(session.id)?.revision ?? 0
-    const raised = await runtime.updateSessionMeta(session.id, { permissionMode: 'bypassPermissions' }, revision)
-    expect(raised).toMatchObject({ permissionMode: 'bypassPermissions', permissionModeSource: 'user' })
-    expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
-    const changed = await runtime.updateSessionMeta(session.id, { permissionMode: 'plan' }, raised.revision)
-    expect(changed.permissionMode).toBe('plan')
-    expect(sdk.state.permissionModeCalls).toEqual(['plan', 'bypassPermissions', 'plan'])
-    sdk.state.permissionModeError = new Error('fixture SDK mode rejected')
-    await expect(runtime.updateSessionMeta(session.id, { permissionMode: 'bypassPermissions' }, changed.revision)).rejects.toThrow('fixture SDK mode rejected')
-    expect(runtime.sessions.getMeta(session.id)?.permissionMode).toBe('plan')
-    expect(runtime.coordinator.isRunning(session.id)).toBe(false)
-    expect((await handle.promise).status).toBe('stopped')
-    expect(sdk.state.closeCalls).toBeGreaterThan(0)
+    const { promise: release, resolve: releaseProvider } = Promise.withResolvers<void>()
+    const { promise: entered, resolve: markEntered } = Promise.withResolvers<void>()
+    capture.onCall = async () => { markEntered(); await release }
+    let handle
+    try {
+      handle = runtime.coordinator.run(runtime.createQuery(session, 'offline fixture', { permissionModeOverride: 'bypassPermissions', userPermissionMode: 'bypassPermissions', permissionModeSource: 'user' } as never))
+      await entered
+      // 1M 组合与凭据都按真实 Pi 装配下发（会话预设/用户覆盖不得改变端点与凭据）。
+      expect(capture.calls.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', agentRuntime: 'pi', apiKey, permissionMode: 'plan' })
+      expect(typeof capture.calls.at(-1)?.getPermissionMode).toBe('function')
+      // 预设权威模式：plan 下 canUseTool 必须拒绝写工具与未注册的 planning 包装名。
+      const preparedCanUseTool = (capture.calls.at(-1) as { prepared?: { canUseTool?: (name: string, input: Record<string, unknown>, options: { signal: AbortSignal; toolUseID?: string }) => Promise<{ behavior: string; message?: string }> } } | undefined)?.prepared?.canUseTool
+      expect(typeof preparedCanUseTool).toBe('function')
+      const canUseTool = (name: string, input: Record<string, unknown>, options: { signal: AbortSignal; toolUseID?: string }) => preparedCanUseTool!(name, input, options)
+      expect((await canUseTool!('Write', {}, { signal: new AbortController().signal, toolUseID: 't1' })).behavior).toBe('deny')
+      expect((await canUseTool!('mcp__planning__update_todo', {}, { signal: new AbortController().signal, toolUseID: 't2' })).behavior).toBe('deny')
+      // Pi 语义：plan 模式下 EnterPlanMode 允许（已是计划），写工具与未注册的 planning 包装名拒绝。
+      expect((await canUseTool!('EnterPlanMode', {}, { signal: new AbortController().signal, toolUseID: 't3' })).behavior).toBe('allow')
+      expect(runtime.sessions.getMeta(session.id)?.permissionModeSource).toBe('preset')
+      const revision = runtime.sessions.getMeta(session.id)?.revision ?? 0
+      const raised = await runtime.updateSessionMeta(session.id, { permissionMode: 'bypassPermissions' }, revision)
+      expect(raised).toMatchObject({ permissionMode: 'bypassPermissions', permissionModeSource: 'user' })
+      expect(runtime.permissions.getMode(session.id)).toBe('bypassPermissions')
+      // 运行中收紧：canUseTool 实时读取 getPermissionMode，下一工具按新权威模式拒绝。
+      const changed = await runtime.updateSessionMeta(session.id, { permissionMode: 'plan' }, raised.revision)
+      expect(changed.permissionMode).toBe('plan')
+      expect(capture.calls.at(-1)?.getPermissionMode?.()).toBe('plan')
+      expect((await canUseTool!('Write', {}, { signal: new AbortController().signal, toolUseID: 't4' })).behavior).toBe('deny')
+      // 失败模式修改：无效值在写盘前拒绝，权威模式与运行状态不变。
+      await expect(runtime.updateSessionMeta(session.id, { permissionMode: 'not-a-mode' as never }, changed.revision)).rejects.toThrow('无效的权限模式')
+      expect(runtime.sessions.getMeta(session.id)?.permissionMode).toBe('plan')
+      expect(runtime.coordinator.isRunning(session.id)).toBe(true)
+      releaseProvider()
+      expect((await handle.promise).status).toBe('completed')
+    } finally { releaseProvider() }
   } finally {
     if (runtime.coordinator.isRunning(session.id)) await runtime.coordinator.stopAndWait(session.id)
     runtime.dispose()
-    sdk.dispose()
+    capture.restore()
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test('Claude 模式同步迟到失败不停止同会话的新Run', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'profer-core-claude-mode-race-'))
-  const sdk = createClaudeSdkDouble()
+test('显式 Claude 会话不获得权限同步与执行；Pi 同会话新 Run 独立完成', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-permission-mode-race-'))
+  const capture = capturePiQueries()
   const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'),
     channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused' }],
-  }, { claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } })
-  const session = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id, title: 'mode race', runtime: 'claude', channelId: 'offline', permissionMode: 'auto' })
-  let release = () => {}
+  })
+  const workspaceId = (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id
+  const session = runtime.sessions.create({ workspaceId, title: 'mode race', runtime: 'pi', channelId: 'offline', permissionMode: 'auto' })
   try {
-    const first = runtime.coordinator.run(runtime.createQuery(session, 'first'))
-    const waitFor = async (check: () => boolean) => {
-      const deadline = Date.now() + 2500
-      while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
-      expect(check()).toBe(true)
-    }
-    await waitFor(() => sdk.state.options !== undefined)
-    sdk.state.permissionModeWait = new Promise<void>(resolve => { release = resolve })
-    const updating = runtime.updateSessionMeta(session.id, { permissionMode: 'plan' }, runtime.sessions.getMeta(session.id)?.revision)
-    const outcome = updating.then(() => 'unexpected success', error => String(error))
-    await waitFor(() => sdk.state.permissionModeCalls.length === 1)
-    sdk.push({ type: 'result', subtype: 'success', session_id: 'first-sdk', terminal_reason: 'completed' })
+    // 反例：存量 Claude 历史会话，权限修改与执行都不得产生 provider 调用。
+    const claudeHistory = await importClaudeHistory(runtime, workspaceId, { title: 'claude history' })
+    expect(claudeHistory.agentRuntime).toBe('claude')
+    const queriesBefore = capture.calls.length
+    // 执行拒绝：不产生 run、不写账本。
+    expect(() => runtime.createQuery(claudeHistory, 'must not run')).toThrow('请新建 Pi 会话')
+    expect(capture.calls.length).toBe(queriesBefore)
+    expect(runtime.coordinator.isRunning(claudeHistory.id)).toBe(false)
+    expect(runtime.sessions.readMessages(claudeHistory.id)).toHaveLength(0)
+    // 旧 Claude 会话的权限元数据修改也被拒绝（不写非 title 元数据），且不触发任何执行。
+    await expect(runtime.updateSessionMeta(claudeHistory.id, { permissionMode: 'plan' })).rejects.toThrow('仅可查看或导出')
+    expect(runtime.sessions.getMeta(claudeHistory.id)).toMatchObject({ agentRuntime: 'claude' })
+    expect(capture.calls.length).toBe(queriesBefore)
+    // Pi 会话：两个连续 Run 都完整完成并各自入账。
+    const first = runtime.coordinator.run(runtime.createQuery(runtime.sessions.getMeta(session.id)!, 'first'))
     expect(await first.promise).toEqual({ status: 'completed' })
-    const oldOptions = sdk.state.options
     const second = runtime.coordinator.run(runtime.createQuery(runtime.sessions.getMeta(session.id)!, 'second'))
-    await waitFor(() => sdk.state.options !== oldOptions)
-    release()
-    expect(await outcome).toContain('已结束或被替换')
-    expect(runtime.coordinator.isRunning(session.id)).toBe(true)
-    expect(runtime.sessions.getMeta(session.id)?.permissionMode).toBe('auto')
-    sdk.push({ type: 'result', subtype: 'success', session_id: 'second-sdk', terminal_reason: 'completed' })
     expect(await second.promise).toEqual({ status: 'completed' })
+    expect(capture.calls).toHaveLength(2)
     const ledger = new AgentRunLedger(createFileRunLedgerPort(join(root, 'core-agent-runs.json')))
     expect(ledger.list().map(run => run.status)).toEqual(['completed', 'completed'])
   } finally {
-    release()
     if (runtime.coordinator.isRunning(session.id)) await runtime.coordinator.stopAndWait(session.id)
     runtime.dispose()
-    sdk.dispose()
+    capture.restore()
     await rm(root, { recursive: true, force: true })
   }
 })

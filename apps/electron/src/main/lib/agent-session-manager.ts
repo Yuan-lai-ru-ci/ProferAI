@@ -72,32 +72,13 @@ import {
   unregisterSessionLayout,
 } from './session-data-layout'
 
-// 在模块加载时一次性设置 SDK 配置目录，避免在 forkSession 等异步调用中临时修改/恢复
-// process.env 导致的并发安全问题（异步操作的 await 间隙其他代码可能读到错误值）。
-//
-// ⚠️ 必须【无条件】强制覆盖，不能用 `if (!process.env.CLAUDE_CONFIG_DIR)` 守卫：
-// getSdkConfigDir 的设计目标就是「与用户 Claude Code CLI 的配置隔离」。若用户装了
-// Claude Code CLI（或 shell/CI 里）本就设了 CLAUDE_CONFIG_DIR，旧守卫会跳过覆盖 →
-// 进程内的 sdk.forkSession（只读 process.env，不像 orchestrator query 子进程那样显式传参）
-// 会去读用户/CLI 的配置目录，导致 dev/生产/CLI 三方 SDK 会话数据互相污染、fork 报
-// "Session not found"。这里强制指向 Profer 隔离目录，检测到外部不同值时打 warn 以便排查。
-{
-  const proferSdkConfigDir = getSdkConfigDir()
-  const ambientConfigDir = process.env.CLAUDE_CONFIG_DIR
-  if (ambientConfigDir && ambientConfigDir !== proferSdkConfigDir) {
-    console.warn(
-      `[Agent 会话] 检测到外部 CLAUDE_CONFIG_DIR=${ambientConfigDir}（可能来自 Claude Code CLI / shell / CI），` +
-      `已强制覆盖为 Profer 隔离目录: ${proferSdkConfigDir}（配置隔离，避免 SDK 会话数据串目录）`,
-    )
-  }
-  process.env.CLAUDE_CONFIG_DIR = proferSdkConfigDir
-}
 import {
   createEffectiveAgentPresetPolicy,
   normalizeAgentRuntime,
   canSelectAgentSessionRuntime,
   AGENT_SESSION_RUNTIME_LOCKED_MESSAGE,
-  AgentSessionRuntimeMismatchError,
+  assertPiExecution,
+  classifyAgentHistory,
   type AgentSessionMeta,
   type AgentMessage,
   type SDKMessage,
@@ -394,7 +375,7 @@ function normalizeImportedProjectSession(
   // 路径边界：非法 ID / 越界 / 符号链接逃逸会抛错，由调用方拒绝整条条目。
   const dataDir = resolveProjectSessionDir(mirror.rootPath, entry.id)
 
-  if (normalizeAgentRuntime(normalized.agentRuntime) === 'pi') {
+  if (normalized.agentRuntime === 'pi') {
     const piDir = join(dataDir, 'pi')
     const known = normalized.piSessionFile
     let piFile: string | undefined
@@ -421,10 +402,6 @@ function normalizeImportedProjectSession(
     // transcript 找不到就不能 resume，否则每轮都会撞旧 session id；
     // 用应用保存的消息历史恢复，而不是跨项目读旧 transcript。
     if (!piFile) normalized.sdkSessionId = undefined
-  } else if (normalized.sdkSessionId && !findSdkSessionJsonl(normalized.sdkSessionId)) {
-    // Claude transcript 不在项目文件夹里；换机器后找不到就主动清空，
-    // 避免首轮 resume 报 "No conversation found" 再走恢复重试。
-    normalized.sdkSessionId = undefined
   }
 
   if (normalized.piFileCheckpoints) {
@@ -636,7 +613,7 @@ export function clearAgentSessionDeletionTombstone(id: string): void {
 
 /** UPDATE_SESSION_AGENT_RUNTIME 需要原子回滚的 runtime-owned 元数据快照。 */
 export interface AgentRuntimeMetaSnapshot {
-  agentRuntime: AgentRuntime
+  agentRuntime?: AgentRuntime
   agentRuntimeLocked?: boolean
   codexFastMode?: boolean
   sdkSessionId?: string
@@ -650,7 +627,7 @@ export interface AgentRuntimeMetaSnapshot {
 
 export function snapshotAgentRuntimeMeta(meta: AgentSessionMeta): AgentRuntimeMetaSnapshot {
   return {
-    agentRuntime: normalizeAgentRuntime(meta.agentRuntime),
+    agentRuntime: meta.agentRuntime,
     agentRuntimeLocked: meta.agentRuntimeLocked,
     codexFastMode: meta.codexFastMode,
     sdkSessionId: meta.sdkSessionId,
@@ -678,6 +655,7 @@ export function restoreAgentRuntimeMeta(id: string, snapshot: AgentRuntimeMetaSn
     || getAgentSessionSDKMessages(id).some((message) => message.type === 'user')) {
     throw new Error('会话已绑定或正在运行，不能回滚内核选择')
   }
+  assertPiExecution(snapshot.agentRuntime, classifyAgentHistory(existing.agentRuntime))
   const restored: AgentSessionMeta = {
     ...existing,
     agentRuntime: snapshot.agentRuntime,
@@ -784,7 +762,7 @@ export function createDelegatedChildSessionMeta(params: {
 export function backfillPiSessionFiles(): number {
   if (coreOwnsSessionStore()) return 0
   const index = readIndex()
-  const candidates = index.sessions.filter((session) => normalizeAgentRuntime(session.agentRuntime) === 'pi'
+  const candidates = index.sessions.filter((session) => session.agentRuntime === 'pi'
     && session.sdkSessionId
     && !session.piSessionFile)
   if (candidates.length === 0) return 0
@@ -935,8 +913,7 @@ export function countArchivedAgentSessions(): number {
 export function lockAgentSessionRuntime(id: string, runtime: AgentRuntime): AgentSessionMeta {
   const existing = getAgentSessionMeta(id)
   if (!existing) throw new Error(`Agent 会话不存在: ${id}`)
-  const currentRuntime = normalizeAgentRuntime(existing.agentRuntime)
-  if (currentRuntime !== runtime) throw new AgentSessionRuntimeMismatchError(currentRuntime, runtime)
+  assertPiExecution(runtime, classifyAgentHistory(existing.agentRuntime))
   if (existing.agentRuntimeLocked === true) return existing
   return updateAgentSessionMeta(id, { agentRuntimeLocked: true })
 }
@@ -1073,20 +1050,7 @@ function buildAgentSessionWriteLayout(location: WorkspaceLocation, storageDir: s
   }
 }
 
-/**
- * 准备会话私有目录与 SDK 设置（唯一写入口，会话创建 / 首次使用都调它）
- *
- * 写入内容：
- * - `<storageDir>/.claude/settings.json`：`plansDirectory`（计划目录）与 `skipWebFetchPreflight`
- * - `<storageDir>/.context/`、`<storageDir>/.context/plan/`：Profer 不建隐式父目录，这里显式准备
- *
- * 与 SDK 读取位置的关系（如实记录）：Claude SDK 的项目设置取自 **cwd** 下的 `.claude/settings.json`，
- * 所以 project 模式下这份副本对 SDK 是惰性的——它只保证「会话私有配置不落项目」。
- * 要让 project 的计划目录真正生效，宿主必须把同一组设置通过 `queryOptions.settings`（内联对象）
- * 下发，而不是写文件（orchestrator 侧改动，不在本模块职责内）。
- *
- * **禁止**把这里的目标换成 cwd：project 下 cwd 是用户项目根，会直接改用户仓库。
- */
+/** 准备会话上下文和计划目录，不写入 CLI 配置。 */
 export function ensureAgentSessionWriteLayout(workspaceSlug: string, sessionId: string): AgentSessionWriteLayout {
   assertDesktopSessionWriteAllowed()
   const location = resolveWorkspaceLocation(workspaceSlug)
@@ -1104,31 +1068,6 @@ export function ensureAgentSessionWriteLayout(workspaceSlug: string, sessionId: 
     effective = buildAgentSessionWriteLayout(location, created)
   }
   assertNotProjectLifecyclePath(effective.storageDir)
-
-  const claudeDir = dirname(effective.claudeSettingsPath)
-  if (!existsSync(claudeDir)) mkdirSync(claudeDir, { recursive: true })
-  let sdkSettings: Record<string, unknown> = {}
-  try {
-    sdkSettings = JSON.parse(readFileSync(effective.claudeSettingsPath, 'utf-8'))
-  } catch { /* 文件不存在或解析失败 */ }
-  let needsWrite = false
-  if (effective.plansDirectory === undefined) {
-    // 无合法相对路径时不写该键，让 SDK 用默认（项目之外）目录
-    if ('plansDirectory' in sdkSettings) {
-      delete sdkSettings.plansDirectory
-      needsWrite = true
-    }
-  } else if (sdkSettings.plansDirectory !== effective.plansDirectory) {
-    sdkSettings.plansDirectory = effective.plansDirectory
-    needsWrite = true
-  }
-  if (sdkSettings.skipWebFetchPreflight !== true) {
-    sdkSettings.skipWebFetchPreflight = true
-    needsWrite = true
-  }
-  if (needsWrite) {
-    writeFileSync(effective.claudeSettingsPath, JSON.stringify(sdkSettings, null, 2))
-  }
 
   if (!existsSync(effective.contextDir)) mkdirSync(effective.contextDir, { recursive: true })
   if (!existsSync(effective.plansDir)) mkdirSync(effective.plansDir, { recursive: true })
@@ -1164,18 +1103,13 @@ function resolveInitialAgentBinding(input: {
     && channel.models.some((model) => model.enabled),
   )
   const settings = getSettings()
-  const candidates = [
-    input.channelId ? getChannelById(input.channelId) : undefined,
-    settings.agentChannelId ? getChannelById(settings.agentChannelId) : undefined,
-    ...listChannels(),
-  ]
-  const channel = candidates.find((candidate) => isEligible(candidate))
-  if (!channel) return { ...(input.channelId ? { channelId: input.channelId } : {}), ...(input.modelId ? { modelId: input.modelId } : {}) }
-  const enabledModels = channel.models.filter((model) => model.enabled)
-  const explicit = input.modelId && enabledModels.some((model) => model.id === input.modelId) ? input.modelId : undefined
-  const fromSettings = settings.agentModelId && enabledModels.some((model) => model.id === settings.agentModelId) ? settings.agentModelId : undefined
-  const modelId = explicit ?? fromSettings ?? enabledModels[0]?.id
-  return { channelId: channel.id, ...(modelId ? { modelId } : {}) }
+  // 已有绑定即使失效也要保留供用户修复，不能自动换到另一渠道。
+  if (input.channelId || input.modelId) return { channelId: input.channelId, modelId: input.modelId }
+  if (settings.agentChannelId || settings.agentModelId) {
+    return { channelId: settings.agentChannelId ?? undefined, modelId: settings.agentModelId ?? undefined }
+  }
+  const channel = listChannels().find(isEligible)
+  return { channelId: channel?.id, modelId: channel?.models.find(model => model.enabled)?.id }
 }
 
 export function createAgentSession(
@@ -1187,6 +1121,7 @@ export function createAgentSession(
   draft = false,
   presetId?: string,
 ): AgentSessionMeta {
+  const runtime = assertPiExecution(agentRuntime)
   assertDesktopSessionWriteAllowed()
   const index = readIndex()
   const now = Date.now()
@@ -1209,14 +1144,14 @@ export function createAgentSession(
     ? createEffectiveAgentPresetPolicy(getAgentPresetByReference(presetReference, presetWorkspaceSlug), presetReference).permissionMode
     : undefined
   // 未显式给模型时补一个当前渠道可用的绑定：否则 UI 会把会话判成「模型不可用」并挡住发送。
-  const binding = resolveInitialAgentBinding({ channelId, modelId, runtime: normalizeAgentRuntime(agentRuntime) })
+  const binding = resolveInitialAgentBinding({ channelId, modelId, runtime })
   const meta: AgentSessionMeta = {
     id: randomUUID(),
     title: title || '新 Agent 会话',
     ...(binding.channelId ? { channelId: binding.channelId } : {}),
     ...(binding.modelId ? { modelId: binding.modelId } : {}),
     workspaceId,
-    agentRuntime: normalizeAgentRuntime(agentRuntime),
+    agentRuntime: runtime,
     agentRuntimeLocked: false,
     storageLayout: defaultStorageLayoutForWorkspace(workspaceId),
     ...(presetReference ? { presetId: effectivePresetId, presetReference, permissionMode: presetPermissionMode, permissionModeSource: 'preset' as const } : {}),
@@ -1225,7 +1160,7 @@ export function createAgentSession(
     updatedAt: now,
   }
 
-  // 先准备会话私有写入布局（.claude/settings.json + .context/ + .context/plan/），再写索引。
+  // 先准备会话私有写入布局（.context/ + .context/plan/），再写索引。
   // 全部落在 storageDir：project 下 cwd 是项目根，绝不能把会话产物写进用户仓库（I3）。
   //
   // 顺序不能反：project 根被移走 / 目录不可写时这里会抛 WorkspaceRootMissingError，
@@ -1721,21 +1656,15 @@ export function updateAgentSessionMeta(
   // 非手动归档操作时，若会话已归档则自动恢复为活跃（仅更新 stoppedByUser 不触发解归档）
   const isStoppedByUserOnly = Object.keys(updates).every((k) => k === 'stoppedByUser')
   const autoUnarchive = existing.archived && !('archived' in updates) && !isStoppedByUserOnly
-  const previousRuntime = normalizeAgentRuntime(existing.agentRuntime)
-  const nextRuntime = updates.agentRuntime === undefined
-    ? previousRuntime
-    : normalizeAgentRuntime(updates.agentRuntime)
-  const runtimeChanged = updates.agentRuntime !== undefined && nextRuntime !== previousRuntime
   const runtimeLocked = !canSelectAgentSessionRuntime(existing)
-  if (runtimeChanged && (runtimeLocked || agentSessionActiveChecker?.(id) || isAgentSessionForking(id)
-    || getAgentSessionSDKMessages(id).some((message) => message.type === 'user'))) {
+  if (updates.agentRuntime !== undefined && (updates.agentRuntime !== existing.agentRuntime || existing.agentRuntime !== 'pi')) {
     throw new Error(AGENT_SESSION_RUNTIME_LOCKED_MESSAGE)
   }
   const updated: AgentSessionMeta = {
     ...existing,
     ...updates,
     revision: (existing.revision ?? 0) + 1,
-    agentRuntime: nextRuntime,
+    agentRuntime: existing.agentRuntime,
     agentRuntimeLocked: runtimeLocked || updates.agentRuntimeLocked === true
       || !canSelectAgentSessionRuntime({ ...existing, ...updates, agentRuntimeLocked: false }),
     ...(autoUnarchive ? { archived: false } : {}),
@@ -1978,12 +1907,13 @@ export async function deleteAgentSession(
   // 若一并删除，会在「删除某个 fork 会话」或「fork 中途失败触发回滚」时连带摧毁
   // 源会话的 SDK JSONL 和 file-history，使源会话变成无法 resume 的孤儿。
   // 源会话自身被删除时，它自己的 sdkSessionId 会走这里正常清理，不会泄漏。
-  const sdkSessionIds = [removed.sdkSessionId].filter(Boolean) as string[]
+  const sdkSessionIds = removed.sdkSessionId && removed.sdkSessionId !== removed.forkSourceSdkSessionId
+    ? [removed.sdkSessionId] : []
   if (sdkSessionIds.length > 0) {
     const sdkConfigDir = getSdkConfigDir()
 
     const fileHistoryDir = join(sdkConfigDir, 'file-history')
-    for (const sid of sdkSessionIds) {
+    if (removed.agentRuntime === 'claude') for (const sid of sdkSessionIds) {
       const histDir = join(fileHistoryDir, sid)
       if (existsSync(histDir)) {
         try {
@@ -1997,7 +1927,7 @@ export async function deleteAgentSession(
 
     // Pi session 文件由 Pi SessionManager 写入独立目录；按 JSONL header 的精确 ID 删除，
     // 禁止按文件名片段匹配以避免误删另一会话。
-    if (normalizeAgentRuntime(removed.agentRuntime) === 'pi') {
+    if (removed.agentRuntime === 'pi') {
       for (const sid of sdkSessionIds) {
         // 索引已记录 piSessionFile 时直接校验使用，避免每次删除都全盘扫描 2.8GB transcript。
         // 有 piSessionFile 时保持 O(1)；只有缺路径的极少数历史会话才强制重建一次缓存
@@ -2024,7 +1954,7 @@ export async function deleteAgentSession(
     }
 
     const projectsDir = join(sdkConfigDir, 'projects')
-    if (existsSync(projectsDir)) {
+    if (removed.agentRuntime === 'claude' && existsSync(projectsDir)) {
       try {
         for (const hashDir of readdirSync(projectsDir)) {
           const projPath = join(projectsDir, hashDir)
@@ -2087,7 +2017,7 @@ export function findOrphanSessions(): SessionHealth[] {
   // 只有缺少 piSessionFile 的历史会话才需要扫描 transcript 目录；
   // 大多数会话都能直接用索引里的路径，避免健康检查阻塞主线程。
   const needsTranscriptScan = index.sessions.some((session) => session.sdkSessionId
-    && normalizeAgentRuntime(session.agentRuntime) === 'pi'
+    && session.agentRuntime === 'pi'
     && !session.piSessionFile)
   if (needsTranscriptScan) invalidatePiTranscriptCache()
   const results: SessionHealth[] = []
@@ -2109,7 +2039,7 @@ export function findOrphanSessions(): SessionHealth[] {
 
     // 检查 runtime 对应的原生 session JSONL。Claude 与 Pi 的持久化目录和文件名规则不同。
     if (session.sdkSessionId) {
-      health.hasSdkJsonl = normalizeAgentRuntime(session.agentRuntime) === 'pi'
+      health.hasSdkJsonl = session.agentRuntime === 'pi'
         ? resolvePiTranscriptPath(session.sdkSessionId, session.piSessionFile, { rootDir: getPiTranscriptDirForSession(session.id) }) !== undefined
         : findSdkSessionJsonl(session.sdkSessionId) !== undefined
     }
@@ -2465,12 +2395,12 @@ export function moveSessionToWorkspace(
       : { presetId: undefined, presetReference: undefined }),
     ...(reboundPermissionMode ? { permissionMode: reboundPermissionMode } : {}),
     sdkSessionId: undefined, // SDK 上下文与工作区 cwd 绑定，必须清空
-    ...(normalizeAgentRuntime(session.agentRuntime) === 'pi'
+    ...(session.agentRuntime === 'pi'
       ? { piSessionFile: undefined, piEntryBindings: undefined, piFileCheckpoints: undefined }
       : {}),
     updatedAt: Date.now(),
   }
-  if (normalizeAgentRuntime(session.agentRuntime) === 'pi') {
+  if (session.agentRuntime === 'pi') {
     // Pi transcript 与文件检查点包含旧 cwd 的状态；迁移后重建 runtime，避免在新工作区恢复旧目录快照。
     const oldPiSessionFile = session.sdkSessionId
       ? resolvePiTranscriptPath(session.sdkSessionId, session.piSessionFile, { rootDir: oldPiDir, refreshOnFallback: true })
@@ -2589,34 +2519,21 @@ export async function migrateChatToAgentSession(conversationId: string, agentSes
   let session = getAgentSessionMeta(agentSessionId)
   if (!session) throw new Error(`Agent 会话不存在: ${agentSessionId}`)
 
-  // 先补齐渠道 + 模型绑定：迁移入口创建会话时可能只带了渠道、没带模型（Chat 侧没有 Agent
-  // 模型的概念），UI 会把「无 modelId」判成「模型不可用」并挡住发送。
+  // 先验证目标，再处理任何绑定和附件；旧来源即使是空会话也不改绑。
+  assertPiExecution('pi', classifyAgentHistory(session.agentRuntime))
+  if (getAgentSessionSDKMessages(agentSessionId).some(message => message.type === 'user')) {
+    throw new Error('目标会话已有用户消息，请迁移到新的 Pi 会话')
+  }
   const binding = resolveInitialAgentBinding({ channelId: session.channelId, modelId: session.modelId, runtime: 'pi' })
-  if (binding.channelId && binding.modelId
-    && (binding.channelId !== session.channelId || binding.modelId !== session.modelId)) {
-    session = updateAgentSessionMeta(agentSessionId, { channelId: binding.channelId, modelId: binding.modelId })
-  }
-
-  // 迁移目标固定归属 Pi 内核：Chat 历史来自 Chat 渠道（deepseek / kimi 等），只有 Pi 能继续
-  // 跑这些模型；若跟随全局 `agentRuntime`（用户可能切到 claude），迁移出来的会话会在首轮
-  // 因「模型不属于当前渠道 / 渠道未启用该内核」被拦下，或行为与 Chat 期间完全不同。
-  //
-  // 前提同样要卡住：渠道的「Pi 模式」是独立开关，允许只勾 Claude。此时强制归属 Pi 会留下
-  // 「迁移成功、首轮必失败」的半成品会话，所以迁移前直接拒绝并给出可操作提示。
-  if (session.channelId) {
+  if (binding.channelId) {
     const { getChannelById } = require('./channel-manager') as typeof import('./channel-manager')
-    const channel = getChannelById(session.channelId)
+    const channel = getChannelById(binding.channelId)
     if (channel && !isChannelEnabledForRuntime(channel, 'pi')) {
-      throw new Error('当前渠道没有启用「Pi 模式」，而 Chat 迁移的会话固定归属 Pi 内核；请先在渠道设置中勾选 Pi 模式后重试')
+      throw new Error('当前渠道已停用，请启用渠道或重新选择模型后重试')
     }
   }
-  // 迁移入口创建的都是空会话，这里切换是安全的；已有消息的会话拒绝改绑，避免撕坏历史。
-  if (normalizeAgentRuntime(session.agentRuntime) !== 'pi') {
-    if (getAgentSessionSDKMessages(agentSessionId).some((message) => message.type === 'user')) {
-      throw new Error('目标会话已有对话消息，无法改绑 Pi 内核；请新建会话后再迁移')
-    }
-    updateAgentSessionMeta(agentSessionId, { agentRuntime: 'pi', agentRuntimeLocked: true })
-    console.log(`[Agent 会话] 迁移会话已归属 Pi 内核: ${agentSessionId}`)
+  if (binding.channelId && binding.modelId && !session.channelId && !session.modelId) {
+    session = updateAgentSessionMeta(agentSessionId, binding)
   }
 
   const chatMessages = await getConversationMessagesFull(conversationId)
@@ -2858,7 +2775,9 @@ async function forkPiAgentSession(sourceMeta: AgentSessionMeta, input: ForkSessi
       sourceDir: sourceCwd,
       destDir: destCwd,
     })
-    copySettledPiHarnessEventsForFork(sourceMeta.id, newMeta.id, resolveForkTimestamp(targetUuid, getAgentSessionSDKMessages(sourceMeta.id)))
+    const cutoff = resolveForkTimestamp(targetUuid, getAgentSessionSDKMessages(sourceMeta.id))
+    copyTruncatedGraphJsonl(sourceMeta.id, newMeta.id, cutoff)
+    copySettledPiHarnessEventsForFork(sourceMeta.id, newMeta.id, cutoff)
     return newMeta
   } catch (error) {
     // 尚未对外返回的新 session 可安全清理，避免留下会被侧栏打开的半成品。
@@ -3332,20 +3251,7 @@ async function endWriteStream(stream: WriteStream): Promise<void> {
   })
 }
 
-/**
- * 分叉 Agent 会话（SDK 原生 fork）
- *
- * 直接调用 SDK 的 forkSession() 独立函数完成 JSONL 复制和 UUID 重映射，
- * 新会话立即获得 sdkSessionId，无需延迟到首次发消息。
- *
- * forkSourceDir 记录源会话的工作目录，仅作为元数据参考保留。
- * SDK session JSONL 已在 fork 创建时复制到新会话的 project-hash 目录下，
- * orchestrator 无需在运行时切换 cwd。
- *
- * process.env.CLAUDE_CONFIG_DIR 已在模块加载时设置，无需在此处临时修改。
- *
- * @returns 新创建的会话元数据
- */
+/** 仅允许 Pi 会话原生分叉。 */
 export async function forkAgentSession(input: ForkSessionInput): Promise<AgentSessionMeta> {
   assertDesktopSessionWriteAllowed()
   const { sessionId } = input
@@ -3353,6 +3259,7 @@ export async function forkAgentSession(input: ForkSessionInput): Promise<AgentSe
   if (!sourceMeta) {
     throw new Error(`源 Agent 会话不存在: ${sessionId}`)
   }
+  assertPiExecution('pi', classifyAgentHistory(sourceMeta.agentRuntime))
   if (agentSessionActiveChecker?.(sessionId)) {
     throw new Error('Agent 正在运行，完成后再分叉')
   }
@@ -3362,7 +3269,7 @@ export async function forkAgentSession(input: ForkSessionInput): Promise<AgentSe
 
   activeForkSessionIds.add(sessionId)
   try {
-    const forked = await forkAgentSessionUnlocked(sourceMeta, input)
+    const forked = await forkPiAgentSession(sourceMeta, input)
     // 分叉边界（Phase 2）：分叉只改 Profer 会话数据，工作区文件不变，
     // 但「新会话从哪个工作区状态分出去」是工作区历史必须记下的事实——
     // 没有它，分叉后的第一条 turn 记录会把整棵树当成自己改的。
@@ -3385,238 +3292,6 @@ export async function forkAgentSession(input: ForkSessionInput): Promise<AgentSe
     return forked
   } finally {
     activeForkSessionIds.delete(sessionId)
-  }
-}
-
-async function forkAgentSessionUnlocked(sourceMeta: AgentSessionMeta, input: ForkSessionInput): Promise<AgentSessionMeta> {
-  const { sessionId, upToMessageUuid } = input
-
-  // Pi 会话走 Pi 原生分叉（SessionManager branch + forkFrom）；Claude 会话走下方 Claude SDK fork。
-  if (normalizeAgentRuntime(sourceMeta.agentRuntime) === 'pi') {
-    return forkPiAgentSession(sourceMeta, input)
-  }
-
-  if (input.explorationSourceLabel) {
-    throw new Error('探索分支目前仅支持 Pi Agent 会话')
-  }
-  if (!sourceMeta.sdkSessionId) {
-    throw new Error('该会话没有 SDK session，无法分叉')
-  }
-
-  // 2. 确定源会话的 cwd（SDK 需要从此目录的项目空间读取 session 文件；project = 项目根）
-  let sourceDir: string | undefined
-  let sourceStorageDir: string | undefined
-  if (sourceMeta.workspaceId) {
-    const ws = getAgentWorkspace(sourceMeta.workspaceId)
-    if (ws) {
-      sourceDir = resolveAgentSessionCwd(ws.slug, sessionId)
-      sourceStorageDir = getAgentSessionWorkspacePath(ws.slug, sessionId)
-    }
-  }
-
-  // 2.5 校验目标消息并确定其所属的 SDK session ID
-  // - 当会话经历过 "session not found" 恢复后，sdkSessionId 会被替换为新的，
-  //   但旧消息仍保留在 Profer JSONL 中，其 session_id 指向旧的 SDK session。
-  // - 若目标消息是 sub-agent 输出（parent_tool_use_id 非空），SDK forkSession
-  //   会过滤掉 sidechain 后再查 upToMessageId，必然报 "not found"，
-  //   这里自动回溯到最近的主线 assistant uuid。
-  let forkSourceSdkSessionId = sourceMeta.sdkSessionId
-  let effectiveUpToMessageUuid = upToMessageUuid
-  if (upToMessageUuid) {
-    const allMessages = getAgentSessionSDKMessages(sessionId)
-    const targetIdx = allMessages.findLastIndex(
-      (m) => 'uuid' in m && (m as { uuid?: string }).uuid === upToMessageUuid,
-    )
-
-    if (targetIdx < 0) {
-      throw new Error('未在会话历史中找到指定的消息，可能消息已被清理或截断')
-    }
-
-    const targetMsg = allMessages[targetIdx]!
-    const isSidechain =
-      targetMsg.type === 'assistant' &&
-      Boolean((targetMsg as { parent_tool_use_id?: string | null }).parent_tool_use_id)
-
-    if (isSidechain) {
-      // 向前回溯，寻找最近的主线 assistant 消息（parent_tool_use_id 为空）
-      let fallbackUuid: string | undefined
-      for (let i = targetIdx - 1; i >= 0; i--) {
-        const m = allMessages[i]!
-        if (m.type !== 'assistant') continue
-        if ((m as { parent_tool_use_id?: string | null }).parent_tool_use_id) continue
-        const u = (m as { uuid?: string }).uuid
-        if (u) {
-          fallbackUuid = u
-          break
-        }
-      }
-      if (!fallbackUuid) {
-        throw new Error('选中的是子代理执行过程中的消息，且向前找不到可分叉的主对话消息')
-      }
-      console.log(
-        `[Agent 会话] fork 目标消息 ${upToMessageUuid} 属于 sub-agent，自动回溯到主线消息 ${fallbackUuid}`,
-      )
-      effectiveUpToMessageUuid = fallbackUuid
-    }
-
-    // 重新定位 effectiveUpToMessageUuid 所在消息，取其 session_id
-    // 与上面的 findLastIndex 保持一致语义（重复 uuid 时取最后一条）
-    const effectiveMsg =
-      effectiveUpToMessageUuid === upToMessageUuid
-        ? targetMsg
-        : allMessages.findLast(
-            (m) => 'uuid' in m && (m as { uuid?: string }).uuid === effectiveUpToMessageUuid,
-          )
-    const msgSessionId = (effectiveMsg as { session_id?: string } | undefined)?.session_id
-    if (msgSessionId && msgSessionId !== sourceMeta.sdkSessionId) {
-      console.log(
-        `[Agent 会话] fork 目标消息属于旧 SDK session ${msgSessionId}（当前为 ${sourceMeta.sdkSessionId}），使用消息所属 session 进行 fork`,
-      )
-      forkSourceSdkSessionId = msgSessionId
-    }
-  }
-
-  // 3. 调用 SDK 原生 forkSession
-  // process.env.CLAUDE_CONFIG_DIR 已在模块加载时设置，SDK 会自动读取
-  const sdk = await import('@anthropic-ai/claude-agent-sdk')
-  let forkResult: Awaited<ReturnType<typeof sdk.forkSession>>
-  try {
-    forkResult = await sdk.forkSession(forkSourceSdkSessionId, {
-      upToMessageId: effectiveUpToMessageUuid,
-      dir: sourceDir,
-    })
-  } catch (err) {
-    // 指定 dir 失败时，让 SDK 自动搜索所有项目目录
-    if (sourceDir) {
-      console.warn(`[Agent 会话] forkSession 指定 dir 失败，改用全局搜索:`, err)
-      forkResult = await sdk.forkSession(forkSourceSdkSessionId, {
-        upToMessageId: effectiveUpToMessageUuid,
-      })
-    } else {
-      throw err
-    }
-  }
-
-  // 3.5 校验 SDK forkSession 是否真的产生了 JSONL 文件
-  // SDK forkSession 在某些边缘场景（如源会话为 collaboration 子会话、project-hash
-  // 不匹配等）可能返回 sessionId 但实际未落盘 JSONL。若不校验，后续步骤会创建
-  // Profer 会话元数据但 SDK 侧无对应文件，导致 "No conversation found" 错误。
-  const forkJsonlPath = findSdkSessionJsonl(forkResult.sessionId)
-  if (!forkJsonlPath) {
-    throw new Error(
-      `SDK forkSession 返回了 sessionId (${forkResult.sessionId}) 但未找到对应的 JSONL 文件。` +
-      `源会话: ${sessionId}, 源 SDK session: ${forkSourceSdkSessionId}。` +
-      `这通常是 SDK 在非标准会话（如协作子会话）上 fork 时的已知问题，建议在原会话中继续工作或新建会话。`,
-    )
-  }
-  console.log(`[Agent 会话] SDK forkSession JSONL 已确认: ${forkJsonlPath}`)
-
-  // 4. 创建 Profer 新会话，立即设置 sdkSessionId
-  const forkTitle = `${sourceMeta.title} (fork)`
-  const newMeta = createAgentSession(
-    forkTitle,
-    sourceMeta.channelId,
-    sourceMeta.workspaceId,
-    undefined,
-    'claude',
-  )
-
-  updateAgentSessionMeta(newMeta.id, {
-    sdkSessionId: forkResult.sessionId,
-    forkSourceDir: sourceDir,
-    forkSourceSdkSessionId: forkSourceSdkSessionId,
-  })
-  // 同步返回值（updateAgentSessionMeta 已写入磁盘，这里让调用方拿到最新值）
-  newMeta.sdkSessionId = forkResult.sessionId
-  newMeta.forkSourceDir = sourceDir
-  newMeta.forkSourceSdkSessionId = forkSourceSdkSessionId
-
-  // 4.4-7 包装在 try-catch 中，关键步骤失败时回滚已创建的 Profer 会话记录，
-  // 避免产生孤儿条目（agent-sessions.json 有记录但无有效 SDK session 数据）。
-  try {
-    // 4.4 计算 fork 目标会话的 cwd（project = 与源会话相同的项目根），后续多个步骤需要用到
-    let destDir: string | undefined
-    let destStorageDir: string | undefined
-    if (sourceDir && sourceMeta.workspaceId) {
-      const ws = getAgentWorkspace(sourceMeta.workspaceId)
-      if (ws) {
-        destDir = resolveAgentSessionCwd(ws.slug, newMeta.id)
-        destStorageDir = getAgentSessionWorkspacePath(ws.slug, newMeta.id)
-      }
-    }
-
-    // 4.5 将 SDK session JSONL 复制到 fork 自己的 project-hash 目录
-    // SDK forkSession() 在源 cwd 的 project-hash 下创建 JSONL（如 projects/<hash-of-sourceDir>/<newId>.jsonl），
-    // 但 fork 会话的 cwd 是新的 session 目录（不同 project-hash），resume 时 SDK 会找不到。
-    // 这里直接将 JSONL 复制到 fork 目标 cwd 的 project-hash 下，让后续每轮 resume 都能直接命中。
-    // 同时把 JSONL 内容中所有源目录路径改写为目标目录路径，避免历史中的绝对路径误导 Claude
-    // 继续在源目录下读写文件。
-    if (sourceDir && destDir) {
-      // 复用 step 3.5 已确认的 JSONL 路径，避免重复扫描
-      const destProjectHash = buildForkProjectKey(destDir)
-      const sdkProjectsDir = join(getSdkConfigDir(), 'projects', destProjectHash)
-      if (!existsSync(sdkProjectsDir)) mkdirSync(sdkProjectsDir, { recursive: true })
-      const destJsonl = join(sdkProjectsDir, `${forkResult.sessionId}.jsonl`)
-      copyForkFile(forkJsonlPath, destJsonl)
-      rewritePathsInJsonlFile(destJsonl, sourceDir, destDir)
-      console.log(`[Agent 会话] 已将 SDK session JSONL 复制到 fork 目标目录并改写路径: ${destJsonl}`)
-    }
-
-    // 5. 复制源会话工作区文件到新会话目录
-    // 仅排除 .claude/（settings.json 启动时会重建）、.DS_Store、.git。
-    // .context/ 必须保留 — Profer 约定 .context/note.md、todo.md、plan/ 等是会话上下文，
-    // 如果不复制，fork 后这些参考资料会丢失或被 Claude 误回源目录读取。
-    // 源/目标必须是 storageDir：project 下两个 cwd 相同，复制 cwd 等于 cpSync(项目根, 项目根)。
-    if (sourceStorageDir && destStorageDir) {
-      const copyResult = copyForkWorkspaceFiles(sourceStorageDir, destStorageDir)
-      if (copyResult.failedCount > 0) {
-        console.warn(`[Agent 会话] Claude fork 工作区有 ${copyResult.failedCount} 个条目未复制:`, copyResult.failedPaths)
-      }
-    }
-
-    // 6. 复制截断后的 SDKMessages 到新会话的 JSONL（用于 UI 展示历史）
-    // 同时改写消息中所有源目录绝对路径为目标目录路径 — 否则 Claude 在历史里看到的所有
-    // Read/Edit/Bash 工具调用都指向源会话目录，会继续在源目录而非新 cwd 下操作文件。
-    //
-    // 注意：UI 截断点用原始 upToMessageUuid，保留用户实际看到的所有内容（包括 sub-agent
-    // 过程消息），与 SDK forkSession 用 effectiveUpToMessageUuid（主线 uuid）解耦。
-    const sourceMessages = getAgentSessionSDKMessages(sessionId)
-    let messagesToCopy: SDKMessage[]
-
-    if (upToMessageUuid) {
-      const cutIndex = sourceMessages.findIndex(
-        (m) => 'uuid' in m && (m as { uuid?: string }).uuid === upToMessageUuid,
-      )
-      messagesToCopy = cutIndex >= 0 ? sourceMessages.slice(0, cutIndex + 1) : sourceMessages
-    } else {
-      messagesToCopy = sourceMessages
-    }
-
-    if (sourceDir && destDir && messagesToCopy.length > 0) {
-      messagesToCopy = messagesToCopy.map((m) => rewritePathsInSDKMessage(m, sourceDir, destDir!))
-    }
-
-    if (messagesToCopy.length > 0) {
-      appendSDKMessages(newMeta.id, messagesToCopy)
-    }
-
-    // 7. 复制截断后的 Graph JSONL 到新会话
-    // Graph 事件存储为 {sessionId}-graph.jsonl，fork 创建新 sessionId，
-    // 不复制则新会话看不到 fork 点之前的任务图（表现：任务图空白/不跟随）。
-    copyTruncatedGraphJsonl(sessionId, newMeta.id, upToMessageUuid, sourceMessages)
-    copySettledPiHarnessEventsForFork(sessionId, newMeta.id, resolveForkTimestamp(upToMessageUuid, sourceMessages))
-
-    console.log(`[Agent 会话] 分叉会话已创建（SDK 原生 fork）: ${sourceMeta.title} → ${forkTitle} (${messagesToCopy.length} 条消息, sdkSessionId=${forkResult.sessionId})`)
-    return newMeta
-  } catch (err) {
-    // 回滚：删除已创建的 Profer 会话记录，避免孤儿条目
-    console.error(`[Agent 会话] fork 关键步骤失败，回滚会话记录 (${newMeta.id}):`, err)
-    try {
-      await deleteAgentSession(newMeta.id)
-    } catch (rollbackErr) {
-      console.error(`[Agent 会话] fork 回滚失败:`, rollbackErr)
-    }
-    throw err
   }
 }
 
@@ -3680,8 +3355,7 @@ function resolveForkTimestamp(upToMessageUuid: string | undefined, sourceMessage
 function copyTruncatedGraphJsonl(
   sourceSessionId: string,
   destSessionId: string,
-  upToMessageUuid: string | undefined,
-  sourceMessages: SDKMessage[],
+  forkTimestamp: number,
 ): void {
   try {
     const sourcePath = getAgentSessionGraphPath(sourceSessionId)
@@ -3690,17 +3364,6 @@ function copyTruncatedGraphJsonl(
     const graphContent = readFileSync(sourcePath, 'utf-8')
     const allEvents = parseEventsFromJsonl(graphContent)
     if (allEvents.length === 0) return
-
-    // 确定 fork 截止时间戳：取 fork 目标消息的 _createdAt
-    let forkTimestamp = Date.now()
-    if (upToMessageUuid) {
-      const targetMsg = sourceMessages.find(
-        (m) => 'uuid' in m && (m as { uuid?: string }).uuid === upToMessageUuid,
-      )
-      if (targetMsg && typeof (targetMsg as Record<string, unknown>)._createdAt === 'number') {
-        forkTimestamp = (targetMsg as Record<string, unknown>)._createdAt as number
-      }
-    }
 
     // 只保留 fork 点之前创建的图事件
     const truncatedEvents = allEvents.filter((e) => e.timestamp <= forkTimestamp)
@@ -4881,7 +4544,7 @@ export async function migrateProjectSessionLayouts(
         const projectMessages = join(dataDir, 'messages.jsonl')
         copyProjectSessionBlobs(session.id, projectMessages, rootPath)
 
-        if (normalizeAgentRuntime(session.agentRuntime) === 'pi' && session.sdkSessionId) {
+        if (session.agentRuntime === 'pi' && session.sdkSessionId) {
           const known = resolvePiTranscriptPath(
             session.sdkSessionId,
             session.piSessionFile,

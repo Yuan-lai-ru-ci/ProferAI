@@ -2,7 +2,7 @@ import { automationDayKey } from './automation-schedule'
 import { resolveExecutionPreferences, type ExecutionPreferences, type AgentWorkspace, type Todo } from '@profer/shared'
 import type { ActorRef, TaskAuthorization, TaskOrigin } from '@profer/agent-fabric'
 import type { AgentRuntime, AgentSessionMeta, AgentSendInput, Automation, AutomationTriggerRecord, Channel } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, isChannelEnabledForRuntime } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, isChannelEnabledForRuntime } from '@profer/shared'
 
 export interface AutomationDispatchMetadata {
   taskId: string
@@ -62,6 +62,10 @@ export function withTrustedAutomationPromptAuthor<T extends { prompt?: string; p
   return input.prompt === undefined ? fields : { ...fields, promptAuthor: trustedAuthor }
 }
 
+/**
+ * 任务与目标会话必须都是已核实的 Pi。存量缺来源字段、未知值或非 Pi 一律不放行：
+ * 默认引擎不能把旧任务或旧会话升级成新引擎，也不能换绑到新建的 Pi 会话。
+ */
 export function validateBoundAutomationSession(
   automation: Pick<Automation, 'workspaceId' | 'channelId' | 'agentRuntime' | 'presetId'>,
   session: Pick<AgentSessionMeta, 'workspaceId' | 'channelId' | 'agentRuntime' | 'presetId'> | undefined,
@@ -70,8 +74,8 @@ export function validateBoundAutomationSession(
   if (!session) return { valid: false, reason: '绑定会话不存在或不可访问' }
   if (session.workspaceId !== automation.workspaceId) return { valid: false, reason: '绑定会话工作区不匹配' }
   if (session.channelId !== automation.channelId) return { valid: false, reason: '绑定会话渠道不匹配' }
-  if ((session.agentRuntime ?? DEFAULT_AGENT_RUNTIME) !== (automation.agentRuntime ?? DEFAULT_AGENT_RUNTIME)) {
-    return { valid: false, reason: '绑定会话 Agent runtime 不匹配' }
+  if (automation.agentRuntime !== 'pi' || session.agentRuntime !== 'pi') {
+    return { valid: false, reason: '绑定会话 Agent runtime 不匹配或无核实来源' }
   }
   const effectiveSessionPresetId = session.presetId ?? (automation.presetId ? undefined : expectedPresetId)
   if (expectedPresetId && effectiveSessionPresetId !== expectedPresetId) return { valid: false, reason: '绑定会话预设不匹配' }
@@ -83,8 +87,11 @@ export function validateBoundAutomationChannel(
   session: Pick<AgentSessionMeta, 'modelId'>,
   channel: Pick<Channel, 'enabled' | 'provider' | 'agentExperimentalEnabled' | 'agentRuntimes' | 'models'> | undefined,
 ): { valid: true } | { valid: false; reason: string } {
-  const runtime = automation.agentRuntime ?? DEFAULT_AGENT_RUNTIME
-  if (!channel || !isChannelEnabledForRuntime(channel, runtime)) {
+  // 未核实来源的任务不套用当前默认引擎，也不因同模型而放行。
+  if (automation.agentRuntime !== 'pi') {
+    return { valid: false, reason: '定时任务来源未核实或不是 Pi，不能沿用旧设置执行' }
+  }
+  if (!channel || !isChannelEnabledForRuntime(channel, 'pi')) {
     return { valid: false, reason: '目标会话渠道未启用或不支持当前 Agent runtime' }
   }
   if (!session.modelId || !channel.models.some((model) => model.id === session.modelId && model.enabled)) {
@@ -135,8 +142,13 @@ export function isRecoverableAutomationTrigger(record: Pick<AutomationTriggerRec
   return record.status === 'queued' || record.status === 'blocked'
 }
 
+/**
+ * 自动化任务的执行引擎只可能是已核实的 Pi；非 Pi 或缺来源时显式拒绝（抛错），
+ * 不回落 claude，也不套用当前默认引擎。名称与返回类型保留给既有调用方。
+ */
 export function runtimeForAutomation(automation: Pick<Automation, 'agentRuntime'>): AgentRuntime {
-  return automation.agentRuntime ?? DEFAULT_AGENT_RUNTIME
+  // 缺来源与 Claude 都是无执行资格：先过历史分类，不能因请求参数缺省而被当作新建放行。
+  return assertPiExecution(automation.agentRuntime, classifyAgentHistory(automation.agentRuntime))
 }
 
 export function resolveAutomationRoute<T extends Pick<Automation, 'modelPolicy' | 'boundSessionId' | 'channelId' | 'modelId'>>(task: T, workspace?: AgentWorkspace, global?: () => ExecutionPreferences | undefined): T {

@@ -492,6 +492,7 @@ export type ErrorCode =
   // 环境 / 配置类错误（本地可修复）
   | 'windows_shell_missing'
   | 'channel_not_found'
+  | 'agent_endpoint_unconfirmed'
   | 'api_key_decrypt_failed'
   | 'runtime_unavailable'
   | 'agent_runtime_not_found'
@@ -934,7 +935,8 @@ export interface AgentSessionUiProjection {
   updatedAt: number
   channelId: string | null
   modelId: string | null
-  agentRuntime: AgentRuntime
+  /** 缺省时身份未确认，只读，不套用新建默认值。 */
+  agentRuntime?: AgentRuntime
   /** 缺省兼容旧 projection；consumer 按历史已绑定处理。 */
   agentRuntimeLocked?: boolean
   permissionMode: ProferPermissionMode
@@ -998,7 +1000,7 @@ export interface AgentSessionMeta {
   piEntryBindings?: Record<string, string>
   /** Pi entry 对应的文件检查点（回退时恢复到该 turn 之前的工作区状态）。 */
   piFileCheckpoints?: Record<string, string>
-  /** 本会话使用的 Agent runtime；历史会话缺省时按 Claude 处理。 */
+  /** 会话历史来源；缺省时须先核实原生归属，不能套用新建默认值。 */
   agentRuntime?: AgentRuntime
   /** 首次运行前为 false；历史会话缺省值按已锁定处理，避免误切换。 */
   agentRuntimeLocked?: boolean

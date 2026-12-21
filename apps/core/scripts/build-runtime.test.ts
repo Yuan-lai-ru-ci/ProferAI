@@ -32,7 +32,9 @@ test.each(['oss', 'commercial'] as const)('Core %s 实际bundle保留对应发�
 test('宿主目录保留 external Pi 与目标 Claude native', () => {
   const plan = coreBuildPlan('/tmp/core-output', 'darwin', 'arm64')
   expect(plan.executable).toBe(join(resolve('/tmp/core-output'), 'profer-core'))
-  expect(plan.nativeClaudePackage).toBe('@anthropic-ai/claude-agent-sdk-darwin-arm64')
+  expect(plan).not.toHaveProperty('nativeClaudePackage')
+  expect(plan.external).not.toContain('@anthropic-ai/claude-agent-sdk')
+  expect(plan.external).toContain('@anthropic-ai/sdk')
   expect(plan.external).toContain('@earendil-works/pi-coding-agent')
   expect(plan.external).toContain('@earendil-works/pi-ai')
 })

@@ -64,13 +64,12 @@ mock.module('./skin-manager-service', () => ({
 
 const { createAgentSession, resolveAgentSessionWriteLayout, ensureAgentSessionWriteLayout } = await import('./agent-session-manager')
 const { createElectronProductMcpCapabilities, withPiProductToolAssemblyFields } = await import('./agent-runtime-host')
-const { buildProductMcpInjectorArgs, productMcpPlanInputFromContext } = await import('./agent-runtime-product-mcp-injection')
 const { runRuntimeHeadlessEntry } = await import('./agent-runtime-entry')
 const { createPlanModeGatedCanUseTool, getAgentRuntimePlanMode } = await import('./agent-runtime-plan-mode')
 const { generateAgentGptImage, __setAgentGptImageProviderForTest } = await import('./agent-gpt-image-service')
 const { getAgentImageGenerationRecordsPath } = await import('./agent-image-generation-records')
 const { writeAgentImageOutput } = await import('./agent-image-output-service')
-const { injectAgentSkinMcpServer } = await import('./agent-skin-tools')
+const { buildPiAgentSkinTools } = await import('./agent-skin-tools')
 const { agentRuntimePolicyRuns } = await import('./agent-runtime-policy-snapshot')
 const { invalidateWorkspaceLocation } = await import('./workspace-locator')
 
@@ -190,7 +189,7 @@ async function runEntryOnce(options: {
     { onEvent: () => undefined },
     {
       resolveRunContext: () => ({
-        runtime: 'claude',
+        runtime: 'pi',
         cwd: options.cwd,
         // 刻意不提供 storageDir：验证入口自己从会话写入布局解析（agent-service 目前也只给 slug）。
         toolAssemblyContext: {
@@ -214,7 +213,7 @@ async function runEntryOnce(options: {
         })
         return {
           sessionId: options.sessionId,
-          runtime: 'claude' as const,
+          runtime: 'pi' as const,
           promise: Promise.resolve({ status: 'completed' as const }),
           stop: async () => undefined,
         }
@@ -241,7 +240,7 @@ describe('新链 project：计划模式写入白名单以 storage 计划目录�
   test('Given project 会话 When 计划模式写计划文件 Then storage plansDir 放行、项目根 .context/plan 拒绝', async () => {
     const root = makeProject('plan')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('plan session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('plan session', undefined, 'id-p1', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     expect(layout.storageDir.startsWith(join(root, '.profer', 'sessions'))).toBe(true)
     mkdirSync(layout.plansDir, { recursive: true })
@@ -262,7 +261,7 @@ describe('新链 project：计划模式写入白名单以 storage 计划目录�
 
   test('Given managed 会话 When 计划模式写计划文件 Then 白名单仍是 cwd/.context/plan（旧行为不变）', async () => {
     writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed session', undefined, 'id-default', undefined, 'pi', false)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
     mkdirSync(layout.plansDir, { recursive: true })
     const gate = await runEntryOnce({ sessionId: meta.id, workspaceId: 'id-default', workspaceSlug: 'default', cwd: layout.storageDir })
@@ -276,7 +275,7 @@ describe('新链 project：生图产物与记录落 storageDir', () => {
   test('Given project 会话 When 生图一轮 Then 能力根含 storageDir、注入上下文含 storageDir、产物与 jsonl 在 storage、项目根零污染', async () => {
     const root = makeProject('image')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('image session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('image session', undefined, 'id-p1', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('p1', meta.id)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
     const before = snapshotTree(root)
@@ -301,14 +300,7 @@ describe('新链 project：生图产物与记录落 storageDir', () => {
       agentCwd: root,
       triggeredBy: 'user' as const,
     }
-    const gptArgs = await buildProductMcpInjectorArgs('agent-gpt-image', {
-      context,
-      mcpServers: {},
-      sdk: {} as never,
-      planInput: productMcpPlanInputFromContext(context, 'claude', 'standard', [], false),
-      capabilities,
-    })
-    const gptContext = gptArgs[0] as { agentCwd: string; storageDir?: string; allowedRoots: string[] }
+    const gptContext = { ...context, storageDir: roots!.storageDir, allowedRoots: [...roots!.allowedRoots] }
     expect(gptContext.storageDir).toBe(layout.storageDir)
     expect(gptContext.allowedRoots).toContain(layout.storageDir)
 
@@ -343,7 +335,7 @@ describe('新链 project：生图产物与记录落 storageDir', () => {
 
   test('Given managed 会话 When 求图片输出根 Then 与旧链逐字一致（storageDir === cwd，不重复追加）', async () => {
     writeWorkspacesIndex([managedEntry('default')])
-    const meta = createAgentSession('managed image', undefined, 'id-default', undefined, 'claude', false)
+    const meta = createAgentSession('managed image', undefined, 'id-default', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('default', meta.id)
     const layout = resolveAgentSessionWriteLayout('default', meta.id)
     expect(layout.storageDir).toBe(dirname(layout.contextDir))
@@ -364,7 +356,7 @@ describe('新链 project：skin 参考图能读 storageDir 里的生成图', () 
   test('Given 生成图在 storage 输出目录 When create_skin 以它为壁纸 Then 授权通过且安装链路跑通', async () => {
     const root = makeProject('skin')
     writeWorkspacesIndex([projectEntry('p1', root), managedEntry('default')])
-    const meta = createAgentSession('skin session', undefined, 'id-p1', undefined, 'claude', false)
+    const meta = createAgentSession('skin session', undefined, 'id-p1', undefined, 'pi', false)
     ensureAgentSessionWriteLayout('p1', meta.id)
     const layout = resolveAgentSessionWriteLayout('p1', meta.id)
 
@@ -390,14 +382,8 @@ describe('新链 project：skin 参考图能读 storageDir 里的生成图', () 
       agentCwd: root,
       triggeredBy: 'user' as const,
     }
-    const skinArgs = await buildProductMcpInjectorArgs('agent-skin', {
-      context,
-      mcpServers: {},
-      sdk: {} as never,
-      planInput: productMcpPlanInputFromContext(context, 'claude', 'standard', [], false),
-      capabilities,
-    })
-    const skinContext = skinArgs[0] as { agentCwd: string; storageDir?: string; allowedRoots: string[]; workspaceSlug?: string }
+    const roots = capabilities['image-output-roots']!
+    const skinContext = { ...context, storageDir: roots.storageDir, allowedRoots: [...roots.allowedRoots] }
     expect(skinContext.storageDir).toBe(layout.storageDir)
 
     const wallpaperFilename = basename(generated.image.localPath)
@@ -406,20 +392,10 @@ describe('新链 project：skin 参考图能读 storageDir 里的生成图', () 
       `body { background-image: url("assets/${wallpaperFilename}"); }`,
     ].join('\n')
 
-    let handler: ((args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>) | undefined
-    const sdk = {
-      tool: (_name: string, _description: string, _parameters: unknown, nextHandler: typeof handler) => {
-        handler = nextHandler
-        return { name: _name }
-      },
-      createSdkMcpServer: (server: unknown) => server,
-    } as unknown as typeof import('@anthropic-ai/claude-agent-sdk')
-    const servers: Record<string, Record<string, unknown>> = {}
-    await injectAgentSkinMcpServer(sdk, servers, skinContext)
-    expect(Object.keys(servers)).toEqual(['agent-skin'])
-    expect(handler).toBeDefined()
-
-    const result = await handler!({
+    const sdk = await import('@earendil-works/pi-coding-agent')
+    const [skin] = buildPiAgentSkinTools(sdk, skinContext)
+    expect(skin).toBeDefined()
+    const result = await skin!.execute('fixture-skin', {
       id: 'storage-skin',
       name: 'Storage skin',
       tone: 'dark',
@@ -427,9 +403,10 @@ describe('新链 project：skin 参考图能读 storageDir 里的生成图', () 
       wallpaperPath: generated.image.localPath,
       previewPath: generated.image.localPath,
       apply: false,
-    })
-    expect(result.isError).toBeUndefined()
-    const payload = JSON.parse(result.content[0]!.text) as { ok?: boolean; wallpaper?: string }
+    }, undefined, undefined, { cwd: root } as import('@earendil-works/pi-coding-agent').ExtensionContext)
+    const first = result.content[0]
+    if (first?.type !== 'text') throw new Error('缺少皮肤安装结果')
+    const payload = JSON.parse(first.text) as { ok?: boolean; wallpaper?: string }
     expect(payload.ok).toBe(true)
     expect(payload.wallpaper).toBe(`assets/${wallpaperFilename}`)
     expect(installedSkinFolders).toHaveLength(1)

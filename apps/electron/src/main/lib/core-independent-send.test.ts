@@ -16,11 +16,16 @@ const input: AgentSendInput = {
   modelId: 'fixture-model', userMessage: 'synthetic prompt', rawUserMessage: 'display prompt', uuid: 'fixture-uuid',
 }
 
-test.each(['pi', 'claude'] as const)('independent local Core prepares a credential-free message (%s)', async agentRuntime => {
-  const prepared = await prepareIndependentCoreMessage({ ...input, agentRuntime }, {
+test.each(['pi', 'claude'] as const)('independent Core admits Pi without credentials and rejects retired history (%s)', async agentRuntime => {
+  const pending = prepareIndependentCoreMessage({ ...input, agentRuntime }, {
     async getSessionDetail(id) { expect(id).toBe(session.id); return { session: { ...session, agentRuntime }, active: false } },
     async listChannels() { return [channel] },
   }, () => {})
+  if (agentRuntime === 'claude') {
+    await expect(pending).rejects.toThrow('仅可查看或导出')
+    return
+  }
+  const prepared = await pending
   expect(prepared).toMatchObject({ channelId: channel.id, modelId: 'fixture-model', uuid: input.uuid, rawUserMessage: input.rawUserMessage })
   expect(prepared).not.toHaveProperty('credentials')
   expect(prepared.context?.trigger.id).toBe(`message:${session.id}:${input.uuid}`)

@@ -25,7 +25,7 @@ import {
   toTranscript,
   type TranscriptTurn,
 } from '@profer/session-core'
-import { HANDOFF_DOCUMENT_PROMPT, normalizeAgentRuntime, type AgentSessionHandoffResult, type AgentSessionMeta } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, HANDOFF_DOCUMENT_PROMPT, type AgentSessionHandoffResult, type AgentSessionMeta } from '@profer/shared'
 import { getAgentHandoffDir } from './config-paths'
 import { runRegisteredHeadlessAgent } from './agent-headless-runner-registry'
 import {
@@ -188,6 +188,8 @@ function inheritExecutionContext(source: AgentSessionMeta) {
 export async function createHandoffSession(sessionId: string): Promise<AgentSessionHandoffResult> {
   const meta = getAgentSessionMeta(sessionId)
   if (!meta) throw new Error(`Agent 会话不存在: ${sessionId}`)
+  // 只有可执行的 Pi 源会话才能起模型撰写；旧引擎/未知来源历史只读，不能沿用旧引擎新建会话。
+  assertPiExecution(undefined, classifyAgentHistory(meta.agentRuntime))
 
   const agentBody = await generateDocumentWithAgent(meta)
   const document: HandoffDocument = agentBody
@@ -203,7 +205,7 @@ export async function createHandoffSession(sessionId: string): Promise<AgentSess
     meta.channelId,
     meta.workspaceId,
     meta.modelId,
-    normalizeAgentRuntime(meta.agentRuntime),
+    'pi',
     false,
     meta.presetId,
   )

@@ -2,8 +2,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { groupIntoTurns, renderTranscriptMarkdown, selectTurns, toTranscript, type TranscriptTurn } from '../../../packages/session-core/src/index'
 import {
+  assertPiExecution,
+  classifyAgentHistory,
   HANDOFF_DOCUMENT_PROMPT,
-  normalizeAgentRuntime,
   type AgentSessionHandoffResult,
   type AgentSessionMeta,
   type SDKMessage,
@@ -97,6 +98,12 @@ export function createCoreSessionHandoff(ports: {
   async function handoff(sessionId: string): Promise<AgentSessionHandoffResult> {
     const source = ports.getMeta(sessionId)
     if (!source || !source.workspaceId) throw new Error('SESSION_NOT_FOUND')
+    // 只有可执行的 Pi 源会话才能起模型撰写；旧引擎/未知来源历史仍可导出，但交接不得复用旧引擎或沿用旧渠道模型。
+    try {
+      assertPiExecution(undefined, classifyAgentHistory(source.agentRuntime))
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : '此历史会话仅可查看或导出。请新建 Pi 会话继续。')
+    }
     let body: string | null = null
     // 没有可用渠道时直接走转录兜底；模型撰写失败也绝不阻塞交接按钮。
     if (source.channelId) {
@@ -123,7 +130,7 @@ export function createCoreSessionHandoff(ports: {
     const created = ports.createSession({
       title: buildHandoffTitle(source.title),
       channelId: source.channelId, modelId: source.modelId, workspaceId: source.workspaceId,
-      runtime: normalizeAgentRuntime(source.agentRuntime), presetId: source.presetId,
+      runtime: 'pi', presetId: source.presetId,
     })
     const patch: Partial<AgentSessionMeta> = {}
     if (source.permissionMode !== undefined) patch.permissionMode = source.permissionMode

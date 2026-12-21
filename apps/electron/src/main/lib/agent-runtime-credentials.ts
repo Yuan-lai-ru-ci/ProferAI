@@ -1,5 +1,5 @@
 import type { AgentRuntime, Channel, CodexOAuthCredentials, ProviderType, XaiApiProtocol, XaiOAuthCredentials } from '@profer/shared'
-import { DEFAULT_AGENT_RUNTIME, PROVIDER_DEFAULT_URLS, resolveXaiCredentialMode } from '@profer/shared'
+import { assertPiExecution, DEFAULT_AGENT_RUNTIME, PROVIDER_DEFAULT_URLS, resolveXaiCredentialMode } from '@profer/shared'
 import { resolveEditionBearerToken } from '@profer/edition-contract'
 import { decryptApiKey, persistCodexOAuthCredentials, persistXaiOAuthCredentials, resolveChannelAgentBaseUrl, resolveCodexOAuthCredentials, resolveXaiOAuthCredentials } from './channel-manager'
 import { editionProviders } from './edition'
@@ -25,18 +25,19 @@ export interface ResolvedRuntimeCredentials {
 
 export type ResolveRuntimeCredentialsResult =
   | { ok: true; credentials: ResolvedRuntimeCredentials }
-  | { ok: false; code: 'token_expired' | 'api_key_decrypt_failed' | 'channel_not_found' }
+  | { ok: false; code: 'token_expired' | 'api_key_decrypt_failed' | 'channel_not_found' | 'agent_endpoint_unconfirmed' }
 
 /** Pi 协议由其模型注册层决定；Claude 的独立端点不能覆盖 OpenAI/Google 请求。 */
-function resolveRuntimeBaseUrl(channel: Pick<Channel, 'provider' | 'baseUrl' | 'agentBaseUrl'>, runtime: AgentRuntime): string | undefined {
-  if (runtime === 'claude') return resolveChannelAgentBaseUrl(channel)
+function resolveRuntimeBaseUrl(channel: Pick<Channel, 'provider' | 'baseUrl' | 'agentBaseUrl'>): string | undefined {
   const nativeBaseUrl = channel.baseUrl?.trim() || PROVIDER_DEFAULT_URLS[channel.provider]
-  if (channel.provider === 'deepseek' || channel.provider === 'ollama' || channel.provider === 'xai'
-    || channel.provider === 'openai-codex'
+  // 按真实协议（provider + 端点形态）判定与探测同源：Anthropic 协议渠道可吃显式 agentBaseUrl，
+  // 其余协议直接用原生 baseUrl；xAI / Codex 订阅永远不走 Agent 地址。
+  // 未配置显式 agentBaseUrl 时保留既有按协议的原生/推导分支（本地 Ollama 去 /v1 与 Pi 规范化等价）。
+  if (channel.provider === 'xai' || channel.provider === 'openai-codex'
     || normalizePiApi(channel.provider, nativeBaseUrl) !== 'anthropic-messages') {
     return nativeBaseUrl
   }
-  return resolveChannelAgentBaseUrl(channel)
+  return channel.agentBaseUrl?.trim() ? resolveChannelAgentBaseUrl(channel) : nativeBaseUrl
 }
 
 /**
@@ -44,9 +45,10 @@ function resolveRuntimeBaseUrl(channel: Pick<Channel, 'provider' | 'baseUrl' | '
  * 渠道存在性/启用性仍由 Orchestrator 的既有 preflight 负责，避免改变产品错误优先级。
  */
 export async function resolveRuntimeCredentials(
-  channel: Pick<Channel, 'id' | 'provider' | 'baseUrl' | 'agentBaseUrl' | 'credentialMode' | 'apiProtocol' | 'directDataPlane'>,
+  channel: Pick<Channel, 'id' | 'provider' | 'baseUrl' | 'agentBaseUrl' | 'confirmedPiAgentBaseUrl' | 'serverManaged' | 'credentialMode' | 'apiProtocol' | 'directDataPlane'>,
   runtime: AgentRuntime = DEFAULT_AGENT_RUNTIME,
 ): Promise<ResolveRuntimeCredentialsResult> {
+  assertPiExecution(runtime)
   // 发行版切换：另一个发行版残留的渠道在当前版本里不可见（开源版里没有代管通道）。
   // 必须在这里拦住：它的 baseUrl 为空，往下会回落到厂商默认地址，用不属于该厂商的
   // 凭据去打真实接口，报一个和用户配置毫无关系的认证错误。
@@ -57,7 +59,14 @@ export async function resolveRuntimeCredentials(
   const forceBearerAuth = editionProviders.credentials.shouldUseBearerAuth(channel)
 
   const useDirectDataPlane = forceBearerAuth && channel.directDataPlane === true
-  const baseUrl = resolveRuntimeBaseUrl(channel, runtime)
+  const baseUrl = resolveRuntimeBaseUrl(channel)
+  // 比较实际执行端点，而非仅看有没有填 B。原生协议仍走 A；托管路由由发行版决定。
+  const main = channel.baseUrl?.trim()
+  if (!forceBearerAuth && !channel.serverManaged && main && baseUrl && channel.agentBaseUrl?.trim()
+    && baseUrl.replace(/\/+$/, '') !== main.replace(/\/+$/, '')
+    && channel.confirmedPiAgentBaseUrl !== baseUrl) {
+    return { ok: false, code: 'agent_endpoint_unconfirmed' }
+  }
 
   if (forceBearerAuth) {
     if (useDirectDataPlane) {

@@ -2,9 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import type { AgentRuntimeQuery } from '@profer/agent-runtime'
 import type { SDKMessage } from '@profer/shared'
 
-mock.module('../agent-sdk-env', () => ({ buildAgentSdkEnv: async () => ({}) }))
 mock.module('../agent-runtime-env-host', () => ({ resolveHostAgentRuntimeEnv: async () => undefined }))
-mock.module('../agent-sdk-cli-path', () => ({ resolveSDKCliPath: () => '/fixture/cli' }))
 mock.module('../config-paths', () => ({ getPiTranscriptDirForSession: () => '/fixture/transcripts', getSdkConfigDir: () => '/fixture/config' }))
 mock.module('../agent-workspace-manager', () => ({ getAgentWorkspace: () => undefined, getWorkspaceAutoMemoryDir: () => '/fixture/memory' }))
 mock.module('../agent-session-manager', () => ({ resolveAgentSessionWriteLayout: (slug: string) => {
@@ -18,7 +16,7 @@ const { createElectronProviderQueryPreparation } = await import('../agent-runtim
 const { fileWriteChips } = await import('../agent-file-write-chips')
 
 describe('provider chip-only 观察接线', () => {
-  for (const runtime of ['claude', 'pi'] as const) {
+  for (const runtime of ['pi'] as const) {
     test(`${runtime}: 展示增强不让布局缺失的查询失败`, async () => {
       const result = await createElectronProviderQueryPreparation({
         resolveRuntimeEnv: async () => ({ env: {}, shellKind: 'posix', shellPath: '/bin/bash' }),
@@ -70,4 +68,18 @@ describe('provider chip-only 观察接线', () => {
       fileWriteChips.dropSession(sessionId)
     })
   }
+
+  test('claude: 退役引擎的 provider preparation 被拒绝，不写 chip', async () => {
+    const record: unknown[] = []
+    const query = {
+      sessionId: 'legacy-claude', runtime: 'claude', prompt: 'hi', cwd: '/fixture/project',
+      metadata: { shadowLedger: { push: (fact: unknown) => record.push(fact) } },
+    } as AgentRuntimeQuery
+    await expect(createElectronProviderQueryPreparation({
+      resolveRuntimeEnv: async () => ({ env: {}, shellKind: 'posix', shellPath: '/bin/bash' }),
+    }).prepare(query, {
+      credentials: { apiKey: 'fake', baseUrl: undefined, provider: 'anthropic', forceBearerAuth: false },
+    }, new AbortController().signal)).rejects.toThrow('不支持指定的执行引擎')
+    expect(record).toEqual([])
+  })
 })

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { isChannelEnabledForRuntime, resolveAgentRuntimeChannelConflict, resolveRunInitiator, normalizeAgentRuntime, AgentSessionRuntimeMismatchError } from '@profer/shared'
+import { isChannelEnabledForRuntime, resolveAgentRuntimeChannelConflict, resolveRunInitiator, normalizeAgentRuntime, AgentSessionRuntimeMismatchError, AgentExecutionRejectedError, assertPiExecution, classifyAgentHistory } from '@profer/shared'
 import { buildAgentSessionUiProjection } from './agent-session-ui-projection'
 import type { AgentSessionMeta, AgentWorkspace, AgentMessage, AgentSendInput, AgentStreamPayload, SDKMessage } from '@profer/shared'
 import type { AgentOrchestrator, SessionCallbacks } from './agent-orchestrator'
@@ -72,6 +72,8 @@ function serviceFixture(sendMessage: (input: AgentSendInput, callbacks: SessionC
     localAgentWindows: () => [webContents],
     invalidateAgentActivity: (_windows: unknown, id: string) => invalidations.push(id),
     orchestrator: { sendMessage, isActive, checkEntryGuards: () => undefined },
+    // 真实 runAgent 入口先做 Pi 执行准入（原始请求值 + 存量历史分类）。
+    assertPiExecution, classifyAgentHistory,
     usageRecorder: { begin: () => {}, finish: () => {}, observe: () => {} },
     isIndependentLocalCore: () => false,
     shouldUseLocalCorePi: () => false,
@@ -99,7 +101,9 @@ function serviceFixture(sendMessage: (input: AgentSendInput, callbacks: SessionC
     eventBus: { emit: (_id: string, payload: AgentStreamPayload) => events.push(payload) },
     runtimeContextStore: { clear() {} },
     preserveCompletedBacklog() {},
-    AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError,
+    // 真实 runAgent 入口先做 Pi 执行准入：显式 Claude 在取得 owner 前就以 AgentExecutionRejectedError 拒绝，
+    // 编排器抛出的内核不匹配不会到达；两种具名拒绝都不得广播假终态或清 backlog。
+    AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError, AgentExecutionRejectedError,
     serializeErrorDetail: String,
     AGENT_IPC_CHANNELS: {},
     console: quietConsole,
@@ -110,13 +114,18 @@ function serviceFixture(sendMessage: (input: AgentSendInput, callbacks: SessionC
 test('桌面与 headless 的内核不匹配拒绝不广播假终态，也不清除已有 backlog', async () => {
   const outcomes: RunOutcome[] = []
   const h = serviceFixture(async () => { throw new AgentSessionRuntimeMismatchError('pi', 'claude') }, () => true)
-  await expect(h.run({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'claude', onRunOutcome: outcome => outcomes.push(outcome) })).rejects.toBeInstanceOf(AgentSessionRuntimeMismatchError)
+  const rejection = await h.run({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'claude', modelId: 'pi-fixture-model', onRunOutcome: outcome => outcomes.push(outcome) }).then(() => undefined, (reason: unknown) => reason)
+  // runAgent 入口的 Pi 准入先于编排器：显式 Claude 以执行准入拒绝；编排器层的内核不匹配也被具名透传。
+  expect(rejection).toBeInstanceOf(AgentExecutionRejectedError)
+  const mismatch = await h.run({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'pi', modelId: 'pi-fixture-model', onRunOutcome: outcome => outcomes.push(outcome) }).then(() => undefined, (reason: unknown) => reason)
+  expect(mismatch).toBeInstanceOf(AgentSessionRuntimeMismatchError)
   expect(h.events).toEqual([])
   expect(outcomes).toEqual([])
 
   const events: AgentStreamPayload[] = []
   const backlog = new Map([['session', [{ kind: 'sdk_message' }]]])
   const notifications: string[] = []
+  const conflict = new AgentSessionRuntimeMismatchError('pi', 'claude')
   const source = `${activeSessionHelpersSource}\n${unreadPolicyHelpersSource}\n${headlessGateSource}\n${serviceSlice('runAgentHeadless', 'export async function runAgentHeadless(', '// headless run 的渲染进程 completion')}`
   const headless = compile<(input: AgentSendInput, callbacks: { onError: () => void; onComplete: () => void; onTitleUpdated: () => void }) => Promise<void>>(source, 'runAgentHeadless', {
     localAgentWindows: () => [],
@@ -124,7 +133,9 @@ test('桌面与 headless 的内核不匹配拒绝不广播假终态，也不清�
     getSessionWebContents: () => null,
     normalizeHeadlessSendInput,
     resolveRunInitiator,
-    orchestrator: { isActive: () => true, sendMessage: async () => { throw new AgentSessionRuntimeMismatchError('pi', 'claude') } },
+    // 真实 runAgentHeadless 入口同样先过 Pi 执行准入。
+    assertPiExecution, classifyAgentHistory,
+    orchestrator: { isActive: () => true, sendMessage: async () => { throw conflict } },
     usageRecorder: { begin: () => {}, finish: () => {}, observe: () => {} },
     isIndependentLocalCore: () => false,
     shouldUseLocalCorePi: () => false,
@@ -133,7 +144,7 @@ test('桌面与 headless 的内核不匹配拒绝不广播假终态，也不清�
     runtimeCoordinator: { isRunning: () => false },
     activeStreamEventBacklogs: backlog,
     completedStreamEventBacklogs: new Map(),
-    AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError,
+    AgentRunAlreadyActiveError, AgentSessionRuntimeMismatchError, AgentExecutionRejectedError,
     eventBus: { emit: (_id: string, payload: AgentStreamPayload) => events.push(payload) },
     runtimeContextStore: { clear: () => notifications.push('clear') },
     sessionWebContents: new Map(), preserveCompletedBacklog: () => notifications.push('preserve'),
@@ -151,14 +162,20 @@ test('桌面与 headless 的内核不匹配拒绝不广播假终态，也不清�
     runAgentRuntimeHeadless: () => { throw new Error('fixture 未覆盖 runtime headless 分支：PROFER_RUNTIME_HEADLESS 必须保持未开启') },
     console: quietConsole,
   })
-  await expect(headless({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'claude' }, {
+  const headlessRejection = await headless({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'claude', modelId: 'pi-fixture-model' }, {
     onError: () => notifications.push('error'), onComplete: () => notifications.push('complete'), onTitleUpdated() {},
-  })).rejects.toBeInstanceOf(AgentSessionRuntimeMismatchError)
+  }).then(() => undefined, (reason: unknown) => reason)
+  // 旧链入口现在先过 Pi 执行准入：显式 Claude 在取得 owner 前就以 AgentExecutionRejectedError 拒绝，
+  // 编排器抛出的内核不匹配不会到达；两种具名拒绝都不得广播假终态或清 backlog。
+  expect(headlessRejection).toBeInstanceOf(AgentExecutionRejectedError)
+  const conflictReached = await headless({ sessionId: 'session', channelId: 'channel', userMessage: 'late', agentRuntime: 'pi', modelId: 'pi-fixture-model' }, {
+    onError: () => notifications.push('error'), onComplete: () => notifications.push('complete'), onTitleUpdated() {},
+  }).then(() => undefined, (reason: unknown) => reason)
+  expect(conflictReached).toBe(conflict)
   expect(events).toEqual([])
   expect(notifications).toEqual([])
   expect(backlog.get('session')).toHaveLength(1)
 })
-
 interface ShadowTurnHooks {
   /** 返回 undefined = 不需要等待（常见路径），编排器据此保持同步时序。 */
   begin(workspaceId: string | undefined): Promise<void> | undefined
@@ -192,6 +209,8 @@ function ownerFixture(
     registerCollaborationEventBus() {}, setHeadlessAgentRunner() {}, setAgentStopper() {},
     getRuntimeStatus: () => null,
     normalizeAgentRuntime,
+    // 执行准入用共享真实实现：旧链入口同样只允许 Pi，拒绝发生在 claim 之前。
+    assertPiExecution, classifyAgentHistory, AgentExecutionRejectedError,
     // 工作区守卫在类外定义（与 agent-service 共用）：本 fixture 的会话/输入都没有 workspaceId，
     // 因此只需注入「无工作区 → undefined」的等价实现；真实守卫行为由 agent-run-workspace-guard.test.ts 覆盖。
     requireAgentRunWorkspace: () => runWorkspace,
@@ -268,12 +287,15 @@ function ownerFixture(
     ports,
   )
   const callbacks: SessionCallbacks = { onError() {}, onComplete() {}, onTitleUpdated() {} }
-  const input: AgentSendInput = { sessionId: 'session', channelId: 'channel', userMessage: '', triggeredBy: 'goal', goalRunId: 'goal-run-1' }
+  // 旧编排器 sendMessage 已改为在 claim 前做 Pi 执行准入（含显式模型绑定）：
+  // 本 fixture 的会话台账/凭证桩只覆盖准入后的生命周期，默认提供显式 Pi 模型。
+  const input: AgentSendInput = { sessionId: 'session', channelId: 'channel', modelId: 'pi-fixture-model', userMessage: '', triggeredBy: 'goal', goalRunId: 'goal-run-1' }
   return { instance, input, credentials, callbacks, aborted, events, bindingCalls, permissionCleanup, getSession: () => session, failBinding: () => { bindingFailure = true }, failRouting: () => { routingFailure = true } }
 }
 
 describe('旧编排器持久 Run 生命周期', () => {
-  test.each(['pi', 'claude'] as const)('%s claim 后同步 queued，preflight 失败仅 finish 一次且无 startedAt', async runtime => {
+  test('pi claim 后同步 queued，preflight 失败仅 finish 一次且无 startedAt', async () => {
+    const runtime = 'pi' as const
     const port = createInMemoryRunLedgerPort()
     const ledger = new AgentRunLedger(port)
     let finishes = 0
@@ -339,7 +361,7 @@ test('run finally 清 turn pending，不清除会话白名单', async () => {
   expect(h.permissionCleanup).toEqual(['pending:session'])
 })
 
-for (const runtime of ['claude', 'pi'] as const) {
+for (const runtime of ['pi'] as const) {
   describe(`${runtime} Goal bridge`, () => {
     test('正常上下文传递 input，完整 runtime 消息回调不依赖 isolatedRuntimeSession', async () => {
       const messages = [
@@ -424,7 +446,7 @@ for (const runtime of ['claude', 'pi'] as const) {
 
 describe('会话内核绑定与 owner 顺序', () => {
   const meta = (runtime: 'claude' | 'pi'): AgentSessionMeta => ({ id: 'session', title: 'empty', agentRuntime: runtime, agentRuntimeLocked: false, createdAt: 1, updatedAt: 1 })
-  test.each(['claude', 'pi'] as const)('%s 首次请求在凭证 await 前固定，失败和停止不解锁', async (runtime) => {
+  test.each(['pi'] as const)('%s 首次请求在凭证 await 前固定，失败和停止不解锁', async (runtime) => {
     const f = ownerFixture(meta(runtime))
     const run = f.instance.sendMessage({ ...f.input, agentRuntime: runtime }, f.callbacks)
     expect(f.instance.isActive('session')).toBe(true)
@@ -437,15 +459,18 @@ describe('会话内核绑定与 owner 顺序', () => {
     expect(f.getSession()?.agentRuntimeLocked).toBe(true)
     expect(f.instance.isActive('session')).toBe(false)
   })
-  test.each(['claude', 'pi'] as const)('%s headless 请求不能覆盖会话内核，也不能释放已有 owner', async (runtime) => {
+  test.each(['pi'] as const)('%s headless 请求不能覆盖会话内核，也不能释放已有 owner', async (runtime) => {
     const f = ownerFixture(meta(runtime))
     const other = runtime === 'pi' ? 'claude' : 'pi'
-    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: other }, f.callbacks)).rejects.toThrow('AGENT_SESSION_RUNTIME_MISMATCH')
+    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: other }, f.callbacks)).rejects.toBeInstanceOf(AgentExecutionRejectedError)
     expect(f.bindingCalls).toEqual([])
     expect(f.events).toEqual([])
     expect(f.instance.isActive('session')).toBe(false)
     const owner = f.instance.sendMessage({ ...f.input, agentRuntime: runtime }, f.callbacks)
-    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: other }, f.callbacks)).rejects.toThrow('AGENT_SESSION_RUNTIME_MISMATCH')
+    // 旧链入口的 Pi 准入先于 owner 检查：显式 Claude（含“另一内核”请求）先以执行准入拒绝；
+    // 请求与已绑定 Pi 一致而 owner 被占用时，仍由共享登记表拒绝为并发。
+    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: other }, f.callbacks)).rejects.toBeInstanceOf(AgentExecutionRejectedError)
+    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: runtime }, f.callbacks)).rejects.toBeInstanceOf(AgentRunAlreadyActiveError)
     expect(f.instance.isActive('session')).toBe(true)
     f.credentials.resolve({ ok: false, code: 'token_expired' })
     await owner
@@ -459,6 +484,79 @@ describe('会话内核绑定与 owner 顺序', () => {
     expect(f.instance.isGoalRunActive('session')).toBe(false)
     expect(f.getSession()?.agentRuntimeLocked).toBe(false)
     expect(f.events.some((event) => event.kind === 'session_projection')).toBe(false)
+  })
+})
+
+describe('旧链执行准入（仅 Pi）', () => {
+  const meta = (runtime: 'claude' | 'pi'): AgentSessionMeta => ({ id: 'session', title: 'empty', channelId: 'channel', agentRuntime: runtime, agentRuntimeLocked: false, createdAt: 1, updatedAt: 1 })
+  const admissionInput = (extra: Partial<AgentSendInput> = {}): AgentSendInput => ({ sessionId: 'session', channelId: 'channel', userMessage: 'hi', modelId: 'pi-model', ...extra })
+  // 旧链 sendMessage 的 Pi 准入语义（与 runtime coordinator 对齐）：
+  // 请求缺省按「新建 Pi 请求」处理（等于 Pi），存量缺省才是只读历史（不准入）。
+  // 缺失模型（无输入模型且无历史模型）由编排器在 claim 前另以 AgentExecutionRejectedError 拒绝。
+  test.each([
+    { requested: 'claude', bound: undefined },
+    { requested: 'claude', bound: 'pi' as const },
+    { requested: undefined, bound: 'claude' as const },
+    { requested: undefined, bound: 'legacy' as unknown as 'claude' },
+  ])('Given 请求 $requested / 存量 $bound When 旧链 sendMessage Then 取得 owner 前抛 AgentExecutionRejectedError，不落盘不发终态', async ({ requested, bound }) => {
+    const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+    const session = bound === undefined ? undefined : { ...meta('pi'), channelId: 'channel', agentRuntime: bound }
+    const f = ownerFixture(session, ledger)
+    const completions: Array<Parameters<SessionCallbacks['onComplete']>[1]> = []
+    const errors: string[] = []
+    const callbacks: SessionCallbacks = { onError: (message) => { errors.push(message) }, onComplete: (_messages, opts) => { completions.push(opts) }, onTitleUpdated() {} }
+    const input = admissionInput(requested === undefined ? {} : { agentRuntime: requested as AgentSendInput['agentRuntime'] })
+    const rejection = await f.instance.sendMessage(input, callbacks).then(() => undefined, (reason: unknown) => reason)
+    expect(rejection).toBeInstanceOf(AgentExecutionRejectedError)
+    expect((rejection as AgentExecutionRejectedError).code).toBe('AGENT_EXECUTION_REJECTED')
+    expect(f.instance.isActive('session')).toBe(false)
+    expect(f.instance.isGoalRunActive('session', 'goal-run-1')).toBe(false)
+    expect({ runs: ledger.list().length, events: f.events.length, completions: completions.length, errors }).toEqual({ runs: 0, events: 0, completions: 0, errors: [] })
+  })
+  test('Given 显式 Pi 且存量 Pi/无存量 When 旧链 sendMessage Then 进入既有 preflight（凭证失败仅 finish 一次）', async () => {
+    for (const session of [undefined, meta('pi')]) {
+      const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+      const f = ownerFixture(session, ledger)
+      const run = f.instance.sendMessage(admissionInput({ agentRuntime: 'pi' }), f.callbacks)
+      expect(ledger.list()).toHaveLength(1)
+      f.credentials.resolve({ ok: false, code: 'token_expired' })
+      await run
+      expect(ledger.list()[0]!.status).toBe('failed')
+    }
+  })
+  test('Given 显式 Pi 但未提供模型且无历史模型 When 旧链 sendMessage Then 取得 owner 前抛 AgentExecutionRejectedError', async () => {
+    const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+    const f = ownerFixture(undefined, ledger)
+    const rejection = await f.instance.sendMessage({ sessionId: 'session', channelId: 'channel', userMessage: 'hi', agentRuntime: 'pi' }, f.callbacks).then(() => undefined, (reason: unknown) => reason)
+    expect(rejection).toBeInstanceOf(AgentExecutionRejectedError)
+    expect(f.instance.isActive('session')).toBe(false)
+    expect(ledger.list()).toHaveLength(0)
+  })
+  test('Given 显式 Pi 未带模型但历史会话已绑定模型 When 旧链 sendMessage Then 沿用历史模型进入 preflight', async () => {
+    const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+    const f = ownerFixture({ ...meta('pi'), channelId: 'channel', modelId: 'pi-history-model' }, ledger)
+    const run = f.instance.sendMessage({ sessionId: 'session', channelId: 'channel', userMessage: 'hi', agentRuntime: 'pi' }, f.callbacks)
+    expect(ledger.list()).toHaveLength(1)
+    f.credentials.resolve({ ok: false, code: 'token_expired' })
+    await run
+    expect(ledger.list()[0]!.status).toBe('failed')
+  })
+  test('Given 请求省略引擎且省略模型但存量 Pi 已绑定模型 When 旧链 sendMessage Then 沿用存量模型进入 preflight', async () => {
+    const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+    const f = ownerFixture({ ...meta('pi'), modelId: 'pi-history-model' }, ledger)
+    const run = f.instance.sendMessage({ sessionId: 'session', channelId: 'channel', userMessage: 'hi' }, f.callbacks)
+    expect(ledger.list()).toHaveLength(1)
+    f.credentials.resolve({ ok: false, code: 'token_expired' })
+    await run
+    expect(ledger.list()[0]!.status).toBe('failed')
+  })
+  test('Given 请求省略引擎且存量 Pi 的模型绑定在另一渠道 While 请求切了渠道 Then 取得 owner 前以执行准入拒绝', async () => {
+    const ledger = new AgentRunLedger(createInMemoryRunLedgerPort())
+    const f = ownerFixture({ ...meta('pi'), channelId: 'channel-a', modelId: 'pi-history-model' }, ledger)
+    const rejection = await f.instance.sendMessage({ sessionId: 'session', channelId: 'channel-b', userMessage: 'hi' }, f.callbacks).then(() => undefined, (reason: unknown) => reason)
+    expect(rejection).toBeInstanceOf(AgentExecutionRejectedError)
+    expect(f.instance.isActive('session')).toBe(false)
+    expect(ledger.list()).toHaveLength(0)
   })
 })
 
@@ -553,7 +651,7 @@ describe('Shadow Git turn 边界（Phase 1）', () => {
       end: (id) => { calls.push(`end:${id}`) },
     }
     const f = ownerFixture({ id: 'session', title: 't', agentRuntime: 'pi', agentRuntimeLocked: false, createdAt: 1, updatedAt: 1 }, undefined, hooks, workspace)
-    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: 'claude' }, f.callbacks)).rejects.toThrow('AGENT_SESSION_RUNTIME_MISMATCH')
+    await expect(f.instance.sendMessage({ ...f.input, agentRuntime: 'claude' }, f.callbacks)).rejects.toBeInstanceOf(AgentExecutionRejectedError)
     expect(calls).toEqual([])
   })
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { AGENT_IPC_CHANNELS, turnResourceOptions } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, turnResourceOptions } from '@profer/shared'
 
 const source = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
 
@@ -20,8 +20,9 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
   for (const stale of [false, true]) {
     const sent: unknown[] = []
     let generation = 1
+    let history: string | undefined = 'pi'
     const client = {
-      listSessions: async () => { if (stale) generation++; return [{ id: 'session', agentRuntime: 'pi' }] },
+      listSessions: async () => { if (stale) generation++; return [{ id: 'session', agentRuntime: history }] },
       sendMessage: async (...args: unknown[]) => {
         const guard = args[3]
         if (typeof guard !== 'function') throw new Error('缺少目标保护')
@@ -31,7 +32,7 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
     }
     let invoke: ((event: object, input: object) => Promise<void>) | undefined
     const dependencies = {
-      AGENT_IPC_CHANNELS, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
+      AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
       getActiveCoreClient: () => client, getCoreTargetGeneration: () => generation, currentCoreId: () => 'linux',
       parseCoreSessionId: () => ({ coreId: 'linux', sessionId: 'session' }),
       registerWebContents() {}, randomUUID: () => 'fixture-uuid',
@@ -46,6 +47,14 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
       await expect(invoke({ sender: {} }, { ...origin, sessionId: 'core:linux:session', userMessage: 'fixture', skipGoalOnce: true })).rejects.toThrow('手动发送')
     }
     expect(sent).toEqual([])
+    if (!stale) {
+      for (history of ['claude', undefined, 'future']) {
+        await expect(invoke({ sender: {} }, { sessionId: 'core:linux:session', agentRuntime: 'pi', userMessage: 'no' })).rejects.toThrow('新建 Pi')
+      }
+      history = 'pi'
+      await expect(invoke({ sender: {} }, { sessionId: 'core:linux:session', agentRuntime: 'claude', userMessage: 'no' })).rejects.toThrow('Pi')
+      expect(sent).toEqual([])
+    }
     const promise = invoke({ sender: {} }, { sessionId: 'core:linux:session', channelId: 'chosen-channel', modelId: 'chosen-model', userMessage: 'fixture', rawUserMessage: 'raw', startedAt: 123, skipUserMcpOnce: true })
     if (stale) { await expect(promise).rejects.toThrow('Core'); expect(sent).toEqual([]) }
     else {
@@ -64,7 +73,7 @@ test('本机直跑发送保留本机会话 ID，走桌面协调链而非 Core', 
   let invoke: ((event: object, input: object) => Promise<void>) | undefined
   let coordinated: object | undefined
   const deps = {
-    AGENT_IPC_CHANNELS, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
+    AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'local',
     normalizeUserSendInput: (value: object) => value,
     isLocalCoreEnabled: () => false, getLocalCoreClient: () => null,
     goalProposalInputFor: () => undefined,

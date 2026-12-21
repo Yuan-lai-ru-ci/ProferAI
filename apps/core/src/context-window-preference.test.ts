@@ -6,7 +6,6 @@ import { PiAgentAdapter, type PiAgentQueryOptions } from '@profer/agent-provider
 import type { SDKMessage } from '@profer/shared'
 import { createCoreAgentRuntime } from './runtime'
 import { createCoreContextUsageStore } from './context-usage'
-import { createClaudeSdkDouble } from '../../../packages/agent-provider-claude/test-hosts/claude-sdk-double'
 
 function assistant(input: PiAgentQueryOptions): SDKMessage {
   return {
@@ -84,27 +83,30 @@ test('Core 读数保存运行时注册窗口，而不是模型名推断的兜底
   }
 })
 
-// 真实故障：Core 的 Claude 链路既不下发会话模型，也不注入 1M beta，会话一律按 200K 跑。
-test('Core Claude 查询下发会话模型与 1M beta', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'profer-core-context-window-claude-'))
-  const sdk = createClaudeSdkDouble()
+// 单引擎后：同一组合仍由 Pi 真实装配下发到 provider；显式 Claude 历史不再获得执行机会。
+test('Core Pi 查询下发 Claude 模型与 1M 偏好；显式 Claude 会话在 provider 前拒绝', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'profer-core-context-window-pi-1m-'))
+  const { capturePiQueries, importClaudeHistory } = await import('./pi-query-fixture')
+  const capture = capturePiQueries()
   const runtime = createCoreAgentRuntime({ host: '127.0.0.1', port: 0, configDir: root, workspaceRoot: join(root, 'workspaces'),
     channels: [{ id: 'offline', name: 'offline', provider: 'anthropic', apiKey: 'unused',
       models: [{ id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', enabled: true, context1m: true }] }],
-  }, { claude: { sdkLoader: async () => sdk.module, spawnProcess: sdk.spawnProcess } })
+  })
   try {
-    const session = runtime.sessions.create({ workspaceId: (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id,
-      title: 'claude context window', runtime: 'claude', channelId: 'offline', modelId: 'claude-sonnet-4-5' })
-    const before = sdk.state.options
-    const handle = runtime.coordinator.run(runtime.createQuery(runtime.sessions.getMeta(session.id)!, 'claude context window fixture'))
-    const deadline = Date.now() + 4000
-    while (sdk.state.options === before && runtime.coordinator.isRunning(session.id) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
-    if (!sdk.state.options) expect(await handle.promise).toEqual({ status: 'completed' })
-    expect(sdk.state.options).toMatchObject({ model: 'claude-sonnet-4-5[1m]', betas: ['context-1m-2025-08-07'] })
-    sdk.push({ type: 'result', subtype: 'success', session_id: 'offline-native', terminal_reason: 'completed' })
-    expect((await handle.promise).status).toBe('completed')
+    const workspaceId = (runtime.workspaces.list()[0] ?? runtime.workspaces.createManaged('测试工作区')).id
+    const session = runtime.sessions.create({ workspaceId,
+      title: 'pi context window', runtime: 'pi', channelId: 'offline', modelId: 'claude-sonnet-4-5' })
+    expect(await runtime.coordinator.run(runtime.createQuery(runtime.sessions.getMeta(session.id)!, 'pi context window fixture')).promise).toEqual({ status: 'completed' })
+    expect(capture.calls).toHaveLength(1)
+    expect(capture.calls[0]).toMatchObject({ model: 'claude-sonnet-4-5', context1m: true, agentRuntime: 'pi', provider: 'anthropic' })
+    // 反例：存量 Claude 会话既不能查询模型，也不得触发任何 Pi provider 调用。
+    const claude = await importClaudeHistory(runtime, workspaceId, { title: 'claude history' })
+    expect(claude.agentRuntime).toBe('claude')
+    expect(() => runtime.createQuery(runtime.sessions.getMeta(claude.id)!, 'claude context window fixture')).toThrow('请新建 Pi 会话')
+    expect(capture.calls).toHaveLength(1)
   } finally {
     await runtime.shutdown()
+    capture.restore()
     await rm(root, { recursive: true, force: true })
   }
 }, 20000)

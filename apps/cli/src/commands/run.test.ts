@@ -10,8 +10,10 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
   const cwd = join(project, 'src')
   mkdirSync(cwd, { recursive: true })
   const release = acquireCoreExecutionLock(root)
-  const session = { id: 'session-1', workspaceId: 'project', updatedAt: 1 }
+  const session = { id: 'session-1', workspaceId: 'project', updatedAt: 1, agentRuntime: 'pi' as const }
   let created = 0
+  let createdBodies: Array<Record<string, unknown>> = []
+  let messageBodies: Array<Record<string, unknown>> = []
   let messages = 0
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined
   const commands: unknown[] = []
@@ -45,6 +47,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
         const body = await req.json() as { workspaceId?: string }
         if (body.workspaceId !== 'project') return new Response(null, { status: 400 })
         created++
+        createdBodies.push(body)
         return Response.json(session)
       }
       case '/sessions/session-1/detail': return Response.json({ session, active: false })
@@ -58,8 +61,9 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
           { type: 'assistant', uuid: 'saved', _provenance: { runId: 'already-running' }, message: { content: [{ type: 'text', text: 'persisted reply' }] } },
         ] })
         if (!stream) return new Response(null, { status: 409 })
-        const { uuid, prompt, context } = await req.json() as { uuid: string; prompt: string; context: { trigger: { id: string } } }
+        const { uuid, prompt, context, ...messageBody } = await req.json() as { uuid: string; prompt: string; runtime?: string; context: { trigger: { id: string } } }
         if (!uuid || context.trigger.id !== `message:${session.id}:${uuid}`) return new Response(null, { status: 400 })
+        messageBodies.push(messageBody)
         messages++
         const frame = writeRun
         frame({ type: 'runtime_finished', triggerId: 'unrelated', runId: 'other', outcome: { status: 'completed' } })
@@ -111,6 +115,10 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
     expect(disconnected).toMatchObject({ code: 1, stderr: expect.stringContaining('不会自动重发') })
     expect(disconnected.stdout.trim().split('\n').map(line => JSON.parse(line).type)).toEqual(['start'])
     expect({ created, messages }).toEqual({ created: 1, messages: 4 })
+    // 新请求按需显式 Pi：创建与消息都带 runtime: 'pi'，兼容旧 Core。
+    expect(createdBodies).toEqual([{ workspaceId: 'project', runtime: 'pi' }])
+    expect(messageBodies).toHaveLength(4)
+    expect(messageBodies.every(body => body.runtime === 'pi')).toBe(true)
     const noninteractive = await run('--resume', session.id, '-p', '权限')
     expect(noninteractive).toMatchObject({ code: 1, stderr: expect.stringContaining('permission_request') })
     expect(commands).toEqual([])
@@ -209,5 +217,17 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
     await attach('peer')
     await attach('disconnect')
     await attach('finished')
+    // 单引擎：显式旧引擎 flag 拒绝；旧引擎/未知来源历史不能续接，且不发消息不改会话。
+    const legacyFlag = await run('-p', '旧引擎', '--runtime', 'claude')
+    expect(legacyFlag).toMatchObject({ code: 2, stderr: expect.stringContaining('Claude Code 执行引擎已退役') })
+    expect({ created, messages }).toEqual({ created: 1, messages: 9 })
+    session.agentRuntime = 'claude' as unknown as 'pi'
+    try {
+      for (const args of [['--resume', session.id, '-p', '旧历史'], ['--continue', '-p', '旧历史']]) {
+        const rejected = await run(...args)
+        expect(rejected).toMatchObject({ code: 1, stderr: expect.stringContaining('仅可查看或导出') })
+      }
+      expect(messages).toBe(9)
+    } finally { session.agentRuntime = 'pi' }
   } finally { server.stop(true); remove(); release(); rmSync(root, { recursive: true, force: true }) }
 }, 10000)

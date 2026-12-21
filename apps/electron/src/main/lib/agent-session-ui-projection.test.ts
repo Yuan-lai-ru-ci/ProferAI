@@ -37,3 +37,11 @@ describe('buildAgentSessionUiProjection — 置顶投影', () => {
     expect(projection.pinned).toBe(false)
   })
 })
+
+
+test('历史投影保留来源，不为缺字段的记录赋予 Pi', () => {
+  for (const agentRuntime of [undefined, 'claude', 'pi'] as const) {
+    const projection = buildAgentSessionUiProjection(session({ id: 'legacy', agentRuntime }))
+    expect(projection.agentRuntime).toBe(agentRuntime)
+  }
+})

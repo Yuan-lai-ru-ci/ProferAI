@@ -1,7 +1,6 @@
 import WebSocket from 'ws'
 import { createPinnedCoreTransport } from './core-pinned-transport'
-import { hasWorkContract, WORK_CONTRACT_KEYS } from '@profer/shared'
-import { buildAgentSessionUiProjection, CHAT_IPC_CHANNELS, CORE_CHAT_REQUEST_OPERATIONS } from '@profer/shared'
+import { assertPiExecution, buildAgentSessionUiProjection, CHAT_IPC_CHANNELS, CORE_CHAT_REQUEST_OPERATIONS, hasWorkContract, WORK_CONTRACT_KEYS } from '@profer/shared'
 import type { AgentWorkspace, ProjectWorkspaceOpenResult, TurnResourcePolicy } from '@profer/shared'
 import type { AgentRuntimeQuery, RuntimeCredential } from '@profer/agent-runtime'
 
@@ -475,9 +474,11 @@ export class CoreClient {
     }
   }
 
-  async createSession(input?: { useCoreDefaults?: boolean; title?: string; runtime?: 'claude' | 'pi'; channelId?: string; modelId?: string; workspaceId?: string; presetId?: string; presetReference?: import('@profer/shared').PresetReference; permissionMode?: import('@profer/shared').ProferPermissionMode }): Promise<CoreSession> {
+  async createSession(input?: { useCoreDefaults?: boolean; title?: string; runtime?: 'pi'; channelId?: string; modelId?: string; workspaceId?: string; presetId?: string; presetReference?: import('@profer/shared').PresetReference; permissionMode?: import('@profer/shared').ProferPermissionMode }): Promise<CoreSession> {
+    // 新请求按需显式 Pi：兼容不认识缺省 pi 的旧 Core；外部旧引擎/未知值在发请求前拒绝。
+    if (input?.runtime !== undefined) assertPiExecution(input.runtime)
     const selection = input ? await this.resolveCreateSelection(input.channelId, input.modelId) : { channelId: undefined, modelId: undefined }
-    const body = input ? { ...input, channelId: selection.channelId, modelId: selection.modelId } : {}
+    const body = input ? { ...input, runtime: input.runtime ?? 'pi', channelId: selection.channelId, modelId: selection.modelId } : { runtime: 'pi' }
     try {
       return await this.request(input?.useCoreDefaults ? '/sessions/configured' : '/sessions', { method: 'POST', body }) as CoreSession
     } catch (error) {
@@ -670,7 +671,9 @@ export class CoreClient {
     return await this.sendCommand({ type: 'list_pending_permissions', sessionId }) as import('@profer/shared').PermissionRequest[]
   }
 
-  async updateSessionMeta(sessionId: string, patch: { channelId?: string; modelId?: string; presetId?: string; presetReference?: import('@profer/shared').PresetReference; permissionMode?: import('@profer/shared').ProferPermissionMode; agentRuntime?: 'claude' | 'pi'; codexFastMode?: boolean; openAIThinkingLevel?: import('@profer/shared').AgentThinkingLevel | null; agentEffort?: import('@profer/shared').AgentEffort | null; title?: string; expectedRevision?: number }): Promise<CoreSession> {
+  async updateSessionMeta(sessionId: string, patch: { channelId?: string; modelId?: string; presetId?: string; presetReference?: import('@profer/shared').PresetReference; permissionMode?: import('@profer/shared').ProferPermissionMode; agentRuntime?: 'pi'; codexFastMode?: boolean; openAIThinkingLevel?: import('@profer/shared').AgentThinkingLevel | null; agentEffort?: import('@profer/shared').AgentEffort | null; title?: string; expectedRevision?: number }): Promise<CoreSession> {
+    // 引擎已不可改：只允许显式 Pi 幂等声明（旧 Core 可能把缺省归一成 claude），旧引擎/未知值在发送前拒绝。
+    if (patch.agentRuntime !== undefined) assertPiExecution(patch.agentRuntime)
     return this.request(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: patch }) as Promise<CoreSession>
   }
 
@@ -753,6 +756,8 @@ export class CoreClient {
       if (options.skipSkillsOnce && !capabilities.includes('agent.turn-skills.v1')) throw new Error('当前 Core 不支持单轮关闭 Skill，请更新 Core 后重试')
       if (options.skipUserMcpOnce && !capabilities.includes('agent.turn-user-mcp.v1')) throw new Error('当前 Core 不支持单轮跳过用户 MCP，请更新 Core 后重试')
     }
+    // 旧 Core 仍按显式执行引擎路由：消息请求显式 Pi；core-client 不接收外部旧引擎值。
+    assertPiExecution((options as { agentRuntime?: unknown }).agentRuntime)
     if (beforeSend) {
       await beforeSend()
       assertCurrent()
@@ -767,7 +772,7 @@ export class CoreClient {
       assertCurrent()
     }
     assertCurrent()
-    return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages`, { method: 'POST', body: { ...options, prompt } }) as Promise<{ accepted: boolean; sessionId: string }>
+    return this.request(`/sessions/${encodeURIComponent(sessionId)}/messages`, { method: 'POST', body: { ...options, runtime: 'pi', prompt } }) as Promise<{ accepted: boolean; sessionId: string }>
   }
 
   async generateTitle(input: import('@profer/shared').AgentGenerateTitleInput): Promise<string | null> {
@@ -787,7 +792,8 @@ export class CoreClient {
   }
 
   async queueMessage(sessionId: string, prompt: string, options: { uuid?: string; rawUserMessage?: string; interrupt?: boolean } = {}): Promise<import('@profer/agent-runtime').AgentRuntimeQueuedInputResult> {
-    return await this.sendCommand({ type: 'queue_message', sessionId, prompt, ...options }) as import('@profer/agent-runtime').AgentRuntimeQueuedInputResult
+    // 旧 Core 按显式引擎派发队列消息：显式 Pi，不随缺省猜。
+    return await this.sendCommand({ type: 'queue_message', sessionId, prompt, runtime: 'pi', ...options }) as import('@profer/agent-runtime').AgentRuntimeQueuedInputResult
   }
 
   async stop(sessionId: string, runId?: string, assertCurrent?: () => void): Promise<{ stopped: boolean; sessionId: string }> {
@@ -868,10 +874,14 @@ export class CoreClient {
     for (const status of snapshot.deletionStatuses ?? []) {
       this.deliverFrame({ kind: 'agent_event', sessionId: status.sessionId, recovered: true, payload: status })
     }
-    // Core权威metadata随快照投影，包含断线期间新建的子会话及UI状态。
+    // Core权威metadata随快照投影，包含断线期间新建的子会话及UI状态；来源原值保真，不把缺字段猜成任一引擎。
     for (const session of snapshot.sessions) {
       this.deliverFrame({ kind: 'agent_event', sessionId: session.id, recovered: true,
-        payload: { kind: 'session_projection', operation: 'upsert', session: buildAgentSessionUiProjection({ ...session, agentRuntime: session.agentRuntime === 'pi' ? 'pi' : 'claude', permissionMode: session.permissionMode ?? 'auto' } as import('@profer/shared').AgentSessionMeta) } })
+        payload: { kind: 'session_projection', operation: 'upsert', session: buildAgentSessionUiProjection({
+          ...session,
+          ...(session.agentRuntime === 'pi' || session.agentRuntime === 'claude' ? { agentRuntime: session.agentRuntime } : {}),
+          permissionMode: session.permissionMode ?? 'auto',
+        } as import('@profer/shared').AgentSessionMeta) } })
     }
     // 连接中断期间可能已落终态；不能仅恢复列表而让原发送Promise永远等待。
     const latestRuns = new Map<string, import('@profer/agent-runtime').AgentRun>()

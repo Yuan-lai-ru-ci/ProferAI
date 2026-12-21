@@ -1,9 +1,7 @@
 import { join } from 'node:path'
 import { z } from 'zod'
 import { Type } from 'typebox'
-import type { AnyZodRawShape } from '@anthropic-ai/claude-agent-sdk'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
-import type { RuntimeCanUseTool } from '@profer/agent-runtime'
 import { filterDisabledTools } from '@profer/shared'
 import { readGlobalMemoryFile, searchGlobalMemory } from '../../../packages/user-memory/src/index'
 import { appendGlobalMemoryEntry, GLOBAL_MEMORY_APPEND_DESCRIPTION } from './memory-operations'
@@ -21,7 +19,6 @@ export interface CoreMemoryToolContext {
   getPermissionMode: () => string
   signal: AbortSignal
 }
-export interface CoreClaudeMemoryToolContext extends CoreMemoryToolContext { canUseTool: RuntimeCanUseTool }
 
 const schemas = {
   search_global_memory: z.object({ query: z.string().min(1).max(200), topK: z.number().int().min(1).max(20).optional() }),
@@ -39,6 +36,7 @@ type Name = keyof typeof schemas
 const names = Object.keys(schemas) as Name[]
 const serverName = (name: Name) => name === 'search_memory' ? 'memory-archive' : 'global-memory'
 const fullName = (name: Name) => `mcp__${serverName(name)}__${name}`
+/** 旧 Claude MCP 全名；仅用于预设禁用项兼容，不再注册 Claude 工具。 */
 export const CORE_MEMORY_CLAUDE_TOOL_NAMES = names.map(fullName)
 
 function enabled(ctx: CoreMemoryToolContext, name: Name): boolean {
@@ -76,28 +74,4 @@ export async function loadCorePiMemoryTools(ctx: CoreMemoryToolContext): Promise
     parameters: Type.Unsafe<Record<string, unknown>>(z.toJSONSchema(schemas[name])),
     async execute(_id, input, signal) { return execute(ctx, name, input, signal ? AbortSignal.any([ctx.signal, signal]) : ctx.signal) },
   }))
-}
-
-/** 分别返回 global-memory / memory-archive，保持原 MCP 名称供预设及工具库存复用。 */
-export async function createCoreClaudeMemoryMcpServers(
-  sdk: Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'tool' | 'createSdkMcpServer'>,
-  ctx: CoreClaudeMemoryToolContext,
-) {
-  const servers: Record<string, ReturnType<typeof sdk.createSdkMcpServer>> = {}
-  for (const server of ['global-memory', 'memory-archive']) {
-    const tools = names.filter(name => serverName(name) === server && enabled(ctx, name)).map(name => sdk.tool(
-      name, descriptions[name], schemas[name].shape as unknown as AnyZodRawShape,
-      async (input, extra) => {
-        const extraSignal = extra && typeof extra === 'object' && 'signal' in extra && extra.signal instanceof AbortSignal ? extra.signal : undefined
-        const signal = extraSignal ? AbortSignal.any([ctx.signal, extraSignal]) : ctx.signal
-        signal.throwIfAborted()
-        if (!enabled(ctx, name)) throw new Error('当前预设或计划模式禁止此记忆工具')
-        const decision = await ctx.canUseTool(fullName(name), input, { signal })
-        if (decision.behavior !== 'allow') throw new Error(decision.message)
-        return { content: execute(ctx, name, decision.updatedInput ?? input, signal).content }
-      }, { annotations: { readOnlyHint: name !== 'append_global_memory', destructiveHint: false } },
-    ))
-    if (tools.length) servers[server] = sdk.createSdkMcpServer({ name: server, version: '1.0.0', tools })
-  }
-  return servers
 }

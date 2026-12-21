@@ -160,16 +160,13 @@ export function normalizeToolInputForValidation(
 /**
  * Write 工具不能隐式创建父目录。
  *
- * 实现**只有一份**，位于 `@profer/agent-provider-claude/write-target-guard`（GAP-7 E2 去重）：
- * - `packages/*` 不得反向导入 `apps/*`（check-boundaries R2），所以实现只能在包里；
- * - 本函数使用 `node:fs.statSync` 与 `process.cwd()`，**不是纯函数**，不能下沉到
+ * 实现**唯一**位于同目录 `./write-target-guard`（Electron 宿主 Node 层）：
+ * - 该函数使用 `node:fs.statSync` 与 `process.cwd()`，**不是纯函数**，不能下沉到
  *   `@profer/agent-runtime` 的根入口（那会把文件系统行为带进宿主无关的 runtime 契约）；
- * - 本文件只做兼容转发，与同目录 `agent-sdk-auth-env.ts` / `background-task-manager.ts` 同一模式。
- *
- * 注意：子路径 `@profer/agent-provider-claude/write-target-guard` 只依赖 node:fs / node:path，
- * 不会把 Claude SDK 拉进 Pi 路径。
+ * - 旧引擎包只保留自身 SDK hook 用的副本，宿主不再从旧包反向转发，
+ *   Pi 路径因此不引入任何 Claude 引擎依赖。
  */
-export { validateWriteTargetParent } from '@profer/agent-provider-claude/write-target-guard'
+export { validateWriteTargetParent, isWriteTargetGuardedTool } from './write-target-guard'
 
 /** 校验工具调用的必需参数是否存在且非空。 */
 export function validateToolInput(

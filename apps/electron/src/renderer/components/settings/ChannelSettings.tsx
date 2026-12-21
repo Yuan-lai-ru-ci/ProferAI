@@ -1,8 +1,8 @@
 /**
  * ChannelSettings - 渠道配置页
  *
- * 管理所有渠道的添加、编辑、删除与启用状态；每个渠道直接展示可用的 Agent Core。
- * Chat 与 Agent 视觉上统一为一个列表，Agent 兼容性通过内联标签展示。
+ * 管理所有渠道的添加、编辑、删除与启用状态；Chat 与 Agent 统一为一个列表，
+ * 渠道配置并启用即同时用于 Chat 与 Agent，没有单独的 Agent 开关。
  */
 
 import * as React from 'react'
@@ -11,12 +11,11 @@ import { Plus, Pencil, Trash2, RefreshCw, ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { Switch } from '@profer/ui/primitives/switch'
-import { PROVIDER_LABELS, isChannelEnabledForAnyRuntime, isChannelEnabledForRuntime } from '@profer/shared'
+import { PROVIDER_LABELS, isChannelEnabledForAnyRuntime } from '@profer/shared'
 import type { Channel, OfficialChannelHealth, ProviderType } from '@profer/shared'
 import { Skeleton, SkeletonGroup } from '@profer/ui'
 
 import { getChannelLogo } from '@/lib/model-logo'
-import { resolvePiCoreState } from '@/lib/channel-model-groups'
 import { agentChannelIdAtom, agentModelIdAtom, agentChannelIdsAtom, agentRuntimeAtom } from '@/atoms/agent-atoms'
 import { channelsAtom, channelsLoadErrorAtom, selectedModelAtom } from '@/atoms/chat-atoms'
 import { coreTargetsAtom, coreChannelsAtom } from '@/atoms/core-target-atoms'
@@ -155,13 +154,13 @@ export function ChannelSettings(): React.ReactElement {
   }, [channels, loading, loadError, remoteCore, setAgentChannelIds])
   React.useEffect(() => {
     if (loading || loadError || remoteCore) return
-    const selection = resolveAgentModelSelection(channels, runtime, agentChannelIds,
-      agentChannelId && agentModelId ? { channelId: agentChannelId, modelId: agentModelId } : null)
-    if (selection?.channelId !== (agentChannelId ?? undefined) || selection?.modelId !== (agentModelId ?? undefined)) {
-      setAgentChannelId(selection?.channelId ?? null)
-      setAgentModelId(selection?.modelId ?? null)
-      void window.electronAPI.updateSettings({ agentChannelId: selection?.channelId, agentModelId: selection?.modelId })
-        .catch(() => toast.error('默认模型更新失败，请重新选择'))
+    // 目录变化不能清空失效绑定，也不能让部分绑定回退到另一个渠道。
+    if (agentChannelId == null && agentModelId == null) {
+      const selection = resolveAgentModelSelection(channels, runtime, agentChannelIds)
+      if (selection) {
+        setAgentChannelId(selection.channelId)
+        setAgentModelId(selection.modelId)
+      }
     }
     if (selectedChatModel) {
       const selectedChannel = channels.find((channel) => channel.id === selectedChatModel.channelId)
@@ -332,7 +331,7 @@ export function ChannelSettings(): React.ReactElement {
         title="模型配置"
         description={remoteCore
           ? `配置保存在所属内核：${activeCoreTarget?.name ?? 'Core'}。凭据由该内核持有。`
-          : '管理 AI 供应商连接，配置 API Key 和可用模型。支持 Agent 的渠道会显示对应标签'}
+          : '管理 AI 供应商连接，配置 API Key 和可用模型。启用的渠道同时用于 Chat 与 Agent'}
         action={
           <Button size="sm" disabled={loading || Boolean(loadError)} onClick={() => setViewMode('create')}>
             <Plus size={16} />
@@ -447,7 +446,6 @@ function OfficialChannelGroupRow({ channels, health, isModelFamily, onToggleChan
     }
   }
   const groupedHealth = new Map([...modelsById].map(([modelId, models]) => [modelId, aggregateModelHealth(models)]))
-  const supportsClaude = channels.some((channel) => isChannelEnabledForRuntime(channel, 'claude'))
   const multiple = channels.length > 1
   // 模型族是服务端合成的虚拟渠道，"渠道级开关"与模型级开关语义重叠、层级平级，
   // 会让用户分不清。这里把模型族的渠道开关提到折叠头部行（整族启停），
@@ -463,8 +461,6 @@ function OfficialChannelGroupRow({ channels, health, isModelFamily, onToggleChan
             <span className="block truncate text-xs text-muted-foreground">{isModelFamily ? `${PROVIDER_LABELS[representative.provider]} 协议 · 当前账号 ${enabledModels.size} 个模型可用` : `${PROVIDER_LABELS[representative.provider]} · ${enabledModels.size} 个模型已启用`}</span>
           </span>
           <span className="flex items-center gap-1 shrink-0">
-            {supportsClaude && <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] bg-blue-500/10 text-blue-600">Claude</span>}
-            {channels.some((channel) => isChannelEnabledForRuntime(channel, 'pi')) && <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] bg-success/10 text-success">Pi</span>}
             <ChevronDown size={16} className={`ml-1 transition-transform ${expanded ? 'rotate-180' : ''}`} />
           </span>
         </button>
@@ -533,9 +529,6 @@ function ChannelRow({ channel, onEdit, onDelete, onToggle, busy, health }: Chann
 
   const controls = (
     <div className="flex items-center gap-2.5" onClick={(event) => event.stopPropagation()}>
-      {/* Agent Core 兼容性标签 */}
-      <AgentCoreChips channel={channel} />
-
       {/* 操作按钮 */}
         {!isOfficial && (
           <>
@@ -558,7 +551,7 @@ function ChannelRow({ channel, onEdit, onDelete, onToggle, busy, health }: Chann
           </>
         )}
 
-        {/* 启用/关闭开关 */}
+        {/* 启用/关闭开关：同时控制 Chat 与 Agent 是否可用 */}
       <Switch
         disabled={busy}
         aria-label={`启用 ${channel.name} 渠道`}
@@ -613,26 +606,5 @@ function ChannelRow({ channel, onEdit, onDelete, onToggle, busy, health }: Chann
         </div>
       )}
     </div>
-  )
-}
-
-// ===== Agent Core 兼容性标签 =====
-
-function AgentCoreChips({ channel }: { channel: Pick<Channel, 'provider' | 'enabled' | 'agentExperimentalEnabled' | 'agentRuntimes'> }): React.ReactElement {
-  const supportsClaude = isChannelEnabledForRuntime(channel, 'claude')
-  const piCoreState = resolvePiCoreState(channel)
-  const isExperimentalXai = piCoreState !== 'active'
-
-  return (
-    <span className="flex items-center gap-1 shrink-0">
-      {supportsClaude && (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-          Claude
-        </span>
-      )}
-      {isChannelEnabledForRuntime(channel, 'pi') && <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium ${isExperimentalXai ? 'bg-warning/10 text-warning border border-warning/20' : 'bg-success/10 text-success border border-success/20'}`}>
-        {isExperimentalXai ? (piCoreState === 'experimental-active' ? 'Pi 实验' : 'Pi 实验未启用') : 'Pi'}
-      </span>}
-    </span>
   )
 }

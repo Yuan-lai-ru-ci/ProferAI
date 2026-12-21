@@ -105,6 +105,12 @@ beforeAll(async () => {
     updatedAt: 2,
   }, null, 2), 'utf-8')
 
+  const legacyDir = join(root, '.profer', 'sessions', 'portable-legacy-history')
+  mkdirSync(legacyDir, { recursive: true })
+  writeFileSync(join(legacyDir, 'session.json'), JSON.stringify({
+    id: 'portable-legacy-history', title: '历史', agentRuntime: 'claude', sdkSessionId: 'unavailable-native-id', createdAt: 1, updatedAt: 2,
+  }))
+
   // 新机器只有空全局会话索引，项目内故意不放 index.json
   mkdirSync(configRoot, { recursive: true })
   writeFileSync(join(configRoot, 'agent-sessions.json'), JSON.stringify({ version: 1, sessions: [] }), 'utf-8')
@@ -188,7 +194,11 @@ describe('可移植项目', () => {
   test('Given 项目里没有 index.json When 再对账 Then 不重复、不丢会话', async () => {
     manager.reconcileProjectSessionIndexesNow()
     const sessions = manager.listAgentSessions().filter((session) => session.workspaceId === 'new-workspace-id')
-    expect(sessions.map((session) => session.id)).toEqual([sessionId])
+    expect(sessions.map((session) => session.id).sort()).toEqual([sessionId, 'portable-legacy-history'])
+    // 本机没有旧引擎 transcript，历史原生 ID 仍需原样保留，不得当成 Pi 恢复字段清空。
+    const legacy = { agentRuntime: 'claude', sdkSessionId: 'unavailable-native-id' }
+    expect(manager.getAgentSessionMeta('portable-legacy-history')).toMatchObject(legacy)
+    expect(JSON.parse(readFileSync(join(root, '.profer', 'sessions', 'portable-legacy-history', 'session.json'), 'utf8'))).toMatchObject(legacy)
     // 对账后应补写项目索引与每会话元数据
     expect(existsSync(join(root, '.profer', 'sessions', 'index.json'))).toBe(true)
     expect(existsSync(join(root, '.profer', 'sessions', sessionId, 'session.json'))).toBe(true)

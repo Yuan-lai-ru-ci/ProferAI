@@ -1,6 +1,6 @@
 {
   "name": "@profer/electron",
-  "version": "0.17.51",
+  "version": "0.17.52",
   "description": "Profer",
   "homepage": "https://profer.cn",
   "main": "dist/main.cjs",
@@ -16,18 +16,18 @@
     "dev:electron": "bun run dev:kill && bun run ensure:node-pty-helper && bun run build:main && bun run build:terminal-runtime && bun run build:preload && bun run build:pen-ocr && bun run build:resources && bun run scripts/sleep.ts 2 && concurrently -k -n main,terminal,preload,app -c yellow,blue,magenta,cyan \"bun run watch:main\" \"bun run watch:terminal-runtime\" \"bun run watch:preload\" \"bunx electron .\"",
     "dev:inspect": "bun run scripts/dev-kill.ts --vite && concurrently -k -n vite,electron -c blue,green \"bun run dev:vite\" \"bun run dev:electron:inspect\"",
     "dev:electron:inspect": "bun run dev:kill && bun run ensure:node-pty-helper && bun run build:main && bun run build:terminal-runtime && bun run build:preload && bun run build:pen-ocr && bun run build:resources && bun run scripts/sleep.ts 2 && concurrently -k -n main,terminal,preload,app -c yellow,blue,magenta,cyan \"bun run watch:main\" \"bun run watch:terminal-runtime\" \"bun run watch:preload\" \"bunx electron . --remote-debugging-port=9333\"",
-    "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --metafile=dist/main.meta.json --alias:@profer/edition-impl=./src/main/lib/edition/oss.ts --external:electron --external:@anthropic-ai/claude-agent-sdk --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"oss\"' --minify-whitespace --minify-identifiers && bun run build:session-persistence-worker",
+    "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --metafile=dist/main.meta.json --alias:@profer/edition-impl=./src/main/lib/edition/oss.ts --external:electron --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"oss\"' --minify-whitespace --minify-identifiers && bun run build:session-persistence-worker",
     "build:session-persistence-worker": "esbuild src/main/lib/session-persistence-worker.ts --bundle --platform=node --format=cjs --outfile=dist/session-persistence-worker.cjs --external:electron",
     "build:terminal-runtime": "esbuild src/utility/terminal-runtime.ts --bundle --platform=node --format=cjs --outfile=dist/terminal-runtime.cjs --external:electron --external:node-pty",
     "watch:terminal-runtime": "esbuild src/utility/terminal-runtime.ts --bundle --platform=node --format=cjs --outfile=dist/terminal-runtime.cjs --external:electron --external:node-pty --watch=forever",
     "ensure:node-pty-helper": "bun run scripts/ensure-node-pty-helper-executable.ts",
     "build:main-github": "bun run build:main",
-    "build:main-commercial": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --metafile=dist/main.meta.json --alias:@profer/edition-impl=./src/main/lib/edition/commercial.ts --external:electron --external:@anthropic-ai/claude-agent-sdk --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"commercial\"' --minify-whitespace --minify-identifiers && bun run build:session-persistence-worker",
+    "build:main-commercial": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --metafile=dist/main.meta.json --alias:@profer/edition-impl=./src/main/lib/edition/commercial.ts --external:electron --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"commercial\"' --minify-whitespace --minify-identifiers && bun run build:session-persistence-worker",
     "build:preload": "bun run build:app-preload && bun run build:plugin-preload",
     "build:app-preload": "esbuild src/preload/index.ts --bundle --platform=node --format=cjs --outfile=dist/preload.cjs --external:electron",
     "build:plugin-preload": "esbuild src/plugin-preload/index.ts --bundle --platform=node --format=cjs --outfile=dist/plugin-preload.cjs --external:electron",
-    "watch:main": "bun run build:session-persistence-worker && esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --alias:@profer/edition-impl=./src/main/lib/edition/oss.ts --external:electron --external:@anthropic-ai/claude-agent-sdk --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"oss\"' --watch=forever",
-    "watch:main-commercial": "bun run build:session-persistence-worker && esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --external:electron --external:@anthropic-ai/claude-agent-sdk --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"commercial\"' --watch=forever",
+    "watch:main": "bun run build:session-persistence-worker && esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --alias:@profer/edition-impl=./src/main/lib/edition/oss.ts --external:electron --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"oss\"' --watch=forever",
+    "watch:main-commercial": "bun run build:session-persistence-worker && esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --external:electron --external:@earendil-works/pi-coding-agent --external:@earendil-works/pi-agent-core --external:@earendil-works/pi-ai --define:__PROFER_BUILD_TARGET__='\"commercial\"' --watch=forever",
     "watch:preload": "concurrently -k -n app-preload,plugin-preload -c magenta,blue \"esbuild src/preload/index.ts --bundle --platform=node --format=cjs --outfile=dist/preload.cjs --external:electron --watch=forever\" \"esbuild src/plugin-preload/index.ts --bundle --platform=node --format=cjs --outfile=dist/plugin-preload.cjs --external:electron --watch=forever\"",
     "build:renderer": "bun run build:ooxml && vite build && node scripts/check-startup-budget.mjs",
     "build:renderer:commercial": "bun run build:ooxml && vite build --mode commercial && node scripts/check-startup-budget.mjs",
@@ -93,7 +93,6 @@
     "test:plugins:rpc-smoke": "bun run scripts/run-plugin-rpc-smoke.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.316",
     "@anthropic-ai/sdk": "^0.93.0",
     "@earendil-works/pi-agent-core": "0.86.1",
     "@earendil-works/pi-ai": "0.86.1",
@@ -107,19 +106,11 @@
     "pptxgenjs": "4.0.1",
     "selfsigned": "5.5.0"
   },
-  "optionalDependencies": {
-    "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.316",
-    "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.316",
-    "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.316",
-    "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.316",
-    "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.316"
-  },
   "devDependencies": {
     "@emoji-mart/data": "^1.2.1",
     "@emoji-mart/react": "^1.1.1",
     "@larksuiteoapi/node-sdk": "^1.65.0",
     "@profer/agent-fabric": "workspace:*",
-    "@profer/agent-provider-claude": "workspace:*",
     "@profer/agent-provider-pi": "workspace:*",
     "@profer/agent-runtime": "workspace:*",
     "@profer/core": "workspace:*",

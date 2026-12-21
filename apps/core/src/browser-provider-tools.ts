@@ -6,7 +6,6 @@ import type { RuntimeCanUseTool } from '../../../packages/agent-runtime/src/port
 import { CoreBrowserTools, type CoreBrowserToolInput } from './browser-tools.ts'
 
 type PiSdk = Pick<typeof import('@earendil-works/pi-coding-agent'), 'defineTool'>
-type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
 export interface CoreBrowserProviderContext {
   disabledTools?: string[]
   canUseTool?: RuntimeCanUseTool
@@ -81,36 +80,4 @@ export function buildCorePiBrowserTools(sdk: PiSdk, tools: CoreBrowserTools, con
 }
 export async function loadCorePiBrowserTools(tools: CoreBrowserTools, context: CoreBrowserProviderContext = {}): Promise<ToolDefinition[]> {
   return buildCorePiBrowserTools(await import('@earendil-works/pi-coding-agent'), tools, context)
-}
-
-export async function createCoreClaudeBrowserMcpServer(sdk: ClaudeSdk, tools: CoreBrowserTools, context: CoreBrowserProviderContext = {}) {
-  const { z } = await import('zod')
-  const optionalTabId = z.string().min(1).optional().describe('Optional tab id.')
-  const schemas = {
-    BrowserObserve: { tabId: optionalTabId, maxElements: z.number().min(20).max(400).optional() },
-    BrowserNavigate: { url: z.string().min(1), tabId: optionalTabId },
-    BrowserGoBack: { tabId: optionalTabId },
-    BrowserGoForward: { tabId: optionalTabId },
-    BrowserReload: { tabId: optionalTabId },
-    BrowserScroll: { direction: z.enum(['up', 'down', 'left', 'right']).optional(), amount: z.number().min(1).max(20000).optional(), selector: z.string().min(1).max(1000).optional(), tabId: optionalTabId },
-    BrowserExtract: { mode: z.enum(['text', 'links', 'table', 'attributes']).optional(), selector: z.string().min(1).max(1000).optional(), waitForCount: z.number().int().min(1).max(100).optional(), timeoutMs: z.number().int().min(250).max(30000).optional(), limit: z.number().int().min(1).max(100).optional(), tabId: optionalTabId },
-    BrowserWaitFor: { kind: z.enum(['url', 'text', 'selector']), value: z.string().min(1).max(2000), timeoutMs: z.number().min(250).max(30000).optional(), tabId: optionalTabId },
-    BrowserClick: { ref: z.string().min(1), tabId: optionalTabId },
-    BrowserFill: { ref: z.string().min(1), text: z.string(), submit: z.boolean().optional(), submitRef: z.string().min(1).optional(), tabId: optionalTabId },
-    BrowserDomAction: { action: z.enum(['focus', 'fill', 'click', 'inspect']), selector: z.string().min(1).max(1000), text: z.string().max(10000).optional(), tabId: optionalTabId },
-    BrowserExecuteJavaScript: { script: z.string().min(1).max(20000), tabId: optionalTabId },
-    BrowserPress: { key: z.string().min(1), tabId: optionalTabId },
-    BrowserScreenshot: { tabId: optionalTabId },
-    BrowserPreviewOpen: { path: z.string().min(1), tabId: optionalTabId },
-    BrowserListTabs: {},
-    BrowserNewTab: { url: z.string().min(1).optional() },
-    BrowserSelectTab: { tabId: z.string().min(1) },
-    BrowserCloseTab: { tabId: z.string().min(1) },
-  }
-  const entries = definitions().map(definition => sdk.tool(definition.name, definition.description,
-    schemas[definition.name as keyof typeof schemas], async input => {
-      const response = await execute(tools, context, definition.name, input as Record<string, unknown>)
-      return { content: response.content }
-    }))
-  return sdk.createSdkMcpServer({ name: 'browser', version: '1.0.0', tools: filterDisabledTools(entries, context.disabledTools) })
 }

@@ -116,7 +116,7 @@ export function SidePanel(props: SidePanelProps): React.ReactElement {
 
 function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width = RIGHT_PANEL_DEFAULT_WIDTH, workspaceTabs, workspacePage }: SidePanelProps): React.ReactElement {
   const interfaceVariant = useAtomValue(interfaceVariantAtom)
-  const sessions = useAtomValue(agentSessionsAtom)
+  const session = useAtomValue(agentSessionsAtom).find(item => item.id === sessionId)
   const target = useAtomValue(coreTargetsAtom)
   const isRemoteCore = target.currentId !== 'local'
   const hasCoreFiles = ownsCoreResources(target)
@@ -129,7 +129,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
       setSessionStoragePath(null)
       return
     }
-    const workspaceId = sessions.find((item) => item.id === sessionId)?.workspaceId
+    const workspaceId = session?.workspaceId
     if (!workspaceId) {
       setSessionStoragePath(null)
       return
@@ -140,7 +140,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
       .then((path) => { if (!cancelled) setSessionStoragePath(path) })
       .catch(() => { if (!cancelled) setSessionStoragePath(null) })
     return () => { cancelled = true }
-  }, [sessions, sessionId, hasCoreFiles])
+  }, [session?.workspaceId, sessionId, hasCoreFiles])
   // 本机和远程 Core 同源：桌面不臆造路径，也不回落到旧会话目录。
   const [coreFileRoots, setCoreFileRoots] = React.useState<import('@profer/shared').CoreSessionFileRoots | null>(null)
   const [fileRootsError, setFileRootsError] = React.useState<string | null>(null)
@@ -714,7 +714,11 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
         >
           {workspacePage}
           <div hidden={!!workspacePage} className={cn('min-h-0 flex-1 flex-col', !workspacePage && 'flex')}>
-          {visibleTab === 'changes' ? (
+          {!hasCoreFiles && session && !session.workspaceId ? (
+            <div className="flex flex-1 items-center justify-center px-5 text-center text-xs leading-5 text-muted-foreground">
+              此会话未绑定工作区。请在左侧右键点击会话，选择「迁移到其他项目」。迁移会重置执行上下文，原目录的文件不会自动搬入。
+            </div>
+          ) : visibleTab === 'changes' ? (
             effectiveSessionPath ? (
               <DiffChangesList
                 key={sessionId}

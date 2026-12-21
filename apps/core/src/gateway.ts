@@ -1,3 +1,4 @@
+import { assertPiExecution } from '@profer/shared'
 import { stopCoreAgent } from './agent-stop-operation'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { IncomingMessage, Server } from 'node:http'
@@ -242,11 +243,11 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
           else if (type === 'create_session') {
             const workspaceId = typeof command.workspaceId === 'string' ? command.workspaceId : ''
             if (!workspaceId || !options.runtime.workspaces.list().some(workspace => workspace.id === workspaceId)) throw new Error('会话必须显式指定合法Core工作区')
-            const requestedRuntime = command.runtime === 'claude' || command.runtime === 'pi' ? command.runtime : undefined
+            // 外部传来的原始值不归一：显式旧引擎/未知值在创建前拒绝，不落会话。
+            assertPiExecution(command.runtime)
             data = options.runtime.sessions.create({
               workspaceId,
               title: typeof command.title === 'string' ? command.title : 'New session',
-              ...(requestedRuntime ? { runtime: requestedRuntime } : {}),
               modelId: typeof command.modelId === 'string' ? command.modelId : undefined,
               channelId: typeof command.channelId === 'string' ? command.channelId : undefined,
               permissionMode: command.permissionMode === 'auto' || command.permissionMode === 'plan' || command.permissionMode === 'bypassPermissions' ? command.permissionMode : undefined,

@@ -57,12 +57,12 @@ afterAll(() => {
 })
 
 describe('Bridge 渠道内核过滤', () => {
-  test('Given 渠道混合配置 When 按 Pi 过滤 Then 只保留勾选 Pi 且可用的渠道', () => {
-    expect(listSwitchableChannels('pi').map((c) => c.id)).toEqual(['pi-only', 'dual'])
+  test('Given 渠道混合配置 When 按 Pi 过滤 Then 保留全部启用且有启用模型的渠道', () => {
+    expect(listSwitchableChannels('pi').map((c) => c.id)).toEqual(['pi-only', 'claude-only', 'dual'])
   })
 
-  test('Given 渠道混合配置 When 按 Claude 过滤 Then 只保留勾选 Claude 且可用的渠道', () => {
-    expect(listSwitchableChannels('claude').map((c) => c.id)).toEqual(['claude-only', 'dual'])
+  test('Given 渠道混合配置 When 按 Claude 过滤 Then 已退役引擎无可用渠道（历史标记不再可切换）', () => {
+    expect(listSwitchableChannels('claude')).toEqual([])
   })
 
   test('Given 未传内核 When 列出渠道 Then 保持历史行为（只按启用状态与模型过滤）', () => {
@@ -71,13 +71,13 @@ describe('Bridge 渠道内核过滤', () => {
 
   test('Given 按 Pi 过滤 When 用序号解析渠道 Then 序号基于过滤后的列表', () => {
     expect(resolveChannelByIndex(1, 'pi')?.id).toBe('pi-only')
-    expect(resolveChannelByIndex(2, 'pi')?.id).toBe('dual')
-    expect(resolveChannelByIndex(3, 'pi')).toBeUndefined()
+    expect(resolveChannelByIndex(2, 'pi')?.id).toBe('claude-only')
+    expect(resolveChannelByIndex(3, 'pi')?.id).toBe('dual')
+    expect(resolveChannelByIndex(4, 'pi')).toBeUndefined()
   })
 
-  test('Given 按 Claude 过滤 When 用序号解析渠道 Then 不会解析到 Pi-only 渠道', () => {
-    expect(resolveChannelByIndex(1, 'claude')?.id).toBe('claude-only')
-    expect(resolveChannelByIndex(1, 'claude')?.id).not.toBe('pi-only')
+  test('Given 按 Claude 过滤 When 用序号解析渠道 Then 已退役引擎解析不到任何渠道', () => {
+    expect(resolveChannelByIndex(1, 'claude')).toBeUndefined()
   })
 })
 
@@ -86,8 +86,8 @@ describe('Bridge 建会话渠道选择', () => {
     expect(resolveChannelIdForRuntime('pi-only', 'pi')).toEqual({ channelId: 'pi-only', fellBack: false })
   })
 
-  test('Given 首选渠道只勾选 Claude When 会话是 Pi Then 回退到可用渠道', () => {
-    expect(resolveChannelIdForRuntime('claude-only', 'pi')).toEqual({ channelId: 'pi-only', fellBack: true })
+  test('Given 首选渠道只留旧 Claude 勾选 When 会话是 Pi Then 直接使用该渠道', () => {
+    expect(resolveChannelIdForRuntime('claude-only', 'pi')).toEqual({ channelId: 'claude-only', fellBack: false })
   })
 
   test('Given 首选渠道已停用 When 解析 Then 回退到可用渠道', () => {
@@ -102,6 +102,13 @@ describe('Bridge 建会话渠道选择', () => {
   test('Given 没有任何该内核可用渠道 When 解析 Then 返回 null', () => {
     writeChannels([channel('pi-only', ['pi'])])
     expect(resolveChannelIdForRuntime('pi-only', 'claude')).toBeNull()
+  })
+
+  test('Given 渠道混合配置 When 解析 Claude 内核 When 回退 Then 已退役引擎不会退到 Pi 渠道', () => {
+    // claude 渠道在列表里仍然存在（启用了模型），但 retired 引擎没有任何可切换渠道。
+    expect(listSwitchableChannels('claude')).toEqual([])
+    expect(resolveChannelIdForRuntime('claude-only', 'claude')).toBeNull()
+    expect(resolveChannelIdForRuntime('dual', 'claude')).toBeNull()
   })
 })
 

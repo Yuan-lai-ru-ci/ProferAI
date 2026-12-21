@@ -1,14 +1,12 @@
 /**
  * Agent Provider 适配器接口
  *
- * 定义 Profer 自己的 Agent 接口层，让底层 SDK 可替换。
- * 当前实现：ClaudeAgentAdapter（基于 @anthropic-ai/claude-agent-sdk）
- * 未来可扩展：PiAgentAdapter 等。
+ * 仅 Pi 执行新请求。历史标记保留原值，不可据此注册旧 Provider。
  */
 
 import type { GetTaskOutputResult, SDKMessage, TypedError } from './agent'
 
-/** Agent runtime 实现。未知/旧持久化值一律按 Claude 回退。 */
+/** 兼容历史记录与旧协议的引擎标记，不代表可执行。 */
 export type AgentRuntime = 'claude' | 'pi'
 
 /**
@@ -32,12 +30,12 @@ export interface AgentRuntimeCapabilities {
 /** 默认 runtime。2026-11-15 起产品默认改为 Pi；Claude 通过会话级切换或历史持久化值保留。 */
 export const DEFAULT_AGENT_RUNTIME: AgentRuntime = 'pi'
 
-/** 严格校验外部输入是否为受支持 runtime。 */
+/** 识别历史协议标记。新执行请求使用 assertPiExecution。 */
 export function isAgentRuntime(value: unknown): value is AgentRuntime {
   return value === 'claude' || value === 'pi'
 }
 
-/** 将历史缺省或未知持久化值安全归一化为默认 runtime。 */
+/** 默认值投影，不能用于历史身份识别或请求准入。 */
 export function normalizeAgentRuntime(value: unknown): AgentRuntime {
   return isAgentRuntime(value) ? value : DEFAULT_AGENT_RUNTIME
 }

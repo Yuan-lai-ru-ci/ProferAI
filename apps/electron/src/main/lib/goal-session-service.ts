@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { buildGoalVisibleResult, goalResultKey as resultKey } from '@profer/agent-runtime/goal-projection'
-import { isGoalResumableByMessage, isGoalUpdateToolName } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, isGoalResumableByMessage, isGoalUpdateToolName } from '@profer/shared'
 import type { AgentGoalContract, AgentGoalIterationResult, AgentGoalLimitsPatch, AgentGoalState, AgentGoalUsage, AgentRunInitiator, AgentSendInput, SDKMessage } from '@profer/shared'
 import { extractApiError, isAutoRetryableCatchError } from './agent-retry-utils'
 import { GoalController } from './goal-controller'
 import { buildGoalIterationPrompt } from './goal-loop'
-import { normalizeGoalToolResult } from './goal-tools'
+import { normalizeGoalToolResult } from '@profer/agent-runtime/goal-result'
 import { validateGoalUpdatePatch } from './goal-update-validation'
 
 type GoalSession = Partial<Pick<AgentSendInput, 'channelId' | 'modelId' | 'workspaceId' | 'agentRuntime'>> & { title?: string; permissionMode?: AgentSendInput['permissionModeOverride'] }
@@ -55,10 +55,10 @@ export class GoalSessionService {
 
   constructor(private readonly deps: Dependencies) {
     this.controller = new GoalController({
-      canRun: (sessionId) => !deps.isSessionActive(sessionId),
+      canRun: (sessionId) => deps.getSession(sessionId)?.agentRuntime === 'pi' && !deps.isSessionActive(sessionId),
       waitingReason: (sessionId) => deps.isPlanMode(sessionId) ? 'plan_mode' : undefined,
       runTurn: async ({ sessionId, state, previousSummary, runId, idleCheckin }) => {
-        const session = deps.getSession(sessionId)
+        const session = this.executableSession(sessionId)
         if (!session?.channelId) throw new Error('Goal 会话缺少渠道配置')
         let report: AgentGoalIterationResult | undefined
         let outcome: { status: 'completed' | 'failed' | 'stopped'; error?: string } | undefined
@@ -122,9 +122,16 @@ export class GoalSessionService {
     return current ? [current, ...states.filter((state) => state.id !== current.id)] : states
   }
 
+  private executableSession(sessionId: string): GoalSession {
+    const session = this.deps.getSession(sessionId)
+    if (!session) throw new Error('Goal 会话不存在')
+    assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
+    return session
+  }
+
   async start(sessionId: string, goal: string, contract?: AgentGoalContract): Promise<AgentGoalState> {
     if (!goal.trim()) throw new Error('Goal 不能为空')
-    if (!this.deps.getSession(sessionId)?.channelId) throw new Error('Goal 会话缺少渠道配置')
+    if (!this.executableSession(sessionId).channelId) throw new Error('Goal 会话缺少渠道配置')
     const existing = this.get(sessionId)
     if (existing && existing.status !== 'completed') throw new Error('当前会话有未完成的 Goal，请先恢复或明确清除它')
     if (existing) this.archive(existing)
@@ -139,7 +146,10 @@ export class GoalSessionService {
   }
 
   async pause(sessionId: string): Promise<AgentGoalState> { return this.controller.pause(sessionId) }
-  async resume(sessionId: string): Promise<AgentGoalState> { return this.controller.resume(sessionId) }
+  async resume(sessionId: string): Promise<AgentGoalState> {
+    this.executableSession(sessionId)
+    return this.controller.resume(sessionId)
+  }
   async stop(sessionId: string): Promise<AgentGoalState> { return this.controller.stop(sessionId) }
   /** 普通停止按钮打断 Goal 轮次：只暂停，发消息即可续上。 */
   async pauseForInterrupt(sessionId: string): Promise<AgentGoalState> { return this.controller.pauseForInterrupt(sessionId) }
@@ -154,13 +164,16 @@ export class GoalSessionService {
     this.controller.noteUserActivity(sessionId)
     const goal = this.get(sessionId)
     if (!goal || goal.activeRunId || !isGoalResumableByMessage(goal)) return
-    try { await this.controller.resume(sessionId) } catch (error) { this.deps.logError(error) }
+    try { await this.resume(sessionId) } catch (error) { this.deps.logError(error) }
   }
 
   /** 权限模式等外部条件变化后立即唤醒等待中的 Goal。 */
-  nudge(sessionId: string): void { this.controller.nudge(sessionId) }
+  nudge(sessionId: string): void {
+    if (this.deps.getSession(sessionId)?.agentRuntime === 'pi') this.controller.nudge(sessionId)
+  }
 
   update(sessionId: string, input: GoalPatch): AgentGoalState {
+    this.executableSession(sessionId)
     const patch = validateGoalUpdatePatch(input)
     const state = this.controller.update(sessionId, patch)
     // 目标与预算修改也是用户的明确操作，保留可追溯记录。

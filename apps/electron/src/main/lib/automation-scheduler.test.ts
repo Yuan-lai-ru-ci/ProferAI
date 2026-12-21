@@ -4,14 +4,14 @@ import { randomUUID } from 'node:crypto'
 import type { AgentRun } from '@profer/agent-runtime'
 import type { HeadlessAgentRunCallbacks } from './agent-headless-runner-registry'
 import { resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution, buildAutomationDispatchMetadata, createAutomationTriggerId, transitionAutomationTrigger, isSettledAutomationTrigger } from './automation-dispatch'
-import { normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type AgentRuntime, type AgentSessionMeta, type AgentSendInput, type Automation, type AutomationRun, type AutomationTriggerRecord } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES, type AgentRuntime, type AgentSessionMeta, type AgentSendInput, type Automation, type AutomationRun, type AutomationTriggerRecord } from '@profer/shared'
 
 // 真实调度函数配受控 headless/存储边界；不启动调度器、不连接模型或发送通知。
 const source = readFileSync(new URL('./automation-scheduler.ts', import.meta.url), 'utf8')
 const start = source.indexOf('export async function runAutomation(')
 const body = source.slice(start, source.indexOf('/** 立即运行一次', start)).replace('export ', '')
 const transpiler = new Bun.Transpiler({ loader: 'ts', target: 'bun' })
-function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse' | 'daily', graduated = false, blocked?: unknown, initiallyBusy = false, runnerThrows = false, controlled = false, workspaceMissing = false) {
+function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse' | 'daily', graduated = false, blocked?: unknown, initiallyBusy = false, runnerThrows = false, controlled = false, workspaceMissing = false, staleDay = false) {
   const original: AgentSessionMeta = {
     id: 'old', title: 'old history', createdAt: 1, updatedAt: 2, agentRuntime: runtime,
     channelId: 'channel', workspaceId: 'workspace', modelId: 'model', presetId: 'standard',
@@ -55,7 +55,7 @@ function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse'
   let sessionBusy = initiallyBusy
   const deps = {
     isLocalCoreEnabled: () => false,
-    normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES,
+    normalizeAgentRuntime, AUTOMATION_DEFAULT_SESSION_MODE, AUTOMATION_MAX_CONSECUTIVE_FAILURES, assertPiExecution, classifyAgentHistory,
     globalExecutionPreferences: () => ({ automationModel: { channelId: 'channel', modelId: 'model' } }),
     resolveAutomationRoute, checkAutomationTodo, automationSessionReason, assertAutomationTarget, automationExecution,
     randomUUID, createAutomationTriggerId, buildAutomationDispatchMetadata, transitionAutomationTrigger, isSettledAutomationTrigger,
@@ -67,7 +67,8 @@ function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse'
     },
     validateBoundAutomationSession: (automation: Automation, session: AgentSessionMeta | undefined, expectedPresetId?: string) => {
       if (!session) return { valid: false, reason: '绑定会话不存在或不可访问' } as const
-      if (session.workspaceId !== automation.workspaceId || session.channelId !== automation.channelId || (session.agentRuntime ?? 'claude') !== (automation.agentRuntime ?? 'claude')) {
+      // 与真实自动化派发一致：两侧都必须已核实为 Pi，不按缺省值归一。
+      if (session.workspaceId !== automation.workspaceId || session.channelId !== automation.channelId || automation.agentRuntime !== 'pi' || session.agentRuntime !== 'pi') {
         return { valid: false, reason: '绑定会话配置不匹配' } as const
       }
       if (expectedPresetId && session.presetId !== expectedPresetId) return { valid: false, reason: '绑定会话预设不匹配' } as const
@@ -105,7 +106,7 @@ function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse'
     isAgentSessionActive: () => sessionBusy,
     setSessionBusy: (busy: boolean) => { sessionBusy = busy },
     runningAutomations: new Set<string>(), RUN_TIMEOUT_MS: 10000, DAILY_CONTEXT_ROLLOVER_THRESHOLD: 0.7,
-    isSameLocalDay: () => true, getSessionContextUsageRatio: () => 0.2,
+    isSameLocalDay: () => !staleDay, getSessionContextUsageRatio: () => 0.2,
     getAgentSessionMeta: (id: string) => sessions.get(id), getAgentWorkspace: () => (workspaceMissing ? undefined : { slug: 'workspace' }), getChannelById: () => ({ enabled: true, provider: 'fixture', models: [{ id: 'model', enabled: true }] }),
     // 调度器改用可见变体；该 harness 直接求值源码文本，需同步提供导出。
     getVisibleChannelById: () => ({ enabled: true, provider: 'fixture', models: [{ id: 'model', enabled: true }] }),
@@ -138,24 +139,51 @@ function fixture(runtime: AgentRuntime, taskRuntime: AgentRuntime, mode: 'reuse'
 
 describe('定时任务复用会话遵守内核归属', () => {
   for (const mode of ['reuse', 'daily'] as const) {
-    test.each(['pi', 'claude'] as const)(`${mode}: %s 任务更换内核时新建会话，旧恢复字段原样保留`, async (runtime) => {
-      const f = fixture(runtime, runtime === 'pi' ? 'claude' : 'pi', mode)
+    test(`${mode}: Pi 任务遇到 Claude 旧会话时新建会话，旧恢复字段原样保留`, async () => {
+      const f = fixture('claude', 'pi', mode)
       await f.run()
       expect(f.inputs).toHaveLength(1)
       expect(f.inputs[0]?.sessionId).toBe('new')
-      expect(f.inputs[0]?.agentRuntime).not.toBe(runtime)
+      expect(f.inputs[0]?.agentRuntime).toBe('pi')
       expect(f.lastIds).toEqual(['new'])
       expect(f.sessions.get('old')).toEqual(f.original)
       expect(f.updates.some((update) => update.id === 'old')).toBe(false)
       expect(f.runs[0]).toMatchObject({ status: 'success', sessionId: 'new' })
     })
-    test.each(['pi', 'claude'] as const)(`${mode}: %s 相同内核复用旧会话，不丢上下文`, async (runtime) => {
-      const f = fixture(runtime, runtime, mode)
+    test(`${mode}: Claude 任务即使旧会话同内核或换内核也拒绝执行，旧字段不变`, async () => {
+      for (const runtime of ['claude', 'pi'] as const) {
+        const f = fixture(runtime, 'claude', mode)
+        await f.run()
+        expect(f.inputs).toHaveLength(0)
+        expect(f.runtimeInputs).toHaveLength(0)
+        expect(f.legacyInputs).toHaveLength(0)
+        expect(f.sessions.has('new')).toBe(false)
+        expect(f.sessions.get('old')).toEqual(f.original)
+        expect(f.updates).toEqual([])
+        expect(f.runs[0]).toMatchObject({ status: 'error', error: '该定时任务未核实为 Pi 来源，不能执行；请新建任务' })
+      }
+    })
+    test(`${mode}: Pi 相同内核复用旧会话，不丢上下文`, async () => {
+      const f = fixture('pi', 'pi', mode)
       await f.run()
-      expect(f.inputs[0]).toMatchObject({ sessionId: 'old', agentRuntime: runtime })
+      expect(f.inputs[0]).toMatchObject({ sessionId: 'old', agentRuntime: 'pi' })
       expect(f.lastIds).toEqual([])
       expect(f.sessions.get('old')).toEqual(f.original)
       expect(f.updates).toEqual([])
+    })
+    test(`${mode}: 缺 agentRuntime 的旧任务拒绝执行，不套用默认引擎也不新建`, async () => {
+      // daily + 上次会话已跨日（或首次）都会尝试新建会话：默认引擎下曾会造出 Pi 会话，现在必须拒绝。
+      const f = fixture('pi', 'pi', mode, false, undefined, false, false, false, false, true)
+      const legacy = { ...f.task, agentRuntime: undefined } as Automation
+      await f.run(legacy)
+      expect(f.runs[0]).toMatchObject({ status: 'error', error: '该定时任务未核实为 Pi 来源，不能执行；请新建任务' })
+      expect(f.inputs).toHaveLength(0)
+      expect(f.runtimeInputs).toHaveLength(0)
+      expect(f.legacyInputs).toHaveLength(0)
+      expect(f.sessions.has('new')).toBe(false)
+      expect(f.sessions.get('old')).toEqual(f.original)
+      expect(f.updates).toEqual([])
+      expect(f.lastIds).toEqual([])
     })
   }
   test('被用户接管的会话即使内核相同也不复用', async () => {
@@ -166,7 +194,7 @@ describe('定时任务复用会话遵守内核归属', () => {
   })
 
   test('旧会话被移动到别的项目后不再复用，避免在旧项目里执行', async () => {
-    const f = fixture('claude', 'claude', 'reuse')
+    const f = fixture('pi', 'pi', 'reuse')
     f.sessions.set('old', { ...f.original, workspaceId: 'other-project' })
 
     await f.run()
@@ -196,10 +224,10 @@ describe('Automation session binding and queue', () => {
   })
 
   test('busy bound target stays queued without a run, then resumes the same trigger', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, true)
     const task = {
       id: 'task', name: 'task', prompt: 'work', channelId: 'channel', workspaceId: 'workspace', modelId: 'model',
-      lastSessionId: 'old', lastRunAt: Date.now(), nextRunAt: 7, sessionMode: 'reuse', agentRuntime: 'claude', boundSessionId: 'old',
+      lastSessionId: 'old', lastRunAt: Date.now(), nextRunAt: 7, sessionMode: 'reuse', agentRuntime: 'pi', boundSessionId: 'old',
     } as Automation
     await f.run(task)
     expect(f.triggers[0]).toMatchObject({ triggerId: 'task:7', status: 'queued' })
@@ -212,17 +240,65 @@ describe('Automation session binding and queue', () => {
   })
 
   test('synchronous runner failure settles the claimed trigger instead of leaving it running', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, true)
     await f.run()
     expect(f.triggers[0]).toMatchObject({ status: 'failed', error: 'fixture runner failed' })
     expect(f.runs[0]).toMatchObject({ status: 'error', error: 'fixture runner failed' })
   })
 
+  test('Claude 任务每次新建模式也不得新建 Pi 会话或触发 headless', async () => {
+    for (const mode of ['daily', 'reuse'] as const) {
+      const f = fixture('pi', 'claude', mode)
+      await f.run({ ...f.task, lastSessionId: undefined, sessionMode: 'fresh' })
+      expect(f.inputs).toHaveLength(0)
+      expect(f.runtimeInputs).toHaveLength(0)
+      expect(f.legacyInputs).toHaveLength(0)
+      expect(f.sessions.has('new')).toBe(false)
+      expect(f.sessions.get('old')).toEqual(f.original)
+      expect(f.runs[0]).toMatchObject({ status: 'error', error: '该定时任务未核实为 Pi 来源，不能执行；请新建任务' })
+    }
+  })
+
+  test('Claude 任务在首次运行（无上次会话）时拒绝，不新建也不派发', async () => {
+    const f = fixture('pi', 'claude', 'reuse')
+    await f.run({ ...f.task, lastSessionId: undefined })
+    expect(f.inputs).toHaveLength(0)
+    expect(f.runtimeInputs).toHaveLength(0)
+    expect(f.legacyInputs).toHaveLength(0)
+    expect(f.sessions.has('new')).toBe(false)
+    expect(f.sessions.get('old')).toEqual(f.original)
+    expect(f.runs[0]).toMatchObject({ status: 'error', error: '该定时任务未核实为 Pi 来源，不能执行；请新建任务' })
+  })
+
+  test('Claude 任务绑定旧 Pi 会话时按目标不可用 blocked，不复用也不改绑', async () => {
+    const f = fixture('pi', 'claude', 'reuse')
+    await f.run({ ...f.task, boundSessionId: 'old' })
+    expect(f.triggers[0]).toMatchObject({ status: 'blocked', error: '定时任务目标会话不可用：绑定会话配置不匹配' })
+    expect(f.inputs).toHaveLength(0)
+    expect(f.runtimeInputs).toHaveLength(0)
+    expect(f.sessions.has('new')).toBe(false)
+    expect(f.sessions.get('old')).toEqual(f.original)
+    expect(f.updates).toEqual([])
+    expect(f.lastIds).toEqual([])
+  })
+
+  test('缺来源的旧任务不因旧会话是 Pi 而放行', async () => {
+    const f = fixture('pi', 'pi', 'reuse')
+    const legacy = { ...f.task, agentRuntime: undefined } as Automation
+    await f.run({ ...legacy, boundSessionId: 'old' })
+    expect(f.triggers[0]).toMatchObject({ status: 'blocked' })
+    expect(f.triggers[0]?.error).toContain('目标会话不可用')
+    expect(f.inputs).toHaveLength(0)
+    expect(f.runtimeInputs).toHaveLength(0)
+    expect(f.sessions.has('new')).toBe(false)
+    expect(f.lastIds).toEqual([])
+  })
+
   test('deleted bound target is retained as blocked with a reason, not rerouted or counted as a run', async () => {
-    const f = fixture('claude', 'claude', 'reuse')
+    const f = fixture('pi', 'pi', 'reuse')
     await f.run({
       id: 'task', name: 'task', prompt: 'work', channelId: 'channel', workspaceId: 'workspace', modelId: 'model',
-      lastSessionId: 'old', lastRunAt: Date.now(), nextRunAt: 7, sessionMode: 'reuse', agentRuntime: 'claude', boundSessionId: 'missing',
+      lastSessionId: 'old', lastRunAt: Date.now(), nextRunAt: 7, sessionMode: 'reuse', agentRuntime: 'pi', boundSessionId: 'missing',
     } as Automation)
     expect(f.triggers[0]).toMatchObject({ status: 'blocked', error: '定时任务目标会话不可用：绑定会话不存在或不可访问' })
     expect(f.runs).toHaveLength(0)
@@ -236,14 +312,14 @@ describe('Automation session binding and queue', () => {
 
 describe('Automation trigger visibility broadcasts', () => {
   test('queue creation broadcasts immediately even if an unbound target is busy', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, true)
     await f.run()
     expect(f.inputs).toHaveLength(0)
     expect(f.broadcasts.some((snapshot) => snapshot.some((trigger) => trigger.status === 'queued'))).toBe(true)
   })
 
   test('running state, real Run linkage and terminal settlement each refresh the existing LIST projection', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = f.run()
     expect(f.broadcasts.some((snapshot) => snapshot.some((trigger) => trigger.status === 'running'))).toBe(true)
     expect(f.broadcasts.at(-1)?.[0]).toMatchObject({ status: 'running', runId: 'run:task:7' })
@@ -255,7 +331,7 @@ describe('Automation trigger visibility broadcasts', () => {
   })
 
   test('blocked reason and recovery to queued broadcast while the target remains busy', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, true)
     const task = { ...f.task, boundSessionId: 'missing' }
     await f.run(task)
     expect(f.broadcasts.at(-1)?.[0]?.status).toBe('blocked')
@@ -266,7 +342,7 @@ describe('Automation trigger visibility broadcasts', () => {
 })
 
 describe('Automation shared Run settlement', () => {
-  for (const runtime of ['claude', 'pi'] as const) {
+  for (const runtime of ['pi'] as const) {
     test(`${runtime}: background completion and onError keep the trigger open until the ledger finishes`, async () => {
       const f = fixture(runtime, runtime, 'reuse', false, undefined, false, false, true)
       const pending = f.run()
@@ -320,7 +396,7 @@ describe('Automation shared Run settlement', () => {
 
   for (const status of ['completed', 'failed', 'stopped', 'running', 'waiting', 'queued'] as const) {
     test(`existing ${status} shared Run is reconciled before session routing and never replayed`, async () => {
-      const f = fixture('claude', 'claude', 'daily')
+      const f = fixture('pi', 'pi', 'daily')
       f.sharedRuns.set('task:7', { schemaVersion: 1, id: 'prior-run', triggerId: 'task:7', sessionRef: 'prior-session',
         runtime: 'claude', executorRef: 'fixture', status, createdAt: 1, startedAt: 2,
         ...(['completed', 'failed', 'stopped'].includes(status) ? { finishedAt: 3 } : {}),
@@ -345,7 +421,7 @@ describe('Automation shared Run settlement', () => {
   }
 
   test('Promise rejection remains failure even if a terminal ledger snapshot was observed without completion', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = f.run()
     f.setSharedOutcome('completed')
     f.rejectRunner(new Error('headless rejected after ledger write'))
@@ -354,7 +430,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('preparation completion with only endReason preserves failure without a shared Run', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = f.run()
     f.sharedRuns.clear()
     f.callbacks().onComplete([], { endReason: 'error', endReasonLabel: '准备运行失败' })
@@ -364,13 +440,13 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('ledger read failures before dispatch or during lightweight completion never launch/replay or claim success', async () => {
-    const blocked = fixture('claude', 'claude', 'reuse')
+    const blocked = fixture('pi', 'pi', 'reuse')
     blocked.setLedgerError(new Error('ledger unavailable'))
     await blocked.run()
     expect(blocked.inputs).toHaveLength(0)
     expect(blocked.triggers[0]).toMatchObject({ status: 'blocked' })
     expect(blocked.triggers[0]?.error).toContain('ledger unavailable')
-    const active = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const active = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = active.run()
     active.setLedgerError(new Error('ledger unavailable'))
     expect(() => active.callbacks().onComplete([], { backgroundTasksPending: true })).not.toThrow()
@@ -383,7 +459,7 @@ describe('Automation shared Run settlement', () => {
 
   test('runtime coordinator route preserves background wait and both provider Run IDs', async () => {
     await withRuntimeAutomation(async () => {
-      for (const runtime of ['claude', 'pi'] as const) {
+      for (const runtime of ['pi'] as const) {
         const f = fixture(runtime, runtime, 'reuse', false, undefined, false, false, true)
         const pending = f.run()
         f.callbacks().onComplete([], { backgroundTasksPending: true })
@@ -401,7 +477,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('headless resolution with a still-running shared Run blocks until a later ledger reconciliation', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = f.run()
     f.callbacks().onComplete([], { backgroundTasksPending: true })
     f.resolveRunner()
@@ -415,7 +491,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('repeated terminal callbacks and Promise completion settle once', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
     const pending = f.run()
     f.setSharedOutcome('completed')
     f.callbacks().onComplete([], { resultSubtype: 'success' })
@@ -430,7 +506,7 @@ describe('Automation shared Run settlement', () => {
 
   test('completion without a shared Run never reports success; preparation errors still settle failure', async () => {
     for (const preparationFailed of [false, true]) {
-      const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, true)
+      const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, true)
       const pending = f.run()
       f.sharedRuns.clear()
       if (preparationFailed) f.callbacks().onError('setup failed before Run creation')
@@ -449,7 +525,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('waiting/queued run is polled to its eventual terminal state without a second headless call', async () => {
-    const f = fixture('claude', 'claude', 'reuse')
+    const f = fixture('pi', 'pi', 'reuse')
     const shared: AgentRun = { schemaVersion: 1, id: 'prior-run', triggerId: 'task:7', sessionRef: 'old',
       runtime: 'claude', executorRef: 'fixture', status: 'queued', createdAt: 1 }
     f.sharedRuns.set(shared.triggerId, shared)
@@ -464,14 +540,14 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('completed without finishedAt and a prior execution target without Run both block instead of replay', async () => {
-    const f = fixture('claude', 'claude', 'reuse')
+    const f = fixture('pi', 'pi', 'reuse')
     f.sharedRuns.set('task:7', { schemaVersion: 1, id: 'unfinished-terminal', triggerId: 'task:7', sessionRef: 'old',
       runtime: 'claude', executorRef: 'fixture', status: 'completed', createdAt: 1 })
     await f.run()
     expect(f.triggers[0]?.status).toBe('blocked')
     expect(f.runs).toHaveLength(0)
     expect(f.inputs).toHaveLength(0)
-    const missing = fixture('claude', 'claude', 'reuse')
+    const missing = fixture('pi', 'pi', 'reuse')
     missing.triggers.push({ triggerId: 'task:7', occurrenceId: 'task:7', automationId: 'task', scheduledAt: 7,
       status: 'queued', targetSessionId: 'old', createdAt: 1, updatedAt: 1 })
     await missing.run()
@@ -480,7 +556,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('missing shared Run for a previously linked trigger blocks without replay', async () => {
-    const f = fixture('claude', 'claude', 'daily')
+    const f = fixture('pi', 'pi', 'daily')
     f.triggers.push({ triggerId: 'task:7', occurrenceId: 'task:7', automationId: 'task', scheduledAt: 7,
       status: 'queued', runId: 'missing-run', createdAt: 1, updatedAt: 1 })
     await f.run()
@@ -490,7 +566,7 @@ describe('Automation shared Run settlement', () => {
   })
 
   test('restart-interrupted trigger remains terminal and is never replayed', async () => {
-    const f = fixture('claude', 'claude', 'daily')
+    const f = fixture('pi', 'pi', 'daily')
     f.triggers.push({ triggerId: 'task:7', occurrenceId: 'task:7', automationId: 'task', scheduledAt: 7,
       status: 'interrupted', runId: 'interrupted-run', createdAt: 1, updatedAt: 1 })
     await f.run()
@@ -523,10 +599,10 @@ async function withRuntimeAutomation<T>(body: () => Promise<T>): Promise<T> {
 
 describe('AutomationRun 字段语义：新分支与旧分支不漂移', () => {
   test('成功一轮：两侧都只写 {status:success, durationMs}，且通知收到同一份 run', async () => {
-    const legacy = fixture('claude', 'claude', 'reuse')
+    const legacy = fixture('pi', 'pi', 'reuse')
     await legacy.run()
     const runtime = await withRuntimeAutomation(async () => {
-      const f = fixture('claude', 'claude', 'reuse')
+      const f = fixture('pi', 'pi', 'reuse')
       await f.run()
       return f
     })
@@ -564,7 +640,7 @@ describe('AutomationRun 字段语义：新分支与旧分支不漂移', () => {
 
   test('未取得执行权时保持 queued，不写 skipped 或失败运行，也不启动 Agent', async () => {
     await withRuntimeAutomation(async () => {
-      const f = fixture('claude', 'claude', 'reuse', false, { reason: 'session_busy' })
+      const f = fixture('pi', 'pi', 'reuse', false, { reason: 'session_busy' })
       await f.run()
       expect(f.runs).toHaveLength(0)
       expect(f.triggers[0]).toMatchObject({ status: 'queued', automationId: 'task' })
@@ -575,14 +651,14 @@ describe('AutomationRun 字段语义：新分支与旧分支不漂移', () => {
   })
 
   test('预检为阻塞时两侧都保持 queued，不产生跳过历史或失败运行', async () => {
-    const legacy = fixture('claude', 'claude', 'reuse', false, { reason: 'session_busy' })
+    const legacy = fixture('pi', 'pi', 'reuse', false, { reason: 'session_busy' })
     await legacy.run()
     expect(legacy.runs).toHaveLength(0)
     expect(legacy.triggers[0]?.status).toBe('queued')
     expect(legacy.inputs).toHaveLength(0)
 
     await withRuntimeAutomation(async () => {
-      const runtime = fixture('claude', 'claude', 'reuse', false, { reason: 'session_busy' })
+      const runtime = fixture('pi', 'pi', 'reuse', false, { reason: 'session_busy' })
       await runtime.run()
       expect(runtime.runs).toHaveLength(0)
       expect(runtime.triggers[0]?.status).toBe('queued')
@@ -632,7 +708,7 @@ describe('AutomationRun 字段语义：新分支与旧分支不漂移', () => {
 
 describe('工作区已移除时绝不执行（P1-3）', () => {
   test('定时触发：workspace 解析不到时停用任务、不建会话、不进 headless（不会以 homedir 为 cwd）', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, false, true)
 
     await f.run()
 
@@ -648,7 +724,7 @@ describe('工作区已移除时绝不执行（P1-3）', () => {
   })
 
   test('手动触发：同样不执行，并抛可操作错误提示用户重选工作区', async () => {
-    const f = fixture('claude', 'claude', 'reuse', false, undefined, false, false, false, true)
+    const f = fixture('pi', 'pi', 'reuse', false, undefined, false, false, false, true)
 
     await expect(f.run(f.task, true)).rejects.toThrow('该定时任务绑定的项目已被移除')
 

@@ -10,7 +10,7 @@ async function until(condition: () => boolean, timeoutMs = 2000): Promise<void> 
   while (!condition() && Date.now() < deadline) await tick()
 }
 
-function harness(runtime: 'claude' | 'pi' = 'pi') {
+function harness(runtime: 'claude' | 'pi' | null = 'pi') {
   const messages: SDKMessage[] = []
   const events: AgentGoalState[] = []
   const archives: AgentGoalState[] = []
@@ -24,7 +24,7 @@ function harness(runtime: 'claude' | 'pi' = 'pi') {
   let busy = false
   let planMode = false
   const service = new GoalSessionService({
-    getSession: () => ({ channelId: 'channel', agentRuntime: runtime, workspaceId: 'workspace', title: '会话' }),
+    getSession: () => ({ channelId: 'channel', agentRuntime: runtime ?? undefined, workspaceId: 'workspace', title: '会话' }),
     run: (input) => run(input),
     isSessionActive: () => busy,
     stopRun: async () => {},
@@ -44,7 +44,16 @@ function harness(runtime: 'claude' | 'pi' = 'pi') {
 }
 
 describe('Goal 会话桥接', () => {
-  test.each(['claude', 'pi'] as const)('%s 使用同会话上下文并隐藏控制输入而不是工作过程', async (runtime) => {
+  test.each(['claude', null] as const)('历史来源 %s 在写消息和 Goal 前拒绝', async runtime => {
+    const h = harness(runtime)
+    await expect(h.service.start('session', '目标')).rejects.toThrow('新建 Pi')
+    expect(h.messages).toEqual([])
+    expect(h.service.list()).toEqual([])
+    expect(h.events).toEqual([])
+  })
+
+  test('Pi 使用同会话上下文并隐藏控制输入而不是工作过程', async () => {
+    const runtime = 'pi'
     const h = harness(runtime)
     let received: AgentSendInput | undefined
     h.setRun(async (input) => {

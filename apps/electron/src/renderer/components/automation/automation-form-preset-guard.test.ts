@@ -17,3 +17,8 @@ test('表单通过共享判定派生可选列表', () => {
   expect(source).toContain("import { selectableAgentPresets } from '@/components/agent/preset-selector-utils'")
   expect(source).toContain('selectableAgentPresets(presets)')
 })
+
+test('旧任务先明确改用 Pi，不把退役引擎误报成渠道缺失', () => {
+  expect(source).toContain('改用 Pi')
+  expect(source).not.toContain('尚未启用任何 Agent 兼容渠道')
+})

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Linux 解包闭包验证。CLI 仅在 linux-x64 运行；纯结构函数供跨平台 fixture 测试。 */
+const { assertNoClaudeCode } = require('./verify-engine-boundary.cjs')
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
@@ -53,31 +54,25 @@ function verifyLinuxPackageStructure(packageDir, checkPermission = assertExecuta
   const resources = path.join(root, 'resources')
   const modules = path.join(resources, 'app.asar.unpacked', 'node_modules')
   const bin = path.join(resources, 'bin')
-  const claude = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')
-  const duplicatedClaude = path.join(modules, '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude')
-  for (const file of [path.join(root, 'profer'), path.join(bin, 'profer'), path.join(bin, 'profer-core'), claude]) {
+  assertNoClaudeCode(resources)
+  for (const file of [path.join(root, 'profer'), path.join(bin, 'profer'), path.join(bin, 'profer-core')]) {
     assertElfX64(file)
     checkPermission(file)
   }
-  if (fs.existsSync(duplicatedClaude)) throw new Error(`Electron 侧仍包含重复的 Claude 平台二进制: ${duplicatedClaude}`)
   for (const file of [path.join(resources, 'app.asar'), path.join(resources, 'app.asar.unpacked', 'dist', 'session-persistence-worker.cjs')]) assertFile(file)
   for (const tree of [modules, path.join(bin, 'node_modules')]) verifyDependencyTree(tree)
   const nativeFiles = findUnpackedNativeFiles(modules).filter((file) => isLinuxX64Native(path.relative(modules, file)))
   if (!nativeFiles.length) throw new Error('缺少 Pi native/WASM 闭包')
-  return { root, resources, claude, nativeFileCount: nativeFiles.length }
+  return { root, resources, nativeFileCount: nativeFiles.length }
 }
 function verifyLinuxPackage(packageDir) {
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('真实产物验证仅支持 linux-x64 宿主')
   const result = verifyLinuxPackageStructure(packageDir)
   const run = (binary, args, env = process.env) => execFileSync(binary, args, { env, encoding: 'utf8', timeout: 60000, stdio: 'pipe' })
-  run(result.claude, ['--version'])
   run(path.join(result.resources, 'bin', 'profer'), ['--help'])
   // Core 当前没有 --help 的退出契约，结构检查包含 ELF/权限；真实 Core 启停由独立 headless smoke 验证。
   const electron = path.join(result.root, 'profer')
   const nodeEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
-  // 使用成品 Electron 的 ASAR 感知解析器验证主包，而非构建机 node_modules。
-  const sdkProbe = `const {createRequire}=require('node:module'); const {pathToFileURL}=require('node:url'); const r=createRequire(process.argv[1]+'/app.asar/dist/main.cjs'); import(pathToFileURL(r.resolve('@anthropic-ai/claude-agent-sdk')).href).catch(e=>{console.error(e);process.exitCode=1});`
-  run(electron, ['-e', sdkProbe, result.resources], nodeEnv)
   run(electron, [path.join(__dirname, 'packaged-pi-probe.cjs'), result.resources], nodeEnv)
   return { ok: true, ...result }
 }

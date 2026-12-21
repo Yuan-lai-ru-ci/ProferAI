@@ -26,6 +26,13 @@ const CREDENTIAL_PREFLIGHT_TYPED_ERRORS: Partial<Record<string, TypedError>> = {
     actions: [{ key: 's', label: '打开设置', action: 'settings' }],
     canRetry: false,
   },
+  agent_endpoint_unconfirmed: {
+    code: 'agent_endpoint_unconfirmed',
+    title: '请先确认独立 Agent 地址',
+    message: 'Agent 将使用与 Chat 不同的地址。请在渠道设置中核对并确认独立 Agent 地址后重试。',
+    actions: [{ key: 's', label: '打开渠道设置', action: 'open_channel_settings' }],
+    canRetry: false,
+  },
   api_key_decrypt_failed: {
     code: 'api_key_decrypt_failed',
     title: 'API Key 解密失败',

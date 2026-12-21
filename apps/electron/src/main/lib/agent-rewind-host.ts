@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { RewindTarget, SDKMessage } from '@profer/shared'
 import { createRewindStore, readShadowTurnAttributions } from '@profer/session-store'
-import { normalizeAgentRuntime, DEFAULT_AGENT_RUNTIME } from '@profer/shared'
+import { classifyAgentHistory, DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import { createAgentRewindService, type RewindResolverResult } from './agent-rewind-service'
 import { getAgentSessionMeta, getAgentSessionSDKMessages, truncateSDKMessages, updateAgentSessionMeta, clearSDKMessages, appendSDKMessages } from './agent-session-manager'
 import { createElectronSessionStorePaths } from './session-store-host'
@@ -9,11 +9,9 @@ import { withAgentSessionExclusive } from './agent-service'
 import { getAgentAttachmentBackupsRoot, getAgentSessionCwd, getAgentSessionMessagesPath, getAttachmentsDir, getPiTranscriptDirForSession } from './config-paths'
 import { getAgentWorkspace } from './agent-workspace-manager'
 import { createRewindFilePort } from './agent-rewind-file-port'
-import { resolveClaudeRewind, rewindBoundaryIndex, type ClaudeRewindTurn } from './agent-rewind-claude'
 import { loadPiRewindTracker, persistPiRewindTracker, restorePiRewindTracker } from './agent-rewind-pi'
 import { applyWorkspaceShadowRewind, resolveWorkspaceShadowRewind } from './workspace-shadow-rewind'
 import { getWorkspaceShadowDir, resolveWorkspaceShadowRoots } from './workspace-shadow-git'
-import type { ClaudeRewindToolEvidence } from '@profer/agent-provider-claude'
 import { rewindPiTranscript, type PiFileMutationEvidence } from '@profer/agent-provider-pi'
 import { createAgentRewindNotice } from './agent-rewind-notice'
 import { repairAgentSessionCachesAfterRewind } from './agent-rewind-cache'
@@ -109,8 +107,24 @@ function sdkEntry(message: SDKMessage): { uuid?: string; type?: string; message?
   return message as unknown as { uuid?: string; type?: string; message?: { content?: Array<{ type?: string; name?: string }> }; tool_name?: string }
 }
 
-function isClaudeWriterEntry(entry: ReturnType<typeof sdkEntry>): boolean {
-  return entry.message?.content?.some(block => block.type === 'tool_use' && (block.name === 'Write' || block.name === 'Edit')) === true
+/** 回退换算的统一轮次形状（与 runtime 无关，Pi 一轮可有多条 assistant）。 */
+type RewindTurn = { turnId: string; userMessageUuid: string; assistantMessageUuid: string }
+
+/**
+ * 回退边界 = 最后保留的那一轮在 `turns` 里的下标（-1 表示回到会话开始）。
+ *
+ * 对话截断和文件回退必须用同一个边界，否则会出现「对话退到 T2、文件退到 T1」的错位。
+ * 本地实现（不再依赖旧 Claude 回退模块）。
+ */
+function rewindBoundaryIndex(turns: readonly RewindTurn[], target: RewindTarget): number | undefined {
+  if (target.kind === 'session-start') return -1
+  if (target.kind === 'message') {
+    const index = turns.findIndex(turn => turn.assistantMessageUuid === target.messageUuid)
+    return index < 0 ? undefined : index
+  }
+  const index = turns.findIndex(turn => turn.turnId === target.turnId)
+  if (index < 0) return undefined
+  return target.kind === 'after-turn' ? index : index - 1
 }
 
 /** 真实用户轮消息：tool_result 也是 `type: 'user'`，但不是用户开的轮。 */
@@ -149,15 +163,6 @@ function shadowTurnBoundaryFrom(sessionId: string, turnUuid: string): number | u
   } catch {
     return undefined
   }
-}
-
-async function readClaudeEvidence(sessionId: string): Promise<ClaudeRewindToolEvidence[]> {
-  const store = createRewindStore(createElectronSessionStorePaths(), sessionId)
-  const manifests = await store.listManifestsBySession(sessionId)
-  return manifests
-    .filter(manifest => manifest.metadata?.kind === 'claude-tool-evidence')
-    .map(manifest => manifest.metadata?.evidence as ClaudeRewindToolEvidence)
-    .filter((item): item is ClaudeRewindToolEvidence => Boolean(item && item.sessionId === sessionId && typeof item.path === 'string'))
 }
 
 function relativeWorkspacePath(sessionId: string, path: string): { rootId: string; relativePath: string; coverage: 'managed' | 'project' } | undefined {
@@ -211,15 +216,17 @@ export function createElectronAgentRewindService() {
         async read(sessionId) {
           const meta = getAgentSessionMeta(sessionId)
           if (!meta) return undefined
-          const runtime = normalizeAgentRuntime(meta.agentRuntime)
-          if (runtime !== 'claude' && runtime !== 'pi') return undefined
+          // 未知/冲突历史不默认 Pi：读取仍可进行，但身份不能确认时不填 runtime；
+          // 真正的拒绝由 resolver 给出（supported=false → CAPABILITY_UNAVAILABLE）。
+          const identity = classifyAgentHistory(meta.agentRuntime)
+          const runtime = identity === 'pi' || identity === 'claude' ? identity : undefined
           const messages = getAgentSessionSDKMessages(sessionId)
           const revision = Number.parseInt(createHash('sha256').update(JSON.stringify(messages)).digest('hex').slice(0, 12), 16)
           return {
             messages: messages.flatMap((message) => typeof (message as { uuid?: unknown }).uuid === 'string' ? [(message as { uuid: string }).uuid] : []),
             nativeResume: meta.resumeAtMessageUuid ?? '',
             revision: { session: revision, files: 0, state: meta.revision ?? 0 },
-            runtime,
+            ...(runtime !== undefined ? { runtime } : {}),
           }
         },
         async resolveTarget({ sessionId, target }) {
@@ -239,10 +246,10 @@ export function createElectronAgentRewindService() {
         async writeConversation(sessionId, value) {
           const meta = getAgentSessionMeta(sessionId)
           if (!meta) throw new Error('Agent 会话不存在')
-          const runtime = normalizeAgentRuntime(meta.agentRuntime)
+          const runtime = classifyAgentHistory(meta.agentRuntime)
           if (runtime === 'pi') {
-            // 先解析 Pi 分支点（只读）：解析失败时不能先截 Profer JSONL 留下半截状态。
-            const entryId = await resolvePiBranchEntryId(sessionId, value.nativeResume)
+            // 迁移会清除原生会话和绑定；仅在需要重建 Pi 文件时才要求精确分支点。
+            const entryId = meta.sdkSessionId ? await resolvePiBranchEntryId(sessionId, value.nativeResume) : null
             // Profer JSONL 是唯一事实源：先存原始字节，重建失败要整份还原。
             const messagesPath = getAgentSessionMessagesPath(sessionId)
             let proferBefore: Buffer
@@ -297,33 +304,32 @@ export function createElectronAgentRewindService() {
             })
             return
           }
-          if (runtime !== 'claude') throw new Error('Claude 会话不存在或 runtime 不匹配')
-          if (value.nativeResume) truncateSDKMessages(sessionId, value.nativeResume)
-          else {
-            const current = getAgentSessionSDKMessages(sessionId)
-            if (current.length) {
-              const { clearSDKMessages } = await import('./agent-session-manager')
-              clearSDKMessages(sessionId)
-            }
-          }
-          updateAgentSessionMeta(sessionId, {
-            resumeAtMessageUuid: value.nativeResume || undefined,
-            ...(value.nativeResume ? {} : { sdkSessionId: undefined }),
-          })
+          // 非 Pi（旧 Claude 引擎、未知或冲突历史）不再执行旧引擎的对话改写。
+          throw new Error(runtime === 'claude' ? 'Claude 引擎已退役，旧会话仅可查看或导出，不能回退' : '当前会话的引擎身份未确认或存在冲突，不能回退')
         },
       },
       resolver: {
         async resolve(input): Promise<RewindResolverResult> {
           const meta = getAgentSessionMeta(input.sessionId)
-          const runtime = meta ? normalizeAgentRuntime(meta.agentRuntime) : undefined
-          if (!meta || runtime !== (meta.agentRuntime ? normalizeAgentRuntime(meta.agentRuntime) : runtime)) {
-            return { supported: false, runtime: runtime ?? DEFAULT_AGENT_RUNTIME, reason: '当前 runtime 没有可用的回退适配器' }
+          if (!meta) {
+            return { supported: false, runtime: DEFAULT_AGENT_RUNTIME, reason: '当前 runtime 没有可用的回退适配器' }
+          }
+          // 未知/冲突历史不默认 Pi：classifyAgentHistory 只认明确证据；unknown/conflict 直接拒绝。
+          const identity = classifyAgentHistory(meta.agentRuntime)
+          if (identity !== 'pi') {
+            return {
+              supported: false,
+              runtime: identity === 'claude' ? 'claude' : DEFAULT_AGENT_RUNTIME,
+              reason: identity === 'claude'
+                ? 'Claude 引擎已退役，旧会话仅可查看或导出，不能回退'
+                : '当前会话的引擎身份未确认或存在冲突，不能回退',
+            }
           }
           const messages = getAgentSessionSDKMessages(input.sessionId)
           const positions = new Map<SDKMessage, number>()
           messages.forEach((message, index) => positions.set(message, index))
           const assistantMessages = messages.filter(message => sdkEntry(message).type === 'assistant' && typeof sdkEntry(message).uuid === 'string')
-          const turns: ClaudeRewindTurn[] = []
+          const turns: RewindTurn[] = []
           const turnByAssistant = new Map<string, string>()
           for (let index = 0; index < assistantMessages.length; index += 1) {
             const assistant = sdkEntry(assistantMessages[index]!)
@@ -364,50 +370,25 @@ export function createElectronAgentRewindService() {
           const shadowTurns = filesAvailable ? shadowResolution!.turns : []
           if (input.mode !== 'conversation' && !filesAvailable) {
             return {
-              runtime,
+              runtime: 'pi',
               supported: false,
               reason: shadowReason,
-              capability: { runtime, supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: true, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
+              capability: { runtime: 'pi', supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: true, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
             }
           }
-          if (runtime === 'pi') {
-            // Pi 的对话边界只由 `session.resolveTarget` 给出（与 Claude 同一套 session-start/message 语义）。
-            // 这里不再重复算一份 messages/nativeResume：resolver 自己算一份只会让计划里的
-            // removedMessageUuids 与真正写入的边界不一致。
-            return {
-              runtime: 'pi', supported: true,
-              capability: {
-                runtime: 'pi',
-                supportsConversation: true,
-                supportsFiles: filesAvailable,
-                supportsBoth: filesAvailable,
-                supportsUndo: true, supportsRefine: true, supportsSubmission: true,
-                ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
-              },
-              ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
-            }
-          }
-          // 文件回退已由工作区历史承担，这里只解对话边界：
-          // 旧证据链（tool_use → 内容引用）既判断不了「用户后来改过」，也不做合并，
-          // 继续让它参与判定只会用「缺少快照」这类理由把可用的回退挡掉。
-          const resolved = resolveClaudeRewind({
-            sessionId: input.sessionId, mode: 'conversation', target: input.target, turns,
-            currentSdkSessionId: meta.sdkSessionId, currentSdkEntries: messages.map(sdkEntry),
-            fileEvidence: [], currentFileSnapshots: {},
-          })
-          // 文件来源只有工作区历史：旧 D4 证据链（tool_use → 内容引用）不再驱动写盘，
-          // 它既不知道「用户后来改过」，也无法做非重合合并。
-          const claudeSupported = resolved.supported && (input.mode === 'conversation' || filesAvailable)
+          // Pi 的对话边界只由 `session.resolveTarget` 给出（与 session-start/message 同一套语义）。
+          // 这里不再重复算一份 messages/nativeResume：resolver 自己算一份只会让计划里的
+          // removedMessageUuids 与真正写入的边界不一致。
           return {
-            runtime: 'claude', supported: claudeSupported,
-            reason: claudeSupported ? resolved.reason : (resolved.reason ?? shadowReason),
+            runtime: 'pi', supported: true,
             capability: {
-              ...resolved.capability,
+              runtime: 'pi',
+              supportsConversation: true,
               supportsFiles: filesAvailable,
-              supportsBoth: resolved.supported && filesAvailable,
-              ...(filesAvailable ? {} : { reasons: { ...resolved.capability.reasons, files: shadowReason } }),
+              supportsBoth: filesAvailable,
+              supportsUndo: true, supportsRefine: true, supportsSubmission: true,
+              ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
             },
-            ...(resolved.conversation ? { conversation: { messages: messages.flatMap(message => sdkEntry(message).uuid ? [sdkEntry(message).uuid!] : []), nativeResume: resolved.conversation.resumeAt ?? '' } } : {}),
             ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
           }
         },
@@ -560,7 +541,7 @@ export function createElectronAgentRewindService() {
           if (!manifest || !['applying', 'recovery-required', 'committed'].includes(manifest.status)) throw new Error('恢复记录不存在或状态不可撤销')
           const metadata = manifest.metadata ?? {}
           const meta = getAgentSessionMeta(sessionId)
-          if (!meta || normalizeAgentRuntime(meta.agentRuntime) !== 'claude') throw new Error('Claude 会话不存在或 runtime 不匹配')
+          if (!meta || classifyAgentHistory(meta.agentRuntime) !== 'pi') throw new Error('仅 Pi 会话可撤销旧回退')
           const currentMessages = getAgentSessionSDKMessages(sessionId)
           const currentRevision = Number.parseInt(createHash('sha256').update(JSON.stringify(currentMessages)).digest('hex').slice(0, 12), 16)
           if (expectedRevision && currentRevision !== expectedRevision.session) throw Object.assign(new Error('恢复期间会话已变化'), { code: 'PLAN_STALE' })

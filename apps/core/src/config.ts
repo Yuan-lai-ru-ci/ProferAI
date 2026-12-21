@@ -15,6 +15,8 @@ export interface CoreChannelConfig {
   directDataPlane?: boolean
   baseUrl?: string
   agentBaseUrl?: string
+  /** 已由用户确认用于 Pi 的独立端点；地址变化后必须重新确认。 */
+  confirmedPiAgentBaseUrl?: string
   credentialMode?: 'api-key' | 'oauth'
   apiProtocol?: 'responses' | 'chat-completions'
   codexOAuthCredentials?: Record<string, unknown>
@@ -137,6 +139,8 @@ function parseChannels(env: NodeJS.ProcessEnv): CoreChannelConfig[] {
         ...(Array.isArray(value.agentRuntimes) ? { agentRuntimes: value.agentRuntimes.filter((runtime): runtime is 'claude' | 'pi' => runtime === 'claude' || runtime === 'pi') } : {}),
         ...(typeof value.baseUrl === 'string' && value.baseUrl ? { baseUrl: value.baseUrl } : {}),
         ...(typeof value.agentBaseUrl === 'string' && value.agentBaseUrl ? { agentBaseUrl: value.agentBaseUrl } : {}),
+        ...(typeof value.agentBaseUrl === 'string' && value.agentBaseUrl.trim() && value.confirmedPiAgentBaseUrl === value.agentBaseUrl.trim()
+          ? { confirmedPiAgentBaseUrl: value.confirmedPiAgentBaseUrl } : {}),
         ...(value.credentialMode === 'api-key' || value.credentialMode === 'oauth' ? { credentialMode: value.credentialMode } : {}),
         ...(value.apiProtocol === 'responses' || value.apiProtocol === 'chat-completions' ? { apiProtocol: value.apiProtocol } : {}),
         ...(typeof value.agentExperimentalEnabled === 'boolean' ? { agentExperimentalEnabled: value.agentExperimentalEnabled } : {}),

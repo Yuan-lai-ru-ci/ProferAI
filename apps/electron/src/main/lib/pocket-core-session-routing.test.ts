@@ -102,7 +102,8 @@ test('Pocket新建和草稿只请求Core解析默认配置，缺身份/旧Core/�
   const deps = { getClient: () => current, coreEnabled: () => true, sessionItem: (value: unknown) => value }
   expect(await routePocketSessionToCore({ type: 'create_session', title: 'New', workspaceId: 'owner', permissionMode: 'auto' }, deps))
     .toMatchObject({ ok: true, data: { sessionId: meta.id, draft: true, channelId: 'core-channel' } })
-  expect(requests[0]).toEqual({ url: 'http://127.0.0.1:1/sessions/configured', body: { useCoreDefaults: true, title: 'New', workspaceId: 'owner', permissionMode: 'auto' } })
+  // 新请求按需显式 Pi，兼容不认识缺省 pi 的旧 Core。
+  expect(requests[0]).toEqual({ url: 'http://127.0.0.1:1/sessions/configured', body: { useCoreDefaults: true, title: 'New', workspaceId: 'owner', permissionMode: 'auto', runtime: 'pi' } })
   expect(await routePocketSessionToCore({ type: 'ensure_project_draft_session', workspaceId: 'owner' }, deps)).toMatchObject({ ok: true })
   expect(requests[1]).toEqual({ url: 'http://127.0.0.1:1/project-draft-sessions/configured', body: { workspaceId: 'owner', useCoreDefaults: true } })
   const count = requests.length
@@ -241,4 +242,29 @@ test('Pocket交互查询和回答保留session/run/request；旧响应或缺身�
     await tick(); current = null; socket.reply(snapshot)
     expect(await stale).toMatchObject({ ok: false, error: expect.stringContaining('连接已变化') })
   } finally { client.close() }
+})
+
+test('Pocket 单引擎准入：显式旧引擎创建/改绑在发请求前拒绝，显式 Pi 兼容旧端', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const client = new CoreClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', reconnect: false,
+    fetchImpl: async (url, init) => { calls.push({ url: String(url), init }); return Response.json(meta) } })
+  const deps = { getClient: () => client, coreEnabled: () => true, sessionItem: (value: unknown) => value }
+  for (const runtime of ['claude', 'unknown', null, 42]) {
+    expect(await routePocketSessionToCore({ type: 'create_session', workspaceId: 'owner', runtime }, deps)).toMatchObject({ ok: false })
+    expect(await routePocketSessionToCore({ type: 'ensure_project_draft_session', workspaceId: 'owner', runtime }, deps)).toMatchObject({ ok: false })
+  }
+  expect(calls).toHaveLength(0)
+  // 旧端兼容：显式 pi 仍传给 Core；省略，由 Core 解析新建 Pi。
+  expect(await routePocketSessionToCore({ type: 'create_session', workspaceId: 'owner', runtime: 'pi' }, deps)).toMatchObject({ ok: true })
+  expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({ workspaceId: 'owner', runtime: 'pi' })
+  expect(await routePocketSessionToCore({ type: 'create_session', workspaceId: 'owner' }, deps)).toMatchObject({ ok: true })
+  expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({ runtime: 'pi' })
+  // 旧 update_session_runtime：只接受 pi 的同值幂等声明；旧引擎/未知值在发出 PATCH 前拒绝。
+  const before = calls.length
+  for (const runtime of ['claude', 'unknown', null]) {
+    expect(await routePocketSessionToCore({ type: 'update_session_runtime', sessionId: meta.id, runtime }, deps)).toMatchObject({ ok: false })
+  }
+  expect(calls).toHaveLength(before)
+  expect(await routePocketSessionToCore({ type: 'update_session_runtime', sessionId: meta.id, runtime: 'pi', expectedRevision: 4 }, deps)).toMatchObject({ ok: true })
+  expect(JSON.parse(String(calls.at(-1)?.init?.body))).toEqual({ expectedRevision: 4, agentRuntime: 'pi' })
 })

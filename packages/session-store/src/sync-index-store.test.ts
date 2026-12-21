@@ -138,14 +138,16 @@ describe('sync session index store: 索引恢复保护', () => {
     expect(store.get('next')?.id).toBe('next')
   })
 
-  test('从 jsonl 重建索引：标题取首条用户消息，Pi 会话按 harness 文件识别', async () => {
+  test('从 jsonl 重建索引：标题取首条用户消息，归属校验通过的 Pi 账本才判 Pi', async () => {
     const { indexPath } = await setup()
     await writeFile(indexPath, '{invalid', 'utf8')
     const dir = join(root, 'agent-sessions')
     await mkdir(dir, { recursive: true })
+    // 真实 Pi harness 事件结构（packages/agent-provider-pi/src/harness/types.ts）
+    const harness = (sessionId: string, overrides: Record<string, unknown> = {}) => JSON.stringify({ version: 1, eventId: 'e1', timestamp: 1, sessionId, goalId: 'g1', type: 'goal_created', payload: { policy: { governorMode: 'shadow', permissionMode: 'auto', maxFocusChars: 2000 } }, ...overrides })
     await writeFile(join(dir, 'claude-1.jsonl'), JSON.stringify({ type: 'user', message: { content: '修复 Windows 索引' }, _createdAt: 1700000000000 }) + '\n')
     await writeFile(join(dir, 'pi-1.jsonl'), JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'Pi 会话标题' }] } }) + '\n')
-    await writeFile(join(dir, 'pi-1-pi-harness.jsonl'), '{}\n')
+    await writeFile(join(dir, 'pi-1-pi-harness.jsonl'), harness('pi-1') + '\n')
     await writeFile(join(dir, 'graph-1-graph.jsonl'), '{}\n')
     const store = createSyncSessionIndexStore(() => indexPath)
     const result = store.repair({ strategy: 'rebuild-from-jsonl' })
@@ -154,10 +156,58 @@ describe('sync session index store: 索引恢复保护', () => {
     const claude = sessions.find(session => session.id === 'claude-1')
     const pi = sessions.find(session => session.id === 'pi-1')
     expect(claude?.title).toBe('修复 Windows 索引')
-    expect(claude?.agentRuntime).toBe('claude')
+    // 无任何 Pi 证据的旧条目不再被重建判成 claude，也不判成 pi：保留缺省待辨认。
+    expect(claude?.agentRuntime).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(claude!, 'agentRuntime')).toBe(false)
     expect(pi?.title).toBe('Pi 会话标题')
     expect(pi?.agentRuntime).toBe('pi')
     expect(sessions.some(session => session.id === 'graph-1')).toBe(false)
+  })
+
+  test('重建反例：空账本、损坏账本、别的会话的账本都不足以判 Pi', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, '{invalid', 'utf8')
+    const dir = join(root, 'agent-sessions')
+    await mkdir(dir, { recursive: true })
+    // 真实 Pi harness 事件结构（packages/agent-provider-pi/src/harness/types.ts）
+    const harness = (sessionId: string, overrides: Record<string, unknown> = {}) => JSON.stringify({ version: 1, eventId: 'e1', timestamp: 1, sessionId, goalId: 'g1', type: 'goal_created', payload: { policy: { governorMode: 'shadow', permissionMode: 'auto', maxFocusChars: 2000 } }, ...overrides })
+    for (const id of ['empty', 'broken', 'foreign', 'badver', 'badtype']) {
+      await writeFile(join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', message: { content: id } }) + '\n')
+    }
+    // 空文件
+    await writeFile(join(dir, 'empty-pi-harness.jsonl'), '')
+    // 损坏行
+    await writeFile(join(dir, 'broken-pi-harness.jsonl'), '{not json\n')
+    // 非法 version / 非法 type
+    await writeFile(join(dir, 'badver.jsonl'), JSON.stringify({ type: 'user', message: { content: 'badver' } }) + '\n')
+    await writeFile(join(dir, 'badver-pi-harness.jsonl'), harness('badver', { version: 2 }) + '\n')
+    await writeFile(join(dir, 'badtype.jsonl'), JSON.stringify({ type: 'user', message: { content: 'badtype' } }) + '\n')
+    await writeFile(join(dir, 'badtype-pi-harness.jsonl'), harness('badtype', { type: 'run_started' }) + '\n')
+    // 归属另一个会话的事件
+    await writeFile(join(dir, 'foreign-pi-harness.jsonl'), harness('other') + '\n')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    store.repair({ strategy: 'rebuild-from-jsonl' })
+    const sessions = store.list(true)
+    for (const id of ['empty', 'broken', 'foreign']) {
+      const rebuilt = sessions.find(session => session.id === id)
+      expect(rebuilt).toBeDefined()
+      expect(rebuilt?.agentRuntime).toBeUndefined()
+    }
+  })
+
+  test('重建后修复不可把来源不明的条目归给 Claude 或 Pi（无 harness 不等于 Claude）', async () => {
+    const { indexPath } = await setup()
+    await writeFile(indexPath, '{invalid', 'utf8')
+    const dir = join(root, 'agent-sessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'legacy.jsonl'), JSON.stringify({ type: 'user', message: { content: 'old' } }) + '\n', 'utf8')
+    const store = createSyncSessionIndexStore(() => indexPath)
+    store.repair({ strategy: 'rebuild-from-jsonl' })
+    // 重读取盘面：没有把缺省持久化成 'pi' 或 'claude'
+    const disk = JSON.parse(await readFile(indexPath, 'utf8')) as { sessions: Array<Record<string, unknown>> }
+    const record = disk.sessions.find(item => item.id === 'legacy')
+    expect(record).toBeDefined()
+    expect(Object.prototype.hasOwnProperty.call(record!, 'agentRuntime')).toBe(false)
   })
 
   test('索引缺失但消息存在时不能当新安装写入空索引', async () => {

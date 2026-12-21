@@ -1,6 +1,6 @@
 import type { ActorRef } from '@profer/agent-fabric'
 import type { AgentRuntime, SDKMessage } from '@profer/shared'
-import { AgentSessionRuntimeMismatchError, normalizeAgentRuntime } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory } from '@profer/shared'
 import type { AgentRuntimeEvent, AgentRunOutcome } from './events'
 import { createAgentRunOutcomeReporter } from './outcome'
 import { createAgentQueryPreparationPort, AgentRuntimePreparationError } from './query-preparation'
@@ -230,39 +230,43 @@ export class AgentRuntimeCoordinator {
   }
 
   run(input: AgentRuntimeQuery, callbacks: AgentRuntimeCallbacks = { onEvent() {} }): AgentRuntimeRunHandle {
-    const adapter = this.options.adapters[input.runtime]
+    // Pi 单引擎准入：原始请求值直接进入准入，不先套默认值；历史来源未核实或非 Pi 一律在 claim 之前拒绝。
+    // 拒绝不是 run 的错误终态：不产生 failed 伪终态、不落盘、不发事件、不释放 owner。
+    const session = this.options.ports?.sessions
+    const meta = session?.getMeta(input.sessionId)
+    const boundRuntime = meta?.agentRuntime
+    // 无会话记录（新建/无会话执行）可省略历史分类；有记录则先分类，缺证据不按新建放行。
+    try {
+      assertPiExecution(input.runtime, meta === undefined ? undefined : classifyAgentHistory(boundRuntime))
+    } catch (error) {
+      const promise = Promise.reject<AgentRunOutcome>(error)
+      // 早拒绝的 Promise 可能无人等待，保留原错误供调用方按 instanceOf 捕获。
+      promise.catch(() => undefined)
+      return { sessionId: input.sessionId, runtime: 'pi', promise, stop: async () => {} }
+    }
+    // 通过准入后本次运行就是 Pi；后续路由、台账和事件只使用这个已校验的值。
+    const runtime: AgentRuntime = 'pi'
+    const adapter = this.options.adapters[runtime]
     if (!adapter) {
-      const promise = Promise.resolve<AgentRunOutcome>({ status: 'failed', error: `${input.runtime} runtime unavailable` })
-      return { sessionId: input.sessionId, runtime: input.runtime, promise, stop: async () => {} }
+      const promise = Promise.resolve<AgentRunOutcome>({ status: 'failed', error: `${runtime} runtime unavailable` })
+      return { sessionId: input.sessionId, runtime, promise, stop: async () => {} }
     }
 
-    const session = this.options.ports?.sessions
     // 嵌套入口（runAgentHeadless → runtime 入口）会把上层已持有的 token 传下来；
     // 同一 token 的 claim 是幂等的，不会把自己当成并发请求拒绝。
     const token: AgentRunOwnershipToken = input.ownershipToken ?? Symbol(`runtime-run:${input.sessionId}`)
-    const claim = this.ownership.claim({ sessionId: input.sessionId, runtime: input.runtime, token })
+    const claim = this.ownership.claim({ sessionId: input.sessionId, runtime, token })
     if (!claim.ok) {
       // 被拒绝的请求不是一次运行：不落盘、不发事件、不产生 failed 伪终态，也不清理 owner。
       const stopping = this.active.get(input.sessionId)?.stopping === true
       const promise = Promise.reject<AgentRunOutcome>(createAgentRunRejectionError(claim, { stopping }))
-      return { sessionId: input.sessionId, runtime: input.runtime, promise, stop: async () => {} }
+      return { sessionId: input.sessionId, runtime, promise, stop: async () => {} }
     }
 
     const ledger = this.options.runLedger
     const existingControl = this.active.get(input.sessionId)
     if (ledger && claim.adopted && existingControl?.token === token && existingControl.wait) {
-      return { sessionId: input.sessionId, runtime: input.runtime, promise: existingControl.wait, stop: existingControl.stop }
-    }
-    if (!ledger) {
-      // 兼容既有入口的同步元数据读取与 mismatch 拒绝行为。
-      const boundRuntime = session?.getMeta(input.sessionId)?.agentRuntime
-      if (session && !session.lockRuntime && boundRuntime !== undefined && normalizeAgentRuntime(boundRuntime) !== input.runtime) {
-        this.ownership.release(input.sessionId, token)
-        const promise = Promise.reject<AgentRunOutcome>(
-          new AgentSessionRuntimeMismatchError(normalizeAgentRuntime(boundRuntime), input.runtime),
-        )
-        return { sessionId: input.sessionId, runtime: input.runtime, promise, stop: async () => {} }
-      }
+      return { sessionId: input.sessionId, runtime, promise: existingControl.wait, stop: existingControl.stop }
     }
     let run: AgentRun | undefined
     let ownsLedgerRun = false
@@ -281,12 +285,12 @@ export class AgentRuntimeCoordinator {
           trigger: context.trigger,
           sessionRef: input.sessionId,
           executorRef: context.executorRef ?? input.sessionId,
-          runtime: input.runtime,
+          runtime,
         }
         const result = ledger.begin(begin)
         run = result.run
         input = {
-          ...input, runId: run.id, taskId: run.taskId, trigger: context.trigger, context,
+          ...input, runtime, runId: run.id, taskId: run.taskId, trigger: context.trigger, context,
           prompt: appendRunOriginPrompt(input.prompt, context),
           ...(input.toolAssemblyContext ? { toolAssemblyContext: { ...input.toolAssemblyContext, context: withRunIdentity(input.toolAssemblyContext.context, run.id) } } : {}),
           ...(input.deferredToolAssemblyContext !== undefined ? { deferredToolAssemblyContext: withRunIdentity(input.deferredToolAssemblyContext, run.id) } : {}),
@@ -311,20 +315,14 @@ export class AgentRuntimeCoordinator {
     // 无 ledger 保留原有同步 lock 失败拒绝；有 ledger 的准入失败统一走终态清理。
     try {
       if (!admissionFailed && !deduplicatedOutcome) {
-        // SessionPort 没有 lockRuntime 时由核心拒绝跨内核请求；存在时仍由端口在写盘前判定。
-        if (ledger) {
-          const boundRuntime = session?.getMeta(input.sessionId)?.agentRuntime
-          if (session && !session.lockRuntime && boundRuntime !== undefined && normalizeAgentRuntime(boundRuntime) !== input.runtime) {
-            throw new AgentSessionRuntimeMismatchError(normalizeAgentRuntime(boundRuntime), input.runtime)
-          }
-        }
-        session?.lockRuntime?.(input.sessionId, input.runtime)
+        // 历史来源已在准入时校验；这里只按端口要求写入绑定。
+        session?.lockRuntime?.(input.sessionId, runtime)
       }
     } catch (error) {
       if (!ledger) {
         this.ownership.release(input.sessionId, token)
         const promise = Promise.reject<AgentRunOutcome>(error)
-        return { sessionId: input.sessionId, runtime: input.runtime, promise, stop: async () => {} }
+        return { sessionId: input.sessionId, runtime, promise, stop: async () => {} }
       }
       admissionFailed = true
       admissionError = error
@@ -544,7 +542,7 @@ export class AgentRuntimeCoordinator {
       // claim/active 与「provider 真正启动」是两件事：先只声明执行权已被本轮 run 取得。
       // 凭证 / 资源 / 工具装配可能失败，此时 provider 从未参与，宿主不得据此清未读、晋升 draft
       // 或建立 UI running 态（那些副作用统一挂在下面的 `runtime_started` 上）。
-      await emit({ type: 'runtime_claimed', sessionId: input.sessionId, runtime: input.runtime, startedAt, title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
+      await emit({ type: 'runtime_claimed', sessionId: input.sessionId, runtime, startedAt, title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
       if (controller.signal.aborted) return { status: 'stopped' }
       let retryCount = 0
       let retryWaitedMs = 0
@@ -585,7 +583,7 @@ export class AgentRuntimeCoordinator {
           }
           // 「真正运行开始」的唯一触发点：准备已经成功，provider 随即启动。
           providerStarted = true
-          await emit({ type: 'runtime_started', sessionId: input.sessionId, runtime: input.runtime, startedAt, title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
+          await emit({ type: 'runtime_started', sessionId: input.sessionId, runtime, startedAt, title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
           await callbacks.onRunStarted?.({ startedAt, ...runReference })
           if (controller.signal.aborted) return { status: 'stopped' }
         }
@@ -706,7 +704,7 @@ export class AgentRuntimeCoordinator {
           void Promise.all([providerDrain, stopTask]).then(() => release(true), () => { /* 拒绝无法证明退出，保留隔离锁。 */ })
         }
         try {
-          await emit({ type: 'runtime_finished', sessionId: input.sessionId, ...(persistence ? { persistence } : {}), runtime: input.runtime, outcome: finalOutcome ?? { status: 'failed', error: 'Agent 未产生运行终态' }, finishedAt: this.now(), title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
+          await emit({ type: 'runtime_finished', sessionId: input.sessionId, ...(persistence ? { persistence } : {}), runtime, outcome: finalOutcome ?? { status: 'failed', error: 'Agent 未产生运行终态' }, finishedAt: this.now(), title: input.title, workspaceId: input.workspaceId, modelId: input.modelId, initiator: input.initiator })
         } catch {
           // 宿主终态投影失败不能使已完成的 run 重新失败；owner 已释放。
         }
@@ -716,7 +714,7 @@ export class AgentRuntimeCoordinator {
     if (owner?.token === token) owner.wait = promise
     return {
       sessionId: input.sessionId,
-      runtime: input.runtime,
+      runtime,
       promise,
       stop: async (reason = 'stopped_by_user') => {
         const control = this.active.get(input.sessionId)

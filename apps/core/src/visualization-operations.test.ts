@@ -24,7 +24,7 @@ test('Core 可视化工具写入会话存储并由领域操作读取', async () 
     const workspace = runtime.workspaces.createManaged('可视化')
     const agentCwd = join(root, 'workspaces', workspace.slug)
     mkdirSync(agentCwd, { recursive: true })
-    const session = runtime.sessions.create({ workspaceId: workspace.id, title: '可视化会话', runtime: 'claude' })
+    const session = runtime.sessions.create({ workspaceId: workspace.id, title: '可视化会话', runtime: 'pi' })
     const updates: Array<{ id: string }> = []
     const toolContext: CoreVisualizationToolContext = {
       context: { sessionId: session.id, agentCwd, storageDir: join(root, 'agent-visualizations', session.id), allowedRoots: [] },

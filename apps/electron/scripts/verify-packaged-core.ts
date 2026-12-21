@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 /** 从本次桌面产物定位完整 Core 目录，复用独立成品冒烟。 */
+import { assertNoClaudeCode } from './verify-engine-boundary.cjs'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolveWindowsOwnerHelper } from '../../../packages/session-store/src/windows-core-owner'
 import { verifyWindowsOwnerExecutable } from '../../core/scripts/windows-owner-build'
@@ -23,6 +24,7 @@ export function verifyPackagedCoreRuntime(runtime: string, platform: NodeJS.Plat
   for (const file of ['core.js', 'core-runtime.json', platform === 'win32' ? 'profer-core.exe' : 'profer-core']) {
     if (!existsSync(join(runtime, file))) throw new Error(`桌面包缺少 Core 运行资源: ${join(runtime, file)}`)
   }
+  assertNoClaudeCode(runtime)
   if (edition) {
     const marker = JSON.parse(readFileSync(join(runtime, 'core-runtime.json'), 'utf8')) as { edition?: string }
     if (marker.edition !== edition) throw new Error(`Core 发行版不匹配: ${marker.edition}，预期 ${edition}`)

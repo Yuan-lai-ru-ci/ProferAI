@@ -25,7 +25,6 @@ import { toast } from 'sonner'
 import { Square, Settings, Paperclip, FolderPlus, X, Copy, Check, Sparkles, GitBranch } from 'lucide-react'
 import { AgentMessages } from './AgentMessages'
 import { WelcomeEmptyState } from '@/components/welcome/WelcomeEmptyState'
-import { AgentRuntimeSelector } from './AgentRuntimeSelector'
 import { AgentHeader } from './AgentHeader'
 import { createAgentComposerToolbarItems } from './agent-composer-toolbar-config'
 import { composerToolbarPreferencesAtom } from '@/atoms/composer-toolbar-preferences'
@@ -34,7 +33,7 @@ import { agentGoalAtomFamily, getGoalActions, GOAL_STATUS_LABELS, goalEditorAtom
 import { ContextUsageBadge } from './ContextUsageBadge'
 import { resolvePlanQuotaChannelId } from './context-usage-badge-channel'
 import { supportsChannelPlanQuota } from '@/lib/channel-plan-quota'
-import { isAgentModelSelectionValid, nextAgentChannelIdsAfterModelSelect, resolveAgentBindingState, resolveAgentModelSelection, resolveAgentRuntimeSelection, type AgentBindingState } from '@/lib/agent-channel-selection'
+import { resolveNewSessionDefault, isAgentModelSelectionValid, nextAgentChannelIdsAfterModelSelect, resolveAgentBindingState, resolveAgentModelSelection, resolveAgentHistoryReadState, type AgentBindingState, type AgentHistoryReadState } from '@/lib/agent-channel-selection'
 import { dropRewoundSessionFileChanges } from '@/lib/session-file-changes'
 import { PermissionBanner } from './PermissionBanner'
 import { BackgroundTaskControls } from './BackgroundTaskControls'
@@ -73,7 +72,7 @@ import { ProjectGraphPanel } from './ProjectGraphPanel'
 import { cn } from '@/lib/utils'
 import { rollbackRejectedAgentRunState } from '@/lib/agent-stream-state-cleanup'
 import { countRunningDelegations } from '@/domains/agent-runtime/agent-runtime-display-policy'
-import { updateComposerRuntime, updateComposerSettings, openComposerFileDialog, openComposerFolderDialog, updateAgentComposerModel, listComposerPresets, rebindComposerPreset, getComposerReasoningCapability, attachComposerDirectory } from '@/domains/composer/composer-api'
+import { updateComposerSettings, openComposerFileDialog, openComposerFolderDialog, updateAgentComposerModel, listComposerPresets, rebindComposerPreset, getComposerReasoningCapability, attachComposerDirectory } from '@/domains/composer/composer-api'
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
 import { registerShortcut } from '@/lib/shortcut-registry'
 import { autoPreviewEnabledAtom, previewFileMapAtom, pendingQuoteInsertMapAtom, agentInterruptionMapAtom } from '@/atoms/preview-atoms'
@@ -88,7 +87,6 @@ import {
   agentChannelIdAtom,
   agentModelIdAtom,
   agentChannelIdsAtom,
-  agentRuntimeAtom,
   agentSessionChannelMapAtom,
   agentSessionModelMapAtom,
   currentAgentWorkspaceIdAtom,
@@ -154,7 +152,7 @@ import { describeTurnResources, hasWorkContract } from '@profer/shared'
 
 /** 无待发送引用时复用的稳定空数组，避免每次渲染产生新引用 */
 
-import { canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, MAX_ATTACHMENT_SIZE, isAgentPresetToolGroupDisabled, parseGoalCommand, DEFAULT_AGENT_RUNTIME } from '@profer/shared'
+import { MAX_ATTACHMENT_SIZE, isAgentPresetToolGroupDisabled, parseGoalCommand } from '@profer/shared'
 import { fileToBase64, formatFileNames, getFileBaseName, getFileParentPath, isMissingAttachmentData } from '@/lib/file-utils'
 import { createClipboardPendingFile, createClipboardTextDraft, makeUniqueAttachmentName } from '@/lib/clipboard-text-attachment'
 import { AgentSendButton } from './AgentSendButton'
@@ -490,11 +488,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // 由 activeTabId 仲裁，不再需要旧侧面板 embedded 互斥）。
   const activeTabId = useAtomValue(activeTabIdAtom)
   const ownsGlobalShortcuts = activeTabId === sessionId
-  const hasSessionMeta = Boolean(sessionMeta)
-  const sessionMetaChannelId = sessionMeta?.channelId
-  const sessionMetaModelId = sessionMeta?.modelId
-  const agentChannelId = sessionMeta ? sessionMetaChannelId ?? null : sessionChannelMap.get(sessionId) ?? defaultChannelId
-  const agentModelId = sessionMeta ? sessionMetaModelId ?? null : sessionModelMap.get(sessionId) ?? defaultModelId
   // 从会话元数据派生 workspaceId：会话数据已加载时以自身为准，未加载时回退全局 atom
   const currentWorkspaceId = sessionMeta ? sessionMeta.workspaceId ?? null : globalWorkspaceId
   const [pendingPrompt, setPendingPrompt] = useAtom(agentPendingPromptAtom)
@@ -523,6 +516,13 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const channelsLoaded = usesCoreCatalog
     ? remoteChannelsLoaded?.targetId === coreTarget.currentId && remoteChannelsLoaded.generation === coreTarget.generation
     : localChannelsLoaded
+  // 模型标签、发送校验和输入框共用同一对 ID。只读投影不写盘，首发通过校验才绑定。
+  const initialModel = sessionMeta && !usesCoreCatalog && channelsLoaded
+    ? resolveNewSessionDefault(sessionMeta, localChannels, defaultChannelId, defaultModelId)
+    : null
+  const sessionMetaChannelId = sessionMeta?.channelId
+  const agentChannelId = sessionMeta ? sessionMetaChannelId ?? initialModel?.channelId ?? null : sessionChannelMap.get(sessionId) ?? defaultChannelId
+  const agentModelId = sessionMeta ? sessionMeta.modelId ?? initialModel?.modelId ?? null : sessionModelMap.get(sessionId) ?? defaultModelId
   React.useEffect(() => {
     let active = true
     const targetId = coreTarget.currentId
@@ -597,16 +597,15 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     (channel) => channel.id === stableChannelId && supportsChannelPlanQuota(channel),
   ) ? stableChannelId : undefined
 
-  // 已有会话以其 metadata 初始化 local Map；metadata 尚未加载时才允许回退全局默认。
-  // setter 内的 `prev.has(sessionId)` 守卫避免写入 → atom 引用变化 → effect 自循环（React #185）。
-  const [agentRuntime, setAgentRuntime] = useAtom(agentRuntimeAtom)
-  const [runtimeSwitchInFlight, setRuntimeSwitchInFlight] = React.useState(false)
-  // state 渲染前的连续点击也必须串行化，不能仅依赖 disabled 的下一帧更新。
-  const runtimeSwitchInFlightRef = React.useRef(false)
-  // 已加载会话以 metadata 为唯一真相来源；历史缺省 runtime 按产品默认内核回退。
-  const sessionAgentRuntime: AgentRuntime = sessionMeta
-    ? sessionMeta.agentRuntime ?? DEFAULT_AGENT_RUNTIME
-    : agentRuntime
+  // 历史身份按原值分类，缺省不归一为 Pi：未辨认/冲突的记录只读展示，绝不自动改绑或修复。
+  const historyReadState: AgentHistoryReadState = sessionMeta
+    ? resolveAgentHistoryReadState(sessionMeta)
+    : 'writable'
+  const isHistoryReadOnly = historyReadState !== 'writable'
+  const isLegacyClaudeHistory = historyReadState === 'legacy-claude'
+  // 可执行会话只有一个内核 Pi；旧 Claude 历史仍保留原身份，只读展示并拒绝执行。
+  const sessionAgentRuntime: AgentRuntime = isLegacyClaudeHistory ? 'claude' : 'pi'
+  const historyNotice = isLegacyClaudeHistory ? '此 Claude 历史仅可查看或导出，请新建会话继续。' : '此历史会话仅可查看或导出，请新建会话继续。'
   // 当前 Pi 模型的推理档位能力（异步桥接，供推理强度控件动态展示）。
   const [piReasoningCapability, setPiReasoningCapability] = React.useState<import('@profer/shared').ReasoningCapability | undefined>(undefined)
   // 能力查询期间不能先回退到「无 capability」分支，否则会闪一下 Claude 的强度档。
@@ -633,8 +632,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   }, [sessionAgentRuntime, agentModelId, agentChannelId, globalChannels])
   React.useEffect(() => {
     if (!sessionId) return
-    const initialChannelId = sessionMetaChannelId ?? (!hasSessionMeta ? defaultChannelId : undefined)
-    const initialModelId = sessionMetaModelId ?? (!hasSessionMeta ? defaultModelId : undefined)
+    const initialChannelId = agentChannelId
+    const initialModelId = agentModelId
     if (initialChannelId) {
       setSessionChannelMap((prev) => {
         if (prev.has(sessionId)) return prev
@@ -651,7 +650,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
     }
-  }, [sessionId, sessionMetaChannelId, sessionMetaModelId, hasSessionMeta, defaultChannelId, defaultModelId, setSessionChannelMap, setSessionModelMap])
+  }, [sessionId, agentChannelId, agentModelId, setSessionChannelMap, setSessionModelMap])
 
   const contextStatus = useSessionContextUsage(sessionId, streamState)
   const setAgentStreamErrors = useSetAtom(agentStreamErrorsAtom)
@@ -858,14 +857,16 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     [globalChannels, effectiveAgentChannelIds, sessionAgentRuntime, agentChannelId, agentModelId],
   )
   // 渠道目录未加载时不做绑定诊断，避免把「还没读到」误报成「渠道已删除」。
+  // 只读历史（旧 Claude / 未辨认）没有执行资格：不展示「模型不可用 / 前往设置」这类修复引导，
+  // 它们既不能修复也不能执行，误报会让用户以为换个设置就能续聊旧会话。
   const bindingState = React.useMemo<AgentBindingState | null>(
-    () => channelsLoaded
-      ? resolveAgentBindingState(globalChannels, sessionAgentRuntime, agentChannelIds, {
+    () => !channelsLoaded || isHistoryReadOnly
+      ? null
+      : resolveAgentBindingState(globalChannels, sessionAgentRuntime, agentChannelIds, {
           channelId: agentChannelId,
           modelId: agentModelId,
-        })
-      : null,
-    [channelsLoaded, globalChannels, agentChannelIds, sessionAgentRuntime, agentChannelId, agentModelId],
+        }),
+    [channelsLoaded, isHistoryReadOnly, globalChannels, agentChannelIds, sessionAgentRuntime, agentChannelId, agentModelId],
   )
   // 与工具栏模型选择器的过滤口径保持一致：判定「选择器里是否有可选模型」不能比它更宽松。
   const repairCandidateChannels = React.useMemo(
@@ -880,7 +881,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       && resolveAgentModelSelection(repairCandidateChannels, sessionAgentRuntime, agentChannelIds, null) !== null,
     [bindingState, repairCandidateChannels, sessionAgentRuntime, agentChannelIds],
   )
-  const unboundModelHint = '请在设置中选择 Agent 渠道'
+  const unboundModelHint = '尚未配置可用的 Agent 模型'
   // 目录变化只影响可用性；历史空绑定也由用户明确选择模型后持久化。
   // 默认模型在启动 initializer 中解析，不通过历史会话反向改写默认或 metadata。
 
@@ -1113,7 +1114,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // 使用 queueMicrotask 延迟发送：避免 setState → 重渲染 → cleanup 取消 timer 的竞态。
   React.useEffect(() => {
     if (!messagesLoaded) return
-    if (runtimeSwitchInFlight || runtimeSwitchInFlightRef.current) return
+    if (isHistoryReadOnly) return
     if (!pendingPrompt) return
     if (pendingPrompt.sessionId !== sessionId) return
     if (!agentChannelId || !hasAvailableModel || streaming) return
@@ -1182,7 +1183,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         })
       })
     })
-  }, [runtimeSwitchInFlight, messagesLoaded, pendingPrompt, sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setPendingPrompt, setStreamingStates, permissionMode, attachedDirs, attachedFileDirectories, revealRendererDraft, requestFollow])
+  }, [isHistoryReadOnly, messagesLoaded, pendingPrompt, sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setPendingPrompt, setStreamingStates, permissionMode, attachedDirs, attachedFileDirectories, revealRendererDraft, requestFollow])
   // ===== 附件处理 =====
 
   /** 为文件生成唯一文件名（避免粘贴多张图片时文件名重复导致覆盖） */
@@ -1627,57 +1628,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       .catch((error) => console.error('[AgentView] 会话模型持久化失败:', error))
   }, [sessionId, streaming, setSessionChannelMap, setSessionModelMap, setAgentSessions, setStreamingStates, setDefaultChannelId, setDefaultModelId, agentChannelIds, setAgentChannelIds, sessionAgentRuntime])
 
-  /** 首次发送前选择 runtime；不乐观覆盖 session，避免迟到响应把已绑定会话还原。 */
-  const handleAgentRuntimeChange = React.useCallback(async (runtime: AgentRuntime): Promise<void> => {
-    if (runtime === sessionAgentRuntime) return
-    if (!canSelectAgentSessionRuntime(sessionMeta)) {
-      toast.info(AGENT_SESSION_RUNTIME_LOCKED_MESSAGE)
-      return
-    }
-    if (streaming) {
-      toast.info('Agent 已开始运行，内核选择已固定')
-      return
-    }
-    if (runtimeSwitchInFlightRef.current) return
-
-    runtimeSwitchInFlightRef.current = true
-    setRuntimeSwitchInFlight(true)
-
-    try {
-      // 主进程在同一 IPC turn 内持久化 session runtime 与新会话默认 runtime。
-      const updated = await updateComposerRuntime(sessionId, runtime)
-      setAgentRuntime(runtime)
-      // 完成响应可能晚于 owner 锁定 projection；保留 revision 更新的会话快照。
-      setAgentSessions((previous) => previous.map((item) => item.id === sessionId
-        && (item.revision ?? 0) <= (updated.revision ?? 0) ? updated : item))
-    } catch (error) {
-      console.error('[AgentView] 切换 Agent Runtime 失败:', error)
-      toast.error('Agent 内核切换失败', {
-        description: error instanceof Error ? error.message : '未知错误',
-      })
-    } finally {
-      runtimeSwitchInFlightRef.current = false
-      setRuntimeSwitchInFlight(false)
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-input-mode="agent"] .ProseMirror')?.focus())
-    }
-  }, [sessionAgentRuntime, sessionId, sessionMeta, setAgentRuntime, setAgentSessions, streaming])
-
-  /**
-   * 未开始会话的内核跟着可用渠道走。
-   *
-   * 会话可能在默认内核下建成，而唯一渠道只勾了另一个内核（典型：新装默认 claude +
-   * 只勾 Pi 的 DeepSeek 渠道）。首次发送前自动对齐到渠道支持的内核，
-   * 不让用户面对「渠道明明配了却说没配」的空转。开始运行/已固定后不再自动切换。
-   */
-  React.useEffect(() => {
-    if (!channelsLoaded || !sessionMeta || !canSelectAgentSessionRuntime(sessionMeta)) return
-    if (streaming || runtimeSwitchInFlight || hasAvailableModel) return
-    const selection = resolveAgentRuntimeSelection(globalChannels, sessionAgentRuntime, effectiveAgentChannelIds, null)
-    if (!selection || selection.runtime === sessionAgentRuntime) return
-    void handleAgentRuntimeChange(selection.runtime)
-  }, [channelsLoaded, sessionMeta, streaming, runtimeSwitchInFlight, hasAvailableModel,
-    globalChannels, sessionAgentRuntime, effectiveAgentChannelIds, handleAgentRuntimeChange])
-
   /** 构建 externalSelectedModel 给 ModelSelector */
   const computedSelectedModel = React.useMemo(() => {
     if (!agentChannelId || !agentModelId) return null
@@ -1779,9 +1729,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     quotedSelections: QuotedSelection[] = [],
     initiator: AgentRunInitiator = 'user',
   ): Promise<void> => {
+    // 只读历史（旧 Claude / 未辨认）不能发送：在任何副作用前拒绝。
+    if (isHistoryReadOnly) return
     const payload = buildAgentMessagePayload(text, quotedSelections)
     const messageId = crypto.randomUUID()
-    if (runtimeSwitchInFlightRef.current || !payload.rawText || !agentChannelId || !hasAvailableModel) return
+    if (!payload.rawText || !agentChannelId || !hasAvailableModel) return
     if (initiator === 'user') requestFollow(sessionId)
 
     // 会话级「待注入」中断说明前缀：任何一次发送发生时，若存在未消费的中断说明则拼到该条消息前缀并消费（只注入一次）。
@@ -1861,7 +1813,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
     await startNewRun()
   }, [
-    agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime,
+    agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, isHistoryReadOnly,
     streaming, permissionMode, attachedDirs, attachedFileDirectories,
     clearStoppedByUser, queueMessageIntoActiveAgent, appendOptimisticPersistedMessage,
     revealRendererDraft, sessionId, setStreamingStates, consumeAgentInterruptionBlock, requestFollow,
@@ -1870,7 +1822,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // ===== 队列操作（运行中追加的消息）=====
 
   /** 队列发送硬前置：与 Agent 是否在跑无关（渠道/模型/加载/预设/停止中） */
-  const queueSendPrerequisitesMet = !runtimeSwitchInFlight && messagesLoaded
+  const queueSendPrerequisitesMet = !isHistoryReadOnly && messagesLoaded
     && Boolean(agentChannelId) && hasAvailableModel && streamState?.stopping !== true
 
   /** 自动发送队首：必须真正空闲。运行中不发，否则每轮都会被自己打断重开 */
@@ -1999,12 +1951,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
 
   /** 发送消息 */
   const handleSend = React.useCallback(async (latestText = richTextInputRef.current?.getMarkdown() ?? inputContent): Promise<void> => {
-    const pendingResources = store.get(turnResourcesAtom)
-    const restricted = pendingResources.skipSkillsOnce || pendingResources.skipUserMcpOnce || hasWorkContract(pendingResources)
-    if (runtimeSwitchInFlightRef.current) {
-      toast.info('内核选择正在保存，请稍候发送')
+    if (isHistoryReadOnly) {
+      toast.info(historyNotice)
       return
     }
+    const pendingResources = store.get(turnResourcesAtom)
+    const restricted = pendingResources.skipSkillsOnce || pendingResources.skipUserMcpOnce || hasWorkContract(pendingResources)
     const text = latestText.trim()
     const goalCommand = parseGoalCommand(text)
     if (goalCommand.type !== 'not_goal') {
@@ -2397,7 +2349,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         return map
       })
     })
-  }, [turnResourcesAtom, setTurnResources, attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, workspaces, streaming, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow])
+  }, [turnResourcesAtom, setTurnResources, attachedDirs, attachedFileDirectories, sessionId, agentChannelId, agentModelId, currentWorkspaceId, sessionAgentRuntime, isHistoryReadOnly, historyNotice, workspaces, streaming, suggestion, turnSuggestion, clearTurnSuggestion, hasAvailableModel, streamState?.stopping, store, setStreamingStates, setPendingFiles, setAgentStreamErrors, setPromptSuggestions, setInputContent, setInputHtmlContent, clearComposer, setLiveMessagesMap, revealRendererDraft, permissionMode, messagesLoaded, consumeAgentInterruptionBlock, removeOptimisticPersistedMessage, setCurrentGoal, setGoalEditor, setPendingGoalReplacement, requestFollow])
 
   // 输入框用 memo 隔离流式重渲染；提交入口必须保持引用稳定，否则 memo 永远失效。
   // 内部通过 ref 取最新 handleSend，旧闭包不会读到过期的 streaming/草稿状态。
@@ -2472,7 +2424,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const compactInFlightRef = React.useRef(false)
   const handleCompact = React.useCallback((): void => {
     // 活跃轮次内不允许发送 /compact。
-    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming) return
+    if (isHistoryReadOnly) return
+    if (!agentChannelId || !hasAvailableModel || streaming) return
     // 防重入：压缩 run 在飞行中（乐观 isCompacting 尚未生效的毫秒级窗口 + 整个压缩 run 期间）
     // 拒绝第二次压缩指令，避免一次按压（touch + 合成 mouse 等）发出两条 /compact。
     if (compactInFlightRef.current) return
@@ -2556,7 +2509,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       // 压缩 run 结束后才释放防重入锁（sendAgentMessage 的 promise 在整轮 run 完成后 resolve）
       compactInFlightRef.current = false
     })
-  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setStreamingStates, store, permissionMode])
+  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, isHistoryReadOnly, streaming, setStreamingStates, store, permissionMode])
 
   /** 复制错误信息到剪贴板 */
   const handleCopyError = React.useCallback(async (): Promise<void> => {
@@ -2577,7 +2530,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 只做渲染侧的副作用（跟随滚动、清错、置流式态）；消息本身由主进程持久化后回传。
    */
   const sendUserMessageInCurrentSession = React.useCallback((userMessage: string, draftOnFailure = userMessage, onFailure?: () => void): void => {
-    if (runtimeSwitchInFlightRef.current || !agentChannelId || !hasAvailableModel || streaming) return
+    if (isHistoryReadOnly) return
+    if (!agentChannelId || !hasAvailableModel || streaming) return
     requestFollow(sessionId)
 
     // 清除错误状态
@@ -2635,7 +2589,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       })
       toast.error('发送消息失败', { description: error instanceof Error ? error.message : String(error) })
     })
-  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, streaming, setAgentStreamErrors, setStreamingStates, permissionMode, requestFollow, appendOptimisticPersistedMessage, removeOptimisticPersistedMessage, setInputContent, setInputHtmlContent])
+  }, [sessionId, agentChannelId, agentModelId, hasAvailableModel, currentWorkspaceId, sessionAgentRuntime, isHistoryReadOnly, streaming, setAgentStreamErrors, setStreamingStates, permissionMode, requestFollow, appendOptimisticPersistedMessage, removeOptimisticPersistedMessage, setInputContent, setInputHtmlContent])
 
   /**
    * 进入「修改重发」原地编辑态：编辑框就渲染在那条消息里（与 Chat 的「编辑后重发」同一位置）。
@@ -2643,9 +2597,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 目标可以是任意用户消息（对齐 Chat 模式的「编辑后重发」），不只是最后一条。
    */
   const handleEditUserMessage = React.useCallback((userMessageUuid: string): void => {
+    // 只读历史（旧 Claude / 未辨认）不得进入编辑重发。
+    if (isHistoryReadOnly) return
     if (streaming || streamState?.stopping || runningDelegationCount > 0) return
     setEditingUserMessageUuid(userMessageUuid)
-  }, [runningDelegationCount, streaming, streamState?.stopping])
+  }, [isHistoryReadOnly, runningDelegationCount, streaming, streamState?.stopping])
 
   const handleCancelEditUserMessage = React.useCallback((): void => {
     setEditingUserMessageUuid(null)
@@ -2657,6 +2613,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 任何被拦下的情况都保留编辑态（编辑框里的草稿不会丢）。
    */
   const handleSubmitEditUserMessage = React.useCallback(async (request: EditResendRequest): Promise<boolean> => {
+    if (isHistoryReadOnly) return false
     if (!messagesLoaded || !agentChannelId || !hasAvailableModel) return false
     const target = resolveRewriteTarget(persistedSDKMessages, request.userMessageUuid)
     if (!target) {
@@ -2665,7 +2622,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     }
     // 安全判据（会话空闲 / 历史窗口边界）见 resolveRewriteSubmitBlock
     const blocked = resolveRewriteSubmitBlock({
-      sessionActive: runtimeSwitchInFlightRef.current || streaming || Boolean(streamState?.stopping),
+      sessionActive: streaming || Boolean(streamState?.stopping),
       hasEarlierHistory: historyHasMore,
       target,
     })
@@ -2683,7 +2640,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
     return false
-  }, [hasAvailableModel, messagesLoaded, persistedSDKMessages, sessionId, streaming, streamState?.stopping, coreTarget])
+  }, [isHistoryReadOnly, hasAvailableModel, messagesLoaded, persistedSDKMessages, sessionId, streaming, streamState?.stopping, coreTarget])
 
   /** 重试：在当前会话中重新发送最后一条用户消息（不截断历史，追加新一轮） */
   const handleRetry = React.useCallback((): void => {
@@ -2699,11 +2656,33 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 「重新生成」是否可用：存在最后一条用户输入消息即可（无锚点时会走「清空整段对话」）。
    */
   const canRegenerateLastTurn = React.useMemo(
-    () => resolveRegenerateTarget(persistedSDKMessages) !== undefined,
-    [persistedSDKMessages],
+    () => !isHistoryReadOnly && resolveRegenerateTarget(persistedSDKMessages) !== undefined,
+    [isHistoryReadOnly, persistedSDKMessages],
   )
 
   /** 在新对话继续：创建新会话 + 切换 tab + 使用 &session 引用旧会话 */
+  /**
+   * 另开一个全新 Pi 会话（旧历史只读时的唯一动作）。
+   *
+   * 不复用旧会话的 ID/原生资产，也不自动发消息；按当前宿主与工作区的默认新会话合同创建：
+   * 不传旧渠道/旧模型（不把只读历史的绑定带到新会话），不偷换宿主（沿用当前 Core 目标）。
+   * 旧记录保留原样可查看导出，不迁移、不改写。
+   */
+  const handleOpenPiSession = React.useCallback(async (): Promise<void> => {
+    try {
+      const meta = await window.electronAPI.createAgentSession(
+        undefined, undefined, currentWorkspaceId || undefined,
+      )
+      setAgentSessions((prev) => upsertAgentSession(prev, meta))
+      openSession('agent', meta.id, meta.title)
+    } catch (error) {
+      console.error('[AgentView] 新建会话失败:', error)
+      toast.error('新建会话失败', {
+        description: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }, [currentWorkspaceId, openSession, setAgentSessions])
+
   const handleRetryInNewSession = React.useCallback(async (): Promise<void> => {
     if (!agentChannelId) return
 
@@ -2757,6 +2736,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 用于源会话损坏时的救援重建、或换模型后接着往下做。
    */
   const handleFork = React.useCallback(async (upToMessageUuid: string): Promise<void> => {
+    // 只读历史不得从分叉入口启动新执行体：源会话不参与执行，也不拿它做分叉锚点。
+    if (isHistoryReadOnly) return
     // 分叉只能用源会话同一渠道下的模型，否则新会话拿不到源会话的鉴权与配额。
     if (agentModelId && agentChannelId && sessionMetaChannelId && agentChannelId !== sessionMetaChannelId) {
       toast.error('分叉会话失败', {
@@ -2790,10 +2771,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         description: friendlyDesc,
       })
     }
-  }, [sessionId, agentChannelId, agentModelId, sessionMetaChannelId, openSession, setAgentSessions])
+  }, [isHistoryReadOnly, sessionId, agentChannelId, agentModelId, sessionMetaChannelId, openSession, setAgentSessions])
 
   /** 从回复节点创建 Pi `/tree` 探索分支，在当前主线的右侧工作区并行继续，不离开主线。 */
   const handleExplore = React.useCallback(async (upToMessageUuid: string): Promise<void> => {
+    if (isHistoryReadOnly) return
     if (sessionAgentRuntime !== 'pi') {
       toast.info('探索分支目前仅支持 Pi Agent 会话')
       return
@@ -2821,14 +2803,20 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         description: friendlyDesc,
       })
     }
-  }, [sessionId, sessionAgentRuntime, setAgentSessions, store])
+  }, [isHistoryReadOnly, sessionId, sessionAgentRuntime, setAgentSessions, store])
 
-  /** 回复操作栏两个分叉类动作的可用性：fork 面向所有 runtime，探索目前仅 Pi。 */
+  /**
+   * 回复操作栏分叉/探索：fork（另开 Pi 会话）对所有可辨认历史入口保留，
+   * 但只读历史（旧 Claude / 未辨认）不允许任何会创建新执行体的分叉。
+   * explore 仍仅 Pi 主线会话可用。
+   */
   const isExplorationBranch = !!sessionMeta?.explorationParentSessionId
-  const { canFork, canExplore } = resolveForkActionAvailability({
+  const { canFork: forkAvailable, canExplore: exploreAvailable } = resolveForkActionAvailability({
     isBranch: isExplorationBranch,
     agentRuntime: sessionAgentRuntime,
   })
+  const canFork = forkAvailable && !isHistoryReadOnly
+  const canExplore = exploreAvailable && !isHistoryReadOnly
 
   /**
    * 快照回退：「回退」与「重新生成」共用同一弹窗，mode 决定确认后的动作。
@@ -2907,9 +2895,11 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const [graphRefreshVersion, setGraphRefreshVersion] = React.useState(0)
 
   const handleRewindRequest = React.useCallback((assistantMessageUuid: string): void => {
+    // 只读历史不得回退：回退属于执行性原生操作，旧 Claude / 未辨认仅可查看或导出。
+    if (isHistoryReadOnly) return
     setRewindRequest({ target: { kind: 'message', messageUuid: assistantMessageUuid }, intent: 'rewind',
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation } })
-  }, [coreTarget])
+  }, [coreTarget, isHistoryReadOnly])
 
   /**
    * 重新生成最后一轮：截断最后一轮（一问一答）后重发该用户消息；
@@ -2919,6 +2909,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
    * 复用回退能力完成截断（含文件快照恢复），所以需要确认弹窗。
    */
   const handleRegenerateLastTurn = React.useCallback((): void => {
+    // 只读历史（旧 Claude / 未辨认）不得重新生成。
+    if (isHistoryReadOnly) return
     if (streaming) return
     const target = resolveRegenerateTarget(persistedSDKMessages)
     if (!target) {
@@ -2933,7 +2925,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       draftId: ([...persistedSDKMessages].reverse().find(message => getUserTextFromSDKMessage(message) !== null) as { uuid?: string } | undefined)?.uuid,
       scope: { targetId: coreTarget.currentId, generation: coreTarget.generation },
     })
-  }, [persistedSDKMessages, streaming, coreTarget])
+  }, [isHistoryReadOnly, persistedSDKMessages, streaming, coreTarget])
 
   const handleRewindCommitted = React.useCallback((result: RewindResult): void => {
     const request = rewindRequest
@@ -3055,7 +3047,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const activeTurnSuggestion = turnSuggestion && !isPlanMode && !streaming && !coreConnectionLost && !isCompacting && agentChannelId !== null && hasAvailableModel
     ? turnSuggestion
     : null
-  const canSend = !runtimeSwitchInFlight && messagesLoaded && (hasTextInput || pendingFiles.length > 0 || !!suggestion || !!activeTurnSuggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
+  const canSend = !isHistoryReadOnly && messagesLoaded && (hasTextInput || pendingFiles.length > 0 || !!suggestion || !!activeTurnSuggestion) && agentChannelId !== null && hasAvailableModel && (!streaming || hasTextInput) && !isCompacting && !streamState?.stopping
   const voiceDictationEnabled = useAtomValue(voiceDictationEnabledAtom)
   const composerToolbarPreferences = useAtomValue(composerToolbarPreferencesAtom)
   useLoadVoiceDictationSettings()
@@ -3122,17 +3114,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         />
       ),
     },
-    {
-      key: 'runtime',
-      node: (
-        <AgentRuntimeSelector
-          runtime={sessionAgentRuntime}
-          locked={!canSelectAgentSessionRuntime(sessionMeta)}
-          disabled={streaming || runtimeSwitchInFlight}
-          onChange={handleAgentRuntimeChange}
-        />
-      ),
-    },
     { key: 'permission-mode', node: <PermissionModeSelector sessionId={sessionId} presetPermissionMode={sessionBoundPreset?.permissionMode} persistedRevision={sessionMeta?.revision} composerTool /> },
     { key: 'preset', node: <PresetSelector sessionId={sessionId} persistedPresetId={sessionMeta?.presetId} persistedPresetReference={sessionMeta?.presetReference} persistedRevision={sessionMeta?.revision} workspaceSlug={workspaceSlug ?? undefined} open={presetMenuOpen} onOpenChange={setPresetMenuOpen} onManagePresets={openWorkspacePresets}
       turnResources={turnResources} onTurnResourcesChange={setTurnResources} /> },
@@ -3172,7 +3153,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     sessionAgentRuntime,
     externalSelectedModel,
     handleModelSelect,
-    handleAgentRuntimeChange,
+    isHistoryReadOnly,
     sessionId,
     agentThinking,
     piReasoningCapability,
@@ -3191,7 +3172,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     planQuotaChannelId,
     isCompacting,
     streaming,
-    runtimeSwitchInFlight,
     handleCompact,
     presetMenuOpen,
     turnResources,
@@ -3353,6 +3333,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                 当前 Core 未连接，正在等待内核恢复；恢复后会自动继续，无需重新选择预设。
               </div>
             )}
+            {/* 只读历史的提示已由消息区（AgentMessages）单独展示一条，输入区不再重复同一句提示。 */}
             <RichTextInput
               ref={richTextInputRef}
               onEditorReady={setComposerReady}
@@ -3365,7 +3346,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               longTextPasteThreshold={longTextPasteAsAttachmentEnabled ? LONG_TEXT_ATTACHMENT_THRESHOLD : undefined}
               placeholder={
                 activeTurnSuggestion ?? (
-                  coreConnectionLost
+                  isHistoryReadOnly
+                    ? '历史只读：仅可查看或导出'
+                    : coreConnectionLost
                     ? '当前 Core 未连接，正在等待内核恢复...'
                     : isCompacting
                       ? '正在压缩上下文，完成后可继续对话...'
@@ -3378,7 +3361,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                           : bindingState === null
                             ? '正在加载渠道...'
                             : bindingState === 'unbound'
-                              ? '请先在设置中选择 Agent 供应商'
+                              ? '请先配置可用的 Agent 模型'
                               : bindingState === 'channel_missing' || bindingState === 'channel_disabled'
                                 ? '该会话绑定的渠道已失效，请重新选择模型'
                                 : '该会话绑定的模型不可用，请重新选择模型'
@@ -3388,7 +3371,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               suggestion={activeTurnSuggestion}
               onAcceptSuggestion={clearTurnSuggestion}
               onDismissSuggestion={clearTurnSuggestion}
-              disabled={coreConnectionLost || !agentChannelId || !hasAvailableModel}
+              disabled={coreConnectionLost || !agentChannelId || !hasAvailableModel || isHistoryReadOnly}
               autoFocusTrigger={sessionId}
               collapsible
               enableMentions
@@ -3489,22 +3472,25 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           attachedDirs={allAttachedDirs}
           stoppedByUser={stoppedByUser}
           streamError={agentError}
-          onRetry={handleRetry}
-          onRetryInNewSession={standalone ? undefined : handleRetryInNewSession}
+          onRetry={isHistoryReadOnly ? undefined : handleRetry}
+          onRetryInNewSession={standalone || isHistoryReadOnly ? undefined : handleRetryInNewSession}
           onRegenerateLastTurn={canRegenerateLastTurn ? handleRegenerateLastTurn : undefined}
-          onEditUserMessage={handleEditUserMessage}
+          onEditUserMessage={isHistoryReadOnly ? undefined : handleEditUserMessage}
           onSubmitEditUserMessage={handleSubmitEditUserMessage}
           onCancelEditUserMessage={handleCancelEditUserMessage}
           editingUserMessageUuid={editingUserMessageUuid}
           onFork={!standalone && canFork ? handleFork : undefined}
           onExplore={!standalone && canExplore ? handleExplore : undefined}
-          onRewind={handleRewindRequest}
-          onCompact={handleCompact}
+          onRewind={isHistoryReadOnly ? undefined : handleRewindRequest}
+          onCompact={isHistoryReadOnly ? undefined : handleCompact}
+          historyReadOnly={isHistoryReadOnly}
+          historyReadOnlyNotice={historyNotice}
+          onOpenPiSession={isHistoryReadOnly ? handleOpenPiSession : undefined}
           onLoadEarlierHistory={handleLoadEarlierHistory}
           historyMoreAvailable={historyHasMore}
           historyLoadingEarlier={historyLoading}
           explorationEnabled={!isExplorationBranch}
-          hidden={isEmptySession}
+          hidden={isEmptySession && !isHistoryReadOnly}
         />
 
         {/* 权限请求横幅 */}
@@ -3522,10 +3508,12 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
         </div>
 
         {/* 输入区域 — 交互横幅显示时隐藏，由横幅替代。
+            只读历史（旧 Claude / 身份未辨认）不提供可写 Composer / 模型选择等执行控件：
+            保留消息、另开 Pi 会话的入口与历史状态（只在消息区的只读提示上出现一次）。
             空会话与非空会话共用同一个容器元素：只切换 className，不让父链类型变化，
             否则发送第一条消息的瞬间 composerStack 整棵子树会被卸载重建
             （ProseMirror 实例、滚动位置、选区全部丢失）。 */}
-        {!hasBannerOverlay && (
+        {!hasBannerOverlay && !isHistoryReadOnly && (
           <div
             className={cn(
               isEmptySession
@@ -3563,7 +3551,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       </DialogContent>
     </Dialog>
 
-    {supportsRewindReceipts && <div className="mx-2 my-1 text-xs">
+    {supportsRewindReceipts && !isHistoryReadOnly && <div className="mx-2 my-1 text-xs">
       <button type="button" onClick={() => { if (recoveryList) setRecoveryList(null); else void loadRewindRecoveries() }}>
         {recoveryList ? '关闭回退记录' : '回退记录'}
       </button>

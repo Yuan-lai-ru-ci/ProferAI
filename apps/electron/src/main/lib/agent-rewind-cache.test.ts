@@ -60,7 +60,7 @@ function seedMessages(sessionId: string, lines: unknown[]): void {
 
 describe('repairAgentSessionCachesAfterRewind', () => {
   test('pulls the retrospective watermark back to the truncated turn count', () => {
-    const meta = sessions.createAgentSession('缓存修复', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('缓存修复', undefined, undefined, undefined, 'pi')
     seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1')])
     sessions.updateAgentSessionMeta(meta.id, { lastAnalyzedTurn: 9 })
 
@@ -73,7 +73,7 @@ describe('repairAgentSessionCachesAfterRewind', () => {
   })
 
   test('never raises the watermark and is idempotent', () => {
-    const meta = sessions.createAgentSession('水位只降不升', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('水位只降不升', undefined, undefined, undefined, 'pi')
     seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
     sessions.updateAgentSessionMeta(meta.id, { lastAnalyzedTurn: 1 })
 
@@ -86,7 +86,7 @@ describe('repairAgentSessionCachesAfterRewind', () => {
   })
 
   test('invalidates the navigation index so it is rebuilt from the truncated file', () => {
-    const meta = sessions.createAgentSession('索引失效', undefined, undefined, undefined, 'claude')
+    const meta = sessions.createAgentSession('索引失效', undefined, undefined, undefined, 'pi')
     seedMessages(meta.id, [userMsg('一问'), assistantMsg('a1'), userMsg('二问'), assistantMsg('a2')])
     const before = navigation.getAgentSessionNavigationIndex(meta.id)
     expect(before.total).toBeGreaterThan(0)

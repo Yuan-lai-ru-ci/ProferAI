@@ -561,8 +561,8 @@ function TodoWorkspace({ list, onScopeChange, standalone, embedded, scope }: {
         openSession('agent', session.id, session.title)
         setPendingPrompt({
           sessionId: session.id,
-          // non-Pi runtime 需要内联 Todo 快照，Pi 走 mcp__planning__get_todo。
-          message: buildTodoAgentPrompt(updatedTodo.id, session.agentRuntime ?? 'pi', updatedTodo),
+          // Pi 是唯一执行内核：新会话按 Pi 提示词（mcp__planning__get_todo），旧 Claude 目标不会被启动。
+          message: buildTodoAgentPrompt(updatedTodo.id, session.agentRuntime === 'claude' ? 'claude' : 'pi', updatedTodo),
         })
       }
       toast.success('已交给 Agent', { description: standalone ? `已在主窗口的「${workspace.name}」中开始处理` : `将在「${workspace.name}」中处理此 Todo` })
