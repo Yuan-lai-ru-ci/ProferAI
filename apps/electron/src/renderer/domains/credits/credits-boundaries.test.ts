@@ -22,6 +22,7 @@ describe('积分领域架构边界', () => {
   for (const path of [
     'components/settings/CreditsSettings.tsx',
     'components/settings/RechargeSection.tsx',
+    'components/settings/ManualPaymentDialog.tsx',
     'components/settings/SubscriptionSettings.tsx',
     'hooks/useCreditsLoader.ts',
     'domains/credits/credits-state.ts',

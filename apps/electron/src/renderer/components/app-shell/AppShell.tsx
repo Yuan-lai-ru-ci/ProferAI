@@ -439,7 +439,7 @@ export function AppShell({ contextValue }: AppShellProps): React.ReactElement {
           局部 drag region，因此全局层不能覆盖任何实际交互区域。 */}
       <div
         className={cn(
-          'titlebar-drag-region fixed top-0 left-0 h-2 z-50',
+          'titlebar-drag-region fixed top-0 left-0 h-2 z-[85]',
           isWindows ? 'right-[126px]' : 'right-0'
         )}
       />

@@ -2,10 +2,10 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CoreRewindRecoverySummary, PrepareRewindPlanResult, RewindResult, SubmitAfterRewindResult } from '@profer/shared'
+import type { PrepareRewindPlanResult, RewindResult, SubmitAfterRewindResult } from '@profer/shared'
 import { createCoreAgentRuntime } from './runtime'
 
-test('Core rewind records undo, and rewind_submit claims one replacement run with the edited draft', async () => {
+test('Core rewind_submit claims one replacement run with the edited draft and rejects history endpoints', async () => {
   const root = mkdtempSync(join(tmpdir(), 'core-rewind-submit-'))
   const runtime = createCoreAgentRuntime({ configDir: root, workspaceRoot: join(root, 'workspaces'), host: '127.0.0.1', port: 0, mockAgent: true })
   try {
@@ -20,14 +20,10 @@ test('Core rewind records undo, and rewind_submit claims one replacement run wit
       expect(runtime.sessions.readMessages(session.id)).toHaveLength(0)
       return result
     }
-    const first = await rewind()
-    const records = await call('rewind_recoveries') as CoreRewindRecoverySummary[]
-    expect(records).toContainEqual(expect.objectContaining({ recoveryId: first.recoveryId, undoable: true }))
-    const undone = await call('rewind_undo', { recoveryId: first.recoveryId, expectedRevision: first.revision }) as RewindResult
-    expect(undone.status).toBe('committed')
-    expect(runtime.sessions.readMessages(session.id)).toHaveLength(1)
-    const second = await rewind()
-    const args = { planId: second.planId, recoveryId: second.recoveryId, requestId: 'request', submissionId: 'replacement', draftId: 'original', editedText: 'edited fixture' }
+    const executed = await rewind()
+    await expect(call('rewind_recoveries')).rejects.toThrow('未知原生操作')
+    await expect(call('rewind_undo', { recoveryId: executed.recoveryId, expectedRevision: executed.revision })).rejects.toThrow('未知原生操作')
+    const args = { planId: executed.planId, recoveryId: executed.recoveryId, requestId: 'request', submissionId: 'replacement', draftId: 'original', editedText: 'edited fixture' }
     const missing = await call('rewind_submit', { ...args, statusOnly: true }) as SubmitAfterRewindResult
     expect(missing.status).toBe('failed')
     expect(runtime.listRuns()).toHaveLength(0)

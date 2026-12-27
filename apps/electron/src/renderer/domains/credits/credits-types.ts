@@ -119,15 +119,21 @@ export interface RechargeConfig {
   adminWechat: string
 }
 
+interface OrderPayInfo {
+  method?: string
+  payUrl?: string
+  qrcode?: string
+  fixedAmount?: boolean
+  adminWechat?: string
+}
+
 export interface RechargeOrderResponse {
   orderId?: string
+  amountRmb?: number
+  credits?: number
+  createdAt?: number
   error?: string
-  payInfo?: {
-    method?: 'online' | 'manual' | string
-    payUrl?: string
-    qrcode?: string
-    adminWechat?: string
-  }
+  payInfo?: OrderPayInfo
 }
 
 export interface RechargeStatusResponse {
@@ -136,6 +142,31 @@ export interface RechargeStatusResponse {
 }
 
 export type RechargePayType = 'wxpay' | 'alipay'
+
+export interface PendingOrderItem {
+  orderId: string
+  type: 'topup' | 'subscription' | 'vip'
+  plan?: string
+  cycle?: 'monthly' | 'yearly'
+  amountRmb: number
+  credits: number
+  paymentMethod: 'online' | 'manual'
+  createdAt: number
+  expiresAt?: number
+  label: string
+  payInfo?: OrderPayInfo
+}
+
+export interface PendingOrdersResponse {
+  orders?: PendingOrderItem[]
+}
+
+export interface CancelOrderResponse {
+  success?: boolean
+  orderId?: string
+  status?: string
+  error?: string
+}
 
 export type CreditMutationResult<T> =
   | { kind: 'success'; data: T }
@@ -171,13 +202,10 @@ export interface SubscriptionPurchaseInput {
 
 export interface SubscriptionPurchaseResponse {
   orderId?: string
+  amountRmb?: number
+  createdAt?: number
   error?: string
-  payInfo?: {
-    method?: 'online' | 'manual' | string
-    payUrl?: string
-    qrcode?: string
-    adminWechat?: string
-  }
+  payInfo?: OrderPayInfo
 }
 
 export interface SubscriptionPurchaseStatusResponse {

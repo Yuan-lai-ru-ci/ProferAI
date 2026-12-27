@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  cancelRechargeOrder, cancelSubscriptionOrder,
   createRechargeOrder, createRechargeStatusReader, createSubscriptionPurchase,
   createSubscriptionStatusReader, openCreditsPaymentPage, redeemCredits,
-  requestRechargeConfig, requestSubscriptionPricing,
+  requestPendingOrders, requestRechargeConfig, requestSubscriptionPricing,
 } from './credits-api'
 
 const originalFetch = globalThis.fetch
@@ -178,6 +179,39 @@ for (const [label, path, createReader] of [
     }
   })
 }
+
+describe('待支付订单恢复与取消接口', () => {
+  test('requestPendingOrders 透传服务端订单列表，失败返回 null', async () => {
+    installHost()
+    installFetch(async (url, init) => {
+      expect(String(url)).toBe('https://profer.example/v1/account/credits/orders/pending')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-token')
+      return Response.json({ orders: [{ orderId: 'o1', type: 'topup', amountRmb: 1000, credits: 100, paymentMethod: 'manual', createdAt: 1, label: '充值 100 积分' }] })
+    })
+    const res = await requestPendingOrders()
+    expect(res?.orders).toHaveLength(1)
+    installFetch(async () => new Response('fail', { status: 500 }))
+    expect(await requestPendingOrders()).toBeNull()
+  })
+
+  for (const [label, path, cancel] of [
+    ['充值', '/v1/account/credits/recharge/cancel', cancelRechargeOrder],
+    ['订阅', '/v1/account/subscription/purchase/cancel', cancelSubscriptionOrder],
+  ] as const) {
+    test(`${label}取消接口发送 orderId 并保留服务端拒绝原因`, async () => {
+      installHost()
+      installFetch(async (url, init) => {
+        expect(String(url)).toBe(`https://profer.example${path}`)
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ orderId: 'ord-1' })
+        return Response.json({ success: true, orderId: 'ord-1', status: 'cancelled' })
+      })
+      expect(await cancel('ord-1')).toEqual({ kind: 'success', data: { success: true, orderId: 'ord-1', status: 'cancelled' } })
+      installFetch(async () => Response.json({ error: '在线订单不能取消' }, { status: 409 }))
+      expect(await cancel('ord-1')).toEqual({ kind: 'failed', message: '在线订单不能取消' })
+    })
+  }
+})
 
 describe('支付页入口', () => {
   test('HTTP(S) 可打开，其他地址不会调用宿主', async () => {

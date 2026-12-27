@@ -9,23 +9,26 @@
 import * as React from 'react'
 import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
-import { Check, Copy, Users, Gift, Crown, Loader2, RefreshCw } from 'lucide-react'
+import { Check, Copy, Users, Gift, Loader2, RefreshCw } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { SettingsSection } from './primitives'
 import { cn } from '@/lib/utils'
 import { RechargeSection } from './RechargeSection'
+import { ManualPaymentDialog, PendingManualOrderCard, scanOrder, scanPendingOrder, type ManualOrder } from './ManualPaymentDialog'
 import {
   inviteCodeAtom,
 } from '@/atoms/credits-atoms'
 import {
+  cancelSubscriptionOrder,
   createSubscriptionPurchase,
   createSubscriptionStatusReader,
   openCreditsPaymentPage,
   redeemCredits,
+  requestPendingOrders,
   requestSubscriptionPricing,
 } from '@/domains/credits/credits-api'
-import type { PricingData, SubscriptionPurchaseInput } from '@/domains/credits/credits-types'
+import type { PendingOrderItem, PricingData } from '@/domains/credits/credits-types'
 import { useCreditsLoader } from '@/hooks/useCreditsLoader'
 
 
@@ -51,6 +54,9 @@ interface PurchaseState {
   orderId: string
   label: string
   qrcode: string
+  amountRmb?: number
+  createdAt?: number
+  expiresAt?: number
 }
 
 type BillingCycle = 'monthly' | 'yearly'
@@ -119,7 +125,6 @@ function rmbToYuan(fen: number): number {
 /** 只采用完整、有限的服务端报价，避免损坏响应进入购买界面。 */
 function buildPlans(data: PricingData): PlanDef[] {
   const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
-  if (!data.vip || !finite(data.vip.price) || !finite(data.vip.discount) || data.vip.discount > 1 || !finite(data.vip.extraDrip)) throw new Error('无效的 VIP 报价')
   const paid = (['standard', 'plus', 'pro'] as const).map((id) => {
     const plan = data.plans?.[id]
     if (!plan || ![plan.monthlyRmb, plan.yearlyRmb, plan.welcomeBonus, plan.dailyDrip].every(finite)) throw new Error('无效的套餐报价')
@@ -127,7 +132,7 @@ function buildPlans(data: PricingData): PlanDef[] {
       id, name: id[0]!.toUpperCase() + id.slice(1),
       monthlyRmb: rmbToYuan(plan.monthlyRmb), yearlyRmb: rmbToYuan(plan.yearlyRmb),
       welcomeBonus: plan.welcomeBonus, dailyDrip: plan.dailyDrip,
-      features: [`首购红包 ${plan.welcomeBonus} 积分`, `每日 drip ${plan.dailyDrip} 积分`, '模型与工具以渠道、预设和权限配置为准'],
+      features: [`首购红包 ${plan.welcomeBonus} 积分`, `每日赠送积分 ${plan.dailyDrip} 积分`, '模型与工具以渠道、预设和权限配置为准'],
       featured: id === 'plus',
     }
   })
@@ -209,6 +214,64 @@ export function SubscriptionSettings(): React.ReactElement {
   const alive = React.useRef(true)
   const pricingRequest = React.useRef(0)
   const [purchaseState, setPurchaseState] = React.useState<PurchaseState | null>(null)
+  const [purchaseCollapsed, setPurchaseCollapsed] = React.useState(false)
+  const [manualOrder, setManualOrder] = React.useState<ManualOrder | null>(null)
+  const [manualDialogOpen, setManualDialogOpen] = React.useState(false)
+  const [checkingManual, setCheckingManual] = React.useState(false)
+  const [pendingTopupOrders, setPendingTopupOrders] = React.useState<PendingOrderItem[]>([])
+  const resolveManualOrder = React.useCallback(() => {
+    setManualOrder(null)
+    setManualDialogOpen(false)
+  }, [])
+  const minimizeManualOrder = React.useCallback(() => {
+    setManualDialogOpen(false)
+  }, [])
+  const cancelManualOrder = React.useCallback(async (orderId: string): Promise<boolean> => {
+    try {
+      const result = await cancelSubscriptionOrder(orderId)
+      if (result.kind === 'unauthenticated') {
+        toast.error('未登录，请先登录')
+        return false
+      }
+      if (result.kind === 'failed') {
+        toast.error(result.message || '取消订单失败，请稍后重试')
+        return false
+      }
+      return true
+    } catch {
+      toast.error('取消订单失败，请检查网络后重试')
+      return false
+    }
+  }, [])
+
+  const loadPendingOrders = React.useCallback(async (fallbackWechat: string) => {
+    try {
+      const data = await requestPendingOrders()
+      if (!alive.current || !data?.orders?.length) return
+      const topups = data.orders.filter((item) => item.type === 'topup')
+      setPendingTopupOrders(topups)
+      const subOrder = data.orders.find((item) => item.type === 'subscription' || item.type === 'vip')
+      if (!subOrder) return
+      if (subOrder.paymentMethod === 'manual') {
+        const restored = scanPendingOrder(subOrder, fallbackWechat)
+        if (restored) {
+          setManualOrder((prev) => prev ?? restored)
+          setManualDialogOpen(false)
+        }
+      } else {
+        setPurchaseState((prev) => prev ?? {
+          orderId: subOrder.orderId,
+          label: subOrder.label,
+          qrcode: subOrder.payInfo?.qrcode || '',
+          amountRmb: subOrder.amountRmb,
+          createdAt: subOrder.createdAt,
+          expiresAt: subOrder.expiresAt,
+        })
+      }
+    } catch {
+      // 恢复接口失败不阻塞套餐展示。
+    }
+  }, [])
 
   const loadPricing = React.useCallback(async () => {
     const request = ++pricingRequest.current
@@ -222,6 +285,7 @@ export function SubscriptionSettings(): React.ReactElement {
       setPlans(nextPlans)
       setPricing(data)
       setAdminWechat(data.adminWechat || '')
+      void loadPendingOrders(data.adminWechat || '')
     } catch {
       if (request === pricingRequest.current) {
         setPricingError(true)
@@ -231,20 +295,13 @@ export function SubscriptionSettings(): React.ReactElement {
     } finally {
       if (request === pricingRequest.current) setPricingLoading(false)
     }
-  }, [])
+  }, [loadPendingOrders])
 
   React.useEffect(() => {
     alive.current = true
     void loadPricing()
     return () => { alive.current = false; pricingRequest.current += 1 }
   }, [loadPricing])
-
-  const vipFeatures = React.useMemo(() => [
-    '终身买断，一次付费永久有效',
-    `套餐购买 ${(pricing ? pricing.vip.discount * 10 : 0).toLocaleString()} 折`,
-    `每日额外 +${pricing?.vip.extraDrip ?? 0} drip`,
-    '需另购套餐（VIP 不替代套餐）',
-  ], [pricing])
 
   const copyWechat = React.useCallback(async (note?: string) => {
     try {
@@ -255,13 +312,14 @@ export function SubscriptionSettings(): React.ReactElement {
     }
   }, [adminWechat])
 
-  const startPurchase = React.useCallback(async (input: Omit<SubscriptionPurchaseInput, 'payType'> & { label: string }) => {
-    if (!pricing || pricingLoading || pricingError || purchasingRef.current || purchaseState) return
+  const handleSubscribe = React.useCallback(async (plan: PlanDef, cycle: BillingCycle) => {
+    const label = `${plan.name} ${cycle === 'yearly' ? '年付' : '月付'}`
+    if (!pricing || pricingLoading || pricingError || purchasingRef.current || purchaseState || manualOrder) return
     purchasingRef.current = true
     setPurchasing(true)
     try {
       const result = await createSubscriptionPurchase({
-        product: input.product, plan: input.plan, cycle: input.cycle, payType: 'wxpay',
+        product: 'subscription', plan: plan.id, cycle, payType: 'wxpay',
       })
       if (result.kind === 'unauthenticated') {
         toast.error('未登录，请先登录')
@@ -275,9 +333,14 @@ export function SubscriptionSettings(): React.ReactElement {
       const data = result.data
 
       if (data.payInfo?.method === 'manual') {
+        const order = scanOrder(data, label, adminWechat)
+        if (order) {
+          setManualOrder(order)
+          setManualDialogOpen(true)
+          return
+        }
         if (data.payInfo.adminWechat) {
-          await navigator.clipboard.writeText(data.payInfo.adminWechat).catch(() => {})
-          toast.success(`订单已创建，请联系管理员微信 ${data.payInfo.adminWechat} 完成支付`)
+          toast.info(`订单已创建，请联系管理员微信完成核账：${data.payInfo.adminWechat}`)
         } else {
           toast.info('订单已创建，请联系管理员完成支付')
         }
@@ -288,7 +351,16 @@ export function SubscriptionSettings(): React.ReactElement {
         toast.error('创建订单失败，请稍后重试')
         return
       }
-      setPurchaseState({ orderId: data.orderId, label: input.label, qrcode: data.payInfo?.qrcode || '' })
+      const createdAt = typeof data.createdAt === 'number' ? data.createdAt : Date.now()
+      setPurchaseCollapsed(false)
+      setPurchaseState({
+        orderId: data.orderId,
+        label,
+        qrcode: data.payInfo?.qrcode || '',
+        amountRmb: data.amountRmb,
+        createdAt,
+        expiresAt: createdAt + 30 * 60 * 1000,
+      })
       if (data.payInfo?.payUrl) {
         await openCreditsPaymentPage(data.payInfo.payUrl).catch(() => {
           toast.info('支付页已生成，请在浏览器中完成支付')
@@ -304,7 +376,7 @@ export function SubscriptionSettings(): React.ReactElement {
         if (status?.status === 'paid') {
           await reloadCredits()
           setPurchaseState(null)
-          toast.success(`${input.label} 已开通`)
+          toast.success(`${label} 已开通`)
           return
         }
         if (status?.status === 'cancelled' || status?.status === 'expired') {
@@ -320,7 +392,33 @@ export function SubscriptionSettings(): React.ReactElement {
       purchasingRef.current = false
       if (alive.current) setPurchasing(false)
     }
-  }, [pricing, pricingLoading, pricingError, purchaseState, reloadCredits])
+  }, [pricing, pricingLoading, pricingError, purchaseState, manualOrder, adminWechat, reloadCredits])
+
+  const checkManualOrderOnce = async (): Promise<void> => {
+    if (!manualOrder || checkingManual) return
+    setCheckingManual(true)
+    try {
+      const read = await createSubscriptionStatusReader(manualOrder.orderId)
+      const result = await read?.()
+      if (!alive.current) return
+      if (result?.status === 'paid') {
+        resolveManualOrder()
+        toast.success(`${manualOrder.label} · 已确认到账`)
+        await reloadCredits().catch(() => toast.info('请手动刷新账户权益'))
+      } else if (result?.status === 'cancelled' || result?.status === 'expired') {
+        resolveManualOrder()
+        toast.info('订单已结束。如已付款，请联系管理员核对，不要重复付款。')
+      } else if (result?.status === 'pending') {
+        toast.info('仍在等待人工确认，核实后将自动刷新')
+      } else {
+        toast.error('暂时无法查询，请稍后重试')
+      }
+    } catch {
+      if (alive.current) toast.error('暂时无法查询，请稍后重试')
+    } finally {
+      if (alive.current) setCheckingManual(false)
+    }
+  }
 
   const checkPendingOrder = async (): Promise<void> => {
     if (!purchaseState || purchasingRef.current) return
@@ -342,14 +440,6 @@ export function SubscriptionSettings(): React.ReactElement {
     finally { purchasingRef.current = false; if (alive.current) setPurchasing(false) }
   }
 
-  const handleSubscribe = React.useCallback(async (plan: PlanDef, cycle: 'monthly' | 'yearly') => {
-    await startPurchase({ product: 'subscription', plan: plan.id, cycle, label: `${plan.name} ${cycle === 'yearly' ? '年付' : '月付'}` })
-  }, [startPurchase])
-
-  const handleBuyVip = React.useCallback(async () => {
-    await startPurchase({ product: 'vip', label: 'VIP 终身会员' })
-  }, [startPurchase])
-
   return (
     <div className="subscription-settings min-w-0 space-y-8">
       {/* ---- 四档定价卡 ---- */}
@@ -360,7 +450,7 @@ export function SubscriptionSettings(): React.ReactElement {
       }>
         {pricingError && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-destructive pl-3 text-sm">
-            <span className="text-destructive">价格加载失败，套餐和 VIP 购买暂不可用。</span>
+            <span className="text-destructive">价格加载失败，暂时无法购买套餐。</span>
             <Button variant="outline" size="sm" onClick={() => void loadPricing()}>重试价格</Button>
           </div>
         )}
@@ -380,7 +470,7 @@ export function SubscriptionSettings(): React.ReactElement {
             return (
             <div key={plan.id} className={cn(PLAN_CARD, plan.featured ? 'border-primary bg-primary/[0.045] ring-1 ring-primary/25' : 'border-surface-border/70 bg-card')}>
               <span className="absolute left-4 top-4 text-xs font-semibold tabular-nums text-muted-foreground">0{index + 1}</span>
-              {plan.featured && <span className="absolute right-3 top-3 rounded-full bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary">最常用</span>}
+              {plan.featured && <span className="absolute right-3 top-3 rounded-full bg-primary/10 px-2 py-1 text-xs font-semibold text-primary">最常用</span>}
               <PlanGlyph plan={plan} />
               <h3 className="text-2xl font-bold">{plan.name}</h3>
               <div className="mb-4 mt-2 flex min-h-12 items-baseline gap-1">
@@ -400,7 +490,7 @@ export function SubscriptionSettings(): React.ReactElement {
               {plan.id === 'free' ? (
                 <div className="flex min-h-11 items-center justify-between rounded-full bg-muted px-4 text-sm font-medium text-muted-foreground">免费方案<Check size={17} aria-hidden="true" /></div>
               ) : (
-                <button type="button" onClick={() => handleSubscribe(plan, billingCycle)} disabled={purchasing || !!purchaseState || pricingLoading || !!pricingError} className={cn('flex min-h-11 w-full items-center justify-between rounded-full px-3 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50', plan.featured ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'border border-surface-border bg-background text-foreground hover:bg-muted')}>
+                <button type="button" onClick={() => handleSubscribe(plan, billingCycle)} disabled={purchasing || !!purchaseState || !!manualOrder || pricingLoading || !!pricingError} className={cn('flex min-h-11 w-full items-center justify-between rounded-full px-3 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50', plan.featured ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'border border-surface-border bg-background text-foreground hover:bg-muted')}>
                   <span>{purchasing ? '处理中…' : `升级到 ${plan.name}`}</span><span aria-hidden="true">→</span>
                 </button>
               )}
@@ -411,62 +501,77 @@ export function SubscriptionSettings(): React.ReactElement {
       </SettingsSection>
 
       {/* ---- 待支付订单 ---- */}
+      {manualOrder && manualDialogOpen && (
+        <ManualPaymentDialog
+          order={manualOrder}
+          createReader={createSubscriptionStatusReader}
+          onClose={resolveManualOrder}
+          onMinimize={minimizeManualOrder}
+          onCancelOrder={cancelManualOrder}
+          reloadCredits={reloadCredits}
+        />
+      )}
+      {manualOrder && !manualDialogOpen && (
+        <PendingManualOrderCard
+          order={manualOrder}
+          checking={checkingManual}
+          onResume={() => setManualDialogOpen(true)}
+          onCheck={() => void checkManualOrderOnce()}
+          onCancelOrder={cancelManualOrder}
+          onCancelled={resolveManualOrder}
+        />
+      )}
       {purchaseState && (
-        <div role="status" className="rounded-lg border border-primary/30 bg-primary/5 p-4 flex flex-wrap items-center gap-4">
-          {purchaseState.qrcode ? (
-            <img src={purchaseState.qrcode} alt="支付二维码" className="size-28 rounded bg-white object-contain" />
-          ) : (
-            <Loader2 size={22} className="animate-spin text-primary" />
-          )}
-          <div className="min-w-0">
-            <div className="text-sm font-semibold">等待支付：{purchaseState.label}</div>
-            <div className="mt-1 text-xs text-muted-foreground">完成支付后，权益会自动刷新。订单号：{purchaseState.orderId.slice(0, 8)}…</div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" disabled={purchasing} onClick={() => void checkPendingOrder()}>检查支付结果</Button>
-              <Button size="sm" variant="ghost" disabled={purchasing} onClick={() => setPurchaseState(null)}>隐藏订单状态</Button>
+        purchaseCollapsed ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
+            <span className="text-foreground">
+              待支付：{purchaseState.label}（订单号 {purchaseState.orderId.slice(0, 8)}…）
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setPurchaseCollapsed(false)}>展开订单</Button>
+              <Button size="sm" disabled={purchasing} onClick={() => void checkPendingOrder()}>
+                {purchasing ? '查询中…' : '查询支付状态'}
+              </Button>
             </div>
           </div>
-        </div>
+        ) : (
+          <div role="status" className="flex flex-wrap items-center gap-4 rounded-lg border border-primary/30 bg-primary/5 p-4">
+            {purchaseState.qrcode ? (
+              <img src={purchaseState.qrcode} alt="支付二维码" className="size-28 rounded bg-white object-contain p-1.5" />
+            ) : (
+              <Loader2 size={22} className="animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
+            )}
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">
+                等待支付：{purchaseState.label}
+                {typeof purchaseState.amountRmb === 'number' && purchaseState.amountRmb > 0 && (
+                  <span className="ml-2 tabular-nums">¥{(purchaseState.amountRmb / 100).toFixed(2)}</span>
+                )}
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                完成支付后权益会自动刷新。订单号：
+                <span className="select-text font-mono">{purchaseState.orderId}</span>
+                {purchaseState.expiresAt && (
+                  <span className="ml-2">
+                    预计过期：{new Date(purchaseState.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" disabled={purchasing} onClick={() => void checkPendingOrder()}>
+                  {purchasing ? '查询中…' : '查询支付状态'}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={purchasing} onClick={() => setPurchaseCollapsed(true)}>
+                  收起卡片
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
       )}
 
       {/* ---- 充值积分块（用户自助充值） ---- */}
-      <RechargeSection pricingLoading={pricingLoading} />
-
-      {/* ---- VIP 叠加层 ---- */}
-      <SettingsSection title="VIP 终身会员" description="VIP 为叠加权益，不替代套餐">
-        {awaitingPricing ? (
-          <SkeletonGroup label="正在加载会员权益" className="flex items-start justify-between gap-4 border-y border-border py-4">
-            <div className="flex flex-1 flex-col gap-3">
-              <Skeleton width="40%" height={24} />
-              {[0, 1, 2, 3].map(row => <Skeleton key={row} width="60%" height={12} />)}
-            </div>
-            <Skeleton width="6rem" height="2.5rem" />
-          </SkeletonGroup>
-        ) : <div className="flex flex-wrap items-start justify-between gap-4 border-y border-border py-4">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 mb-2">
-              <Crown size={18} className="text-muted-foreground" />
-              <span className="text-base font-bold">VIP 终身会员</span>
-              <span className="text-lg font-semibold">{pricing ? `¥${rmbToYuan(pricing.vip.price)}` : '价格暂不可用'}</span>
-            </div>
-            {pricing && <ul className="space-y-1">
-              {vipFeatures.map((f) => (
-                <li key={f} className="flex items-start gap-1.5 text-xs text-foreground/70">
-                  <Check size={12} className="mt-0.5 shrink-0 text-primary" />
-                  {f}
-                </li>
-              ))}
-            </ul>}
-          </div>
-          <button
-            onClick={handleBuyVip}
-            disabled={!pricing || pricingLoading || pricingError || purchasing || !!purchaseState}
-            className="shrink-0 rounded-md bg-primary text-primary-foreground px-5 py-2 text-sm font-medium hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-          >
-            购买 VIP
-          </button>
-        </div>}
-      </SettingsSection>
+      <RechargeSection pricingLoading={pricingLoading} restoredOrders={pendingTopupOrders} />
 
       {/* ---- 兑换码 ---- */}
       <SettingsSection title={<span className="flex items-center gap-2"><Gift size={16} />兑换码</span>} description="管理员发放的套餐或积分兑换码">
@@ -476,8 +581,8 @@ export function SubscriptionSettings(): React.ReactElement {
       {/* ---- 团队版 banner ---- */}
       {adminWechat && <div className="border-y border-border py-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full bg-green-500/15 flex items-center justify-center shrink-0">
-            <Users size={18} className="text-green-600" />
+          <div className="w-9 h-9 rounded-full bg-success/15 flex items-center justify-center shrink-0">
+            <Users size={18} className="text-success" aria-hidden="true" />
           </div>
           <div>
             <div className="text-sm font-semibold text-foreground">Profer 团队版</div>

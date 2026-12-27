@@ -404,7 +404,7 @@ function MeasuredContextUsageBadge({
             size="sm"
             className={cn(
               'context-compact-button relative isolate h-7 text-xs gap-1.5 select-none overflow-hidden',
-              isWarning && 'bg-amber-500 hover:bg-amber-600 text-white',
+              isWarning && 'bg-warning hover:bg-warning/90 text-warning-foreground',
               isPressing && 'ring-1 ring-ring',
             )}
             onMouseDown={startPress}
@@ -422,7 +422,7 @@ function MeasuredContextUsageBadge({
                 className="pointer-events-none absolute inset-y-0 left-0 z-0 bg-primary/25"
                 style={{
                   width: `${pressProgress * 100}%`,
-                  backgroundColor: isWarning ? 'hsl(45 100% 55% / 0.35)' : undefined,
+                  backgroundColor: isWarning ? 'hsl(var(--warning-foreground) / 0.18)' : undefined,
                 }}
               />
             )}

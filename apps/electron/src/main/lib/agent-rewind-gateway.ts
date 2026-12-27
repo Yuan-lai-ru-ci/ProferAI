@@ -7,7 +7,6 @@ import type {
   RewindService,
   SubmitAfterRewindInput,
   SubmitAfterRewindResult,
-  UndoRewindInput,
 } from '@profer/shared'
 
 export type RewindCaller = { kind: 'desktop' } | { kind: 'remote'; id: string }
@@ -17,7 +16,6 @@ type CallerKey = string
 const MAX_ID_LENGTH = 200
 let rewindService: RewindService | null = null
 const planOwners = new Map<string, { sessionId: string; callerKey: CallerKey }>()
-const recoveryOwners = new Map<string, { sessionId: string; callerKey: CallerKey }>()
 const submissions = new Map<string, { fingerprint: string; operation: Promise<SubmitAfterRewindResult> }>()
 const requestSubmissions = new Map<string, string>()
 let authorizeRemoteFiles: ((sessionId: string, callerId: string) => boolean) | null = null
@@ -39,7 +37,6 @@ export function setAgentRewindService(service: RewindService | null, options: { 
   rewindService = service
   authorizeRemoteFiles = options.authorizeRemoteFiles ?? null
   planOwners.clear()
-  recoveryOwners.clear()
   submissions.clear()
   requestSubmissions.clear()
 }
@@ -91,18 +88,9 @@ export async function executeAgentRewind(input: ExecuteRewindPlanInput, caller: 
   if (result.sessionId !== input.sessionId || result.planId !== input.planId) throw new Error('回退服务结果与请求不匹配')
   if (result.recoveryId) {
     const owner = { sessionId: input.sessionId, callerKey: callerKey(caller) }
-    recoveryOwners.set(result.recoveryId, owner)
     await requireService().bindRecoveryOwner?.({ ...owner, recoveryId: result.recoveryId })
   }
   return result
-}
-
-export async function undoAgentRewind(input: UndoRewindInput, caller: RewindCaller): Promise<RewindResult> {
-  validateRewindInput(input)
-  if (!validId(input.recoveryId)) throw new Error('无效 recoveryId')
-  const owner = recoveryOwners.get(input.recoveryId)
-  if (owner && (owner.sessionId !== input.sessionId || owner.callerKey !== callerKey(caller))) throw new Error('恢复记录不存在或不属于当前调用方/会话')
-  return requireService().undo(input, callerKey(caller))
 }
 
 export async function submitAgentAfterRewind(input: SubmitAfterRewindInput, caller: RewindCaller): Promise<SubmitAfterRewindResult> {

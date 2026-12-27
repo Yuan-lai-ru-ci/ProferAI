@@ -9,7 +9,7 @@ import { useAgentHistoryContext } from './agent-history-context'
 import * as React from 'react'
 import { useStore, useAtomValue, useSetAtom } from 'jotai'
 import { visualizationsAtom, updateVisualizationSessionCache } from '@/atoms/visualization-atoms'
-import { Bot, RotateCw, AlertTriangle, ChevronDown, ChevronRight, ArrowUp } from 'lucide-react'
+import { Bot, RotateCw, AlertTriangle, ChevronDown, ChevronRight, ArrowUp, XCircle } from 'lucide-react'
 import { WelcomeEmptyState } from '@/components/welcome/WelcomeEmptyState'
 import {
   Message,
@@ -53,6 +53,13 @@ import { getAgentMessageIdentity } from '@/lib/agent-message-identity'
 import { isTaskSourceInput, projectTaskInputTimeline } from '@/lib/task-input-timeline'
 import { deriveAgentRuntimeDisplay } from '@/domains/agent-runtime/agent-runtime-display-policy'
 import { AgentRuntimeStatus } from './AgentRuntimeStatus'
+import { ChaoticOrbitLoader } from '@/components/ai-elements/chaotic-orbit-loader'
+import {
+  AGENT_RUNNING_PHRASES,
+  RUNNING_PHRASE_INTERVAL_MS,
+  createRunningPhrasePicker,
+  pickInitialRunningPhrase,
+} from './running-phrases'
 import { useLiveToolImagePreview } from './LiveToolImagePreview'
 import { ContentBlock } from './ContentBlock'
 import { parseThinkTagsFromText } from './thinking-tag-parser'
@@ -298,12 +305,12 @@ function AssistantLogo({ model }: { model?: string }): React.ReactElement {
       <img
         src={getModelLogo(model, resolveModelProvider(model, channels))}
         alt={model}
-        className="size-[35px] rounded-[25%] object-cover"
+        className="size-9 rounded-[22%] object-cover"
       />
     )
   }
   return (
-    <div className="size-[35px] rounded-[25%] bg-primary/10 flex items-center justify-center">
+    <div className="size-9 rounded-[22%] bg-primary/10 flex items-center justify-center">
       <Bot size={18} className="text-primary" />
     </div>
   )
@@ -346,7 +353,7 @@ function RetryingNotice({ retrying }: { retrying: NonNullable<AgentStreamState['
   }, [retrying.failed, retrying.history])
 
   return (
-    <div className="rounded-lg border border-amber-200 bg-amber-50/50 dark:border-amber-800 dark:bg-amber-950/20 p-3 mb-3">
+    <div className="mb-3 rounded-xl border border-warning/35 bg-warning/10 p-3">
       {/* 头部：简洁状态 */}
       <button
         type="button"
@@ -354,11 +361,11 @@ function RetryingNotice({ retrying }: { retrying: NonNullable<AgentStreamState['
         onClick={() => setExpanded(!expanded)}
       >
         {retrying.failed ? (
-          <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <AlertTriangle className="size-4 text-warning-text shrink-0" />
         ) : (
-          <RotateCw className="size-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+          <RotateCw className="size-4 animate-spin text-warning-text shrink-0 motion-reduce:animate-none" />
         )}
-        <span className="text-sm text-amber-900 dark:text-amber-100 flex-1">
+        <span className="text-sm text-foreground flex-1 tabular-nums">
           {retrying.failed
             ? `重试失败 ${retrying.currentAttempt}/${retrying.maxAttempts}`
             : countdown > 0
@@ -367,27 +374,27 @@ function RetryingNotice({ retrying }: { retrying: NonNullable<AgentStreamState['
           {!isOpenAIUpstreamBusy && latestReason && ` · ${latestReason}`}
         </span>
         {isOpenAIUpstreamBusy && (
-          <span className="text-xs text-amber-700 dark:text-amber-300 shrink-0">
+          <span className="text-xs text-warning-text shrink-0">
             官方服务繁忙
           </span>
         )}
         {expanded ? (
-          <ChevronDown className="size-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <ChevronDown className="size-4 text-warning-text shrink-0" />
         ) : (
-          <ChevronRight className="size-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <ChevronRight className="size-4 text-warning-text shrink-0" />
         )}
       </button>
 
       {isOpenAIUpstreamBusy && (
-        <div className="mt-2 border-t border-amber-200/80 dark:border-amber-800/80 pt-2 text-xs text-amber-800 dark:text-amber-200 space-y-0.5">
+        <div className="mt-2 border-t border-warning/25 pt-2 text-xs text-muted-foreground space-y-0.5">
           <div className="leading-relaxed">{OPENAI_UPSTREAM_BUSY_MESSAGE}</div>
         </div>
       )}
 
       {/* 展开内容：重试历史 */}
       {expanded && retrying.history.length > 0 && (
-        <div className="mt-3 space-y-3 border-t border-amber-200 dark:border-amber-800 pt-3">
-          <div className="text-xs font-medium text-amber-900 dark:text-amber-100">
+        <div className="mt-3 space-y-3 border-t border-warning/25 pt-3">
+          <div className="text-xs font-medium text-foreground">
             尝试历史：
           </div>
           {retrying.history.map((attempt, index) => (
@@ -399,15 +406,15 @@ function RetryingNotice({ retrying }: { retrying: NonNullable<AgentStreamState['
             />
           ))}
           {!retrying.failed && (
-            <div className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300 pl-6">
+            <div className="flex items-center gap-2 text-xs text-warning-text pl-6 tabular-nums">
               {countdown > 0 ? (
                 <>
-                  <RotateCw className="size-3 animate-spin" />
+                  <RotateCw className="size-3 animate-spin motion-reduce:animate-none" />
                   <span>等待 {countdown} 秒后开始第 {retrying.currentAttempt} 次尝试</span>
                 </>
               ) : (
                 <>
-                  <RotateCw className="size-3 animate-spin" />
+                  <RotateCw className="size-3 animate-spin motion-reduce:animate-none" />
                   <span>正在进行第 {retrying.currentAttempt} 次尝试...</span>
                 </>
               )}
@@ -442,18 +449,18 @@ function RetryAttemptItem({
     <div className={cn('pl-6 space-y-2', isLatest && 'font-medium')}>
       {/* 尝试头部 */}
       <div className="flex items-start gap-2">
-        <span className="text-destructive shrink-0">❌</span>
+        <XCircle className="mt-0.5 size-3.5 shrink-0 text-destructive-text" aria-hidden="true" />
         <div className="flex-1 min-w-0 space-y-1">
-          <div className="text-xs text-amber-900 dark:text-amber-100">
+          <div className="text-xs text-foreground tabular-nums">
             第 {attempt.attempt} 次 ({time}) - {attempt.reason}
           </div>
-          <div className="text-xs text-amber-700 dark:text-amber-300 font-mono break-words">
+          <div className="text-xs text-warning-text font-mono break-words">
             {attempt.errorMessage}
           </div>
 
           {/* 环境信息 */}
           {attempt.environment && (
-            <div className="text-[11px] text-amber-600 dark:text-amber-400 space-y-0.5">
+            <div className="text-[11px] text-muted-foreground space-y-0.5">
               <div>运行时: {attempt.environment.runtime}</div>
               <div>平台: {attempt.environment.platform}</div>
               <div>模型: {attempt.environment.model}</div>
@@ -466,7 +473,7 @@ function RetryAttemptItem({
             <div className="mt-2">
               <button
                 type="button"
-                className="text-[11px] text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1"
+                className="text-[11px] text-warning-text hover:underline flex items-center gap-1"
                 onClick={() => setShowStderr(!showStderr)}
               >
                 {showStderr ? (
@@ -477,7 +484,7 @@ function RetryAttemptItem({
                 显示 stderr 输出
               </button>
               {showStderr && (
-                <pre className="mt-1 text-[10px] text-amber-800 dark:text-amber-200 bg-amber-100 dark:bg-amber-900/30 p-2 rounded overflow-x-auto max-h-[200px] overflow-y-auto">
+                <pre className="mt-1 max-h-[200px] overflow-x-auto overflow-y-auto rounded-lg border border-surface-border/55 bg-surface-sunken p-2.5 font-mono text-[11px] text-foreground/85">
                   {attempt.stderr}
                 </pre>
               )}
@@ -489,7 +496,7 @@ function RetryAttemptItem({
             <div className="mt-2">
               <button
                 type="button"
-                className="text-[11px] text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1"
+                className="text-[11px] text-warning-text hover:underline flex items-center gap-1"
                 onClick={() => setShowStack(!showStack)}
               >
                 {showStack ? (
@@ -500,7 +507,7 @@ function RetryAttemptItem({
                 显示堆栈跟踪
               </button>
               {showStack && (
-                <pre className="mt-1 text-[10px] text-amber-800 dark:text-amber-200 bg-amber-100 dark:bg-amber-900/30 p-2 rounded overflow-x-auto max-h-[200px] overflow-y-auto">
+                <pre className="mt-1 max-h-[200px] overflow-x-auto overflow-y-auto rounded-lg border border-surface-border/55 bg-surface-sunken p-2.5 font-mono text-[11px] text-foreground/85">
                   {attempt.stack}
                 </pre>
               )}
@@ -543,7 +550,7 @@ export function DurationBadge({ durationMs, usage }: { durationMs: number; usage
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="text-[15px] tabular-nums font-light cursor-default">
+        <span className="text-xs font-normal text-muted-foreground tabular-nums cursor-default">
           {formatDuration(durationMs)}
         </span>
       </TooltipTrigger>
@@ -554,9 +561,10 @@ export function DurationBadge({ durationMs, usage }: { durationMs: number; usage
   )
 }
 
-/** Agent 运行指示器 — Shimmer Spinner + 无括号的运行时间 */
+/** Agent 运行指示器 — Chaotic Orbit 18px 加载动画 + 轮换状态文案 + 运行时间 */
 function AgentRunningIndicator({ startedAt, trailing }: { startedAt?: number; trailing?: React.ReactNode }): React.ReactElement {
   const [elapsed, setElapsed] = React.useState(0)
+  const [phrase, setPhrase] = React.useState(() => pickInitialRunningPhrase(startedAt))
 
   React.useEffect(() => {
     const start = startedAt ?? Date.now()
@@ -564,6 +572,17 @@ function AgentRunningIndicator({ startedAt, trailing }: { startedAt?: number; tr
     update()
     const timer = setInterval(update, 100)
     return () => clearInterval(timer)
+  }, [startedAt])
+
+  React.useEffect(() => {
+    const initial = pickInitialRunningPhrase(startedAt)
+    setPhrase(initial)
+    const nextPhrase = createRunningPhrasePicker(AGENT_RUNNING_PHRASES, initial)
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      setPhrase(nextPhrase())
+    }, RUNNING_PHRASE_INTERVAL_MS)
+    return () => window.clearInterval(timer)
   }, [startedAt])
 
   const formatTime = (seconds: number): string => {
@@ -574,9 +593,17 @@ function AgentRunningIndicator({ startedAt, trailing }: { startedAt?: number; tr
   }
 
   return (
-    <div className="flex items-center gap-2 min-h-[28px]">
-      <Spinner size="sm" className="text-primary/75 shrink-0" />
-      <span className="text-[13px] font-light text-muted-foreground/75 tabular-nums min-w-0 truncate">Agent Running {formatTime(elapsed)}</span>
+    <div className="flex items-center gap-2 min-h-[28px]" data-agent-running-indicator="true">
+      <ChaoticOrbitLoader size={18} className="text-primary/85 shrink-0" />
+      <span className="flex items-center gap-1.5 text-[13px] font-normal text-muted-foreground min-w-0">
+        <span
+          key={phrase}
+          className="truncate motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-300"
+        >
+          {phrase}
+        </span>
+        <span className="shrink-0 tabular-nums text-muted-foreground/75">{formatTime(elapsed)}</span>
+      </span>
       {trailing}
     </div>
   )

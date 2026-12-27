@@ -1,4 +1,4 @@
-import { BrowserWindow, screen } from 'electron'
+import { BrowserWindow, screen, systemPreferences } from 'electron'
 
 /**
  * macOS 27 起 `performWindowDragWithEvent:` 出现回归：自绘标题栏（Electron/Chromium）
@@ -14,10 +14,44 @@ interface DragSession {
   startWindow: [number, number]
 }
 
+interface TitleBarDoubleClickWindow {
+  isDestroyed(): boolean
+  isFullScreen(): boolean
+  isMaximized(): boolean
+  maximize(): void
+  unmaximize(): void
+  minimize(): void
+}
+
 const TICK_MS = 16
 
 let session: DragSession | null = null
 let timer: NodeJS.Timeout | null = null
+
+export function performTitleBarDoubleClick(
+  win: TitleBarDoubleClickWindow,
+  platform: NodeJS.Platform = process.platform,
+  action?: string,
+): void {
+  if (!win || win.isDestroyed()) return
+  if (platform !== 'darwin') {
+    win.isMaximized() ? win.unmaximize() : win.maximize()
+    return
+  }
+  const resolvedAction = action ?? (
+    typeof systemPreferences.getUserDefault === 'function'
+      ? systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string')
+      : 'Maximize'
+  )
+  if (resolvedAction === 'None') return
+  if (resolvedAction === 'Minimize') {
+    win.minimize()
+    return
+  }
+  // macOS 默认 AppleActionOnDoubleClick 为空、'Maximize' 或 'Fill'，均对应缩放/填满而非原生全屏。
+  if (win.isFullScreen()) return
+  win.isMaximized() ? win.unmaximize() : win.maximize()
+}
 
 export function startWindowDrag(win: BrowserWindow): void {
   if (process.platform !== 'darwin') return

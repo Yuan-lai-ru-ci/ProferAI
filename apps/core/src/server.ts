@@ -16,7 +16,7 @@ import { CORE_ATTACHMENT_BODY_MAX_BYTES } from './core-attachment-service'
 import { attachCoreWebSocketGateway } from './gateway'
 import type { WebSocketServer } from 'ws'
 import { reference as validatePresetReference } from './resource-preset-validation'
-import { parseCoreMessageOptions } from './message-input'
+import { normalizeMessageIdentity, parseCoreMessageOptions } from './message-input'
 import { discoverCoreModels, testCoreChannel } from './channel-probe'
 import { describeCoreDebugState, resetCoreSessionData, type CoreDebugOptions } from './debug'
 import { corePerfMetrics } from './perf-metrics'
@@ -27,6 +27,7 @@ import { CORE_HOST_CAPABILITIES } from './host-capabilities'
 import { createCoreDirectory, describeCoreFileSystem, listCoreDirectories, planCoreProject, probeCoreDirectory } from './core-fs-service'
 import { parseExecutionPreferences, buildAgentSessionUiProjection, PLANNING_CONFLICT_ERROR, PROVIDER_CAPABILITIES, assertPiExecution, classifyAgentHistory } from '@profer/shared'
 import { projectSessionForTransport } from './session-transport'
+import { MessageConflict, submitCoreMessage } from './run-admission'
 
 export interface CoreHealth {
   status: 'ok'
@@ -35,6 +36,7 @@ export interface CoreHealth {
 }
 
 export interface CoreServerOptions {
+  openTerminal?: () => import('@profer/agent-host').TerminalHost
   version: string
   runtime?: CoreAgentRuntime
   apiKey?: string
@@ -199,7 +201,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
             'agent.turn-skills.v1',
             'agent.work-contract.v1',
             'agent.turn-user-mcp.v1',
-            'agent.pi', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
+            'agent.session-client.v1', 'agent.pi', 'agent.events', 'agent.stop', 'agent.stop.run.v1', 'agent.rewind.recovery.v1', 'agent.processes.v1',
             'planning', 'planning.todo-execution.v1', 'task.execution.v1', 'automation', 'automation.feishu_destinations.v1', 'delegation', 'agent.events.resume'] : []),
           // 资源管理（预设/Skills/MCP/工作区能力）属于同一 Core 的执行授权，owner 与配对连接都可使用；
           // 账号凭据、渠道写入与用户画像不在此列（画像由领域操作单独管控）。
@@ -938,35 +940,16 @@ export function createCoreServer(options: CoreServerOptions): Server {
             sendJson(response, 403, { error: 'paired_user_message_required' }); return
           }
         }
-        const input = parseCoreMessageOptions(pairedContext ? { ...body, context: undefined } : body, principal === 'owner' && Boolean(options.apiKey),
-          pairedContext ? createAgentRunContext({ sessionId: session.id, uuid: typeof body.uuid === 'string' ? body.uuid : undefined, initiator: 'user' }, () => crypto.randomUUID()) : undefined)
+        const normalized = normalizeMessageIdentity(pairedContext ? { ...body, context: undefined } : body, 'http', session.id)
+        const input = parseCoreMessageOptions(normalized, principal === 'owner' && Boolean(options.apiKey),
+          pairedContext ? createAgentRunContext({ sessionId: session.id, uuid: typeof normalized.uuid === 'string' ? normalized.uuid : undefined, initiator: 'user' }, () => crypto.randomUUID()) : undefined)
         const actor = input.context?.trigger.actor.type
         const initiator = actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : actor === 'system' || actor === 'external' ? 'external' : 'user'
-        runtime.assertAcceptingRuns()
-        if (initiator === 'user' || initiator === 'external') await runtime.goals.prepareUserTurn(session.id)
-        runtime.assertAcceptingRuns()
-        const ownershipToken = Symbol(`core-http-message:${session.id}`)
-        let settleAdmission!: (failure?: string) => void
-        const admission = new Promise<string | undefined>(resolve => { settleAdmission = resolve })
-        const handle = runtime.coordinator.run({ ...runtime.createQuery(session, prompt, input), initiator, ownershipToken }, {
-          onEvent() {},
-          onRunStarted() { settleAdmission() },
-          onPreparationFailure(failure) { settleAdmission(failure.message) },
-          onComplete(outcome) { settleAdmission(outcome.status === 'failed' ? outcome.error : undefined) },
-          onError() {},
-        })
-        // 占用登记在 run() 内同步取得：持有者不是本次请求的 token，说明这一轮根本没启动
-        // （典型是同一会话已有活跃运行）。这种请求不能回 202，否则桌面会把界面留在“运行中”，
-        // 且永远等不到终态事件。
-        if (runtime.coordinator.ownership.getOwner(session.id)?.token !== ownershipToken) {
-          const failure = await handle.promise.then(() => undefined, (error: unknown) => error)
-          sendJson(response, 409, { error: failure instanceof Error ? failure.message : '运行未能启动' })
-          return
+        try { sendJson(response, 202, await submitCoreMessage(runtime, session, prompt, input, initiator)) }
+        catch (error) {
+          if (!(error instanceof MessageConflict)) throw error
+          sendJson(response, 409, { error: error.message })
         }
-        void handle.promise.then(outcome => settleAdmission(outcome.status === 'failed' ? outcome.error : undefined), error => settleAdmission(error instanceof Error ? error.message : String(error)))
-        const preparationError = await admission
-        if (preparationError) { sendJson(response, 400, { error: preparationError }); return }
-        sendJson(response, 202, { accepted: true, sessionId: session.id })
         return
       }
       if (request.method === 'POST' && url.pathname.startsWith('/sessions/') && url.pathname.endsWith('/stop')) {
@@ -994,7 +977,7 @@ export function createCoreServer(options: CoreServerOptions): Server {
   })
   coreServerSockets.set(server, sockets)
   if (runtime) coreServerBeginShutdown.set(server, () => runtime.beginShutdown())
-  if (options.runtime && options.apiKey) coreServerGateways.set(server, attachCoreWebSocketGateway({ server, runtime: options.runtime, token: options.apiKey }))
+  if (options.runtime && options.apiKey) coreServerGateways.set(server, attachCoreWebSocketGateway({ server, runtime: options.runtime, token: options.apiKey, openTerminal: options.openTerminal }))
   return server
 }
 

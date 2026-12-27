@@ -1,4 +1,4 @@
-import { getAdapter, resolveTitleBaseUrl, fetchTitleWithRetry } from '@profer/core'
+import { getAdapter, resolveTitleBaseUrl, fetchTitleWithRetry } from '@profer/core/providers'
 import type { AgentGenerateTitleInput, AgentSessionMeta, SDKMessage } from '@profer/shared'
 import { assertPiExecution, classifyAgentHistory, strip1MContextSuffix } from '@profer/shared'
 import { runSessionTitleNaming, collectSessionTitleSources } from '@profer/agent-runtime/session-title-naming'

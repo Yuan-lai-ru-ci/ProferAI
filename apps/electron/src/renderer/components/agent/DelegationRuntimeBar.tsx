@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { GitBranch } from 'lucide-react'
-import { Spinner } from '@profer/ui/primitives/spinner'
+import { ChaoticOrbitLoader } from '@/components/ai-elements/chaotic-orbit-loader'
 import { cn } from '@/lib/utils'
 import { startVisibleInterval } from '@/lib/visible-interval'
 import {
@@ -52,7 +52,7 @@ export function DelegationRuntimeBar({ display }: { display: DelegationRuntimeDi
       data-delegation-runtime-live={display.live ? 'true' : 'false'}
     >
       {running
-        ? <Spinner size="sm" aria-hidden="true" className="shrink-0 text-primary/70" />
+        ? <ChaoticOrbitLoader size={16} aria-hidden="true" className="shrink-0 text-primary/75" />
         : <GitBranch className={cn('size-3 shrink-0', interrupted ? 'text-destructive' : 'text-muted-foreground/45')} aria-hidden="true" />}
       <span className={cn('min-w-0 truncate', interrupted ? 'text-destructive/90' : 'text-muted-foreground/75')}>{display.label}</span>
       {running && display.startedAt != null && <DelegationElapsed startedAt={display.startedAt} />}

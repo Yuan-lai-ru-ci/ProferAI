@@ -117,7 +117,7 @@ export function attachScrollbarReveal(
   el: HTMLElement,
   options: ScrollbarRevealOptions = {}
 ): ScrollbarReveal {
-  if (el.ownerDocument?.documentElement.dataset.platform !== 'darwin') {
+  if (el.ownerDocument?.documentElement?.dataset?.platform !== 'darwin') {
     return { reveal: () => {}, isVisible: () => false, dispose: () => {} }
   }
   const idleMs = options.idleMs ?? SCROLLBAR_REVEAL_IDLE_MS

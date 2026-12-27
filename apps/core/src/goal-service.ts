@@ -42,10 +42,11 @@ export class CoreGoalService {
     const meta = this.runtime?.sessions.getMeta(sessionId)
     assertPiExecution(undefined, classifyAgentHistory(meta?.agentRuntime))
   }
-  bindRuntime(runtime: CoreAgentRuntime): void {
+  /** `deferRecovery`：一次性可编程实例只把状态载入内存供查询，不写盘、不投影结果、不改写 Todo。 */
+  bindRuntime(runtime: CoreAgentRuntime, options: { deferRecovery?: boolean } = {}): void {
     this.runtime = runtime
     // 存量旧引擎/未知来源历史的 Goal 不可恢复执行：恢复时只保留为暂停待辨认，不自动续跑，也不删原记录。
-    const loaded = this.store.load().map(state => {
+    const loaded = this.store.load({ readOnly: options.deferRecovery === true }).map(state => {
       const meta = runtime.sessions.getMeta(state.sessionId)
       let executable = true
       try { assertPiExecution(undefined, classifyAgentHistory(meta?.agentRuntime)) } catch { executable = false }
@@ -53,11 +54,15 @@ export class CoreGoalService {
       return { ...applyGoalTransition(state, 'paused', { at: state.updatedAt, reason: 'app_restart', detail: 'legacy_history_readonly', runId: state.activeRunId }), activeRunId: undefined }
     })
     this.controller.restore(loaded)
+    if (options.deferRecovery) { this.deferRecovery = true; return }
     this.store.save(this.controller.list())
     for (const state of this.controller.list()) this.project(state)
   }
   private readonly projecting = new Set<string>()
+  private deferRecovery = false
+  /** 恢复阶段不得向会话附加 Goal 可见结果、创建受阻 Todo 或启动 Goal 续跑。 */
   private project(state: AgentGoalState): void {
+    if (this.deferRecovery) return
     const runtime = this.runtime
     if (!runtime || this.projecting.has(state.id)) return
     this.projecting.add(state.id)

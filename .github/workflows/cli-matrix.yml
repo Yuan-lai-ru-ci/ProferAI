@@ -1,0 +1,234 @@
+name: CLI Cross-Platform Matrix
+
+# Profer CLI 跨平台验证与独立产物构建。
+#
+# 覆盖矩阵：
+# - macOS arm64（原生测试 + 打包）
+# - macOS x64（交叉编译启动器 + 依赖闭包）
+# - Linux x64 glibc（原生测试 + 打包 + install.sh 冒烟）
+# - Linux arm64 glibc（交叉编译启动器 + 依赖闭包）
+# - Linux x64 musl（交叉编译 + Alpine 容器冒烟）
+# - Windows x64（原生单元测试 + 打包 + install.ps1 冒烟）
+#
+# 注意：Windows 独立宿主写锁（packages/sdk/src/embedded.ts:278）与独立 Core 门禁
+# （packages/session-store/src/execution-lock.ts:112）以及 win32-arm64 仍保持关闭，
+# 待真实 Windows 双普通账户与成品验收完成后再单独开启。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的分支、tag 或 commit SHA'
+        required: true
+        default: main
+  push:
+    branches:
+      - 'ci-*'
+    paths:
+      - 'apps/cli/**'
+      - 'packages/user-memory/**'
+      - 'packages/session-store/**'
+      - 'packages/sdk/**'
+      - '.github/workflows/cli-matrix.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_REF: ${{ inputs.ref || github.ref_name }}
+  BUN_VERSION: 1.3.14
+  NODE_VERSION: '22'
+
+jobs:
+  macos-arm64:
+    name: cli (darwin-arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Typecheck CLI
+        run: bun run --cwd apps/cli typecheck
+      - name: Run CLI and TUI unit tests
+        run: >-
+          bun test
+          apps/cli/src/tui/polish.test.ts
+          apps/cli/src/tui/view.test.ts
+          apps/cli/src/tui/picker.test.ts
+          apps/cli/src/tui/completion.test.ts
+          apps/cli/src/tui/system.test.ts
+          apps/cli/src/tui/preferences.test.ts
+          apps/cli/src/tui/clipboard.test.ts
+          apps/cli/src/tui/external-editor.test.ts
+          apps/cli/src/args.test.ts
+          apps/cli/src/commands/profile.test.ts
+          apps/cli/src/commands/export.test.ts
+          apps/cli/scripts/runtime-deps.test.ts
+          apps/cli/scripts/install.test.ts
+      - name: Build and verify programmatic CLI (darwin-arm64)
+        env:
+          PROFER_PROGRAMMATIC_E2E: '1'
+        run: |
+          bun test apps/cli/scripts/build-programmatic.test.ts
+          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-darwin-arm64" --edition oss
+      - name: Cross-build darwin-x64 launcher
+        run: bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-darwin-x64" --edition oss --target darwin-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-darwin-arm64
+          path: ${{ runner.temp }}/profer-cli-darwin-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-darwin-x64
+          path: ${{ runner.temp }}/profer-cli-darwin-x64
+
+  linux:
+    name: cli (linux-x64 / arm64 / musl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Typecheck CLI
+        run: bun run --cwd apps/cli typecheck
+      - name: Run CLI and TUI unit tests (normal + TERM=dumb)
+        run: |
+          bun test \
+            apps/cli/src/tui/polish.test.ts \
+            apps/cli/src/tui/view.test.ts \
+            apps/cli/src/tui/picker.test.ts \
+            apps/cli/src/tui/completion.test.ts \
+            apps/cli/src/tui/system.test.ts \
+            apps/cli/src/tui/preferences.test.ts \
+            apps/cli/src/tui/clipboard.test.ts \
+            apps/cli/src/tui/external-editor.test.ts \
+            apps/cli/src/args.test.ts \
+            apps/cli/src/commands/profile.test.ts \
+            apps/cli/src/commands/export.test.ts \
+            apps/cli/scripts/runtime-deps.test.ts \
+            apps/cli/scripts/install.test.ts
+          TERM=dumb bun apps/cli/src/index.ts --help > /dev/null
+      - name: Build and verify programmatic CLI (linux-x64)
+        env:
+          PROFER_PROGRAMMATIC_E2E: '1'
+        run: |
+          bun test apps/cli/scripts/build-programmatic.test.ts
+          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-x64" --edition oss
+      - name: Smoke test install.sh
+        run: |
+          tmp_home="$(mktemp -d)"
+          HOME="$tmp_home" sh "$RUNNER_TEMP/profer-cli-linux-x64/install.sh"
+          "$tmp_home/.local/bin/profer" --version
+          rm -rf "$tmp_home"
+      - name: Cross-build linux-arm64 and linux-x64-musl
+        run: |
+          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-arm64" --edition oss --target linux-arm64
+          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-x64-musl" --edition oss --target linux-x64-musl
+      - name: Smoke test musl build in Alpine container
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/profer-cli-linux-x64-musl:/cli:ro" alpine:3.21 sh -ec '
+            /cli/profer --version
+            /cli/profer --help > /dev/null 2>&1
+            /cli/profer channel list --config-dir /tmp/cfg --json
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-linux-x64
+          path: ${{ runner.temp }}/profer-cli-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-linux-arm64
+          path: ${{ runner.temp }}/profer-cli-linux-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-linux-x64-musl
+          path: ${{ runner.temp }}/profer-cli-linux-x64-musl
+
+  windows-x64:
+    name: cli (win32-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Typecheck CLI
+        run: bun run --cwd apps/cli typecheck
+      - name: Run Windows-compatible CLI and TUI unit tests
+        run: >-
+          bun test
+          apps/cli/src/tui/polish.test.ts
+          apps/cli/src/tui/view.test.ts
+          apps/cli/src/tui/picker.test.ts
+          apps/cli/src/tui/completion.test.ts
+          apps/cli/src/tui/system.test.ts
+          apps/cli/src/tui/preferences.test.ts
+          apps/cli/src/tui/clipboard.test.ts
+          apps/cli/src/tui/external-editor.test.ts
+          apps/cli/src/args.test.ts
+          apps/cli/src/commands/profile.test.ts
+          apps/cli/src/commands/export.test.ts
+          apps/cli/scripts/runtime-deps.test.ts
+          apps/cli/scripts/install.test.ts
+          apps/cli/src/commands/channel-list.test.ts
+      - name: Build and verify programmatic CLI (win32-x64)
+        env:
+          PROFER_PROGRAMMATIC_E2E: '1'
+        run: |
+          bun test apps/cli/scripts/build-programmatic.test.ts
+          bun apps/cli/scripts/build-programmatic.ts --out "$env:RUNNER_TEMP\profer-cli-win32-x64" --edition oss
+      - name: Smoke test install.ps1
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'profer-cli-win32-x64'
+          $testRoot = Join-Path $env:RUNNER_TEMP 'profer-win-install-test'
+          $installRoot = Join-Path $testRoot 'cli'
+          $binDir = Join-Path $testRoot 'bin'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 initial install failed" }
+          $cmd = Join-Path $binDir 'profer.cmd'
+          $ver = & $cmd --version
+          if ($LASTEXITCODE -ne 0 -or -not $ver) { throw "profer.cmd --version failed" }
+          Write-Output "Installed version: $ver"
+          # Upgrade should succeed cleanly
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 upgrade failed" }
+          # Unrelated profer.cmd must not be overwritten
+          $otherBin = Join-Path $testRoot 'other-bin'
+          New-Item -ItemType Directory -Force -Path $otherBin | Out-Null
+          Set-Content -Path (Join-Path $otherBin 'profer.cmd') -Value 'echo unrelated'
+          $failed = $false
+          try {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $otherBin
+          } catch { $failed = $true }
+          if (-not $failed -and $LASTEXITCODE -ne 0) { $failed = $true }
+          if (-not $failed) { throw "install.ps1 overwrote unrelated profer.cmd" }
+          Remove-Item -Recurse -Force $testRoot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-win32-x64
+          path: ${{ runner.temp }}/profer-cli-win32-x64

@@ -24,7 +24,7 @@ export function PlanningFloatingInspector({ label, onClose, children }: Planning
   return (
     <>
       <div aria-hidden className="absolute inset-0 z-30 bg-foreground/[0.035] backdrop-blur-[1px]" onMouseDown={onClose} />
-      <aside role="dialog" aria-label={label} className="absolute bottom-3 right-3 top-3 z-40 w-[min(30rem,calc(100%-1.5rem))] overflow-y-auto rounded-2xl border border-border/50 bg-card shadow-[0_18px_45px_rgb(0_0_0_/_0.14)] scrollbar-thin" onMouseDown={(event) => event.stopPropagation()}>
+      <aside role="dialog" aria-label={label} className="absolute bottom-3 right-3 top-3 z-40 w-[min(30rem,calc(100%-1.5rem))] overflow-y-auto rounded-2xl border border-border/50 bg-card shadow-[0_18px_45px_rgb(0_0_0_/_0.14)]" onMouseDown={(event) => event.stopPropagation()}>
         <Button type="button" variant="ghost" size="icon" className="absolute right-3 top-3 z-10 size-10" onClick={onClose} aria-label={`关闭${label}`} title="关闭 (Esc)"><X size={16} /></Button>
         {children}
       </aside>

@@ -191,7 +191,7 @@ describe('平台打包入口配置', () => {
     const changelog = JSON.parse(
       readFileSync(join(appDir, 'resources', 'CHANGELOG.json'), 'utf8'),
     ) as { releases: Array<{ version: string }> }
-    expect(changelog.releases[0].version).toBe(packageJson.version)
+    expect(changelog.releases[0]?.version).toBe(packageJson.version)
   })
 
   test('Given Windows 安装器配置 When 覆盖安装 Then 不写被 Shell 引用的 .ico 且先关闭旧进程', () => {
@@ -322,4 +322,26 @@ describe('开源版与商业版打包隔离', () => {
     expect(packageJson.scripts['dist:win-github']).not.toContain('electron-builder.commercial.yml')
     expect(packageJson.scripts['dist:mac']).not.toContain('--target commercial')
   })
+})
+
+test('Windows 暂存前过滤与 afterPack 清理等价，不误删普通 map、原生资源及目录', async () => {
+  const { windowsStagingFilter } = await import('./sync-runtime-deps')
+  const { pruneWindowsRuntimeMetadata } = require('./after-pack.cjs')
+  const { cpSync, readdirSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'win-staging-'))
+  try {
+    const src = join(root, 'source')
+    mkdirSync(join(src, 'dir.map'), { recursive: true })
+    for (const name of ['index.d.ts','index.d.mts','index.d.cts','module.node','image.wasm','geo.map','index.js','dir.map/data']) {
+      writeFileSync(join(src, name), 'keep unless declaration')
+    }
+    writeFileSync(join(src,'index.js.map'), JSON.stringify({ version: 3, mappings: '', sources: [] }))
+    const before = join(root, 'before'), after = join(root, 'after')
+    cpSync(src, before, { recursive: true, filter: windowsStagingFilter(true) })
+    cpSync(src, after, { recursive: true })
+    expect(pruneWindowsRuntimeMetadata(after)).toBe(4)
+    expect(readdirSync(before, {recursive: true}).sort()).toEqual(readdirSync(after, {recursive: true}).sort())
+    expect(windowsStagingFilter(false)(join(src, 'geo.map'))).toBe(false)
+    expect(windowsStagingFilter(false)(join(src, 'index.d.ts'))).toBe(true)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

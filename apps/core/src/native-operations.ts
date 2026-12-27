@@ -1,8 +1,9 @@
+import { programmaticCapabilities } from './programmatic-capabilities'
 import { createAgentRunContext } from '@profer/agent-runtime'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AgentSessionMeta, SDKMessage, PrepareRewindPlanInput, RefineRewindPlanInput, ExecuteRewindPlanInput, UndoRewindInput, SubmitAfterRewindInput } from '@profer/shared'
+import type { AgentSessionMeta, SDKMessage, PrepareRewindPlanInput, RefineRewindPlanInput, ExecuteRewindPlanInput, SubmitAfterRewindInput } from '@profer/shared'
 import { createRewindStore, createSessionStorePaths, registerOwnedSessionLayout, sessionGraphPath, sessionHarnessPath, WorkspaceShadowRepository } from '@profer/session-store'
 import { buildGraphFromEvents, parseEventsFromJsonl, generateSummary, serializeEvent, type GraphEvent } from '../../../packages/project-core/src/index'
 import { replacePiNativeTranscript, preparePiNativeRewind } from '@profer/agent-provider-pi'
@@ -20,6 +21,7 @@ import { toPiHarnessSnapshotView } from './native-harness-view'
 import type { PiHarnessEvent } from './native-harness-types'
 
 export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgentRuntime, payloadHost: CoreAgentPayloadHost) {
+  const capabilities = programmaticCapabilities(runtime, config, () => runtime.assertAcceptingRuns())
   const paths = createSessionStorePaths(config.configDir)
   const tokens = new Map<string, symbol>()
   const nativePorts = createCoreNativeSessionPorts({ config, sessions: runtime.sessions, workspaces: runtime.workspaces, payloadHost,
@@ -81,13 +83,6 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
       const file = join(paths.rewindDir, id, recoveryId, 'native-full-backup.json')
       mkdirSync(dirname(file), { recursive: true })
       replacePiNativeTranscript(file, JSON.stringify({ state, native: location && existsSync(location.file) ? readFileSync(location.file, 'utf8') : undefined, graph: existsSync(sessionGraphPath(paths, id)) ? readFileSync(sessionGraphPath(paths, id), 'utf8') : undefined, harness: existsSync(sessionHarnessPath(paths, id)) ? readFileSync(sessionHarnessPath(paths, id), 'utf8') : undefined }))
-    },
-    restoreConversation: async (id, messages, _resume, recoveryId) => {
-      if (!recoveryId) throw new Error('缺少原生恢复记录标识')
-      const backup = JSON.parse(readFileSync(join(paths.rewindDir, id, recoveryId, 'native-full-backup.json'), 'utf8')) as { state: { meta: AgentSessionMeta }; native?: string; graph?: string; harness?: string }
-      const state = nativePorts.read(id)
-      if (backup.state.meta.id !== id) throw new Error('原生恢复备份归属无效')
-      nativePorts.commit(id, nativeSessionRevision(state), messages, backup.state.meta, { ...(backup.native !== undefined ? { native: backup.native } : {}), ...(backup.graph !== undefined ? { graph: backup.graph } : {}), ...(backup.harness !== undefined ? { harness: backup.harness } : {}) })
     }, repairCaches: id => { const m = meta(id); if ((m.lastAnalyzedTurn ?? 0) > runtime.sessions.readMessages(id).length) update(id, { lastAnalyzedTurn: 0 }) },
     resolveShadow: input => resolveWorkspaceShadowRewind(shadow, input), applyShadow: input => applyWorkspaceShadowRewind(shadow, input),
     submit: async input => {
@@ -164,27 +159,16 @@ export function createCoreNativeOperations(config: CoreConfig, runtime: CoreAgen
     async operation(id: string, operation: string, input: Record<string, unknown> = {}): Promise<unknown> {
       const m = meta(id)
       const args = { ...input, sessionId: id }
+      if (operation === 'session_catalog') return capabilities.catalog(id)
+      if (operation === 'session_restart_mcp') {
+        if (input.callerKey !== 'authenticated-desktop' || typeof input.name !== 'string') throw new Error('owner_only')
+        return capabilities.restartMcp(id, input.name)
+      }
       if (operation === 'has_pi_fork') return Boolean(m.piEntryBindings?.[String(input.messageId)])
       if (operation === 'rewind_prepare') return rewind.prepare(args as unknown as PrepareRewindPlanInput)
       if (operation === 'rewind_refine') return rewind.refine(args as unknown as RefineRewindPlanInput)
       if (operation === 'rewind_execute') return rewind.execute(args as unknown as ExecuteRewindPlanInput, String(input.callerKey ?? 'core-native'))
-      if (operation === 'rewind_undo') return rewind.undo(args as unknown as UndoRewindInput, String(input.callerKey ?? 'core-native'))
       if (operation === 'rewind_submit') return rewind.submitAfterRewind(args as unknown as SubmitAfterRewindInput)
-      if (operation === 'rewind_recoveries') {
-        const callerKey = String(input.callerKey ?? 'core-native')
-        const records = await createRewindStore(paths, id).listManifestsBySession(id)
-        return records.filter(record => ['committed', 'recovery-required'].includes(record.status))
-          .filter(record => record.metadata?.planId && (record.metadata.ownerKey ?? record.metadata.callerKey) === callerKey)
-          .sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map(record => {
-            const plan = record.metadata?.plan as { shadowTurns?: string[]; mode?: string } | undefined
-            const undone = !!record.metadata?.undone
-            const shadow = Boolean(plan?.shadowTurns?.length)
-            return { recoveryId: record.recoveryId, createdAt: record.createdAt,
-              undoable: !undone && !shadow,
-              summary: undone ? '已撤销回退' : shadow ? '工作区文件回退（不支持安全撤销）' : record.status === 'recovery-required' ? '回退未完整完成，需要恢复' : plan?.mode === 'conversation' ? '对话回退' : '对话及文件回退',
-            } satisfies import('@profer/shared').CoreRewindRecoverySummary
-          })
-      }
       if (operation === 'fork') {
         const target = typeof input.upToMessageUuid === 'string' ? input.upToMessageUuid : (runtime.sessions.readMessages(id).at(-1) as { uuid?: string } | undefined)?.uuid
         if (!target) throw new Error('会话没有可分叉的原生锚点')

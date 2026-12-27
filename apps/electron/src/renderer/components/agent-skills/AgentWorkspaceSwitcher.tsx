@@ -48,7 +48,7 @@ export function AgentWorkspaceSwitcher({
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="max-h-[320px] w-56 overflow-y-auto scrollbar-thin p-1"
+        className="max-h-[320px] w-56 overflow-y-auto p-1"
       >
         {workspaces.map((workspace) => (
           <button

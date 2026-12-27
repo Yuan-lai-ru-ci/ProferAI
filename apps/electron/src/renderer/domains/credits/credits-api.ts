@@ -1,4 +1,5 @@
 import type {
+  CancelOrderResponse,
   CreditsAuth,
   CreditsModelUsage,
   CreditsRequestResult,
@@ -7,6 +8,7 @@ import type {
   CreditsUsageResponse,
   DripClaimResponse,
   CreditMutationResult,
+  PendingOrdersResponse,
   RechargeConfig,
   RechargeOrderResponse,
   RechargePayType,
@@ -205,6 +207,19 @@ export function createRechargeStatusReader(orderId: string): Promise<(() => Prom
 
 export function createSubscriptionStatusReader(orderId: string): Promise<(() => Promise<SubscriptionPurchaseStatusResponse | null>) | null> {
   return createStatusReader(`/v1/account/subscription/purchase/status?orderId=${encodeURIComponent(orderId)}`)
+}
+
+/** 查询本人尚未处理的待支付订单，失败或未登录返回 null，不阻塞设置页渲染。 */
+export function requestPendingOrders(): Promise<PendingOrdersResponse | null> {
+  return requestConfig('/v1/account/credits/orders/pending')
+}
+
+export function cancelRechargeOrder(orderId: string): Promise<CreditMutationResult<CancelOrderResponse>> {
+  return postMutation('/v1/account/credits/recharge/cancel', { orderId })
+}
+
+export function cancelSubscriptionOrder(orderId: string): Promise<CreditMutationResult<CancelOrderResponse>> {
+  return postMutation('/v1/account/subscription/purchase/cancel', { orderId })
 }
 
 /** 支付页只允许 HTTP(S) 地址，错误交给页面保留现有提示。 */

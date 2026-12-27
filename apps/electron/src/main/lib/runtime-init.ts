@@ -143,10 +143,46 @@ function saveCachedRuntime(status: RuntimeStatus): void {
   }
 }
 
+async function detectRuntimeShell(options: RuntimeInitOptions, earlyWsl?: ReturnType<typeof detectWsl>): Promise<ShellEnvironmentStatus | undefined> {
+  let shellEnvironmentStatus: ShellEnvironmentStatus | undefined
+
+  if (process.platform === 'win32' && !options.skipShellDetection) {
+    try {
+      const [gitBashStatus, wslStatus] = await Promise.all([detectGitBash(), earlyWsl ?? detectWsl()])
+
+      // 推荐策略：优先 Git Bash > WSL 2 > WSL 1
+      let recommended: 'git-bash' | 'wsl' | null = null
+      if (gitBashStatus.available) {
+        recommended = 'git-bash'
+      } else if (wslStatus.available) {
+        recommended = 'wsl'
+      }
+
+      shellEnvironmentStatus = {
+        gitBash: gitBashStatus,
+        wsl: wslStatus,
+        recommended,
+      }
+
+      console.log('[运行时初始化] Shell 环境检测完成:', {
+        gitBash: gitBashStatus.available ? `✅ ${gitBashStatus.version}` : `❌ ${gitBashStatus.error}`,
+        wsl: wslStatus.available
+          ? `✅ WSL ${wslStatus.version} (${wslStatus.defaultDistro})`
+          : `❌ ${wslStatus.error}`,
+        recommended: recommended || '⚠️ 无可用环境',
+      })
+    } catch (error) {
+      console.error('[运行时初始化] Shell 环境检测失败:', error)
+    }
+  }
+
+  return shellEnvironmentStatus
+}
+
 /**
  * 初始化运行时环境
  *
- * 按顺序执行：
+ * 先加载环境，再并行执行检测：
  * 1. loadShellEnv() - 加载 Shell 环境（仅 macOS 打包环境）
  * 2. detectNodeRuntime() - 检测 Node.js 运行时
  * 3. detectBunRuntime() - 检测 Bun 运行时
@@ -161,6 +197,10 @@ export async function initializeRuntime(options: RuntimeInitOptions = {}): Promi
 
   // 如果有强制跳过的选项或被要求强制重新检测，跳过缓存逻辑
   const forceRefresh = options.skipEnvLoad || options.skipNodeDetection || options.skipBunDetection || options.skipGitDetection || options.skipShellDetection
+
+  // 首次启动没有工具缓存时，系统 WSL 枚举不依赖扩展 PATH，可与注册表读取和入口加载并行。
+  const earlyWsl = process.platform === 'win32' && !forceRefresh && !existsSync(getRuntimeCachePath())
+    ? detectWsl() : undefined
 
   // 必须在读取缓存前加载 shell 环境：macOS 打包应用从 Finder/Dock 启动时
   // PATH 很短；若先用缓存中的“未找到”状态增量重检，会导致 Bun/Node 始终不可见。
@@ -189,70 +229,13 @@ export async function initializeRuntime(options: RuntimeInitOptions = {}): Promi
 
   console.log('[运行时初始化] 开始初始化运行时环境...')
 
-  // 2. 检测 Node.js 运行时
-  const nodeStatus = options.skipNodeDetection
-    ? {
-        available: false,
-        path: null,
-        version: null,
-        error: '已跳过 Node.js 检测',
-      }
-    : await detectNodeRuntime()
-
-  // 3. 检测 Bun 运行时
-  const bunStatus = options.skipBunDetection
-    ? {
-        available: false,
-        path: null,
-        version: null,
-        source: null,
-        error: '已跳过 Bun 检测',
-      }
-    : await detectBunRuntime()
-
-  // 4. 检测 Git 运行时
-  const gitStatus = options.skipGitDetection
-    ? {
-        available: false,
-        version: null,
-        path: null,
-        error: '已跳过 Git 检测',
-      }
-    : await detectGitRuntime()
-
-  // 5. 检测 Shell 环境（仅 Windows 平台）
-  let shellEnvironmentStatus: ShellEnvironmentStatus | undefined
-
-  if (process.platform === 'win32' && !options.skipShellDetection) {
-    try {
-      const gitBashStatus = await detectGitBash()
-      const wslStatus = await detectWsl()
-
-      // 推荐策略：优先 Git Bash > WSL 2 > WSL 1
-      let recommended: 'git-bash' | 'wsl' | null = null
-      if (gitBashStatus.available) {
-        recommended = 'git-bash'
-      } else if (wslStatus.available) {
-        recommended = 'wsl'
-      }
-
-      shellEnvironmentStatus = {
-        gitBash: gitBashStatus,
-        wsl: wslStatus,
-        recommended,
-      }
-
-      console.log('[运行时初始化] Shell 环境检测完成:', {
-        gitBash: gitBashStatus.available ? `✅ ${gitBashStatus.version}` : `❌ ${gitBashStatus.error}`,
-        wsl: wslStatus.available
-          ? `✅ WSL ${wslStatus.version} (${wslStatus.defaultDistro})`
-          : `❌ ${wslStatus.error}`,
-        recommended: recommended || '⚠️ 无可用环境',
-      })
-    } catch (error) {
-      console.error('[运行时初始化] Shell 环境检测失败:', error)
-    }
-  }
+  // 路径合并完成后四组探测没有先后依赖；就绪前仍须等所有结果。
+  const [nodeStatus, bunStatus, gitStatus, shellEnvironmentStatus] = await Promise.all([
+    options.skipNodeDetection ? { available: false, path: null, version: null, error: '已跳过 Node.js 检测' } : detectNodeRuntime(),
+    options.skipBunDetection ? { available: false, path: null, version: null, source: null, error: '已跳过 Bun 检测' } : detectBunRuntime(),
+    options.skipGitDetection ? { available: false, path: null, version: null, error: '已跳过 Git 检测' } : detectGitRuntime(),
+    detectRuntimeShell(options, earlyWsl),
+  ])
 
   // 构建运行时状态
   const runtimeStatus: RuntimeStatus = {

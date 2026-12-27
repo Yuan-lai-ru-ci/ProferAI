@@ -1,7 +1,7 @@
 import type { TurnResourcePolicy } from '@profer/shared'
 import { WORK_CONTRACT_KEYS, assertPiExecution, turnResourceOptions } from '@profer/shared'
 import { PROVIDER_CAPABILITIES, parseCodexCredentials, parseXaiCredentials, type ProviderType } from '@profer/shared'
-import type { AgentRunContext, RuntimeCredential } from '@profer/agent-runtime'
+import { messageTurnId, type AgentRunContext, type RuntimeCredential } from '@profer/agent-runtime'
 
 /** 仅用于单轮请求；不能存入会话元数据、运行台账或事件。 */
 export interface CoreMessageOptions extends TurnResourcePolicy {
@@ -95,6 +95,16 @@ function credentials(value: unknown): RuntimeCredential {
     ...(input.xaiCredentialMode !== undefined ? { xaiCredentialMode: choice(input.xaiCredentialMode, ['api-key', 'oauth']) } : {}),
     ...(input.xaiApiProtocol !== undefined ? { xaiApiProtocol: choice(input.xaiApiProtocol, ['responses', 'chat-completions']) } : {}),
   }
+}
+
+/** HTTP 或有独立 _cmdId 的 WS 才把 requestId 当业务键；旧 WS 的 requestId 只关联回包。 */
+export function normalizeMessageIdentity(body: Record<string, unknown>, transport: 'http' | 'ws', sessionId: string) {
+  if (body.requestId === undefined || (transport === 'ws' && body._cmdId == null)) return body
+  const id = body.requestId
+  if (typeof id !== 'string' || !id.trim() || id.length > 200) throw new Error('invalid message requestId')
+  if (body.uuid !== undefined && body.uuid !== id) throw new Error('message requestId and uuid disagree')
+  if (body.context !== undefined && context(body.context).trigger.id !== messageTurnId(sessionId, id)) throw new Error('message requestId and trigger disagree')
+  return { ...body, uuid: id }
 }
 
 /** context/credentials 是已鉴权宿主信息，不接收匿名身份声明或任意 prepared/providerInput。 */

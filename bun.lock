@@ -25,15 +25,22 @@
     },
     "apps/cli": {
       "name": "@profer/cli",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "bin": {
         "profer": "./src/index.ts",
       },
       "dependencies": {
+        "@agentclientprotocol/sdk": "2.16.1",
+        "@earendil-works/pi-tui": "0.86.1",
+        "@profer/agent-host": "workspace:*",
+        "@profer/core-client": "workspace:*",
+        "@profer/core-daemon": "workspace:*",
+        "@profer/sdk": "workspace:*",
         "@profer/session-core": "workspace:*",
         "@profer/session-store": "workspace:*",
         "@profer/shared": "workspace:*",
         "@profer/user-memory": "workspace:*",
+        "zod": "^4.0.0",
       },
       "devDependencies": {
         "typescript": "^5.0.0",
@@ -41,12 +48,13 @@
     },
     "apps/core": {
       "name": "@profer/core-daemon",
-      "version": "0.1.33",
+      "version": "0.1.34",
       "bin": {
         "profer-core": "./src/index.ts",
       },
       "dependencies": {
         "@earendil-works/pi-coding-agent": "0.86.1",
+        "@profer/agent-host": "workspace:*",
         "@profer/agent-provider-pi": "workspace:*",
         "@profer/agent-runtime": "workspace:*",
         "@profer/core": "workspace:*",
@@ -65,7 +73,7 @@
     },
     "apps/electron": {
       "name": "@profer/electron",
-      "version": "0.17.52",
+      "version": "0.17.53",
       "dependencies": {
         "@anthropic-ai/sdk": "^0.93.0",
         "@earendil-works/pi-agent-core": "0.86.1",
@@ -88,9 +96,11 @@
         "@modelcontextprotocol/sdk": "^1.29.0",
         "@pierre/diffs": "^1.1.20",
         "@profer/agent-fabric": "workspace:*",
+        "@profer/agent-host": "workspace:*",
         "@profer/agent-provider-pi": "workspace:*",
         "@profer/agent-runtime": "workspace:*",
         "@profer/core": "workspace:*",
+        "@profer/core-client": "workspace:*",
         "@profer/edition-contract": "workspace:*",
         "@profer/plugin-api": "workspace:*",
         "@profer/project-core": "workspace:*",
@@ -205,16 +215,29 @@
         "typescript": "^5.0.0",
       },
     },
+    "packages/agent-host": {
+      "name": "@profer/agent-host",
+      "version": "0.1.0",
+      "dependencies": {
+        "@profer/agent-runtime": "workspace:*",
+        "@profer/shared": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "^5.0.0",
+      },
+    },
     "packages/agent-provider-pi": {
       "name": "@profer/agent-provider-pi",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.29.0",
         "@profer/agent-runtime": "workspace:*",
         "@profer/core": "workspace:*",
         "@profer/shared": "workspace:*",
+        "@profer/user-memory": "workspace:*",
         "typebox": "1.1.38",
         "undici": "^7.21.0",
+        "zod": "^4.0.0",
       },
       "devDependencies": {
         "typescript": "^5.0.0",
@@ -227,7 +250,7 @@
     },
     "packages/agent-runtime": {
       "name": "@profer/agent-runtime",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
         "@profer/session-core": "workspace:*",
@@ -239,7 +262,7 @@
     },
     "packages/core": {
       "name": "@profer/core",
-      "version": "0.2.18",
+      "version": "0.2.19",
       "dependencies": {
         "@profer/shared": "workspace:*",
         "highlight.js": "^11.11.1",
@@ -252,6 +275,20 @@
       "peerDependencies": {
         "@anthropic-ai/sdk": ">=0.70.0",
         "@modelcontextprotocol/sdk": ">=1.0.0",
+      },
+    },
+    "packages/core-client": {
+      "name": "@profer/core-client",
+      "version": "0.1.0",
+      "dependencies": {
+        "@profer/agent-host": "workspace:*",
+        "@profer/agent-runtime": "workspace:*",
+        "@profer/shared": "workspace:*",
+        "ws": "8.21.1",
+      },
+      "devDependencies": {
+        "@types/ws": "^8.18.1",
+        "typescript": "^5.0.0",
       },
     },
     "packages/edition-contract": {
@@ -291,6 +328,22 @@
         "typescript": "^5.0.0",
       },
     },
+    "packages/sdk": {
+      "name": "@profer/sdk",
+      "version": "0.1.0",
+      "dependencies": {
+        "@profer/agent-host": "workspace:*",
+        "@profer/agent-provider-pi": "workspace:*",
+        "@profer/agent-runtime": "workspace:*",
+        "@profer/core": "workspace:*",
+        "@profer/session-store": "workspace:*",
+        "@profer/shared": "workspace:*",
+        "@profer/user-memory": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "^5.0.0",
+      },
+    },
     "packages/session-core": {
       "name": "@profer/session-core",
       "version": "0.1.3",
@@ -303,7 +356,7 @@
     },
     "packages/session-store": {
       "name": "@profer/session-store",
-      "version": "0.1.15",
+      "version": "0.1.16",
       "dependencies": {
         "@profer/agent-runtime": "workspace:*",
         "@profer/project-core": "workspace:*",
@@ -318,7 +371,7 @@
     },
     "packages/shared": {
       "name": "@profer/shared",
-      "version": "0.1.66",
+      "version": "0.1.67",
       "dependencies": {
         "@profer/agent-fabric": "workspace:*",
       },
@@ -328,7 +381,7 @@
     },
     "packages/ui": {
       "name": "@profer/ui",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "dependencies": {
         "@mermaid-js/layout-elk": "0.2.2",
         "@mermaid-js/mermaid-zenuml": "0.2.3",
@@ -375,7 +428,7 @@
     },
     "packages/user-memory": {
       "name": "@profer/user-memory",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@profer/shared": "workspace:*",
       },
@@ -398,6 +451,8 @@
   },
   "packages": {
     "7zip-bin": ["7zip-bin@5.2.0", "https://registry.npmmirror.com/7zip-bin/-/7zip-bin-5.2.0.tgz", {}, "sha512-ukTPVhqG4jNzMro2qA9HSCSSVJN3aN7tlb+hfqYCt3ER0yWroeA2VR38MNrOHLQ/cVj+DaIMad0kFCtWWowh/A=="],
+
+    "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@2.16.1", "", { "peerDependencies": { "@modelcontextprotocol/server": "^2.4.0", "zod": "^3.25.76 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/server"] }, "sha512-3+rJtBJ5DIKW6pqMV1Ny1rLi3SNlnOrvOZleS5TzFHpj/kvzqhrqIjW6duuroxxy0Wluiykw6uOM487Qda78QA=="],
 
     "@aiden0z/pptx-renderer": ["@aiden0z/pptx-renderer@1.3.0", "", { "dependencies": { "echarts": "^6.0.0", "jszip": "^3.10.1", "mtx-decompressor": "^1.4.2" }, "peerDependencies": { "pdfjs-dist": ">=5 <7" }, "optionalPeers": ["pdfjs-dist"] }, "sha512-VEXSn2vmdgTwWaw96bhsEyZiSxlrhF5O5dONI+dSBXmg1WH2XM9O1eyY2LFQ68J1SY+iZnE5BVgFGGX6iox9Og=="],
 
@@ -711,6 +766,8 @@
 
     "@profer/agent-fabric": ["@profer/agent-fabric@workspace:packages/agent-fabric"],
 
+    "@profer/agent-host": ["@profer/agent-host@workspace:packages/agent-host"],
+
     "@profer/agent-provider-pi": ["@profer/agent-provider-pi@workspace:packages/agent-provider-pi"],
 
     "@profer/agent-runtime": ["@profer/agent-runtime@workspace:packages/agent-runtime"],
@@ -718,6 +775,8 @@
     "@profer/cli": ["@profer/cli@workspace:apps/cli"],
 
     "@profer/core": ["@profer/core@workspace:packages/core"],
+
+    "@profer/core-client": ["@profer/core-client@workspace:packages/core-client"],
 
     "@profer/core-daemon": ["@profer/core-daemon@workspace:apps/core"],
 
@@ -730,6 +789,8 @@
     "@profer/plugin-api": ["@profer/plugin-api@workspace:packages/plugin-api"],
 
     "@profer/project-core": ["@profer/project-core@workspace:packages/project-core"],
+
+    "@profer/sdk": ["@profer/sdk@workspace:packages/sdk"],
 
     "@profer/session-core": ["@profer/session-core@workspace:packages/session-core"],
 

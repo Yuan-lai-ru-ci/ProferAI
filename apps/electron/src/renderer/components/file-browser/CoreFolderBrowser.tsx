@@ -13,7 +13,7 @@ import * as React from 'react'
 import { ChevronLeft, Folder, FolderPlus, HardDrive, Home, LoaderCircle, Monitor, RefreshCw } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@profer/ui/primitives/tooltip'
-import { ScrollArea } from '@profer/ui/primitives/scroll-area'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import type { CoreDirectoryListing, CoreFsOverview, CoreProjectPlan } from '@profer/shared'
 
 export interface CoreFolderBrowserProps {
@@ -364,7 +364,7 @@ export function CoreFolderBrowser({ initialPath, requireName = false, confirmLab
       )}
 
       <div className="h-[236px] rounded-lg border border-border/60">
-        <ScrollArea className="h-full">
+        <ScrollRegion className="h-full overflow-y-auto">
           <div className="p-1">
             {loading && (
               <div className="flex items-center gap-2 px-3 py-4 text-xs text-muted-foreground">
@@ -424,7 +424,7 @@ export function CoreFolderBrowser({ initialPath, requireName = false, confirmLab
               </button>
             ))}
           </div>
-        </ScrollArea>
+        </ScrollRegion>
       </div>
 
       {requireName && (

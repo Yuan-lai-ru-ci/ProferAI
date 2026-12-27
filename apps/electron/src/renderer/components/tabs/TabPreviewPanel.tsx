@@ -36,14 +36,14 @@ function ItemIcon({ item }: { item: TabMinimapItem }): React.ReactElement {
       <img
         src={getModelLogo(item.model, resolveModelProvider(item.model, channels))}
         alt=""
-        className="size-4 shrink-0 mt-0.5 rounded-[20%] object-cover"
+        className="size-4 shrink-0 mt-0.5 rounded-[22%] object-cover"
       />
     )
   }
   if (item.role === 'status') {
     return <AlertTriangle className="size-4 shrink-0 mt-0.5 text-destructive" />
   }
-  return <div className="size-4 shrink-0 mt-0.5 rounded-[20%] bg-muted" />
+  return <div className="size-4 shrink-0 mt-0.5 rounded-[22%] bg-muted" />
 }
 
 function Preview({ text }: { text: string }): React.ReactElement {
@@ -52,7 +52,7 @@ function Preview({ text }: { text: string }): React.ReactElement {
   }
 
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-xs text-popover-foreground/80 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
+    <div className="prose prose-theme prose-sm max-w-none text-xs text-popover-foreground/80 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
       <MarkdownPreview components={MARKDOWN_PREVIEW_LIGHT_COMPONENTS}>
         {text}
       </MarkdownPreview>
@@ -84,7 +84,7 @@ export function TabPreviewPanel({ title, items, isLeaving }: TabPreviewPanelProp
       </div>
 
       {/* 消息列表 */}
-      <div className="overflow-y-auto flex-1 p-1.5 space-y-0.5 scrollbar-thin">
+      <div className="overflow-y-auto flex-1 p-1.5 space-y-0.5">
         {items.length === 0 ? (
           <div className="py-6 text-center text-xs text-muted-foreground">
             暂无消息

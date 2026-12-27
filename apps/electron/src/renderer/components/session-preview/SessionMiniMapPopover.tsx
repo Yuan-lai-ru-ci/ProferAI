@@ -489,7 +489,7 @@ function PreviewText({ text }: { text: string }): React.ReactElement {
   }
 
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-[11px] leading-4 text-popover-foreground/72 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 prose-pre:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
+    <div className="prose prose-theme prose-sm max-w-none text-[11px] leading-4 text-popover-foreground/72 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 prose-pre:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
       <Markdown remarkPlugins={PREVIEW_REMARK_PLUGINS} components={PREVIEW_MD_COMPONENTS}>
         {text}
       </Markdown>
@@ -507,7 +507,7 @@ function ItemIcon({ item, type }: { item: TabMinimapItem; type: SessionMiniMapTy
       <img
         src={getModelLogo(item.model, resolveModelProvider(item.model, channels))}
         alt=""
-        className="size-4 shrink-0 mt-0.5 rounded-[20%] object-cover"
+        className="size-4 shrink-0 mt-0.5 rounded-[22%] object-cover"
       />
     )
   }

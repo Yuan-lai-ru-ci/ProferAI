@@ -403,6 +403,8 @@ export const IPC_CHANNELS = {
   WINDOW_DRAG_START: 'window:drag-start',
   /** 结束自绘标题栏拖动 */
   WINDOW_DRAG_END: 'window:drag-end',
+  /** macOS 27+ 自绘标题栏双击兜底：按系统偏好缩放/最小化窗口 */
+  WINDOW_TITLEBAR_DOUBLE_CLICK: 'window:titlebar-double-click',
   /** 窗口是否最大化 */
   WINDOW_IS_MAXIMIZED: 'window:is-maximized',
   /** macOS 原生全屏状态查询 */

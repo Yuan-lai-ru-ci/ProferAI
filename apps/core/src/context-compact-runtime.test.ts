@@ -63,6 +63,16 @@ test('legacy Pi /compact command is recognized by Core without requiring a rende
   expect(createRuntimeQuery(session, '/compact', undefined, { compactRequest: false }).providerInput).toMatchObject({ compactRequest: false })
 })
 
+test('/compact <自定义摘要指令>：指令原样传给 Pi，纯 /compact 不带空指令', () => {
+  expect(createRuntimeQuery(session, '/compact 只保留部署相关决定').providerInput)
+    .toMatchObject({ compactRequest: true, compactInstructions: '只保留部署相关决定' })
+  expect(createRuntimeQuery(session, '  /compact   多行\n指令  ').providerInput)
+    .toMatchObject({ compactRequest: true, compactInstructions: '多行\n指令' })
+  expect(createRuntimeQuery(session, '/compact').providerInput).toEqual({ compactRequest: true })
+  // 说明正文里出现斜线不代表是命令
+  expect(createRuntimeQuery(session, '/compactx').providerInput).toBeUndefined()
+})
+
 test('HTTP and WebSocket reject malformed compact flags, and WS exposes Core-owned usage read', async () => {
   const { createCoreServer, listenCoreServer, closeCoreServer } = await import('./server')
   const { default: WebSocket } = await import('ws')

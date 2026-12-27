@@ -260,7 +260,7 @@ export function QuoteRefChipView({ node, deleteNode, editor, getPos }: NodeViewP
                 <span className="quote-ref-preview__n">{n}</span>
                 <span className="quote-ref-preview__source">{detail}</span>
               </div>
-              <div className="quote-ref-preview__body prose prose-sm dark:prose-invert max-w-none">
+              <div className="quote-ref-preview__body prose prose-theme prose-sm max-w-none">
                 <Markdown remarkPlugins={[remarkGfm]}>{payload.text}</Markdown>
               </div>
             </div>,

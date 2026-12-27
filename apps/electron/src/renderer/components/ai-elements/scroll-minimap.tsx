@@ -967,7 +967,7 @@ const TurnRow = React.memo(function TurnRow({
           </p>
         )}
         {turn.status && (
-          <p className="mt-0.5 flex items-center gap-1 text-[11px] leading-snug text-destructive/75">
+          <p className="mt-0.5 flex items-center gap-1 text-[11px] leading-snug text-destructive-text">
             <AlertTriangle className="size-3 shrink-0" />
             <span className="line-clamp-1">{turn.status.preview}</span>
           </p>
@@ -987,14 +987,14 @@ function ItemIcon({ item }: { item: MinimapItem }): React.ReactElement {
       <img
         src={getModelLogo(item.model, resolveModelProvider(item.model, channels))}
         alt=""
-        className="size-4 shrink-0 mt-0.5 rounded-[20%] object-cover"
+        className="size-4 shrink-0 mt-0.5 rounded-[22%] object-cover"
       />
     )
   }
   if (item.role === 'status') {
-    return <AlertTriangle className="size-4 shrink-0 mt-0.5 text-destructive" />
+    return <AlertTriangle className="size-4 shrink-0 mt-0.5 text-destructive-text" />
   }
-  return <div className="size-4 shrink-0 mt-0.5 rounded-[20%] bg-muted" />
+  return <div className="size-4 shrink-0 mt-0.5 rounded-[22%] bg-muted" />
 }
 
 /** Markdown 预览（无搜索时）或 纯文本+高亮（搜索时） */
@@ -1018,7 +1018,7 @@ function HighlightedPreview({ text, query }: { text: string; query: string }): R
   }
 
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-xs text-popover-foreground/80 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
+    <div className="prose prose-theme prose-sm max-w-none text-xs text-popover-foreground/80 prose-p:my-0 prose-headings:my-0.5 prose-headings:text-xs prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 line-clamp-2 overflow-hidden">
       <MarkdownPreview components={MARKDOWN_PREVIEW_LIGHT_COMPONENTS}>
         {text}
       </MarkdownPreview>

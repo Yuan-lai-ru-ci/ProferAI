@@ -2,95 +2,145 @@ import { describe, expect, test } from 'bun:test'
 import { createStore, Provider } from 'jotai'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
-import type { CoreTargetsSnapshot, CoreTargetSummary } from '@/types/settings'
-import { CoreTargetPanel, CoreTargetSwitcher, getCoreSwitcherTargets } from './CoreTargetSwitcher'
+import { settingsOpenAtom, settingsTabAtom } from '@/atoms/settings-tab'
+import {
+  emptyFixture, localEnvironment, onlyLocalFixture, pairedAndSshOnSshFixture, pairedEnvironment, sshDisconnectedFixture, sshEnvironment,
+} from '@/atoms/execution-environment-fixtures'
+import {
+  EnvironmentPanel, environmentDisplayStatus, nextEnvironmentFocusIndex, openEnvironmentManagement, resolveEnvironmentAction,
+} from './CoreTargetSwitcher'
+import type { EnvironmentListSnapshot } from '@profer/shared'
 
-const local: CoreTargetSummary = { id: 'local', kind: 'local', name: '本机内核', status: 'connected' }
-const remote: CoreTargetSummary = { id: 'remote', kind: 'remote', name: '远程开发机', coreId: 'core-1', status: 'disconnected', platform: 'linux', osId: 'ubuntu' }
-
-function renderSwitcher(targets: CoreTargetSummary[], currentId = local.id): string {
-  const store = createStore()
-  store.set(coreTargetsAtom, { targets, currentId, generation: 0 })
-  return renderToStaticMarkup(<Provider store={store}><CoreTargetSwitcher /></Provider>)
-}
-
-function renderPanel(current: CoreTargetSummary, busy = false, restoring = false, targets = current.kind === 'remote' ? [local, current] : [current, remote]): string {
+function renderPanel(snapshot: EnvironmentListSnapshot, busy = false, error?: string): string {
   return renderToStaticMarkup(
     <TooltipProvider>
-      <CoreTargetPanel targets={targets} current={current} busy={busy} restoring={restoring} onSelect={() => {}} />
+      <EnvironmentPanel
+        snapshot={snapshot}
+        busy={busy}
+        error={error}
+        onSelect={() => {}}
+        onRetry={() => {}}
+        onOpenLocal={() => {}}
+        onManage={() => {}}
+      />
     </TooltipProvider>,
   )
 }
 
-function dot(markup: string, label: string): string | undefined {
-  return markup.match(/<button[^>]+>/g)?.find(button => button.includes(`aria-label="${label}"`))
+function button(markup: string, label: string): string | undefined {
+  return markup.match(/<button[^>]+>/g)?.find(attr => attr.includes(`aria-label="${label}"`))
 }
 
-describe('Rail Core 切换器', () => {
-  test('只有已验证远程存在时显示；断线不隐藏，移除最后一个后隐藏', () => {
-    expect(renderSwitcher([local, { ...remote, coreId: undefined }])).toBe('')
-    expect(renderSwitcher([local, remote], remote.id)).toContain('aria-label="当前内核：远程开发机"')
-    expect(renderSwitcher([local])).toBe('')
+describe('会话栏执行环境切换器（D1）', () => {
+  test('① 仅本机：当前本机直接运行，无重试和回到本机；仍可进入管理', () => {
+    const markup = renderPanel(onlyLocalFixture)
+    expect(markup).toContain('本机直接运行')
+    expect(markup).toContain('aria-label="当前执行环境"')
+    expect(button(markup, '这台电脑')).toContain('aria-pressed="true"')
+    expect(markup).not.toContain('重试连接')
+    expect(markup).not.toContain('aria-label="回到本机"')
+    expect(button(markup, '管理执行环境')).toBeDefined()
+    expect(markup).not.toContain('本机内核')
   })
 
-  test('本机排第一，同一已验证 Core 的多条线路只占一点', () => {
-    const target = { ...remote, endpoints: [{ id: 'a', label: 'A', baseUrl: 'https://a.example' }, { id: 'b', label: 'B', baseUrl: 'https://b.example' }] }
-    const snapshot: CoreTargetsSnapshot = { generation: 1, currentId: 'local', targets: [target, local] }
-    expect(getCoreSwitcherTargets(snapshot)).toEqual([local, target])
-    const markup = renderPanel(target)
-    expect(markup.match(/<button[^>]+>/g)).toHaveLength(3)
-    expect(markup.match(/<button[^>]+>/g)?.at(-1)).toContain('aria-label="设置内核"')
-    expect(markup).not.toContain('https://a.example')
-    expect(markup).not.toContain('管理设备与连接')
+  test('② 配对+SSH 当前 SSH：按环境（含不绑定 target 的 SSH）列举，状态独立于当前', () => {
+    const markup = renderPanel(pairedAndSshOnSshFixture)
+    expect(markup).toContain('切换执行环境')
+    const names = [...markup.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1])
+    expect(names).toContain('这台电脑')
+    expect(names).toContain('公司工作站')
+    expect(names).toContain('Windows 开发机（WSL）')
+    expect(button(markup, 'Windows 开发机（WSL）')).toContain('aria-pressed="true"')
+    expect(button(markup, '公司工作站')).toContain('aria-pressed="false"')
+    expect(markup).toContain('SSH 主机')
+    expect(markup).toContain('已连接')
+    // 当前 SSH 已连接时不显示重试；但仍可回到本机。
+    expect(markup).not.toContain('重试连接')
+    expect(button(markup, '回到本机')).toBeDefined()
   })
 
-  test('等待时旧点保持选中；收到已切换快照后新点选中', () => {
-    const pending = renderPanel(local, true)
-    expect(dot(pending, '本机内核')).toContain('aria-pressed="true"')
-    expect(dot(pending, '远程开发机')).toContain('aria-pressed="false" aria-disabled="true"')
-    const settled = renderPanel({ ...remote, status: 'connected' })
-    expect(dot(settled, '远程开发机')).toContain('aria-pressed="true"')
-    expect(dot(settled, '本机内核')).toContain('aria-pressed="false" aria-disabled="false"')
+  test('状态文案：未探测不显示在线；连接中、失败、未连接独立', () => {
+    expect(environmentDisplayStatus(sshEnvironment, undefined, { current: false, opening: false })).toEqual({ label: '未连接', tone: 'idle' })
+    expect(environmentDisplayStatus(sshEnvironment, { status: 'connecting' }, { current: false, opening: false })).toEqual({ label: '连接中…', tone: 'pending' })
+    expect(environmentDisplayStatus(sshEnvironment, { status: 'connected' }, { current: false, opening: false })).toEqual({ label: '已连接', tone: 'online' })
+    expect(environmentDisplayStatus(sshEnvironment, { status: 'error', error: 'x' }, { current: false, opening: false })).toEqual({ label: '连接失败', tone: 'error' })
+    expect(environmentDisplayStatus(sshEnvironment, { status: 'connected' }, { current: false, opening: true })).toEqual({ label: '正在打开…', tone: 'pending' })
+    expect(environmentDisplayStatus(localEnvironment, { status: 'error' }, { current: true, opening: false })).toEqual({ label: '本机直接运行', tone: 'online' })
+    const unprobed: EnvironmentListSnapshot = { ...pairedAndSshOnSshFixture, currentId: localEnvironment.id, states: { [localEnvironment.id]: { status: 'connected' } } }
+    const markup = renderPanel(unprobed)
+    expect(button(markup, 'Windows 开发机（WSL）')).toBeDefined()
+    expect(markup).toContain('未连接')
+    expect(markup).not.toContain('连接失败')
   })
 
-  test('已断开的当前远程可重试；恢复中暂不接受切换', () => {
-    expect(dot(renderPanel(remote), '重试连接 远程开发机')).toContain('aria-pressed="true" aria-disabled="false"')
-    const restoring = renderPanel(remote, false, true)
-    expect(restoring).toContain('正在恢复连接')
-    expect(dot(restoring, '重试连接 远程开发机')).toContain('aria-disabled="true"')
+  test('③ 当前 SSH 断线且重试失败：显示原因、重试与回到本机；不把失败标成已切换', () => {
+    const markup = renderPanel(sshDisconnectedFixture)
+    expect(markup).toContain('连接失败')
+    expect(markup).toContain('SSH 连接未完成：远端转发端口不可用')
+    expect(button(markup, '重试连接 Windows 开发机（WSL）')).toContain('aria-pressed="true"')
+    expect(button(markup, '重试 Windows 开发机（WSL）')).toContain('aria-disabled="false"')
+    expect(button(markup, '回到本机')).toBeDefined()
+    expect(button(markup, '重试连接 公司工作站')).toBeUndefined()
+    // 动作错误经 role=alert 展示，替换状态原因不重复堆叠
+    const withError = renderPanel(pairedAndSshOnSshFixture, false, '远端转发端口不可用')
+    expect(withError).toContain('role="alert"')
+    expect(withError).toContain('远端转发端口不可用')
   })
 
-  test('分段轨道替代圆点，其他内核入口可见加宽，当前设备高亮', () => {
-    const before: CoreTargetSummary = { id: 'before', kind: 'remote', name: '另一台内核', coreId: 'core-2', status: 'disconnected' }
-    const after: CoreTargetSummary = { id: 'after', kind: 'remote', name: '更多内核', coreId: 'core-3', status: 'disconnected' }
-    const far: CoreTargetSummary = { id: 'far', kind: 'remote', name: '远端内核', coreId: 'core-4', status: 'disconnected' }
-    const markup = renderPanel({ ...remote, status: 'connected' }, false, false, [before, local, remote, after, far])
-    expect(markup).toContain('aria-label="切换 Core"')
-    expect(markup).toContain('rounded-full bg-primary/5 px-1 py-0.5')
-    expect(markup).toContain('absolute rounded-full transition-[width,height,opacity,background-color]')
-    expect(markup).toContain('w-8 h-3.5 bg-primary/60')
-    expect(markup).toContain('w-6 h-3 bg-primary/40')
-    expect(markup).toContain('w-4 h-2.5 bg-primary/25')
-    expect(dot(markup, '本机内核')).toContain('w-10 text-muted-foreground')
-    expect(dot(markup, '本机内核')).toContain('motion-reduce:transition-none')
-    expect(markup).toContain('data-expanded="true"')
-    expect(markup).toContain('w-24 bg-primary text-primary-foreground')
-    expect(markup).toContain('opacity-0 blur-sm')
-    expect(markup).not.toContain('bg-foreground')
-    expect(markup).not.toContain('border-t')
-    expect(markup).not.toContain('h-44')
-    expect(markup).not.toContain('size-11')
-    expect(markup).not.toContain('size-2.5 rounded-full border')
-    expect(markup.match(/>远程开发机<\/div>/g)).toHaveLength(1)
-    expect(markup).not.toContain('当前使用中')
-    expect(markup).not.toContain('管理设备与连接')
-    expect(renderSwitcher([local, remote])).toContain('size-[36px]')
+  test('恢复中：列表不可点、重试禁用，但可显式回到本机', () => {
+    const markup = renderPanel(sshDisconnectedFixture, true)
+    expect(markup).toContain('aria-busy="true"')
+    expect(markup).toContain('正在切换执行环境…')
+    expect(button(markup, 'Windows 开发机（WSL）')).toContain('aria-disabled="true"')
+    expect(button(markup, '重试 Windows 开发机（WSL）')).toContain('aria-disabled="true"')
+    expect(button(markup, '回到本机')).toBeDefined()
+    const opening = renderPanel({ ...pairedAndSshOnSshFixture, openingId: pairedEnvironment.id })
+    expect(opening).toContain('正在打开「公司工作站」…')
   })
 
-  test('仅已连接的当前远程显示 WebSocket 延迟', () => {
-    expect(renderPanel({ ...remote, status: 'connected', latencyMs: 24.4 })).toContain('WebSocket 延迟 24 毫秒')
-    expect(renderPanel({ ...remote, latencyMs: 24 })).not.toContain('24 ms')
-    expect(renderPanel({ ...local, latencyMs: 24 })).not.toContain('24 ms')
+  test('④ 删光环境：没有当前环境，仍提供回到本机与管理入口', () => {
+    const markup = renderPanel(emptyFixture)
+    expect(markup).toContain('未选择执行环境')
+    expect(markup).toContain('还没有执行环境。')
+    expect(button(markup, '回到本机')).toBeDefined()
+    expect(button(markup, '管理执行环境')).toBeDefined()
+    expect(markup).not.toContain('重试连接')
+  })
+
+  test('点击动作解析：当前断开的远端=重试；未选中的=打开；恢复中=不动作', () => {
+    expect(resolveEnvironmentAction(localEnvironment, undefined, { current: true, restoring: false })).toBe('noop')
+    expect(resolveEnvironmentAction(sshEnvironment, { status: 'connected' }, { current: true, restoring: false })).toBe('noop')
+    expect(resolveEnvironmentAction(sshEnvironment, { status: 'disconnected' }, { current: true, restoring: false })).toBe('retry')
+    expect(resolveEnvironmentAction(sshEnvironment, { status: 'error' }, { current: true, restoring: false })).toBe('retry')
+    expect(resolveEnvironmentAction(pairedEnvironment, { status: 'connected' }, { current: false, restoring: false })).toBe('open')
+    expect(resolveEnvironmentAction(pairedEnvironment, undefined, { current: false, restoring: false })).toBe('open')
+    expect(resolveEnvironmentAction(pairedEnvironment, undefined, { current: false, restoring: true })).toBe('noop')
+  })
+
+  test('键盘导航在环境按钮间循环；管理入口打开 environments 而非 bots', () => {
+    expect(nextEnvironmentFocusIndex('ArrowDown', 0, 3)).toBe(1)
+    expect(nextEnvironmentFocusIndex('ArrowRight', 2, 3)).toBe(0)
+    expect(nextEnvironmentFocusIndex('ArrowUp', 0, 3)).toBe(2)
+    expect(nextEnvironmentFocusIndex('ArrowLeft', 1, 3)).toBe(0)
+    expect(nextEnvironmentFocusIndex('Home', 2, 3)).toBe(0)
+    expect(nextEnvironmentFocusIndex('End', 0, 3)).toBe(2)
+    expect(nextEnvironmentFocusIndex('Enter', 0, 3)).toBeUndefined()
+    expect(nextEnvironmentFocusIndex('ArrowDown', -1, 3)).toBe(0)
+    expect(nextEnvironmentFocusIndex('ArrowDown', 0, 0)).toBeUndefined()
+    const store = createStore()
+    store.set(settingsTabAtom, 'bots')
+    store.set(settingsOpenAtom, false)
+    openEnvironmentManagement(store)
+    expect(store.get(settingsTabAtom)).toBe('environments')
+    expect(store.get(settingsOpenAtom)).toBe(true)
+  })
+
+  test('面板不展示线路、地址或凭据字段', () => {
+    const raw = { ...pairedAndSshOnSshFixture, states: { ...pairedAndSshOnSshFixture.states } } as unknown as EnvironmentListSnapshot
+    const markup = renderPanel(raw)
+    expect(markup).not.toContain('https://')
+    expect(markup).not.toContain('token')
+    expect(markup).not.toContain('127.0.0.1')
+    expect(markup).not.toContain('内核')
   })
 })

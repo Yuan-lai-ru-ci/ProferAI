@@ -8,8 +8,8 @@ export function encodeCoreInvitation(invitation: CoreConnectionInvitation): stri
   return PREFIX + Buffer.from(JSON.stringify(invitation)).toString('base64url')
 }
 
-export function decodeCoreInvitation(input: string): CoreConnectionInvitation {
-  const text = input.trim()
+export function decodeCoreInvitation(input: unknown): CoreConnectionInvitation {
+  const text = typeof input === 'string' ? input.trim() : ''
   if (text.length > 32_768) throw new Error('Core 邀请过长')
   try {
     return parseCoreConnectionInvitation(text.startsWith(PREFIX) ? Buffer.from(text.slice(PREFIX.length), 'base64url').toString('utf8') : text)

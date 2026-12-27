@@ -41,7 +41,7 @@ import { app, BrowserWindow } from 'electron'
 import { AGENT_IPC_CHANNELS, canSelectAgentSessionRuntime, AGENT_SESSION_RUNTIME_LOCKED_MESSAGE, DEFAULT_AGENT_RUNTIME, normalizeAgentRuntime, isChannelEnabledForRuntime, isProferPermissionMode, isAgentRuntime, assertPiExecution, classifyAgentHistory, type AgentSessionMeta } from '@profer/shared'
 import type { AgentRuntime, AgentSendInput } from '@profer/shared'
 import { agentEventBus, runAgentHeadless, runAgentRuntimeHeadless, peekAgentRunClaimFailureForSession, describeAgentRunRejection, stopAgent, isAgentSessionActive, getAgentSessionActivity, prepareAgentSessionConfigurationChange, listActiveAgentRuntimeContexts, updateAgentPermissionMode, queueAgentMessage, regenerateAgentTitle, saveFilesToAgentSession } from './agent-service'
-import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, undoAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './agent-rewind-gateway'
+import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './agent-rewind-gateway'
 import { publishAgentSessionProjection, setAgentSessionUnread, updateAgentSessionUiMeta } from './agent-session-ui-projection-publisher'
 import { buildArchiveToggleUpdates } from './agent-unread-policy'
 import { getUserProfile } from './user-profile-service'
@@ -1893,8 +1893,6 @@ export async function handleRemoteCommand(
     case 'rewind_prepare':
     case 'rewind_refine':
     case 'rewind_execute':
-    case 'rewind_recovery':
-    case 'rewind_undo':
     case 'rewind_submit': {
       const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : ''
       if (!sessionId) return { ok: false, error: '缺少 sessionId' }
@@ -1904,9 +1902,7 @@ export async function handleRemoteCommand(
         if (type === 'rewind_prepare') data = await prepareAgentRewind(parsed as unknown as import('@profer/shared').PrepareRewindPlanInput, caller)
         else if (type === 'rewind_refine') data = await refineAgentRewind(parsed as unknown as import('@profer/shared').RefineRewindPlanInput, caller)
         else if (type === 'rewind_execute') data = await executeAgentRewind(parsed as unknown as import('@profer/shared').ExecuteRewindPlanInput, caller)
-        else if (type === 'rewind_undo') data = await undoAgentRewind(parsed as unknown as import('@profer/shared').UndoRewindInput, caller)
-        else if (type === 'rewind_submit') data = await submitAgentAfterRewind(parsed as unknown as import('@profer/shared').SubmitAfterRewindInput, caller)
-        else return { ok: false, error: '恢复记录查询尚未接入' }
+        else data = await submitAgentAfterRewind(parsed as unknown as import('@profer/shared').SubmitAfterRewindInput, caller)
         return { ok: true, data }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : '回退请求失败' }

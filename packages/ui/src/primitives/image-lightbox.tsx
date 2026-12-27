@@ -156,7 +156,7 @@ export function ImageLightbox({
               'absolute top-4 right-4 p-2 rounded-full',
               'bg-black/50 text-white/80 backdrop-blur-sm',
               'hover:bg-black/70 hover:text-white transition-colors',
-              'focus:outline-none'
+              'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70'
             )}
           >
             <X className="size-5" />
@@ -171,7 +171,7 @@ export function ImageLightbox({
                 'absolute bottom-6 p-2.5 rounded-full',
                 'bg-black/50 text-white/80 backdrop-blur-sm',
                 'hover:bg-black/70 hover:text-white transition-colors',
-                'focus:outline-none',
+                'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70',
                 onSave ? 'right-[4.5rem]' : 'right-6'
               )}
               title="复制图片"

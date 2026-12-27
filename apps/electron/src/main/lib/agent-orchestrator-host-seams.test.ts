@@ -22,6 +22,7 @@ const source = readFileSync(new URL('./agent-orchestrator.ts', import.meta.url),
 const classSource = source.slice(source.indexOf('export class AgentOrchestrator'))
 const compiled = new Bun.Transpiler({ loader: 'ts', target: 'bun' }).transformSync(classSource.replace('export class', 'class'))
 interface SeamFixture {
+  getActiveRunId(id: string): string | undefined
   sessionPort: SessionPort
   activeSessions: AgentRunOwnershipView
   ownership: AgentRunOwnershipRegistry
@@ -123,6 +124,8 @@ describe('AgentOrchestrator Run ledger seams', () => {
       return {}
     } } }, { query: () => { order.push(`query:${ledger.get(state.run.id)!.status}`); return (async function* () {})() } })
     h.instance.activeRunFacts.set('s', state)
+    expect(h.instance.getActiveRunId('s')).toBe(state.run.id)
+    expect(h.instance.getActiveRunId('other')).toBeUndefined()
     h.ownership.claim({ sessionId: 's', runtime, token: 'owner' })
     for (let attempt = 0; attempt < 2; attempt++) await h.instance.queryPreparedProvider({ sessionId: 's', runtime, prompt: 'go' }, { sessionId: 's', prompt: 'go' })
     expect(order).toEqual(['prepare:queued', 'start', 'query:running', 'prepare:running', 'query:running'])

@@ -19,15 +19,15 @@
  */
 html[class*="skin-"] ::selection,
 html[class*="skin-"] ::-moz-selection {
-  background-color: var(--selection-bg);
-  color: var(--selection-color);
+  background-color: var(--selection-bg, hsl(var(--primary) / 0.25));
+  color: var(--selection-color, hsl(var(--foreground)));
 }
 
 /* ===== 外层缝隙背景（shell） =====
  * 默认主题为 bg-background；皮肤用 --shell-bg-gradient（linear-gradient 完整值）。
  */
 :where(html[class*="skin-"]) .shell-bg {
-  background: var(--shell-bg-gradient);
+  background: var(--shell-bg-gradient, hsl(var(--shell-surface)));
 }
 
 /* 分栏背景契约：皮肤可直接覆写三个 token；未覆写时沿用 Surface Contract v2。 */
@@ -39,19 +39,19 @@ html[class*="skin-"] {
 
 /* ===== 模式切换器选中态 ===== */
 html[class*="skin-"] .mode-slider {
-  background: var(--mode-slider-bg) !important;
-  box-shadow: var(--mode-slider-shadow);
+  background: var(--mode-slider-bg, hsl(var(--primary))) !important;
+  box-shadow: var(--mode-slider-shadow, var(--shadow-sm));
 }
 html[class*="skin-"] .mode-btn-selected {
-  color: var(--mode-btn-selected-color) !important;
+  color: var(--mode-btn-selected-color, hsl(var(--primary-foreground))) !important;
 }
 
 /* ===== 会话 / 工作区 / Tab 选中态 ===== */
 html[class*="skin-"] .session-item-selected,
 html[class*="skin-"] .workspace-item-selected,
 html[class*="skin-"] .tab-item-selected {
-  background: var(--item-selected-bg) !important;
-  color: var(--item-selected-fg) !important;
+  background: var(--item-selected-bg, hsl(var(--selected-surface))) !important;
+  color: var(--item-selected-fg, hsl(var(--selected-foreground))) !important;
 }
 html[class*="skin-"] .session-item-selected *,
 html[class*="skin-"] .workspace-item-selected *,
@@ -61,24 +61,19 @@ html[class*="skin-"] .tab-item-selected * {
 
 /* ===== 自动化入口选中态（dark 皮肤专用） ===== */
 html[class*="skin-"] .automation-entry-selected {
-  background-color: var(--item-selected-bg) !important;
+  background-color: var(--item-selected-bg, hsl(var(--selected-surface))) !important;
 }
 html[class*="skin-"] .automation-entry-selected .automation-entry-icon {
-  color: var(--item-selected-fg) !important;
+  color: var(--item-selected-fg, hsl(var(--selected-foreground))) !important;
 }
 html[class*="skin-"] .automation-entry-selected .automation-entry-badge {
-  background-color: hsl(var(--item-selected-fg) / 0.20) !important;
-  color: var(--item-selected-fg) !important;
+  background-color: hsl(var(--selected-foreground) / 0.16) !important;
+  color: var(--item-selected-fg, hsl(var(--selected-foreground))) !important;
 }
 
 /* ===== 工作区 Badge 文字色 ===== */
 html[class*="skin-"] .workspace-badge {
-  color: var(--workspace-badge-color);
-}
-
-/* ===== Dialog 光晕（深色皮肤） ===== */
-html[class*="skin-"] [data-radix-dialog-content] {
-  box-shadow: var(--dialog-glow-shadow);
+  color: var(--workspace-badge-color, hsl(var(--foreground)));
 }
 
 /* ===== 输入区代码块（tiptap / ProseMirror） =====
@@ -93,7 +88,7 @@ html[class*="skin-"] .ProseMirror pre.markdown-code-block {
 
 /* ===== 代码块标题栏 ===== */
 html[class*="skin-"] .code-block-wrapper > div:first-child {
-  background: var(--code-block-header-bg) !important;
+  background: var(--code-block-header-bg, hsl(var(--code-bg))) !important;
 }
 
 /* ===== Minimap 可见指示器 ===== */
@@ -130,5 +125,5 @@ html[class*="skin-"] .plan-mode-border .plan-mode-stroke {
  * 迁移为 token：皮肤定义 --tabbar-shadow-color 才生效，未定义回落基础规则。
  */
 html[class*="skin-"].ui-classic .tabbar-bg {
-  box-shadow: inset 0 -1px 0 0 var(--tabbar-shadow-color);
+  box-shadow: inset 0 -1px 0 0 var(--tabbar-shadow-color, hsl(var(--surface-border)));
 }

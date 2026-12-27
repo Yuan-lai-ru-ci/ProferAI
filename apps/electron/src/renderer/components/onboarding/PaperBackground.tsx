@@ -99,6 +99,9 @@ const KEYFRAMES_ID = 'profer-paper-drift'
 const KEYFRAMES_CSS = `@keyframes profer-paper-drift{
   0%,100%{transform:translate3d(0,0,0) scale(1)}
   50%{transform:translate3d(-1.8%,1.4%,0) scale(1.035)}
+}
+@media (prefers-reduced-motion: reduce) {
+  @keyframes profer-paper-drift{0%,100%{transform:none}}
 }`
 
 function ensureKeyframes(): void {

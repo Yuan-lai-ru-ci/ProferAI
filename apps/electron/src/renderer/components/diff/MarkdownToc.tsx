@@ -70,7 +70,7 @@ export function MarkdownToc({ containerRef, contentKey, enabled, onOpenChange }:
           </Tooltip>
         )}
       </div>
-      <div ref={listRef} className="min-h-0 overflow-auto scrollbar-thin px-1 pb-2">
+      <div ref={listRef} className="min-h-0 overflow-auto px-1 pb-2">
         {headings.map((heading) => {
           const active = heading.id === activeId
           return (

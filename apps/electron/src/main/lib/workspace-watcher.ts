@@ -21,9 +21,9 @@
  * 平台说明：不用 chokidar，沿用现有 `fs.watch`（本机 FSEvents 递归派发不完整时的既有方案）。
  */
 
-import { watch, existsSync } from 'node:fs'
+import { watch, existsSync, realpathSync } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, resolve, sep } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { AGENT_IPC_CHANNELS } from '@profer/shared'
 import type { AgentWorkspace, WorkspaceStorageMode } from '@profer/shared'
@@ -39,8 +39,9 @@ const WATCHER_RESTART_DELAY_MS = 5000
 
 // 高频变动目录：跳过其中的变更事件，防止 node_modules / .next 等产生 IPC 事件风暴
 const HIGH_NOISE_SEGMENTS = new Set([
-  'node_modules', '.next', '.nuxt', '.git', 'dist', 'build',
+  'node_modules', '.next', '.nuxt', '.git', 'dist', 'build', 'out', 'target',
   '.cache', '__pycache__', '.turbo', '.parcel-cache', '.svelte-kit',
+  '.venv', 'venv', 'coverage', '.pnpm-store', '.yarn', '.DS_Store', '.profer-pi-checkpoints',
 ])
 
 function isHighNoisePath(normalizedPath: string): boolean {
@@ -393,6 +394,10 @@ export function stopWorkspaceWatcher(): void {
     clearTimeout(filesTimer)
     filesTimer = null
   }
+  if (attachedFilesTimer) {
+    clearTimeout(attachedFilesTimer)
+    attachedFilesTimer = null
+  }
 
   // 同时清理所有附加目录监听器
   for (const [dirPath, w] of attachedWatchers) {
@@ -437,19 +442,36 @@ export function restoreWorkspaceAttachedWatchers(): void {
   }
 }
 
+function normalizeWatchDir(dirPath: string): string {
+  const resolved = resolve(dirPath)
+  try {
+    return realpathSync(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+function isContainedWatchDir(candidate: string, ancestor: string): boolean {
+  return candidate === ancestor || candidate.startsWith(ancestor.endsWith(sep) ? ancestor : `${ancestor}${sep}`)
+}
+
 /**
  * 开始监听附加目录
  * 当目录内文件变化时，推送 WORKSPACE_FILES_CHANGED 事件
  */
 export function watchAttachedDirectory(dirPath: string): void {
-  if (attachedWatchers.has(dirPath)) return
-  if (!existsSync(dirPath)) {
+  const normalizedDir = normalizeWatchDir(dirPath)
+  if (attachedWatchers.has(normalizedDir)) return
+  if (!existsSync(normalizedDir)) {
     console.warn('[附加目录监听] 目录不存在，跳过:', dirPath)
     return
   }
+  for (const existing of attachedWatchers.keys()) {
+    if (isContainedWatchDir(normalizedDir, existing)) return
+  }
 
   try {
-    const w = watch(dirPath, { recursive: true }, (_eventType, filename) => {
+    const w = watch(normalizedDir, { recursive: true }, (_eventType, filename) => {
       if (!mainWin || mainWin.isDestroyed()) return
 
       // 过滤高频噪声目录（node_modules / .git 等），防止大规模附加目录产生 IPC 事件风暴
@@ -471,15 +493,15 @@ export function watchAttachedDirectory(dirPath: string): void {
     // 同主 watcher：监听 'error' 防止运行时异常拖死主进程。
     // 附加目录通常是用户外接的项目目录，断电/挂载/权限变化更易触发。
     w.on('error', (err) => {
-      console.error('[附加目录监听] 运行时错误，移除监听器:', dirPath, err)
+      console.error('[附加目录监听] 运行时错误，移除监听器:', normalizedDir, err)
       try { w.close() } catch { /* 已关闭 */ }
-      attachedWatchers.delete(dirPath)
+      attachedWatchers.delete(normalizedDir)
     })
 
-    attachedWatchers.set(dirPath, w)
-    console.log('[附加目录监听] 已启动:', dirPath)
+    attachedWatchers.set(normalizedDir, w)
+    console.log('[附加目录监听] 已启动:', normalizedDir)
   } catch (error) {
-    console.error('[附加目录监听] 启动失败:', dirPath, error)
+    console.error('[附加目录监听] 启动失败:', normalizedDir, error)
   }
 }
 
@@ -487,10 +509,12 @@ export function watchAttachedDirectory(dirPath: string): void {
  * 停止监听附加目录
  */
 export function unwatchAttachedDirectory(dirPath: string): void {
-  const w = attachedWatchers.get(dirPath)
+  const normalizedDir = normalizeWatchDir(dirPath)
+  const w = attachedWatchers.get(normalizedDir) ?? attachedWatchers.get(dirPath)
   if (w) {
     w.close()
+    attachedWatchers.delete(normalizedDir)
     attachedWatchers.delete(dirPath)
-    console.log('[附加目录监听] 已停止:', dirPath)
+    console.log('[附加目录监听] 已停止:', normalizedDir)
   }
 }

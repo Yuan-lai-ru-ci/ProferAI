@@ -21,15 +21,18 @@ export class CoreDelegationService implements DelegationToolOperations {
   private failure?: unknown
   constructor(private readonly config: CoreConfig, private readonly store: CoreDelegationStore, private readonly ledger: AgentRunLedger) {}
 
-  bindRuntime(runtime: CoreAgentRuntime): void {
+  /** `deferRecovery`：一次性可编程实例不收敛旧委派记录（不改无关历史）；订阅仍在，以支撑本轮真实委派。 */
+  bindRuntime(runtime: CoreAgentRuntime, options: { deferRecovery?: boolean } = {}): void {
     this.runtime = runtime
-    // 启动对账只收敛旧运行，不重放上一轮工具。
-    for (const record of this.records()) {
-      if (record.status !== 'running') continue
-      const run = this.ledger.findByTrigger(record.triggerId)
-      const status = run?.status === 'completed' ? 'completed' : run?.status === 'failed' ? 'failed'
-        : run?.status === 'stopped' && record.cancelRequested ? 'cancelled' : 'interrupted'
-      this.finish(record, status, run?.failureReason ?? (status === 'interrupted' ? 'Core重启，旧运行未确认；未自动重放' : undefined), record.resultSummary, run?.id, false)
+    if (options.deferRecovery !== true) {
+      // 启动对账只收敛旧运行，不重放上一轮工具。
+      for (const record of this.records()) {
+        if (record.status !== 'running') continue
+        const run = this.ledger.findByTrigger(record.triggerId)
+        const status = run?.status === 'completed' ? 'completed' : run?.status === 'failed' ? 'failed'
+          : run?.status === 'stopped' && record.cancelRequested ? 'cancelled' : 'interrupted'
+        this.finish(record, status, run?.failureReason ?? (status === 'interrupted' ? 'Core重启，旧运行未确认；未自动重放' : undefined), record.resultSummary, run?.id, false)
+      }
     }
     this.unsubscribe = runtime.subscribe(event => {
       try { this.observe(event) }

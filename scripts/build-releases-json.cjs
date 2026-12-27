@@ -21,7 +21,7 @@
  *   PROFER_UPDATE_LEGACY_SSH_HOST / _USER / _PORT / PROFER_UPDATE_LEGACY_DIR  旧机
  *   PROFER_UPDATE_SKIP_LEGACY=1                                       只写新机
  */
-const { execSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -98,33 +98,38 @@ function toClientRelease(release) {
   };
 }
 
-function fetchReleases() {
-  // gh release list 支持的 JSON 字段集比 gh release view 窄（无 id/url/body）。
-  const json = execSync(
-    `gh release list --repo ${GH_REPO} --limit ${LIMIT} --json tagName,name,isDraft,isPrerelease,createdAt,publishedAt`,
-    { cwd: ROOT, encoding: 'utf8' },
-  );
-  const listed = JSON.parse(json).filter((release) => !release.isDraft);
-  // gh release list 不返回 body，逐条取详情；已发布的 Release 数量有限，成本可接受。
-  return listed.map((item) => {
-    const detail = JSON.parse(
-      execSync(`gh release view ${item.tagName} --repo ${GH_REPO} --json id,tagName,name,body,isDraft,isPrerelease,createdAt,publishedAt,url`, {
-        cwd: ROOT,
-        encoding: 'utf8',
-      }),
-    );
-    return toClientRelease({
-      id: detail.id,
-      tag_name: detail.tagName,
-      name: detail.name,
-      body: detail.body,
-      draft: detail.isDraft,
-      prerelease: detail.isPrerelease,
-      created_at: detail.createdAt,
-      published_at: detail.publishedAt,
-      html_url: detail.url,
-    });
-  }).sort((a, b) => String(b.published_at).localeCompare(String(a.published_at)));
+// 与 gh release list 同用 GraphQL 的创建时间顺序与节点 ID；每页同时取正文。
+// REST 会把部分旧草稿排进首 100 条，实测会漏掉两个已发布版本。
+function readPage(cursor, size) {
+  const query = `query($size:Int!, $cursor:String) {
+    repository(owner:"Yuan-lai-ru-ci", name:"ProferAI") {
+      releases(first:$size, after:$cursor, orderBy:{field:CREATED_AT,direction:DESC}) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id tag_name:tagName name body:description draft:isDraft prerelease:isPrerelease
+          created_at:createdAt published_at:publishedAt html_url:url }
+      }
+    }
+  }`;
+  const args = ['api', 'graphql', '-f', `query=${query}`, '-F', `size=${size}`];
+  if (cursor) args.push('-f', `cursor=${cursor}`);
+  return JSON.parse(execFileSync('gh', args, {
+    cwd: ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 45_000,
+  })).data.repository.releases;
+}
+
+function fetchReleases(limit = LIMIT, pageOf = readPage) {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('--limit 必须为正整数');
+  const listed = [];
+  let cursor;
+  while (listed.length < limit) {
+    const { nodes, pageInfo } = pageOf(cursor, Math.min(100, limit - listed.length));
+    listed.push(...nodes);
+    if (!pageInfo.hasNextPage) break;
+    if (!pageInfo.endCursor || pageInfo.endCursor === cursor) throw new Error('版本历史分页未推进');
+    cursor = pageInfo.endCursor;
+  }
+  return listed.filter(item => !item.draft).map(toClientRelease)
+    .sort((a, b) => String(b.published_at).localeCompare(String(a.published_at)));
 }
 
 function uploadTo(target, localFile) {
@@ -157,7 +162,8 @@ function verify(target) {
   console.log(`  ${target.label} 校验通过: ${url.split('?')[0]} 200（${localSize} bytes）`);
 }
 
-(async () => {
+module.exports = { fetchReleases };
+if (require.main === module) (async () => {
   if (!VERIFY_ONLY) {
     console.log(`=== 生成 ${FILE_NAME}（来源 ${GH_REPO}）===`);
     const releases = fetchReleases();

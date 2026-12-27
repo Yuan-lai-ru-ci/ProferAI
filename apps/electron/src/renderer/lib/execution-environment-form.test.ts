@@ -18,5 +18,5 @@ test('文件夹行解析去重与格式化', () => {
 })
 
 test('类型标签只暴露用户语言', () => {
-  expect(ENVIRONMENT_KIND_LABELS).toEqual({ local: '这台电脑', paired: '已配对内核', ssh: 'SSH 主机' })
+  expect(ENVIRONMENT_KIND_LABELS).toEqual({ local: '这台电脑', paired: '已配对设备', ssh: 'SSH 主机' })
 })

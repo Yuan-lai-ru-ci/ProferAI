@@ -4,7 +4,7 @@
  */
 import { register } from '../registry'
 import { resolveSession } from '../sessions'
-import { emitJson, emitText, errorLine, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
+import { cliStyle, emitJson, emitText, errorLine, info, shouldColor, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
 import { readSessionMessages } from '@profer/session-core/node'
 import { groupIntoTurns, toTranscript, outline, formatOutlineLine, selectTurns } from '@profer/session-core'
 import { numFlag } from '../args'
@@ -35,7 +35,20 @@ register({
       emitJson(entries)
       return EXIT_OK
     }
-    for (const e of entries) emitText(formatOutlineLine(e))
+    if (!entries.length) {
+      info('（会话为空）')
+      return EXIT_OK
+    }
+    for (const e of entries) {
+      if (!shouldColor(process.stdout)) {
+        emitText(formatOutlineLine(e))
+        continue
+      }
+      const roleLabel = e.role === 'user' ? cliStyle.magenta('用户') : e.role === 'assistant' ? cliStyle.accent('助手') : cliStyle.yellow('系统')
+      const preview = e.preview ? ` ${cliStyle.gray('·')} ${e.preview.replace(/\s+/g, ' ').slice(0, 80)}` : ''
+      const tools = e.tools ? ` ${cliStyle.gray('·')} ${cliStyle.cyan(`[${e.tools}]`)}` : ''
+      emitText(`${cliStyle.cyan(`#${e.index}`)} ${roleLabel}${preview}${tools} ${cliStyle.dim(`(~${e.tokens}t)`)}`)
+    }
     return EXIT_OK
   },
 })

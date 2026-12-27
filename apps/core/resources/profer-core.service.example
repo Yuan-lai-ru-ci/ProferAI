@@ -11,6 +11,12 @@ EnvironmentFile=%h/.config/profer-core-beta/core.env
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
+# 边缘主机（1-4GB RAM / 2 核）建议按实际容量取消注释并调整资源边界：
+# MemoryHigh=512M
+# MemoryMax=768M
+# CPUQuota=150%
+# TasksMax=256
+# OOMScoreAdjust=200
 
 [Install]
 WantedBy=default.target

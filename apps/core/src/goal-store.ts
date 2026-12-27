@@ -8,9 +8,10 @@ import type { AgentGoalState, AgentGoalIterationResult } from '@profer/shared'
 /** Core私有路径适配；Goal schema/迁移/历史验证复用既有store。 */
 export class CoreGoalStore {
   constructor(private readonly path: string) {}
-  load(): AgentGoalState[] {
+  load(options: { readOnly?: boolean } = {}): AgentGoalState[] {
     const states = loadGoalStates(this.path)
-    if (existsSync(this.path)) saveGoalStates(this.path, states)
+    // 只读加载用于一次性可编程实例：不代其他实例做归一化回写。
+    if (!options.readOnly && existsSync(this.path)) saveGoalStates(this.path, states)
     return states
   }
   save(states: AgentGoalState[]): void { saveGoalStates(this.path, states) }

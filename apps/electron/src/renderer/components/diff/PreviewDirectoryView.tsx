@@ -107,7 +107,7 @@ export function PreviewDirectoryView({ filePath, sessionId, basePaths }: Preview
           {loading ? '读取中' : `${entries.length} 项`}
         </span>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto scrollbar-thin">
+      <div className="min-h-0 flex-1 overflow-auto">
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-[12px] text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" />

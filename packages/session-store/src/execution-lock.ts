@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, readFileSync, writeFileSync, rmdirSync, unlinkSync, statSync, renameSync, openSync, fstatSync, closeSync, constants } from 'node:fs'
+import { existsSync, readdirSync, mkdirSync, realpathSync, readFileSync, writeFileSync, rmdirSync, unlinkSync, statSync, renameSync, openSync, fstatSync, closeSync, constants } from 'node:fs'
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -26,6 +26,37 @@ export async function acquireLocalCoreOwner(configDir: string, options: LocalCor
 
 const EXECUTION_LOCK = '.core-execution-lock'
 
+// 独立 SDK 之间允许并行。仅旧 Core / Desktop 仍要求独占，双方先登记再检查对方，
+// 避免两种不兼容的索引写入策略同时进入；异常退出的进程记录按 PID 回收。
+const SDK_WRITERS = '.sdk-writers'
+function hasIndependentWriters(dir: string): boolean {
+  const folder = join(dir, SDK_WRITERS)
+  if (!existsSync(folder)) return false
+  for (const name of readdirSync(folder)) {
+    const match = /^(\d+)-[a-f0-9-]+$/.exec(name)
+    if (!match) continue
+    try { process.kill(Number(match[1]), 0); return true }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+    try { unlinkSync(join(folder, name)) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+  return false
+}
+
+export function registerIndependentWriter(configDir: string): () => void {
+  const folder = join(configDir, SDK_WRITERS)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const core = join(configDir, EXECUTION_LOCK)
+  if (existsSync(core)) acquireCoreExecutionLock(configDir)() // 复用现有死进程回收逻辑
+  const marker = join(folder, `${process.pid}-${randomUUID()}`)
+  writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+  const release = () => unlinkSync(marker)
+  if (existsSync(core)) {
+    release()
+    throw new Error('同一配置根已有 Core 执行进程')
+  }
+  return release
+}
+
 /** Core 与旧桌面 writer 共用同一协议；只读宿主不获取此锁。 */
 export function acquireCoreExecutionLock(configDir: string): () => void {
   mkdirSync(configDir, { recursive: true, mode: 0o700 })
@@ -52,7 +83,10 @@ export function acquireCoreExecutionLock(configDir: string): () => void {
       try { rmdirSync(directory) } catch { continue }
       continue
     }
-    try { writeFileSync(owner, String(process.pid), { flag: 'wx', mode: 0o600 }) }
+    try {
+      if (hasIndependentWriters(configDir)) throw new Error('同一配置根已有独立 SDK 在运行，无法启动独占 Core')
+      writeFileSync(owner, String(process.pid), { flag: 'wx', mode: 0o600 })
+    }
     catch (error) { try { rmdirSync(directory) } catch {} ; throw error }
     let released = false
     return () => {

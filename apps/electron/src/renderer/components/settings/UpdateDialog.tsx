@@ -168,7 +168,7 @@ export function UpdateDialog(): React.ReactElement | null {
 
         {/* 更新内容（仅在非下载阶段显示） */}
         {!isDownloading && (notes || updateStatus.releaseNotes) && (
-          <div className="max-h-64 overflow-y-auto rounded-md border p-3 prose dark:prose-invert max-w-none text-xs prose-sm prose-p:my-1.5 prose-p:leading-[1.6] prose-li:leading-[1.6] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+          <div className="max-h-64 overflow-y-auto rounded-md border border-surface-border/70 p-3 prose prose-theme max-w-none text-xs prose-p:my-1.5 prose-p:leading-[1.6] prose-li:leading-[1.6] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
             <Markdown remarkPlugins={[remarkGfm]}>
               {notes || updateStatus.releaseNotes || ''}
             </Markdown>

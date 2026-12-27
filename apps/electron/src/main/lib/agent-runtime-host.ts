@@ -34,7 +34,7 @@ import { getEffectiveWorkspaceMcpConfig, getWorkspaceSkills, getAgentWorkspace, 
 import { prepareRuntimeSkillsSafe } from './global-skill-manager'
 import { buildPiMcpTools, mcpToolName } from './adapters/pi-mcp-tools'
 import { canInstallSkin, buildSkillRuntimeOptions, prepareAgentSkillRouting } from './skill-runtime-routing'
-import { buildSkillCatalog } from './skill-routing'
+import { buildSkillCatalog, routeSkillsForTask } from './skill-routing'
 import { collectAttachedDirectories, collectProductArtifactDirectories } from './agent-directory-utils'
 import { agentSessionVisualizationsDir } from './config-paths'
 import { agentFilePreviewSessionManager } from './agent-file-preview-session'
@@ -289,6 +289,10 @@ function markRuntimeRunFinished(sessionId: string, runId?: string): void {
 /** 该 session 当前是否有 runtime 运行在本宿主上。 */
 export function isRuntimeRunActive(sessionId: string): boolean {
   return activeRuntimeRuns.has(sessionId)
+}
+
+export function getActiveRuntimeRunId(sessionId: string): string | undefined {
+  return activeRuntimeRuns.get(sessionId)
 }
 
 export function getAgentRuntimeRunFacts(sessionId: string): AgentRuntimeRunFacts | undefined {
@@ -682,7 +686,7 @@ function resolveExternalStatePaths(
 export async function finalizeRuntimeResourcePreparation(
   input: Parameters<NonNullable<AgentRuntimePorts['queryPreparation']>['prepare']>[0],
   prepared: AgentRuntimePreparedContext,
-): Promise<AgentRuntimePreparedContext> {
+): Promise<AgentRuntimePreparedContext & { taskSkills?: string }> {
   const snapshot = agentRuntimePolicyRuns.getForRun(input.sessionId)
   // Product entries require a snapshot. Never infer permission from a prefilled manifest.
   if (!snapshot) return { ...prepared, skills: [], plugins: [], mcpServers: {}, tools: [], resources: { ...prepared.resources, skills: [], mcpResources: [], skillCatalog: '' } }
@@ -719,11 +723,16 @@ export async function finalizeRuntimeResourcePreparation(
     toolNames: buildPiSkillToolNames(toolNames.map(name => ({ name })), snapshot.policy),
   })
   const skillOptions = buildSkillRuntimeOptions(routing, input.runtime)
+  // 复用这一轮最终的工具/预设快照。路由正文只进请求，不写入用户消息或系统缓存。
+  const mentioned = input.providerInput?.mentionedSkills
+  const taskSkills = input.prompt.trim() === '/compact' || input.metadata?.promptMode === 'light' ? ''
+    : routeSkillsForTask(routing.snapshot, { userMessage: input.prompt, mentionedSkills: Array.isArray(mentioned) ? mentioned.filter(s => typeof s === 'string') : undefined }).prompt
   const executableNames = input.runtime === 'pi'
     ? Object.keys(external).filter(name => piTools.some(tool => tool.name.startsWith(mcpToolName(name, '').replace(/unnamed$/, ''))))
     : Object.keys(servers)
   return {
     ...prepared,
+    ...(taskSkills && { taskSkills }),
     skills: skillOptions.skills,
     plugins: skillOptions.plugins,
     mcpServers: input.runtime === 'pi' ? {} : servers,
@@ -1068,15 +1077,15 @@ export function createElectronAgentHost(options: ElectronAgentHostOptions = {}):
   const defaultPreparation = createElectronQueryPreparationPort(preparationPorts)
   const queryPreparation: NonNullable<AgentRuntimePorts['queryPreparation']> = options.queryPreparation ?? {
     async prepare(input, signal) {
-      const prepared = await finalizeRuntimeResourcePreparation(input, await prepareWithScopedPermissions(input, signal))
+      const { taskSkills, ...prepared } = await finalizeRuntimeResourcePreparation(input, await prepareWithScopedPermissions(input, signal))
       // 本轮用户消息侧 prompt（动态上下文 / `@` 引用 / 运行来源 / 历史回填）。
       // 写在准备阶段：动态上下文要用实际加载的 MCP 名单，历史回填要知道本轮消息尚未落盘。
       return {
         ...prepared,
-        prompt: buildRuntimeTurnUserPrompt(input, {
+        prompt: [taskSkills, buildRuntimeTurnUserPrompt(input, {
           mcpServerNames: (prepared.resources?.mcpResources ?? []).flatMap(resource => resource && typeof resource === 'object' && 'name' in resource && typeof resource.name === 'string' ? [resource.name] : []),
           hasResume: Boolean(input.runtimeSessionId),
-        }),
+        })].filter(Boolean).join('\n\n'),
       }
     },
   }
@@ -1093,6 +1102,15 @@ export function createElectronAgentHost(options: ElectronAgentHostOptions = {}):
         const waiting = (requestId: string) => {
           lifecycle.wait(requestId)
           requests.add(requestId)
+        }
+        // 终端是有人值守的入口；即使工具权限为全自动，问答也必须真正暂停。
+        if (input.metadata?.terminalInteractive && toolName === 'AskUserQuestion' && permissions.handleAskUserQuestion && config.sendAskUserRequest) {
+          try {
+            return await permissions.handleAskUserQuestion({ sessionId: input.sessionId, toolInput, signal: toolOptions.signal,
+              sendToRenderer: request => { waiting(request.requestId); config.sendAskUserRequest!(request) } })
+          } finally {
+            if (!toolOptions.signal.aborted) for (const id of requests) lifecycle.resume(id)
+          }
         }
         const callback = permissions.createCanUseTool!({
           ...config,

@@ -226,7 +226,7 @@ function SkillDetailBody({
           加载中...
         </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="flex flex-col gap-4 p-5">
             {/* 元数据 */}
             <div className="space-y-2">
@@ -404,7 +404,7 @@ function SkillDetailBody({
                           placeholder="输入 Skill 说明内容（支持 Markdown）..."
                         />
                       ) : (
-                        <div className="prose prose-sm dark:prose-invert max-w-none">
+                        <div className="prose prose-theme prose-sm max-w-none">
                           <Markdown remarkPlugins={[remarkGfm]}>
                             {body || "暂无说明内容"}
                           </Markdown>

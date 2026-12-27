@@ -244,15 +244,104 @@ export function whenSkinCssApplied(skinId: string | null): Promise<void> {
   return skinCssInFlight?.skinId === skinId ? skinCssInFlight.promise : Promise.resolve()
 }
 
+const THEME_SWITCHING_CLASS = 'profer-switching-theme'
+let themeSwitchingToken = 0
+
+interface PendingSkinTarget {
+  skinClass: string
+  isDark: boolean
+}
+
+function scheduleClearThemeSwitching(html: HTMLElement, token: number): void {
+  const clear = (): void => {
+    if (token !== themeSwitchingToken) return
+    html.classList.remove(THEME_SWITCHING_CLASS)
+  }
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(clear)
+    })
+    return
+  }
+  setTimeout(clear, 32)
+}
+
+/**
+ * 原子提交主题 DOM 变更：在同一个 JS turn 里冻结 transition、替换/移除 skin-css
+ * 并切换 html classList，强制刷新样式后再在下一帧恢复 transition，避免半新半旧的撕裂帧。
+ */
+function commitThemeDomAtomic(
+  targetSkinClass: string | null,
+  targetStyleClass: string | null,
+  targetIsDark: boolean,
+  cssAction?: () => void,
+): void {
+  const html = document.documentElement
+  const currentIsDark = html.classList.contains('dark')
+  const currentStyleClass = Array.from(html.classList).find((c) => c.startsWith('theme-')) ?? null
+  const currentSkinClass = Array.from(html.classList).find((c) => c.startsWith('skin-')) ?? null
+
+  if (
+    !cssAction
+    && currentIsDark === targetIsDark
+    && currentStyleClass === targetStyleClass
+    && currentSkinClass === targetSkinClass
+  ) {
+    return
+  }
+
+  const token = ++themeSwitchingToken
+  html.classList.add(THEME_SWITCHING_CLASS)
+
+  cssAction?.()
+
+  if (currentStyleClass !== targetStyleClass) {
+    if (currentStyleClass) html.classList.remove(currentStyleClass)
+    if (targetStyleClass) html.classList.add(targetStyleClass)
+  }
+  if (currentSkinClass !== targetSkinClass) {
+    if (currentSkinClass) html.classList.remove(currentSkinClass)
+    if (targetSkinClass) html.classList.add(targetSkinClass)
+  }
+  if (currentIsDark !== targetIsDark) html.classList.toggle('dark', targetIsDark)
+
+  // 立即 flush，确保 Chromium 在 transition 被禁用时完成整帧样式计算。
+  if (typeof html.offsetHeight === 'number') {
+    void html.offsetHeight
+  }
+  scheduleClearThemeSwitching(html, token)
+}
+
+function writeSkinStyleElement(id: string, css: string): void {
+  let style = document.getElementById(SKIN_STYLE_ID) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = SKIN_STYLE_ID
+    document.head.appendChild(style)
+  }
+  style.dataset.skinId = id
+  style.textContent = css
+}
+
+function hasAppliedSkinCss(id: string): boolean {
+  const existing = document.getElementById(SKIN_STYLE_ID) as HTMLStyleElement | null
+  return Boolean(existing && existing.dataset.skinId === id && existing.textContent)
+}
+
 /**
  * 注入皮肤 CSS 到 <style id="skin-css">。
  * 幂等（默认）：style 元素已归属当前皮肤（data-skin-id）且有内容时直接短路，
  * 避免重复 IPC + style.textContent 赋值触发的全文档样式重算（P0）。
- * 归属判断不依赖“调用先于 class 切换”的隐式顺序，切换皮肤时必然重新拉取。
+ * 传入 target 时会在 CSS 到位后再与 html classList 同步提交，消除异步切换闪烁。
  * force=true 用于手动刷新皮肤库后强制重注入。
  */
-function applySkinCss(id: string, force = false): Promise<void> {
-  const promise = injectSkinCss(id, force).finally(() => {
+function applySkinCss(id: string, force = false, target?: PendingSkinTarget): Promise<void> {
+  // AppearanceSettings 与 main.tsx effect 可能在同一轮切换里连续调用两次；
+  // 同 id 的非强制拉取复用在途 Promise，避免取消前一次 IPC 引发额外等待。
+  if (!force && skinCssInFlight?.skinId === id) {
+    return skinCssInFlight.promise
+  }
+  const promise = injectSkinCss(id, force, target).finally(() => {
     if (skinCssInFlight?.promise === promise) skinCssInFlight = null
     getDefaultStore().set(skinCssAppliedRevisionAtom, (revision) => revision + 1)
   })
@@ -260,28 +349,32 @@ function applySkinCss(id: string, force = false): Promise<void> {
   return promise
 }
 
-async function injectSkinCss(id: string, force: boolean): Promise<void> {
+async function injectSkinCss(id: string, force: boolean, target?: PendingSkinTarget): Promise<void> {
   const html = document.documentElement
   // 代数自增必须早于"已归属则短路"：快速 A→B→A 时，A 的短路若不自增代数，
   // 更早发起、后返回的 B 注入就会被当成最新结果写进 DOM，app 留在 A 而 CSS 变成 B。
   const generation = ++skinCssGeneration
-  if (!force) {
-    const existing = document.getElementById(SKIN_STYLE_ID) as HTMLStyleElement | null
-    if (existing && existing.dataset.skinId === id && existing.textContent) return
+  if (!force && hasAppliedSkinCss(id)) {
+    if (target) commitThemeDomAtomic(target.skinClass, null, target.isDark)
+    return
   }
   const css = await window.electronAPI.getSkinCss(id).catch(() => null)
-  // 注入期间又发起了新的切换，丢弃本次结果（class 已切换为更新的皮肤）
+  // 注入期间又发起了新的切换，丢弃本次结果，避免旧皮肤 CSS 覆盖新主题。
   if (generation !== skinCssGeneration) return
   if (!css) {
-    // 注入失败（文件损坏/审计未通过/IPC 失败）：摘掉 skin-* class 回退默认主题，
-    // 避免“有 class 无样式”半状态
+    // 注入失败（文件损坏/审计未通过/IPC 失败）：若该皮肤 class 已挂在 html 上则摘掉回退，
+    // 若是切换到新皮肤尚未提交 class，则保持原皮肤不变。
     if (html.classList.contains(`skin-${id}`)) html.classList.remove(`skin-${id}`)
     return
   }
-  let style = document.getElementById(SKIN_STYLE_ID) as HTMLStyleElement | null
-  if (!style) { style = document.createElement('style'); style.id = SKIN_STYLE_ID; document.head.appendChild(style) }
-  style.dataset.skinId = id
-  style.textContent = css
+  if (target) {
+    commitThemeDomAtomic(target.skinClass, null, target.isDark, () => writeSkinStyleElement(id, css))
+    return
+  }
+  const currentIsDark = html.classList.contains('dark')
+  const currentStyleClass = Array.from(html.classList).find((c) => c.startsWith('theme-')) ?? null
+  const currentSkinClass = Array.from(html.classList).find((c) => c.startsWith('skin-')) ?? null
+  commitThemeDomAtomic(currentSkinClass, currentStyleClass, currentIsDark, () => writeSkinStyleElement(id, css))
 }
 export async function refreshSkinRegistry(currentStyle?: ThemeStyle): Promise<SkinInfo[]> {
   const skins = await loadSkins(true)
@@ -334,7 +427,17 @@ export function applyThemeToDOM(themeMode: ThemeMode, themeStyle: ThemeStyle = '
       targetIsDark = skin.tone === 'dark'
       // 持久化 tone，供下次启动时 index.html 首帧防闪烁脚本推断 dark 类
       cacheSkinTone(skin.tone)
-      void applySkinCss(themeStyle)
+      // 关键：目标皮肤 CSS 尚未写入 DOM 时，先保留当前皮肤的 class 与 dark 状态，
+      // 等 IPC 返回后再在同一个 JS turn 里原子替换 style 与 classList，杜绝半黑半白撕裂帧。
+      if (!hasAppliedSkinCss(themeStyle)) {
+        void applySkinCss(themeStyle, false, { skinClass: targetSkinClass, isDark: targetIsDark })
+        return
+      }
+      // CSS 已在 DOM 中（如快速 A→B→A 切回）：递增代数取消任何更早的在途 B 拉取。
+      skinCssGeneration += 1
+      skinCssInFlight = null
+      commitThemeDomAtomic(targetSkinClass, targetStyleClass, targetIsDark)
+      return
     } else if (skinsCache === null) {
       // 注册表尚未就绪（IPC 未返回）：沿用首帧脚本的 tone 缓存保持 DOM 状态不变，
       // 否则会把首帧防闪烁设置的 skin-*/dark 类重置掉，造成“默认色→皮肤色”二段闪变。
@@ -342,10 +445,18 @@ export function applyThemeToDOM(themeMode: ThemeMode, themeStyle: ThemeStyle = '
       const cachedTone = getCachedSkinTone()
       targetSkinClass = `skin-${themeStyle}`
       targetIsDark = (cachedTone ?? inferSkinToneFromStyle(themeStyle)) === 'dark'
+      commitThemeDomAtomic(targetSkinClass, targetStyleClass, targetIsDark)
+      return
     } else {
       // 注册表已就绪但皮肤不存在（被删除/目录被移除）：按统一启发式回落基础明暗。
       // initializeTheme 会在启动时检测并自动回退默认主题，此分支只是兜底。
+      skinCssGeneration += 1
+      skinCssInFlight = null
       targetIsDark = inferSkinToneFromStyle(themeStyle) === 'dark'
+      commitThemeDomAtomic(null, null, targetIsDark, () => {
+        document.getElementById(SKIN_STYLE_ID)?.remove()
+      })
+      return
     }
   } else if (themeMode === 'system') {
     targetIsDark = systemIsDark
@@ -353,31 +464,16 @@ export function applyThemeToDOM(themeMode: ThemeMode, themeStyle: ThemeStyle = '
     targetIsDark = themeMode === 'dark'
   }
 
-  // 读取当前状态
-  const currentIsDark = html.classList.contains('dark')
-  const currentStyleClass = Array.from(html.classList).find((c) => c.startsWith('theme-')) ?? null
-  const currentSkinClass = Array.from(html.classList).find((c) => c.startsWith('skin-')) ?? null
-
-  // 与目标一致 → 直接跳过，避免触发 CSS 重新级联
-  if (currentIsDark === targetIsDark && currentStyleClass === targetStyleClass && currentSkinClass === targetSkinClass) {
-    return
-  }
-
-  // 只修改确实需要变的 class
-  if (currentStyleClass !== targetStyleClass) {
-    if (currentStyleClass) {
-      html.classList.remove(currentStyleClass)
-    }
-    if (targetStyleClass) {
-      html.classList.add(targetStyleClass)
-    }
-  }
-  if (currentSkinClass !== targetSkinClass) {
-    if (currentSkinClass) html.classList.remove(currentSkinClass)
-    if (targetSkinClass) html.classList.add(targetSkinClass)
-    else document.getElementById(SKIN_STYLE_ID)?.remove()
-  }
-  if (currentIsDark !== targetIsDark) html.classList.toggle('dark', targetIsDark)
+  // 切回默认亮/暗主题：取消任何未完成的皮肤 CSS 拉取，并原子移除 skin-css 与 skin-* class。
+  skinCssGeneration += 1
+  skinCssInFlight = null
+  const styleEl = document.getElementById(SKIN_STYLE_ID)
+  commitThemeDomAtomic(
+    targetSkinClass,
+    targetStyleClass,
+    targetIsDark,
+    styleEl ? () => styleEl.remove() : undefined,
+  )
 }
 
 /**

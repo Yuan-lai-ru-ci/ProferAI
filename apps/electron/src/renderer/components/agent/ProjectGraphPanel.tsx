@@ -43,6 +43,7 @@ const breatheStyle = `
   50% { box-shadow: 0 0 10px hsl(var(--info) / 0.14), 0 0 20px hsl(var(--info) / 0.05); }
 }
 .animate-breathe { animation: breathe 4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .animate-breathe { animation: none; } }
 `
 let styleInjected = false
 function injectBreatheStyle() {

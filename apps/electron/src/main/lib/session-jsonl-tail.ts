@@ -15,7 +15,7 @@
  *
  * 行号从 0 开始，按文件顺序递增，只统计非空行。
  */
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
 
 /** 倒读块大小（字节）；与 agent-context-usage-store 的 reverseLines 保持一致。 */
 export const JSONL_TAIL_CHUNK_BYTES = 64 * 1024
@@ -38,7 +38,7 @@ export function isNonEmptyJsonlLine(line: string): boolean {
 export function countJsonlNonEmptyLines(filePath: string): number {
   const fd = openSync(filePath, 'r')
   try {
-    const size = statSync(filePath).size
+    const size = fstatSync(fd).size
     if (size <= 0) return 0
     const buffer = Buffer.allocUnsafe(JSONL_TAIL_CHUNK_BYTES)
     let total = 0

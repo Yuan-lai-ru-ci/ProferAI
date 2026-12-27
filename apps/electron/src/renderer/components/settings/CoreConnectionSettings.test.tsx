@@ -45,17 +45,25 @@ describe('Core 设备共享与邀请', () => {
     await expect(connectCoreInvitation(api, 'expired')).rejects.toThrow('邀请已过期')
   })
 
+  test('读取设备状态失败只提示一次，仍可输入邀请并配对', () => {
+    const html = renderToStaticMarkup(<CoreConnectionView busy={false} error="读取失败" invitationText="draft" onInvitationTextChange={() => {}} onAction={() => {}} />)
+    expect(html.match(/读取失败/g)).toHaveLength(1)
+    expect(html).not.toContain('正在读取设备共享状态')
+    expect(html).toContain('配对并使用')
+    expect(html).not.toContain('disabled=""')
+  })
+
   test('本机直跑不提供共享控件；owner Core 显示允许连接、邀请与设备授权', () => {
     const props = { busy: false, invitationText: 'draft', onInvitationTextChange: () => {}, onAction: () => {} }
     const local = renderToStaticMarkup(<CoreConnectionView {...props} state={{ ...state, localDesktop: true, manageable: false }} />)
     expect(local).toContain('本机由桌面直接运行，不提供设备共享')
-    for (const text of ['允许连接', '生成邀请', '已授权访问该 Core']) expect(local).not.toContain(text)
+    for (const text of ['允许连接', '生成邀请', '已授权的设备']) expect(local).not.toContain(text)
     expect(local).toContain('输入邀请 Token')
 
     const owner = renderToStaticMarkup(<CoreConnectionView {...props} state={{ ...state, sharing: true, bindings: [{ id: 'b', name: '手机', createdAt: 1 }] }} />)
     expect(owner).toContain('允许连接')
     expect(owner).toContain('生成邀请')
-    expect(owner).toContain('已授权访问该 Core')
+    expect(owner).toContain('已授权的设备')
     expect(owner).toContain('撤销 手机 的授权')
     expect(owner).toContain('输入邀请 Token')
     expect(owner).toContain('Token 不提供公网中继')

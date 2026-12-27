@@ -56,7 +56,7 @@ const SUPPORT_PACKAGES = ['typescript', '@types']
  */
 const WORKSPACE_SUPPORT_SPECIFIERS = ['dompurify']
 
-const WORKSPACE_PACKAGES = ['shared', 'agent-fabric', 'agent-runtime', 'core', 'project-core', 'session-core', 'agent-provider-pi']
+const WORKSPACE_PACKAGES = ['shared', 'agent-fabric', 'agent-runtime', 'core', 'user-memory', 'project-core', 'session-core', 'agent-provider-pi']
 
 const ADAPTER_EXPORT = 'PiAgentAdapter'
 const RUNNER_PATH = 'test/minimal-pi-runner.ts'

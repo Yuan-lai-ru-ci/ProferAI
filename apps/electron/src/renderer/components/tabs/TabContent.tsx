@@ -62,13 +62,6 @@ function TabContentView({ tabId, surface = 'main' }: TabContentProps): React.Rea
   const tabs = useAtomValue(tabsAtom)
   const tab = tabs.find((t) => t.id === tabId)
 
-  // [FLASH-DEBUG] 监控 tab 查找失败（说明 tabId 指向了不存在的标签）
-  React.useEffect(() => {
-    if (!tab) {
-      console.warn(`[FLASH-DEBUG] TabContent: tab not found for tabId="${tabId}"`, { tabIds: tabs.map(t => t.id) })
-    }
-  }, [tab, tabId, tabs])
-
   if (!tab) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground text-sm">

@@ -1,4 +1,5 @@
 import { Button } from '@profer/ui/primitives/button'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { EmptyState as SharedEmptyState } from '@profer/ui/primitives/empty-state'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 /**
@@ -217,7 +218,13 @@ function Section({ title, automations, onEdit, onRefresh, variant, presetNames }
 
   const handleDelete = async (e: React.MouseEvent, a: Automation): Promise<void> => {
     e.stopPropagation()
-    if (!window.confirm(`确定要删除定时任务「${a.name}」吗？`)) return
+    const confirmed = await confirmAction({
+      title: `删除定时任务「${a.name}」？`,
+      description: '删除后该任务将不再执行，历史记录不会恢复。',
+      confirmLabel: '删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       await automationApi.deleteAutomation(a.id)
       await onRefresh()

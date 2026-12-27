@@ -39,7 +39,7 @@ describe('运行行临时阅图', () => {
 
   test('折叠状态只渲染最近两张，最新在前，计数只含本轮', () => {
     const html = render(5)
-    const row = html.slice(html.indexOf('Agent Running')).split('</button>')[0]!
+    const row = html.slice(html.indexOf('data-agent-running-indicator="true"')).split('</button>')[0]!
     expect(row).toContain(`${label}（5 张）`)
     expect(row.match(/iVBORw0KGgo\d/g)).toEqual(['iVBORw0KGgo3', 'iVBORw0KGgo4'])
   })
@@ -59,7 +59,7 @@ describe('运行行临时阅图', () => {
     const hidden = render(0, { liveMessages, runStartedAtFallback, hidden: true })
     for (const withoutPreview of [pending, hidden]) {
       expect(withoutPreview).toContain('streaming-current-step')
-      expect(withoutPreview).toContain('Agent Running')
+      expect(withoutPreview).toContain('data-agent-running-indicator="true"')
       expect(withoutPreview).not.toContain('agent-running-with-images')
       expect(withoutPreview).not.toContain('agent-image-stack')
     }

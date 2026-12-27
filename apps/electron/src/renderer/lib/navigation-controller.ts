@@ -42,6 +42,13 @@ export function hasOpenAlertDialog(doc: Pick<Document, 'querySelector'>): boolea
   return doc.querySelector('[role="alertdialog"][data-state="open"]') !== null
 }
 
+/** 是否存在任意已打开的模态弹窗（含 Dialog、AlertDialog 与自建 role="dialog" 层）。 */
+export function hasOpenModalDialog(doc: Pick<Document, 'querySelector'>): boolean {
+  return doc.querySelector(
+    '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"]:not([data-state]), [role="alertdialog"]:not([data-state])',
+  ) !== null
+}
+
 export function createNavigationController(): NavigationController {
   const consumers = new Set<ConsumerEntry>()
   let sequence = 0

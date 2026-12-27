@@ -5,13 +5,13 @@
  */
 
 import * as React from 'react'
-import { useAtomValue } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { cn } from '@/lib/utils'
-import { ArrowUpRight, BriefcaseBusiness, Cpu, Image, Smartphone } from 'lucide-react'
+import { ArrowUpRight, BriefcaseBusiness, Image, Smartphone } from 'lucide-react'
 import { feishuBotStatesAtom } from '@/atoms/feishu-atoms'
 import { dingtalkBotStatesAtom } from '@/atoms/dingtalk-atoms'
 import { wechatBridgeStateAtom } from '@/atoms/wechat-atoms'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
+import { settingsTabAtom } from '@/atoms/settings-tab'
 import { pocketModeStatusAtom, pocketPairedDevicesAtom } from '@/atoms/pocket-atoms'
 import { FeishuSettings } from './FeishuSettings'
 import { DingTalkSettings } from './DingTalkSettings'
@@ -20,7 +20,6 @@ import { BotDefaultSettings } from './BotDefaultSettings'
 import { ProferLogoSettings } from './ProferLogoSettings'
 import { PocketModeSettings } from './PocketModeSettings'
 import { pocketServiceLabel } from '@/lib/pocket-mode-summary'
-import { RemoteCoreSettings } from './RemoteCoreSettings'
 import { ProfileAccessSettings } from './ProfileAccessSettings'
 import feishuLogo from '@/assets/bots/feishu.png'
 import dingtalkLogo from '@/assets/bots/dingding.png'
@@ -29,7 +28,7 @@ import proferModelLogo from '@/assets/models/profer.png'
 
 // ===== 类型 =====
 
-type BotPlatformId = 'feishu' | 'dingtalk' | 'wechat' | 'pocket' | 'core' | 'defaults' | 'logos'
+type BotPlatformId = 'feishu' | 'dingtalk' | 'wechat' | 'pocket' | 'defaults' | 'logos'
 
 interface BotPlatformDef {
   id: BotPlatformId
@@ -48,12 +47,6 @@ const PLATFORMS: readonly BotPlatformDef[] = [
     name: '移动端连接',
     icon: <Smartphone size={16} aria-hidden="true" />,
     iconTextClass: 'text-muted-foreground',
-  },
-  {
-    id: 'core',
-    name: '内核连接',
-    icon: <Cpu size={16} aria-hidden="true" />,
-    iconTextClass: 'text-primary',
   },
   {
     id: 'feishu',
@@ -103,7 +96,7 @@ function PlatformStatusDot({ platformId }: { platformId: BotPlatformId }): React
   const dingtalkBotStates = useAtomValue(dingtalkBotStatesAtom)
   const wechatState = useAtomValue(wechatBridgeStateAtom)
 
-  if (platformId === 'defaults' || platformId === 'logos' || platformId === 'pocket' || platformId === 'core') return null
+  if (platformId === 'defaults' || platformId === 'logos' || platformId === 'pocket') return null
 
   const statusMap: Record<string, string> = {
     feishu: getPlatformStatus(feishuBotStates),
@@ -148,7 +141,7 @@ function PlatformSidebarItem({
   /** 设备卡片的状态说明，例如当前内核名称、已配对设备数量。 */
   meta?: string
 }): React.ReactElement {
-  const isDevice = platform.id === 'pocket' || platform.id === 'core'
+  const isDevice = platform.id === 'pocket'
   const statusColor = BRIDGE_STATUS_COLORS[status as keyof typeof BRIDGE_STATUS_COLORS] ?? 'bg-muted-foreground/40'
   return (
     <button
@@ -193,7 +186,6 @@ function PlatformSidebarItem({
 /** 平台能力提示：不同平台的接入方式和能力边界差别很大，进面板先讲清楚 */
 const PLATFORM_CAPABILITY_NOTES: Record<BotPlatformId, string> = {
   pocket: '手机 / 平板连接本机 Profer：扫码配对，需同一局域网或自建公网入口。',
-  core: '桌面 Profer 连接已部署的远程内核，与手机连接本机的移动模式独立。',
   feishu: '扫码创建自建应用即可接入 · 支持多 Bot、群聊、会话绑定管理与会话镜像。',
   wechat: '扫码登录你的微信账号 · 单账号、仅单聊，不支持多 Bot 与群聊。',
   dingtalk: '需先在钉钉开放平台创建企业内部应用 · 支持多 Bot 与群聊。',
@@ -222,8 +214,6 @@ function renderPlatformPanel(id: BotPlatformId): React.ReactElement {
       return <div className="space-y-5">{note}<WeChatSettings /></div>
     case 'pocket':
       return <PocketModeSettings />
-    case 'core':
-      return <RemoteCoreSettings />
     case 'defaults':
       return <div className="space-y-5">{note}<BotDefaultSettings /></div>
     case 'logos':
@@ -235,11 +225,9 @@ function renderPlatformPanel(id: BotPlatformId): React.ReactElement {
 
 export function BotHubSettings(): React.ReactElement {
   const [selectedPlatform, setSelectedPlatform] = React.useState<BotPlatformId>('pocket')
-  const coreSnapshot = useAtomValue(coreTargetsAtom)
+  const setSettingsTab = useSetAtom(settingsTabAtom)
   const pocketStatus = useAtomValue(pocketModeStatusAtom)
   const pairedDevices = useAtomValue(pocketPairedDevicesAtom)
-  const currentCore = coreSnapshot.targets.find(target => target.id === coreSnapshot.currentId)
-  const remoteCoreCount = coreSnapshot.targets.filter(target => target.kind === 'remote').length
   const pocketStatusValue = !pocketStatus
     ? 'disconnected'
     : pocketStatus.error
@@ -252,19 +240,17 @@ export function BotHubSettings(): React.ReactElement {
     : !pocketStatus.enabled
       ? '未开启'
       : `${pocketServiceLabel(pocketStatus)}${pairedDevices ? ` · ${pairedDevices.length} 台已配对` : ''}`
-  const coreMeta = currentCore
-    ? `${currentCore.name} · ${currentCore.executionOwner === 'legacy' && currentCore.kind === 'local' ? '桌面直接运行' : currentCore.status === 'connected' ? '已连接' : currentCore.status === 'error' ? '连接异常' : '未连接'}${remoteCoreCount > 0 ? ` · ${remoteCoreCount} 个远程内核` : ''}`
-    : '正在读取内核状态'
-  const coreStatusValue = currentCore?.status ?? 'disconnected'
-
   return (
     <div className="min-w-0 space-y-6">
       {/* 档案访问密码放在非商业专属页（账户页是商业版独占），保证开源/未登录用户
           也能在配对 Core 设置过密码时解锁用户档案。组件自己按连接状态降级。 */}
       <ProfileAccessSettings />
       <nav className="space-y-3" aria-label="远程连接平台">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="设备与内核">
-          {PLATFORMS.filter(platform => platform.id === 'pocket' || platform.id === 'core').map(platform => <PlatformSidebarItem key={platform.id} platform={platform} isActive={selectedPlatform === platform.id} onClick={() => setSelectedPlatform(platform.id)} status={platform.id === 'pocket' ? pocketStatusValue : coreStatusValue} meta={platform.id === 'pocket' ? pocketMeta : coreMeta} />)}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="设备与连接">
+          {PLATFORMS.filter(platform => platform.id === 'pocket').map(platform => <PlatformSidebarItem key={platform.id} platform={platform} isActive={selectedPlatform === platform.id} onClick={() => setSelectedPlatform(platform.id)} status={pocketStatusValue} meta={pocketMeta} />)}
+          <button type="button" className="flex items-center gap-2 rounded-xl bg-muted/40 px-4 py-3 text-left text-sm hover:bg-muted/70" onClick={() => setSettingsTab('environments')}>
+            执行环境与设备授权<ArrowUpRight size={16} aria-hidden="true" />
+          </button>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/50 pb-4">
           <div className="flex flex-wrap items-center gap-1" aria-label="消息平台">

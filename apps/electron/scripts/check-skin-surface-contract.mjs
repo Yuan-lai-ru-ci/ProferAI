@@ -47,6 +47,61 @@ function uncommentedCss(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '')
 }
 
+function parseHslLightness(value) {
+  if (!value) return null
+  const match = value.match(/^\s*[\d.]+\s+[\d.]+%\s+([\d.]+)%(?:\s*\/\s*[\d.]+)?\s*$/)
+  return match ? Number(match[1]) : null
+}
+
+function hslToRgb(h, s, l) {
+  const sn = s / 100
+  const ln = l / 100
+  const c = (1 - Math.abs(2 * ln - 1)) * sn
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = ln - c / 2
+  let [r, g, b] = [0, 0, 0]
+  if (h < 60) [r, g, b] = [c, x, 0]
+  else if (h < 120) [r, g, b] = [x, c, 0]
+  else if (h < 180) [r, g, b] = [0, c, x]
+  else if (h < 240) [r, g, b] = [0, x, c]
+  else if (h < 300) [r, g, b] = [x, 0, c]
+  else [r, g, b] = [c, 0, x]
+  return [r + m, g + m, b + m]
+}
+
+function luminance(hslValue) {
+  const match = hslValue?.match(/^\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*$/)
+  if (!match) return null
+  const rgb = hslToRgb(Number(match[1]) % 360, Number(match[2]), Number(match[3]))
+    .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+function contrastRatio(a, b) {
+  const la = luminance(a)
+  const lb = luminance(b)
+  if (la === null || lb === null) return null
+  const [hi, lo] = la > lb ? [la, lb] : [lb, la]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+function checkContrastAndDiff(tokens, tone, errors) {
+  if (tone === 'light') {
+    for (const token of ['diff-addition-fg', 'diff-deletion-fg']) {
+      const l = parseHslLightness(tokens.get(token))
+      if (l !== null && l > 45) {
+        errors.push(`浅色皮肤 --${token} 明度过高（${l}% > 45%），在浅底上几乎不可读`)
+      }
+    }
+  }
+  for (const [bg, fg] of [['success', 'success-foreground'], ['info', 'info-foreground']]) {
+    const ratio = contrastRatio(tokens.get(bg), tokens.get(fg))
+    if (ratio !== null && ratio < 4.5) {
+      errors.push(`--${fg} / --${bg} 对比度不足（${ratio.toFixed(2)}:1 < 4.5:1）`)
+    }
+  }
+}
+
 if (!existsSync(SKINS_DIR)) {
   console.error(`✗ 找不到内置皮肤目录：${SKINS_DIR}`)
   process.exit(2)
@@ -93,6 +148,7 @@ for (const id of directories) {
     if (manifest?.tone === 'light' && tokens.get('code-fg') === 'var(--foreground)') {
       errors.push('--code-fg 不能在浅色皮肤中复用 var(--foreground)')
     }
+    checkContrastAndDiff(tokens, manifest?.tone, errors)
     for (const [token, value] of tokens) {
       if (!value || /[{}]/.test(value)) errors.push(`--${token} 值无效`)
     }
@@ -113,11 +169,12 @@ for (const id of directories) {
   const manifestPath = join(TEMPLATE_DIR, 'manifest.json')
   const cssPath = join(TEMPLATE_DIR, 'skin.css')
   const errors = []
+  let manifest
   if (!existsSync(manifestPath) || !existsSync(cssPath)) {
     errors.push('缺少 manifest.json 或 skin.css')
   } else {
     try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''))
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''))
       if (manifest.contractVersion !== 2) errors.push('manifest.contractVersion 必须为数字 2')
       if (manifest.tone !== 'light' && manifest.tone !== 'dark') errors.push('manifest.tone 必须为 light 或 dark')
     } catch (error) {
@@ -129,6 +186,7 @@ for (const id of directories) {
     const tokens = parseTokens(css)
     const missing = REQUIRED_TOKENS.filter((token) => !tokens.has(token) || !tokens.get(token))
     if (missing.length) errors.push(`缺少 ${missing.length} 个 v2 token：${missing.join(', ')}`)
+    checkContrastAndDiff(tokens, manifest?.tone, errors)
   }
   if (errors.length) {
     failures += 1

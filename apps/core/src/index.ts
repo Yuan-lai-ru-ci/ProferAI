@@ -2,6 +2,7 @@ import { closeCoreServer, createCoreServer, listenCoreServer } from './server'
 import { acquireCoreExecutionLock, acquireLocalCoreOwner, requireLocalCoreOwnerPlatform } from '@profer/session-store/execution-lock'
 import { CoreConnectionHost } from './connection-host'
 import { parseCoreConfig } from './config'
+import { bindProgrammaticHost } from './programmatic-host'
 import { createCoreAgentRuntime } from './runtime'
 import { seedCoreBuiltinGlobalSkills } from './default-skills'
 import { corePerfMetrics } from './perf-metrics'
@@ -12,7 +13,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const VERSION = '0.1.33'
+export { runPiExecutor }
+
+const VERSION = '0.1.34'
 const CORE_ID_FILE = 'core-id'
 
 function stableCoreId(configDir: string, configured?: string): string {
@@ -101,6 +104,7 @@ async function startOwnedCore(config: ReturnType<typeof parseCoreConfig>, releas
   syncRelayAgent(connection.service.state())
   const server = createCoreServer({
     connectionHandler: connection.handleOwner,
+    openTerminal: independent ? () => bindProgrammaticHost(runtime, config, { configDir: config.configDir, interactive: true }) : undefined,
     version: VERSION, runtime, apiKey: config.apiKey, coreId,
     ...(config.debug ? { debug: { configDir: config.configDir, workspaceRoot: config.workspaceRoot, mockAgent: config.mockAgent === true, startedAt, profile: config.profile } } : {}),
   })

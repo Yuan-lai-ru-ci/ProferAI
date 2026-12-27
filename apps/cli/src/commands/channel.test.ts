@@ -42,6 +42,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在没有 El
   const model = 'claude-sonnet-4-5'
   // 走真实 Pi adapter 与 HTTP，模型供应商由回环 SSE 替代；用请求头验证重启后实际加载的是新 Key。
   const provider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    if (new URL(req.url).pathname === '/v1/models') return Response.json({ data: [{ id: model }] })
     if (new URL(req.url).pathname !== '/v1/messages') return new Response(null, { status: 404 })
     if (req.headers.get('x-api-key') !== nextKey && req.headers.get('authorization') !== `Bearer ${nextKey}`) return new Response(null, { status: 401 })
     const body = await req.json() as { model?: string }
@@ -70,6 +71,11 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在没有 El
     const oauth = await cli(add, '{"access":"fixture","refresh":"fixture","expires":1}\n')
     expect(oauth).toMatchObject({ code: 2, stdout: '' })
     expect(oauth.stderr).toContain('不接收 OAuth')
+    expect(existsSync(join(root, 'channels.enc.json'))).toBe(false)
+    const invalid = await cli(add.map(arg => arg === model ? 'unknown' : arg), oldKey)
+    expect(invalid.code).not.toBe(0)
+    expect(invalid.stderr).toContain('模型目录')
+    expect(invalid.stderr).not.toContain(oldKey)
     expect(existsSync(join(root, 'channels.enc.json'))).toBe(false)
     const added = await cli(add, `${oldKey}\n`)
     expect(added).toMatchObject({ code: 0, stderr: '' })

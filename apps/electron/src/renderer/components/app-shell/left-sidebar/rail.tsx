@@ -97,7 +97,7 @@ export function SidebarRail({ s, topOffset }: { s: SidebarModel; topOffset: numb
   return (
     <div
       data-profer-rail=""
-      className="relative flex h-full w-full flex-col items-center gap-[3px] overflow-y-auto scrollbar-none pb-2.5"
+      className="relative flex h-full w-full flex-col items-center gap-[3px] overflow-y-auto pb-2.5"
       style={{ paddingTop: topOffset }}
     >
       {/* 列表开关：展开时收起、收起时展开 */}

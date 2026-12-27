@@ -3,7 +3,7 @@ import type { RewindTarget, SDKMessage } from '@profer/shared'
 import { createRewindStore, readShadowTurnAttributions } from '@profer/session-store'
 import { classifyAgentHistory, DEFAULT_AGENT_RUNTIME } from '@profer/shared'
 import { createAgentRewindService, type RewindResolverResult } from './agent-rewind-service'
-import { getAgentSessionMeta, getAgentSessionSDKMessages, truncateSDKMessages, updateAgentSessionMeta, clearSDKMessages, appendSDKMessages } from './agent-session-manager'
+import { getAgentSessionMeta, getAgentSessionSDKMessages, truncateSDKMessages, updateAgentSessionMeta, clearSDKMessages } from './agent-session-manager'
 import { createElectronSessionStorePaths } from './session-store-host'
 import { withAgentSessionExclusive } from './agent-service'
 import { getAgentAttachmentBackupsRoot, getAgentSessionCwd, getAgentSessionMessagesPath, getAttachmentsDir, getPiTranscriptDirForSession } from './config-paths'
@@ -373,7 +373,7 @@ export function createElectronAgentRewindService() {
               runtime: 'pi',
               supported: false,
               reason: shadowReason,
-              capability: { runtime: 'pi', supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: true, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
+              capability: { runtime: 'pi', supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: false, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
             }
           }
           // Pi 的对话边界只由 `session.resolveTarget` 给出（与 session-start/message 同一套语义）。
@@ -386,7 +386,7 @@ export function createElectronAgentRewindService() {
               supportsConversation: true,
               supportsFiles: filesAvailable,
               supportsBoth: filesAvailable,
-              supportsUndo: true, supportsRefine: true, supportsSubmission: true,
+              supportsUndo: false, supportsRefine: true, supportsSubmission: true,
               ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
             },
             ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
@@ -534,53 +534,6 @@ export function createElectronAgentRewindService() {
           return value as { plan: import('@profer/shared').RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> } | undefined
         },
         async retain() {},
-        async undo(sessionId, recoveryId, expectedRevision) {
-          const store = createRewindStore(createElectronSessionStorePaths(), sessionId)
-          const manifest = await store.readManifest(recoveryId)
-          const journal = await store.readJournal(recoveryId)
-          if (!manifest || !['applying', 'recovery-required', 'committed'].includes(manifest.status)) throw new Error('恢复记录不存在或状态不可撤销')
-          const metadata = manifest.metadata ?? {}
-          const meta = getAgentSessionMeta(sessionId)
-          if (!meta || classifyAgentHistory(meta.agentRuntime) !== 'pi') throw new Error('仅 Pi 会话可撤销旧回退')
-          const currentMessages = getAgentSessionSDKMessages(sessionId)
-          const currentRevision = Number.parseInt(createHash('sha256').update(JSON.stringify(currentMessages)).digest('hex').slice(0, 12), 16)
-          if (expectedRevision && currentRevision !== expectedRevision.session) throw Object.assign(new Error('恢复期间会话已变化'), { code: 'PLAN_STALE' })
-          const appliedRevision = metadata.appliedRevision
-          const currentRevisionHash = createHash('sha256').update(JSON.stringify(currentMessages)).digest('hex')
-          if (typeof appliedRevision !== 'string' || currentRevisionHash !== appliedRevision) {
-            throw Object.assign(new Error('回退后会话已变化，不能安全覆盖恢复'), { code: 'PLAN_STALE' })
-          }
-          const fileActions = (journal?.actions?.length ? journal.actions : (metadata.fileActions as import('@profer/session-store').RewindJournalFileAction[] | undefined) ?? [])
-          const filePort = createElectronRewindFilePort(sessionId)
-          const resolvedActions = fileActions.map(action => ({ action, scope: { sessionId, rootId: action.rootId, relativePath: action.relativePath } }))
-          const currentFiles = [] as Array<{ action: typeof fileActions[number]; version: import('@profer/session-store').StoredFileVersion }>
-          for (const entry of resolvedActions) {
-            const inspected = await filePort.inspect(entry.action.rootId, entry.action.relativePath)
-            const currentRevision = inspected.version.kind === 'absent' ? 'absent' : `${inspected.version.sha256}:${inspected.version.mode ?? 0}`
-            if (currentRevision !== entry.action.afterRevision) throw Object.assign(new Error(`文件在恢复前已变化: ${entry.action.relativePath}`), { code: 'CONFLICT' })
-            if (entry.action.before.kind === 'file') await store.readVersion(entry.action.before)
-            currentFiles.push({ action: entry.action, version: inspected.version })
-          }
-          for (const entry of currentFiles) {
-            const content = await store.readVersion(entry.action.before)
-            await filePort.write(entry.action.rootId, entry.action.relativePath, content, entry.action.before.kind === 'file' ? entry.action.before.mode : undefined, entry.version)
-          }
-          const version = metadata.messageVersion as { kind?: string; contentRef?: string; sha256?: string; size?: number } | undefined
-          if (!version || version.kind !== 'file' || !version.contentRef || !version.sha256 || typeof version.size !== 'number') {
-            throw new Error('恢复记录缺少消息对象')
-          }
-          const content = await store.readVersion(version as import('@profer/session-store').StoredFileVersion)
-          if (!content) throw new Error('恢复记录消息对象不存在')
-          const saved = JSON.parse(content.toString('utf8')) as SDKMessage[]
-          clearSDKMessages(sessionId)
-          appendSDKMessages(sessionId, saved)
-          const nativeResume = metadata.nativeResume
-          updateAgentSessionMeta(sessionId, {
-            resumeAtMessageUuid: typeof nativeResume === 'string' && nativeResume ? nativeResume : undefined,
-            sdkSessionId: typeof metadata.sdkSessionId === 'string' ? metadata.sdkSessionId : undefined,
-          })
-          await store.writeManifest({ ...manifest, status: 'committed', metadata: { ...metadata, undone: true } })
-        },
       },
       shadow: {
         async apply(input) {

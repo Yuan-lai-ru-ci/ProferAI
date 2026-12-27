@@ -146,7 +146,7 @@ export function StickyUserMessage({ userMessages }: StickyUserMessageProps): Rea
       {/* 与内容列同宽：外层绝对定位铺满滚动区，内层按列宽居中，padding 对齐 Message 块（列表 8 + 消息 10） */}
       <div className="mx-auto w-full px-[18px] pt-2" style={{ maxWidth: `min(${chatContentWidth}px, 100%)` }}>
         <div
-          className="sticky-user-banner rounded-xl bg-background/95 backdrop-blur-sm border border-border/50 shadow-sm cursor-pointer hover:bg-accent/50 transition-colors"
+          className="sticky-user-banner cursor-pointer rounded-xl border border-surface-border/70 bg-surface-raised/95 shadow-md backdrop-blur-md transition-colors hover:bg-control-hover/70"
           role="button"
           tabIndex={0}
           aria-label="回到这条用户消息"

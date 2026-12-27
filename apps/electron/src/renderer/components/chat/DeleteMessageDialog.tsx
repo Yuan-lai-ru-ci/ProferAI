@@ -41,7 +41,7 @@ export function DeleteMessageDialog({
           <AlertDialogDescription asChild>
             <div className="space-y-2 text-sm text-muted-foreground">
               <p>删除后无法恢复。</p>
-              <p className="text-yellow-600 dark:text-yellow-500">
+              <p className="text-warning-text">
                 提示：建议同时删除对话对（用户消息和对应的助手回复），否则可能因数据结构变化导致模型无法正常返回对话。
               </p>
             </div>
@@ -52,7 +52,7 @@ export function DeleteMessageDialog({
           <AlertDialogAction
             onClick={onConfirm}
             disabled={isDeleting}
-            className="bg-destructive text-white hover:bg-destructive/90"
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
             {isDeleting ? '删除中...' : '删除'}
           </AlertDialogAction>

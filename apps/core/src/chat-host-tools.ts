@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ToolCall, ToolDefinition, ToolResult } from '@profer/core'
+import type { ToolCall, ToolDefinition, ToolResult } from '@profer/core/providers'
 
 export const CHAT_HOST_TOOL_IDS = ['chat-preview-attachment', 'chat-clipboard-write'] as const
 export type ChatHostOperation = 'chat.preview.open' | 'chat.clipboard.write'

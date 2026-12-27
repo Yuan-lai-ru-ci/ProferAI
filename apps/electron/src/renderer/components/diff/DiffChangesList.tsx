@@ -7,6 +7,8 @@
 import * as React from 'react'
 import { Box, ChevronRight, FolderSearch, Search, Undo2, X } from 'lucide-react'
 import { useAtomValue, useSetAtom } from 'jotai'
+import { toast } from 'sonner'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { cn } from '@/lib/utils'
 import { getFileBaseName } from '@/lib/file-utils'
 import { setFileReferenceDragData } from '@/lib/file-reference-drag'
@@ -172,12 +174,18 @@ export const DiffChangesList = React.memo(function DiffChangesList({
 
   /** Revert 文件 */
   const handleRevert = React.useCallback(async (filePath: string, gitRoot: string) => {
-    if (!window.confirm(`确定要还原 ${filePath} 的所有变更吗？此操作不可撤销。`)) return
+    const confirmed = await confirmAction({
+      title: `还原 ${filePath} 的所有变更？`,
+      description: '此操作不可撤销。',
+      confirmLabel: '还原',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       await window.electronAPI.revertFile({ dirPath, filePath, gitRoot, sessionId })
       await fetchChanges()
     } catch (err) {
-      window.alert(`还原失败：${err instanceof Error ? err.message : '未知错误'}`)
+      toast.error(`还原失败：${err instanceof Error ? err.message : '未知错误'}`)
     }
   }, [dirPath, fetchChanges, sessionId])
 

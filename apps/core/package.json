@@ -1,9 +1,13 @@
 {
   "name": "@profer/core-daemon",
-  "version": "0.1.33",
+  "version": "0.1.34",
   "license": "AGPL-3.0-only",
   "description": "Profer 的无界面、宿主无关核心进程入口。",
   "type": "module",
+  "exports": {
+    "./service": "./src/index.ts",
+    "./programmatic-host": "./src/programmatic-host.ts"
+  },
   "bin": {
     "profer-core": "./src/index.ts"
   },
@@ -17,6 +21,7 @@
   },
   "dependencies": {
     "@profer/core": "workspace:*",
+    "@profer/agent-host": "workspace:*",
     "@profer/agent-provider-pi": "workspace:*",
     "@profer/agent-runtime": "workspace:*",
     "@profer/session-store": "workspace:*",

@@ -6,7 +6,29 @@
  */
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, relative } from 'node:path'
+
+interface LayerResult { packages: string[]; optional: string[] }
+interface RuntimeLayer {
+  restore(target: string): LayerResult | null
+  save(target: string, result: LayerResult): void
+}
+const { runtimeLayer } = require('./runtime-layer.cjs') as {
+  runtimeLayer(repo: string, kind: string | undefined, packages: readonly string[]): RuntimeLayer | null
+}
+const { isWindowsRuntimeMetadata } = require('./after-pack.cjs') as {
+  isWindowsRuntimeMetadata(path: string, name: string): boolean
+}
+
+// 仅限双机出包的 Windows 隔离副本。Core 保留非 source-map 的 .map；桌面版与 builder 的 !node_modules/**/*.map 一致。
+export function windowsStagingFilter(core: boolean) {
+  return (src: string): boolean => {
+    const name = basename(src)
+    if (core ? !/\.(d\.[cm]?ts|map)$/.test(name) : !name.endsWith('.map')) return true
+    if (!lstatSync(src).isFile()) return true
+    return core ? !isWindowsRuntimeMetadata(src, name) : false
+  }
+}
 
 interface PackageManifest {
   name?: string
@@ -20,6 +42,7 @@ interface RuntimeDependency {
 }
 
 interface SyncContext {
+  filter?: (src: string) => boolean
   sourceNodeModules: string
   targetNodeModules: string
   copiedPackages: Map<string, string>
@@ -31,6 +54,8 @@ export interface SyncRuntimeDepsOptions {
   sourceNodeModules?: string
   targetNodeModules?: string
   externalRuntimePackages?: readonly string[]
+  /** 仅双机 Windows 打包使用，不影响独立 Core 的原始闭包。 */
+  windowsStaging?: 'core' | 'electron'
   /** 打包时清空目标；开发场景可传 false，避免破坏调试环境。 */
   cleanTarget?: boolean
 }
@@ -140,7 +165,7 @@ function copyPackage(
 
   mkdirSync(dirname(targetDir), { recursive: true })
   rmSync(targetDir, { recursive: true, force: true })
-  cpSync(sourceDir, targetDir, { recursive: true, dereference: true, force: true, preserveTimestamps: true })
+  cpSync(sourceDir, targetDir, { recursive: true, dereference: true, force: true, preserveTimestamps: true, ...(ctx.filter ? { filter: ctx.filter } : {}) })
 
   const nextAncestors = new Set(sourceAncestors)
   nextAncestors.add(sourceDir)
@@ -206,6 +231,8 @@ function prepareTargetNodeModules(sourceNodeModules: string, targetNodeModules: 
 
 export function syncRuntimeDeps(options: SyncRuntimeDepsOptions = {}): SyncRuntimeDepsResult {
   const ctx: SyncContext = {
+    filter: process.platform === 'win32' && process.env.PROFER_WINDOWS_STAGING === '1' && options.windowsStaging
+      ? windowsStagingFilter(options.windowsStaging === 'core') : undefined,
     sourceNodeModules: options.sourceNodeModules ?? defaultSourceNodeModules,
     targetNodeModules: options.targetNodeModules ?? defaultTargetNodeModules,
     copiedPackages: new Map(),
@@ -221,8 +248,34 @@ export function syncRuntimeDeps(options: SyncRuntimeDepsOptions = {}): SyncRunti
     mkdirSync(ctx.targetNodeModules, { recursive: true })
   }
 
-  for (const packageName of options.externalRuntimePackages ?? EXTERNAL_RUNTIME_PACKAGES) copyPackage(ctx, packageName)
+  const packages = options.externalRuntimePackages ?? EXTERNAL_RUNTIME_PACKAGES
+  const layer = options.cleanTarget !== false && !options.sourceNodeModules
+    ? runtimeLayer(repoRoot, options.windowsStaging, packages) : null
+  if (layer && process.env.PROFER_FRESH_LAYERS !== '1') {
+    try {
+      const saved = layer.restore(ctx.targetNodeModules)
+      if (saved) {
+        assertNoAbsoluteSymlinks(ctx.targetNodeModules)
+        const copiedPackages = saved.packages.map(name => join(ctx.targetNodeModules, name))
+        console.log(`[runtime-deps] 恢复 ${options.windowsStaging} 依赖层：${copiedPackages.length} 个包`)
+        return { copiedPackageCount: copiedPackages.length, copiedPackages, skippedOptionalPackages: saved.optional }
+      }
+    } catch (error) {
+      console.warn('[runtime-deps] 旧依赖层不可用，重新生成', error)
+      prepareTargetNodeModules(ctx.sourceNodeModules, ctx.targetNodeModules)
+    }
+  }
+  for (const packageName of packages) copyPackage(ctx, packageName)
   assertNoAbsoluteSymlinks(ctx.targetNodeModules)
+  // 两个版别来自同一个锁文件，只有指定写入方创建归档，副本不暴露可写硬链接。
+  if (layer && process.env.PROFER_WRITE_LAYERS === '1') {
+    try {
+      layer.save(ctx.targetNodeModules, {
+        packages: [...ctx.copiedPackages.keys()].map(path => relative(ctx.targetNodeModules, path)),
+        optional: ctx.skippedOptionalPackages,
+      })
+    } catch (error) { console.warn('[runtime-deps] 依赖层写入失败，本次继续用新构建', error) }
+  }
   return {
     copiedPackageCount: ctx.copiedPackages.size,
     copiedPackages: [...ctx.copiedPackages.keys()],
@@ -231,7 +284,7 @@ export function syncRuntimeDeps(options: SyncRuntimeDepsOptions = {}): SyncRunti
 }
 
 if (import.meta.main) {
-  const result = syncRuntimeDeps({ cleanTarget: !process.argv.includes('--no-clean') })
+  const result = syncRuntimeDeps({ cleanTarget: !process.argv.includes('--no-clean'), windowsStaging: 'electron' })
   const skipped = result.skippedOptionalPackages.length ? `，跳过未安装 optional 依赖 ${result.skippedOptionalPackages.length} 个` : ''
   console.log(`[runtime-deps] 已同步 ${result.copiedPackageCount} 个主进程运行时依赖${skipped}`)
 }

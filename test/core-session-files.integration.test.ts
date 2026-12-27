@@ -58,7 +58,7 @@ function routes(client: CoreClient | null, remote = false) {
     namespaceCoreSessionId: (id: string, coreId: string) => `core:${encodeURIComponent(coreId)}:${id}`,
   }
   const start = routeSource.indexOf('export function captureCoreNativeRoute(')
-  const end = routeSource.indexOf('export interface CoreNativeSnapshot')
+  const end = routeSource.indexOf('\n}', start) + 2
   const code = transpiler.transformSync(routeSource.slice(start, end).replace('export function', 'function'))
   const captureCoreNativeRoute = new Function(...Object.keys(values), `${code}\nreturn captureCoreNativeRoute`)(...Object.values(values))
   const noLegacy = () => { throw new Error('不应访问 legacy 存储') }

@@ -395,8 +395,9 @@ export class WorkspaceShadowRepository {
       if (!root) continue
       nextRoots[entry.rootId] = { rootPath: root.rootPath, files: entry.manifest }
     }
-    this.manifest.replaceRoots(nextRoots)
-    this.manifest.save()
+    const manifestChanged = this.manifest.replaceRoots(nextRoots)
+    // 只有条目、stat/mode 或根集合真实变化时才 fsync 重写清单；旧清单缺 mode 字段时 manifestChanged 为 true，仍会补写一次。
+    if (manifestChanged) this.manifest.save()
 
     const completedAt = this.now()
     const journalRoots: ShadowJournalRoot[] = captures.map((capture) => ({
@@ -528,16 +529,14 @@ export class WorkspaceShadowRepository {
   }
 
   private async hashEditContent(content: Uint8Array): Promise<string> {
-    const tempFile = join(this.tempDir, `blob-${randomUUID()}`)
-    try {
-      writeFileSync(tempFile, content)
-      const hashed = await this.runner.run(['hash-object', '-w', '--no-filters', '--', tempFile], { gitDir: this.repoDir })
-      const sha = hashed.ok ? hashed.stdout.trim() : ''
-      if (!isObjectId(sha)) throw new Error(hashed.stderr.trim() || 'hash-object 失败')
-      return sha
-    } finally {
-      rmSync(tempFile, { force: true })
-    }
+    // 直接通过 stdin 交给 git hash-object，消除逐文件临时落盘与同步 writeFileSync/rmSync。
+    const hashed = await this.runner.run(['hash-object', '-w', '--no-filters', '--stdin'], {
+      gitDir: this.repoDir,
+      input: content,
+    })
+    const sha = hashed.ok ? hashed.stdout.trim() : ''
+    if (!isObjectId(sha)) throw new Error(hashed.stderr.trim() || 'hash-object 失败')
+    return sha
   }
 
   /** 排除路径每次采集重新取：挂载点/临时目录可能在会话中途变化。 */

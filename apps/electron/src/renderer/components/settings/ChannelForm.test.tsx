@@ -50,7 +50,7 @@ const PassThrough = ({ children }: MockProps): React.ReactNode => children
 mock.module('@profer/ui/primitives/button', () => ({ Button: domComponent('button', ['variant', 'size', 'asChild']) }))
 mock.module('@profer/ui/primitives/input', () => ({ Input: domComponent('input') }))
 mock.module('@profer/ui/primitives/separator', () => ({ Separator: domComponent('div') }))
-mock.module('@profer/ui/primitives/scroll-area', () => ({ ScrollArea: domComponent('div') }))
+mock.module('@/components/ai-elements/scroll-region', () => ({ ScrollRegion: domComponent('div') }))
 mock.module('@profer/ui/primitives/collapsible', () => ({
   Collapsible: PassThrough,
   CollapsibleTrigger: PassThrough,

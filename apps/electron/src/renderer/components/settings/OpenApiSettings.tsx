@@ -8,6 +8,7 @@
  */
 import * as React from 'react'
 import { toast } from 'sonner'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { Plus, Copy, Pencil, Trash2, ChevronDown, KeyRound, Check } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { SettingsLoadingRows } from './SettingsLoadingRows'
@@ -134,7 +135,13 @@ export function OpenApiSettings(): React.ReactElement {
   }
 
   const remove = async (k: ApiKey): Promise<void> => {
-    if (!window.confirm(`确定删除 API Key「${k.name || k.key_prefix}」？删除后使用该 key 的请求将立即失效。`)) return
+    const confirmed = await confirmAction({
+      title: `删除 API Key「${k.name || k.key_prefix}」？`,
+      description: '删除后使用该 key 的请求将立即失效。',
+      confirmLabel: '删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       const r = await api(`/v1/account/api-keys/${k.id}`, { method: 'DELETE' })
       if (!r.ok) throw new Error()
@@ -152,7 +159,7 @@ export function OpenApiSettings(): React.ReactElement {
   const curlExample = `curl ${displayBase}/v1/proxy/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer YOUR_API_KEY" \\
-  -d '{ "model": "claude-sonnet-5", ... }'`
+  -d '{ "model": "your-model-id", ... }'`
 
   const fmtTime = (t: number | null): string => t ? new Date(t).toLocaleString('zh-CN') : '-'
   return (

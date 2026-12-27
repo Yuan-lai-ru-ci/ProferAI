@@ -13,7 +13,7 @@ function query(turnId: string): AgentRuntimeQuery {
   return { runtime: 'pi', prompt: turnId, context: { trigger: { id: turnId } } } as AgentRuntimeQuery
 }
 
-test('Core native-operations restores Pi Shadow turns, preserves concurrent edits, exposes history, and ignores empty records', async () => {
+test('Core native-operations restores Pi Shadow turns, preserves concurrent edits, and rejects empty rewind history', async () => {
   const root = mkdtempSync(join(tmpdir(), 'core-shadow-rewind-e2e-'))
   const config = { configDir: root, workspaceRoot: join(root, 'workspaces'), host: '127.0.0.1', port: 0, mockAgent: true }
   const runtime = createCoreAgentRuntime(config)
@@ -69,7 +69,6 @@ test('Core native-operations restores Pi Shadow turns, preserves concurrent edit
     // A concurrent user edit diverges from recorded after bytes and must be preserved.
     writeFileSync(file, userEdit)
     const call = (op: string, input: Record<string, unknown> = {}) => runtime.nativeOperations.operation(session.id, op, input)
-    expect(await call('rewind_recoveries')).toEqual([])
     const { plan } = await call('rewind_prepare', { target: { kind: 'message', messageUuid: 'assistant-1' }, mode: 'both' }) as PrepareRewindPlanResult
     expect(plan.shadowTurns).toEqual(['turn-2'])
     expect(plan.files?.map(item => item.path)).toContain(file)
@@ -79,7 +78,6 @@ test('Core native-operations restores Pi Shadow turns, preserves concurrent edit
     expect(readFileSync(second)).toEqual(secondBefore)
     expect(readFileSync(legacy, 'utf8')).toBe('legacy-after')
     expect(readFileSync(unchanged, 'utf8')).toBe('untouched')
-    expect(await call('rewind_recoveries')).toContainEqual(expect.objectContaining({ recoveryId: result.recoveryId, undoable: false }))
 
     const emptySession = runtime.sessions.create({ title: 'Empty history', runtime: 'pi', workspaceId: workspace.id })
     runtime.sessions.appendMessages(emptySession.id, [
@@ -89,7 +87,6 @@ test('Core native-operations restores Pi Shadow turns, preserves concurrent edit
     runtime.sessions.updateMeta(emptySession.id, { piFileCheckpoints: { 'empty-entry': 'old-format-checkpoint' } })
     const emptyCall = (op: string, input: Record<string, unknown> = {}) => runtime.nativeOperations.operation(emptySession.id, op, input)
     await expect(emptyCall('rewind_prepare', { target: { kind: 'session-start' }, mode: 'both' })).rejects.toThrow()
-    expect(await emptyCall('rewind_recoveries')).toEqual([])
   } finally {
     await runtime.shutdown()
     rmSync(root, { recursive: true, force: true })

@@ -62,7 +62,9 @@ export function ensureGlobalMemoryInitialized(configDir: string): string {
   const firstInitialization = !existsSync(join(root, INITIALIZED_MARKER))
   mkdirSync(root, { recursive: true, mode: 0o700 })
 
-  if (firstInitialization) {
+  if (firstInitialization) withFileLock(join(root, WRITE_LOCK_FILE), () => {
+    // 另一窗口可能已初始化并开始编辑；锁内复查，不重建用户主动删除的主题。
+    if (existsSync(join(root, INITIALIZED_MARKER))) return
     for (const [name, content] of Object.entries(INITIAL_GLOBAL_MEMORY_FILES)) {
       const file = join(root, name)
       if (!existsSync(file)) {
@@ -70,9 +72,8 @@ export function ensureGlobalMemoryInitialized(configDir: string): string {
         writeFileSync(file, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
       }
     }
-    try { writeFileSync(join(root, INITIALIZED_MARKER), '', { encoding: 'utf8', mode: 0o600, flag: 'wx' }) }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-  }
+    writeFileSync(join(root, INITIALIZED_MARKER), '', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  })
 
   return root
 }

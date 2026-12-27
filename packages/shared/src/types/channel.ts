@@ -286,6 +286,19 @@ export function isChannelEnabledForAnyRuntime(
   return isChannelEnabledForRuntime(channel, 'pi')
 }
 
+/** 新会话只继承完整且仍启用的渠道／模型对。显式单参由宿主解析，不能混入另一半偏好。 */
+export function resolveSessionModelPreference<T extends Pick<Channel, 'id'> & Partial<Pick<Channel, 'enabled' | 'models'>>>(
+  requested: { channelId?: string; modelId?: string },
+  preferred: { channelId: string; modelId: string } | undefined,
+  channels: readonly T[],
+  eligible?: (channel: T) => boolean,
+) {
+  if (requested.channelId !== undefined || requested.modelId !== undefined || !preferred) return requested
+  const channel = channels.find(c => c.id === preferred.channelId)
+  if (!channel || channel.enabled === false || (eligible && !eligible(channel))) return requested
+  return channel.models?.some(m => m.enabled && m.id === preferred.modelId) ? preferred : requested
+}
+
 /** 解析 xAI 渠道的认证模式；历史渠道按密文内容兼容识别。 */
 export function resolveXaiCredentialMode(mode: XaiCredentialMode | undefined, secret: string): XaiCredentialMode {
   // 结构化 OAuth 凭据优先，避免坏配置把 refresh token 当作 API Key 发到 Chat。

@@ -12,7 +12,7 @@
 import * as React from 'react'
 import { useAtomValue, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { Zap, Compass, Map as MapIcon } from 'lucide-react'
+import { Zap, Compass, Check, Map as MapIcon } from 'lucide-react'
 import {
   AgentComposerToolMenuItem,
   AgentComposerToolPopover,
@@ -108,7 +108,7 @@ export function PermissionModeSelector({
           >
             <ItemIcon className="size-4 shrink-0 text-foreground/70" />
             <span className="flex-1 text-left">{itemConfig.label}</span>
-            {selected && <span className="text-primary">✓</span>}
+            {selected && <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />}
           </AgentComposerToolMenuItem>
         )
         return item

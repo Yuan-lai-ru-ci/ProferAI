@@ -1,4 +1,4 @@
-import { verifyWindowsOwnerBinary } from '../../../packages/session-store/src/windows-core-owner'
+import { OWNER_STARTUP_TIMEOUT_MS, verifyWindowsOwnerBinary } from '../../../packages/session-store/src/windows-core-owner'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
@@ -18,7 +18,7 @@ export function verifyWindowsOwnerExecutable(executable: string): void {
   const file = lstatSync(executable)
   if (!file.isFile() || file.isSymbolicLink() || !file.size) throw new Error(`Core helper 文件无效: ${executable}`)
   verifyOwnerBinary(readFileSync(executable))
-  const result = spawnSync(executable, ['--protocol-version'], { encoding: 'utf8', timeout: 30000, maxBuffer: 16384, windowsHide: true })
+  const result = spawnSync(executable, ['--protocol-version'], { encoding: 'utf8', timeout: OWNER_STARTUP_TIMEOUT_MS, maxBuffer: 16384, windowsHide: true })
   assertOwnerProtocol(result)
 }
 export function buildWindowsOwnerHelper(output: string, nativeSources: string, arch: string = process.arch): void {

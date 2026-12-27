@@ -17,7 +17,7 @@ import {
   isSessionWindowSender,
   normalizeInitialTab,
 } from './main-app-windows'
-import { startWindowDrag, stopWindowDrag } from './window-drag'
+import { performTitleBarDoubleClick, startWindowDrag, stopWindowDrag } from './window-drag'
 
 async function isMovingChatActive(sessionId: string): Promise<boolean> {
   const match = /^core-chat:([^:]+):(.+)$/.exec(sessionId)
@@ -82,6 +82,11 @@ export function registerWindowIpc(): void {
   ipcMain.on(IPC_CHANNELS.WINDOW_DRAG_END, (event) => {
     if (event.senderFrame !== event.sender.mainFrame) return
     stopWindowDrag()
+  })
+  ipcMain.on(IPC_CHANNELS.WINDOW_TITLEBAR_DOUBLE_CLICK, (event) => {
+    if (event.senderFrame !== event.sender.mainFrame) return
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win) performTitleBarDoubleClick(win)
   })
   ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)

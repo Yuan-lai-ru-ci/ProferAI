@@ -1,4 +1,5 @@
 import { Button } from '@profer/ui/primitives/button'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import * as React from 'react'
 import { toast } from 'sonner'
 import { useAtomValue } from 'jotai'
@@ -63,15 +64,31 @@ function CoreAutomationMaintenance(): React.ReactElement {
       {inspection && <div className="space-y-2">
         <p>已检查 {inspection.workspaceId}，包含 {inspection.count} 个任务。恢复后任务保持暂停。</p>
         {(['mirror_restore', 'mirror_resolve'] as const).map(operation => <Button size="sm" variant="secondary" key={operation} className="mr-2" disabled={busy} onClick={() => {
-          if (!window.confirm(operation === 'mirror_restore' ? '将项目副本中的较新任务恢复到当前 Core？' : '使用当前 Core 数据覆盖已检查的项目副本？')) return
-          void perform(async () => { await request({ operation, workspaceId: inspection.workspaceId, expectedHash: inspection.hash, coreGeneration: inspection.generation }); await refresh() })
+          void (async () => {
+            const confirmed = await confirmAction({
+              title: operation === 'mirror_restore' ? '从项目副本恢复？' : '以 Core 为准解决冲突？',
+              description: operation === 'mirror_restore' ? '将项目副本中的较新任务恢复到当前 Core，恢复后任务保持暂停。' : '将使用当前 Core 数据覆盖已检查的项目副本。',
+              confirmLabel: operation === 'mirror_restore' ? '恢复' : '覆盖副本',
+              variant: operation === 'mirror_restore' ? 'default' : 'destructive',
+            })
+            if (!confirmed) return
+            await perform(async () => { await request({ operation, workspaceId: inspection.workspaceId, expectedHash: inspection.hash, coreGeneration: inspection.generation }); await refresh() })
+          })()
         }}>{operation === 'mirror_restore' ? '从项目副本恢复' : '以 Core 为准解决冲突'}</Button>)}
       </div>}
       <div>通知队列（{outbox.length}）</div>
       {outbox.map(item => <div key={item.id} className="space-y-1"><p>{item.automationName} · {item.status}{item.error ? ` · ${item.error}` : ''}</p>
         {item.status === 'uncertain' && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
-          if (!window.confirm('该通知可能已经送达。重试可能重复发送，确定继续？')) return
-          void perform(async () => { await request({ operation: 'notification_retry', id: item.id, coreGeneration: generation }); await refresh() })
+          void (async () => {
+            const confirmed = await confirmAction({
+              title: '确认重试发送通知？',
+              description: '该通知可能已经送达，重试可能重复发送。',
+              confirmLabel: '继续重试',
+              variant: 'default',
+            })
+            if (!confirmed) return
+            await perform(async () => { await request({ operation: 'notification_retry', id: item.id, coreGeneration: generation }); await refresh() })
+          })()
         }}>确认并重试通知</Button>}
       </div>)}
     </div>}

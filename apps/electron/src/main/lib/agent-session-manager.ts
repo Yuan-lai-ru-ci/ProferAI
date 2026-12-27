@@ -153,6 +153,8 @@ const sessionIndex = createAgentSessionIndexStore(getAgentSessionsIndexPath, {
   writeMode: SESSION_INDEX_WRITE_MODE,
   flushDelayMs: 500,
   piStateMinIntervalMs: SESSION_INDEX_WRITE_MODE === 'coalesced' ? 10_000 : 0,
+  // 与 Core 一致：把项目镜像派生物化放到合并落盘回调，避免热路径每次写索引都全量 stat/realpath。
+  onFlushed: snapshot => mirrorProjectSessionIndexes(snapshot),
 })
 const coreReadIndex = createAgentSessionIndexStore(getAgentSessionsIndexPath, { readOnly: () => true })
 const readIndexRaw = () => coreOwnsSessionStore() ? coreReadIndex.read() : sessionIndex.read()
@@ -570,7 +572,6 @@ const readIndex = () => {
 const writeIndex = (index: AgentSessionsIndex) => {
   assertDesktopSessionWriteAllowed()
   sessionIndex.write(index)
-  mirrorProjectSessionIndexes(index)
   agentSessionListRevision += 1
 }
 
@@ -1425,25 +1426,34 @@ function isRecoverySignal(message: SDKMessage): boolean {
  */
 export function dropRecoveredEphemeralTransportErrors(messages: SDKMessage[]): SDKMessage[] {
   if (messages.length === 0) return messages
+  let seenRecovery = false
   let dropped = false
-  const kept: SDKMessage[] = []
-  for (let i = 0; i < messages.length; i++) {
+  const dropFlags = new Array<boolean>(messages.length)
+  // 逆序单次扫描维护后续是否存在恢复信号，将 O(N^2) 收敛为 O(N)。
+  for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!
     const assistantError = message.type === 'assistant' ? getPersistedAssistantError(message) : null
     if (
       assistantError &&
       isRecoveredEphemeralTransportError(
-        messages.slice(i + 1).some((later) => isRecoverySignal(later)),
+        seenRecovery,
         assistantError.errorCode,
         assistantError.errorText,
       )
     ) {
+      dropFlags[i] = true
       dropped = true
-      continue
+    } else {
+      dropFlags[i] = false
     }
-    kept.push(message)
+    if (isRecoverySignal(message)) seenRecovery = true
   }
-  return dropped ? kept : messages
+  if (!dropped) return messages
+  const kept: SDKMessage[] = []
+  for (let i = 0; i < messages.length; i++) {
+    if (!dropFlags[i]) kept.push(messages[i]!)
+  }
+  return kept
 }
 
 /**

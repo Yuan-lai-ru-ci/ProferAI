@@ -1,8 +1,10 @@
 /**
  * SSH 执行环境传输（P5）。
  *
- * 桌面出站 SSH：探测远端 → 按内容哈希部署独立 Core 产物（无需预装）→ 复用/启动
- * 独立 Core（detached，关桌面不退出）→ 读 owner 描述符 → 建立本地端口转发。
+ * 桌面出站 SSH：探测远端 → 复用远端已运行的 owner（`.core-owner.json`）→ 否则
+ * 优先用远端已安装的 `profer serve` 拉起常驻服务（跨平台/架构，不依赖随包产物）→
+ * 只有没有可用 CLI 时才按内容哈希部署随包独立 Core 产物（同平台/同架构）→
+ * 读 owner 描述符 → 建立本地端口转发。
  * 所有命令通过注入的 run 执行（默认系统 OpenSSH，BatchMode 禁止密码交互），
  * 便于单元测试与后续 Windows/WSL 适配。
  */
@@ -11,11 +13,61 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, connect } from 'node:net'
 import { join } from 'node:path'
+import { isCoreVersionCompatible } from '@profer/shared'
 
 const HOST_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/
 
+/**
+ * SSH 连接失败分类：A/C 据此展示原因与下一步；retryable 只表示重试可能恢复，
+ * 是否允许用户重试仍由界面决定（身份/配置类错误需要先改配置或安装 CLI）。
+ */
+export type SshEnvironmentErrorCode =
+  | 'invalid-host'
+  | 'ssh-probe'
+  | 'unsupported-platform'
+  | 'identity'
+  | 'runtime-unavailable'
+  | 'cli-start'
+  | 'owner-timeout'
+  | 'deploy'
+  | 'forward'
+
+const RETRYABLE: Record<SshEnvironmentErrorCode, boolean> = {
+  'invalid-host': false,
+  'ssh-probe': true,
+  'unsupported-platform': false,
+  identity: false,
+  'runtime-unavailable': false,
+  'cli-start': true,
+  'owner-timeout': true,
+  deploy: true,
+  forward: true,
+}
+
+export class SshEnvironmentError extends Error {
+  readonly code: SshEnvironmentErrorCode
+  readonly retryable: boolean
+  constructor(code: SshEnvironmentErrorCode, message: string, options: { cause?: unknown } = {}) {
+    super(message, options)
+    this.name = 'SshEnvironmentError'
+    this.code = code
+    this.retryable = RETRYABLE[code]
+  }
+}
+
+export function isSshEnvironmentError(value: unknown): value is SshEnvironmentError {
+  return value instanceof SshEnvironmentError
+}
+
 export interface SshCommandResult { stdout: string; stderr: string; code: number }
 export interface SshRunOptions { input?: Buffer; timeoutMs?: number }
+
+/** 远端 Core 的 `/identity` 结果（只保留核验需要的字段）。 */
+export interface SshRemoteIdentity {
+  protocolVersion: number
+  coreId: string
+  version: string
+}
 
 export interface SshForwardProcess {
   kill(signal?: NodeJS.Signals): void
@@ -44,7 +96,9 @@ export interface SshEnvironmentDeps {
   spawnForward(host: string, localPort: number, remotePort: number): SshForwardProcess
   reserveLocalPort(): Promise<number>
   waitLocalPort(port: number, timeoutMs: number): Promise<void>
-  artifacts: SshArtifacts
+  /** 通过本地转发读取远端 Core 身份；缺省用 HTTP GET /identity。 */
+  verifyIdentity?(baseUrl: string, token: string): Promise<SshRemoteIdentity>
+  artifacts?: SshArtifacts
   sleep(ms: number): Promise<void>
   now(): number
 }
@@ -61,7 +115,10 @@ export interface SshEnvironmentEndpoint {
 export interface OpenedSshEnvironment {
   host: string
   endpoint: SshEnvironmentEndpoint
+  /** 只关闭本地转发；远端服务保持 detached，不被停止。 */
   stop(): void
+  /** 本地转发非预期退出（断线等）时通知一次；主动 stop 不触发。返回取消订阅函数。 */
+  onExit(listener: () => void): () => void
 }
 
 export interface OpenSshEnvironmentInput {
@@ -77,8 +134,31 @@ function shellQuote(value: string): string {
 
 function validateHost(host: string): string {
   const trimmed = host.trim()
-  if (!trimmed || trimmed.length > 200 || !HOST_PATTERN.test(trimmed)) throw new Error('SSH 主机名无效')
+  if (!trimmed || trimmed.length > 200 || !HOST_PATTERN.test(trimmed)) throw new SshEnvironmentError('invalid-host', 'SSH 主机名无效')
   return trimmed
+}
+
+async function fetchRemoteIdentity(baseUrl: string, token: string): Promise<SshRemoteIdentity> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5_000)
+  ;(timer as { unref?: () => void }).unref?.()
+  try {
+    const response = await fetch(`${baseUrl}/identity`, { headers: { authorization: `Bearer ${token}` }, signal: controller.signal })
+    if (!response.ok) throw new Error(`/identity 返回 ${response.status}`)
+    const body = await response.json() as Partial<SshRemoteIdentity>
+    return {
+      protocolVersion: typeof body.protocolVersion === 'number' ? body.protocolVersion : Number.NaN,
+      coreId: typeof body.coreId === 'string' ? body.coreId : '',
+      version: typeof body.version === 'string' ? body.version : '',
+    }
+  } finally { clearTimeout(timer) }
+}
+
+/** 身份、协议或版本不符必须明确失败；不得再拉第二份服务或回退旧部署。 */
+function assertRemoteIdentity(identity: SshRemoteIdentity, owner: CoreOwnerDescriptor): void {
+  if (identity.protocolVersion !== 1) throw new SshEnvironmentError('identity', `远端 Core 协议版本不兼容: ${String(identity.protocolVersion)}`)
+  if (!identity.coreId || identity.coreId !== owner.coreId) throw new SshEnvironmentError('identity', '远端 Core 身份与连接描述符不一致，已拒绝连接')
+  if (!isCoreVersionCompatible(identity.version)) throw new SshEnvironmentError('identity', `远端 Core 版本 ${identity.version || '(未知)'} 低于最低兼容版本，请先升级远端 Profer`)
 }
 
 function mapRemotePlatform(uname: string): NodeJS.Platform | undefined {
@@ -126,7 +206,7 @@ export function defaultSshArtifacts(options: { resourcesPath?: string; packaged?
   }
 }
 
-export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDeps {
+export function createDefaultSshDeps(artifacts?: SshArtifacts): SshEnvironmentDeps {
   return {
     run(host, command, options = {}) {
       return new Promise<SshCommandResult>((resolve, reject) => {
@@ -221,6 +301,7 @@ export function createDefaultSshDeps(artifacts: SshArtifacts): SshEnvironmentDep
       }
       throw new Error(`等待 SSH 端口转发超时: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
     },
+    verifyIdentity: fetchRemoteIdentity,
     artifacts,
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     now: () => Date.now(),
@@ -241,24 +322,33 @@ async function ownerAlive(deps: SshEnvironmentDeps, host: string, pid: number): 
   return result.code === 0 && result.stdout.includes('alive')
 }
 
-export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promise<OpenedSshEnvironment> {
-  const host = validateHost(input.host)
-  const artifacts = input.deps?.artifacts ?? defaultSshArtifacts()
-  const defaults = createDefaultSshDeps(artifacts)
-  const deps: SshEnvironmentDeps = { ...defaults, ...input.deps, artifacts }
+/** 非交互 SSH 往往不加载 shell 配置；也检查 install.sh 的标准安装位置。 */
+async function findRemoteCli(deps: SshEnvironmentDeps, host: string): Promise<string | undefined> {
+  const located = await deps.run(host, 'command -v profer 2>/dev/null || { test -x "$HOME/.local/bin/profer" && printf %s "$HOME/.local/bin/profer"; }')
+  const path = located.stdout.trim()
+  if (located.code !== 0 || !path.startsWith('/') || /[\r\n]/.test(path)) return undefined
+  const help = await deps.run(host, `${shellQuote(path)} serve --help 2>/dev/null`)
+  return help.code === 0 && /(?:^|\s)profer serve(?:\s|$)/.test(help.stdout) ? path : undefined
+}
 
-  const probe = await deps.run(host, 'uname -s; uname -m; printf %s "$HOME"')
-  if (probe.code !== 0) throw new Error(`SSH 连接失败：${probe.stderr.trim() || `退出码 ${probe.code}`}`)
-  const [remoteOs, remoteArchRaw, home] = probe.stdout.split(/\r?\n/)
-  if (!remoteOs || !remoteArchRaw || !home) throw new Error('SSH 探测输出不完整（uname/$HOME）')
-  const remotePlatform = mapRemotePlatform(remoteOs.trim())
-  const remoteArch = mapRemoteArch(remoteArchRaw.trim())
-  if (!remotePlatform || !remoteArch) throw new Error(`不支持的远端平台: ${remoteOs.trim()}/${remoteArchRaw.trim()}`)
-  // 产物与远端不一致时明确拒绝：跨平台部署不在本版本范围。
-  if (remotePlatform !== artifacts.platform || remoteArch !== artifacts.arch) {
-    throw new Error(`远端平台 ${remotePlatform}-${remoteArch} 与随包 Core 产物 ${artifacts.platform}-${artifacts.arch} 不一致`)
+/** 只接受已发布、进程存活的端点；陈旧描述符不代表本次启动成功。 */
+async function waitForOwner(deps: SshEnvironmentDeps, host: string, configDir: string): Promise<CoreOwnerDescriptor | undefined> {
+  const deadline = deps.now() + 20_000
+  while (deps.now() < deadline) {
+    await deps.sleep(250)
+    const candidate = await readOwner(deps, host, configDir)
+    if (candidate && await ownerAlive(deps, host, candidate.pid)) return candidate
   }
+  return undefined
+}
 
+/**
+ * 原随包产物部署路径（仅无可用 CLI 时）：按内容哈希建远端目录，整目录上传，
+ * 再以 `--desktop-independent` 启动同平台/同架构的 Core 并等 owner 描述符。
+ */
+async function deployAndStartCore(
+  deps: SshEnvironmentDeps, host: string, home: string, artifacts: SshArtifacts, configDir: string,
+): Promise<CoreOwnerDescriptor> {
   const script = readFileSync(artifacts.scriptPath)
   const binary = readFileSync(artifacts.binaryPath)
   const manifestPath = artifacts.directory ? join(artifacts.directory, 'core-runtime.json') : undefined
@@ -266,8 +356,7 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
   const hash = createHash('sha256').update(script)
     .update(manifestPath && existsSync(manifestPath) ? readFileSync(manifestPath) : Buffer.alloc(0))
     .digest('hex').slice(0, 16)
-  const remoteDir = `${home.trim()}/.profer/remote/${hash}`
-  const configDir = `${home.trim()}/.profer`
+  const remoteDir = `${home}/.profer/remote/${hash}`
 
   // 整目录部署必须同时看到运行清单与 node_modules：core.js 的 external 依赖（zod /
   // Claude SDK / Pi 包）与 default-skills 不在 core.js 里，只传两个文件会起不来。
@@ -277,71 +366,130 @@ export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promis
     : `test -f ${shellQuote(`${remoteDir}/core.js`)} && test -x ${shellQuote(`${remoteDir}/profer-core`)} && echo present || echo missing`
 
   const mkdir = await deps.run(host, `mkdir -p ${shellQuote(remoteDir)}`)
-  if (mkdir.code !== 0) throw new Error(`远端目录创建失败：${mkdir.stderr.trim()}`)
+  if (mkdir.code !== 0) throw new SshEnvironmentError('deploy', `远端目录创建失败：${mkdir.stderr.trim()}`)
   const marker = await deps.run(host, markerCommand)
   if (!marker.stdout.includes('present')) {
     if (artifacts.directory && deps.uploadDirectory) {
       try { await deps.uploadDirectory(host, remoteDir, artifacts.directory) }
-      catch (error) { throw new Error(`Core 运行目录上传失败：${error instanceof Error ? error.message : String(error)}`) }
+      catch (error) { throw new SshEnvironmentError('deploy', `Core 运行目录上传失败：${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
     } else {
       const uploadScript = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/core.js`)}`, { input: script, timeoutMs: 120_000 })
-      if (uploadScript.code !== 0) throw new Error(`Core 脚本上传失败：${uploadScript.stderr.trim()}`)
+      if (uploadScript.code !== 0) throw new SshEnvironmentError('deploy', `Core 脚本上传失败：${uploadScript.stderr.trim()}`)
       const uploadBinary = await deps.run(host, `cat > ${shellQuote(`${remoteDir}/profer-core`)}`, { input: binary, timeoutMs: 300_000 })
-      if (uploadBinary.code !== 0) throw new Error(`Core 二进制上传失败：${uploadBinary.stderr.trim()}`)
+      if (uploadBinary.code !== 0) throw new SshEnvironmentError('deploy', `Core 二进制上传失败：${uploadBinary.stderr.trim()}`)
       // cat > 不校验字节数：网络中断/配额不足可能留下截断文件，而 marker 只看存在+可执行。
       // 用可移植的 wc -c（macOS/Linux 都有）核对大小，避免损坏产物被后续打开反复复用。
       for (const [name, expected] of [['core.js', script.byteLength], ['profer-core', binary.byteLength]] as const) {
         const check = await deps.run(host, `wc -c < ${shellQuote(`${remoteDir}/${name}`)}`)
         if (check.code !== 0 || Number(check.stdout.trim()) !== expected) {
           await deps.run(host, `rm -f ${shellQuote(`${remoteDir}/${name}`)}`).catch(() => undefined)
-          throw new Error(`Core 产物上传不完整（${name}），请重试`)
+          throw new SshEnvironmentError('deploy', `Core 产物上传不完整（${name}），请重试`)
         }
       }
     }
     const chmod = await deps.run(host, `chmod 755 ${shellQuote(`${remoteDir}/profer-core`)}`)
-    if (chmod.code !== 0) throw new Error(`Core 权限设置失败：${chmod.stderr.trim()}`)
+    if (chmod.code !== 0) throw new SshEnvironmentError('deploy', `Core 权限设置失败：${chmod.stderr.trim()}`)
     const deployed = await deps.run(host, markerCommand)
-    if (!deployed.stdout.includes('present')) throw new Error('Core 运行目录部署后仍缺少必需文件（core.js / profer-core / core-runtime.json / node_modules）')
+    if (!deployed.stdout.includes('present')) throw new SshEnvironmentError('deploy', 'Core 运行目录部署后仍缺少必需文件（core.js / profer-core / core-runtime.json / node_modules）')
   }
 
+  // 必须带 `--desktop-independent`：Core 的独立常驻判定（owner 执行锁、随机 apiKey、
+  // 127.0.0.1:0 临时端口、发布 .core-owner.json）只看 argv，PROFER_CORE_PROFILE 只影响
+  // profile 字段。缺这个参数时远端会以无鉴权的 owner 模式监听固定端口且永不发布描述符。
+  const start = await deps.run(host,
+    `cd ${shellQuote(remoteDir)} && PROFER_CORE_PROFILE=independent PROFER_CONFIG_DIR=${shellQuote(configDir)} PROFER_CORE_RUNTIME_DIR=${shellQuote(remoteDir)} ` +
+    `nohup ./profer-core core.js --desktop-independent >> ${shellQuote(`${remoteDir}/core.log`)} 2>&1 < /dev/null & echo $!`)
+  if (start.code !== 0) throw new SshEnvironmentError('deploy', `远端 Core 启动失败：${start.stderr.trim() || `退出码 ${start.code}`}`)
+  const owner = await waitForOwner(deps, host, configDir)
+  if (!owner) throw new SshEnvironmentError('owner-timeout', '远端 Core 未在超时内发布连接描述符（检查 core.log）')
+  return owner
+}
+
+export async function openSshEnvironment(input: OpenSshEnvironmentInput): Promise<OpenedSshEnvironment> {
+  const host = validateHost(input.host)
+  const deps: SshEnvironmentDeps = { ...createDefaultSshDeps(), ...input.deps }
+
+  const probe = await deps.run(host, 'uname -s; uname -m; printf %s "$HOME"')
+  if (probe.code !== 0) throw new SshEnvironmentError('ssh-probe', `SSH 连接失败：${probe.stderr.trim() || `退出码 ${probe.code}`}`)
+  const [remoteOs, remoteArchRaw, home] = probe.stdout.split(/\r?\n/)
+  if (!remoteOs || !remoteArchRaw || !home) throw new SshEnvironmentError('ssh-probe', 'SSH 探测输出不完整（uname/$HOME）')
+  const remotePlatform = mapRemotePlatform(remoteOs.trim())
+  const remoteArch = mapRemoteArch(remoteArchRaw.trim())
+  if (!remotePlatform || !remoteArch) throw new SshEnvironmentError('unsupported-platform', `不支持的远端平台: ${remoteOs.trim()}/${remoteArchRaw.trim()}`)
+  const configDir = `${home.trim()}/.profer`
+
   let owner = await readOwner(deps, host, configDir)
-  if (owner && !(await ownerAlive(deps, host, owner.pid))) owner = undefined
+  if (owner && !await ownerAlive(deps, host, owner.pid)) owner = undefined
+
+  // 没有可用 owner 时，先看远端有没有已安装的 CLI：`profer serve` 跨平台跨架构，
+  // 不依赖随包 Core 产物（不再需要同平台同架构、也不需要上传任何文件）。
   if (!owner) {
-    // 必须带 `--desktop-independent`：Core 的独立常驻判定（owner 执行锁、随机 apiKey、
-    // 127.0.0.1:0 临时端口、发布 .core-owner.json）只看 argv，PROFER_CORE_PROFILE 只影响
-    // profile 字段。缺这个参数时远端会以无鉴权的 owner 模式监听固定端口且永不发布描述符。
-    const start = await deps.run(host,
-      `cd ${shellQuote(remoteDir)} && PROFER_CORE_PROFILE=independent PROFER_CONFIG_DIR=${shellQuote(configDir)} PROFER_CORE_RUNTIME_DIR=${shellQuote(remoteDir)} ` +
-      `nohup ./profer-core core.js --desktop-independent >> ${shellQuote(`${remoteDir}/core.log`)} 2>&1 < /dev/null & echo $!`)
-    if (start.code !== 0) throw new Error(`远端 Core 启动失败：${start.stderr.trim() || `退出码 ${start.code}`}`)
-    const deadline = deps.now() + 20_000
-    let lastSeenPid: number | undefined
-    while (!owner) {
-      if (deps.now() >= deadline) throw new Error('远端 Core 未在超时内发布连接描述符（检查 core.log）')
-      await deps.sleep(250)
-      const candidate = await readOwner(deps, host, configDir)
-      // 远端可能残留上次崩溃的 .core-owner.json：只接受仍存活的 pid，且不接受本次启动前
-      // 就已存在的陈旧描述符（否则会把 token 转发到已被别的服务复用的端口）。
-      if (candidate && candidate.pid === lastSeenPid) continue
-      if (!candidate) { lastSeenPid = undefined; continue }
-      lastSeenPid = candidate.pid
-      if (!(await ownerAlive(deps, host, candidate.pid))) continue
-      owner = candidate
+    const cliPath = await findRemoteCli(deps, host)
+    if (cliPath) {
+      // 带引号的 --config-dir：远端家目录可能含空格。nohup + 重定向与旧 Core 启动保持一致。
+      const logPath = `${configDir}/serve.log`
+      const start = await deps.run(host,
+        `umask 077; mkdir -p ${shellQuote(configDir)} && cd ${shellQuote(home.trim())} || exit 1; ` +
+        `nohup ${shellQuote(cliPath)} serve --config-dir ${shellQuote(configDir)} >> ${shellQuote(logPath)} 2>&1 < /dev/null & echo $!`)
+      // CLI 启动失败不静默降级到随包产物部署：否则会把同一台机器的数据根再启一份。
+      if (start.code !== 0) throw new SshEnvironmentError('cli-start', `远端 profer serve 启动失败：${start.stderr.trim() || `退出码 ${start.code}`}`)
+      owner = await waitForOwner(deps, host, configDir)
+      if (!owner) throw new SshEnvironmentError('owner-timeout', '远端 profer serve 未在超时内发布连接描述符（检查 ~/.profer/serve.log）')
     }
+  }
+
+  // 无可用 CLI 才走原同平台/同架构的随包产物部署路径。
+  if (!owner) {
+    const artifacts = deps.artifacts ?? defaultSshArtifacts()
+    if (remotePlatform !== artifacts.platform || remoteArch !== artifacts.arch) {
+      throw new SshEnvironmentError('runtime-unavailable',
+        `远端未安装支持 serve 的 Profer CLI，且远端平台 ${remotePlatform}-${remoteArch} 与随包 Core 产物 ${artifacts.platform}-${artifacts.arch} 不一致；请在远端安装 Profer CLI 后重试`)
+    }
+    owner = await deployAndStartCore(deps, host, home.trim(), artifacts, configDir)
   }
 
   const localPort = await deps.reserveLocalPort()
   const forward = deps.spawnForward(host, localPort, owner.port)
   let forwardExited = false
   let stopped = false
+  let notified = false
+  const exitListeners = new Set<() => void>()
+  const notifyExit = (): void => {
+    if (notified || stopped) return
+    notified = true
+    for (const listener of [...exitListeners]) {
+      try { listener() } catch { /* 单个监听器失败不影响其余通知 */ }
+    }
+    exitListeners.clear()
+  }
   const stop = (): void => { if (stopped) return; stopped = true; forward.kill('SIGTERM') }
-  forward.onExit(() => { forwardExited = true })
+  forward.onExit(() => { forwardExited = true; notifyExit() })
   try {
     await deps.waitLocalPort(localPort, 8_000)
   } catch (error) {
     stop()
-    throw new Error('SSH 端口转发未建立（检查密钥/known_hosts/网络）', { cause: error })
+    throw new SshEnvironmentError('forward', 'SSH 端口转发未建立（检查密钥/known_hosts/网络）', { cause: error })
   }
-  if (forwardExited) throw new Error('SSH 端口转发提前退出')
-  return { host, endpoint: { baseUrl: `http://127.0.0.1:${localPort}`, token: owner.token, coreId: owner.coreId, remotePort: owner.port, pid: owner.pid }, stop }
+  if (forwardExited) {
+    stop()
+    throw new SshEnvironmentError('forward', 'SSH 端口转发提前退出')
+  }
+
+  const baseUrl = `http://127.0.0.1:${localPort}`
+  // 转发建立后先核验身份：远端被换掉/协议或版本不兼容时必须明确失败，不做任何回退。
+  let identity: SshRemoteIdentity
+  try {
+    identity = await (deps.verifyIdentity ?? fetchRemoteIdentity)(baseUrl, owner.token)
+    assertRemoteIdentity(identity, owner)
+  } catch (error) {
+    stop()
+    if (error instanceof SshEnvironmentError) throw error
+    throw new SshEnvironmentError('identity', `远端 Core 身份核验失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+  const onExit = (listener: () => void): (() => void) => {
+    if (notified) { listener(); return () => undefined }
+    exitListeners.add(listener)
+    return () => { exitListeners.delete(listener) }
+  }
+  return { host, endpoint: { baseUrl, token: owner.token, coreId: identity.coreId, remotePort: owner.port, pid: owner.pid }, stop, onExit }
 }

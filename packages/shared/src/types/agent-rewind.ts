@@ -102,12 +102,6 @@ export interface ExecuteRewindPlanInput {
   expectedRevision: RewindRevision
 }
 
-export interface UndoRewindInput {
-  sessionId: string
-  recoveryId: string
-  expectedRevision?: RewindRevision
-}
-
 export type RewindExecutionStatus = 'committed' | 'recovery-required' | 'rejected' | 'failed'
 
 export interface RewindResult {
@@ -193,17 +187,9 @@ export interface SubmitAfterRewindResult {
   error?: RewindErrorShape
 }
 
-export interface CoreRewindRecoverySummary {
-  recoveryId: string
-  createdAt: number
-  summary: string
-  undoable: boolean
-}
-
 export interface RewindService {
   prepare(input: PrepareRewindPlanInput): Promise<PrepareRewindPlanResult>
   execute(input: ExecuteRewindPlanInput, callerKey?: string): Promise<RewindResult>
-  undo(input: UndoRewindInput, callerKey?: string): Promise<RewindResult>
   refine(input: RefineRewindPlanInput): Promise<PrepareRewindPlanResult>
   submitAfterRewind(input: SubmitAfterRewindInput): Promise<SubmitAfterRewindResult>
   /** Durable caller binding used by the main-process gateway across restarts. */

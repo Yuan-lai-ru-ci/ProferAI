@@ -512,7 +512,7 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
         // 从而左栏/右栏的箭头可以进入输入区；裸的 contenteditable 因无 tabindex 无法被聚焦。
         tabindex: '0',
         class: cn(
-          'prose dark:prose-invert max-w-none focus:outline-none',
+          'prose prose-theme max-w-none focus:outline-none',
           // min-height 不用 Tailwind 固定类：紧凑档要按窗口高度变（见 .rich-text-input .ProseMirror 规则）
           'w-full text-[15px] leading-[1.6]',
           '[&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
@@ -1040,7 +1040,11 @@ const RichTextInputView = forwardRef<RichTextInputHandle, RichTextInputProps>(fu
       if (!editor || editor.isDestroyed || !editor.isEditable) return false
       const trimmed = text.trim()
       if (trimmed.length === 0) return false
-      editor.chain().focus().insertContent(trimmed).run()
+      // 使用 tr.insertText 原样写入纯文本，避免含 `<` / `>` 的内容被当成 HTML 解析
+      editor.chain().focus().command(({ tr }) => {
+        tr.insertText(trimmed)
+        return true
+      }).run()
       return true
     },
     insertQuoteReference: (quote) => {

@@ -110,7 +110,8 @@ export function AgentModelReasoningPicker({
   const [modelSelectorOpen, setModelSelectorOpen] = React.useState(false)
   const [savingReasoning, setSavingReasoning] = React.useState(false)
 
-  const channels = useAtomValue(channelsAtom)
+  const localChannels = useAtomValue(channelsAtom)
+  const channels = channelsOverride ?? localChannels
 
   // 思考档位计算
   const hasCapability = Boolean(capability && capability.levels.length > 0)

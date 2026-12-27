@@ -1,0 +1,206 @@
+/* ===== Construct Light（红黑报刊）皮肤 =====
+ *
+ * 构成主义先锋纸面：旧新闻纸米黄 + 碳黑墨线 + 信号朱红。
+ * 几何语言：保留壳层圆角、内层紧致圆角、实线墨框与无模糊硬偏移阴影；
+ * 主操作用信号朱红，危险/删除压暗至冷褐深红以拉开语义层次。
+ */
+
+:root {
+  /* ===== 基底色板 ===== */
+  --background: 40 31% 84%;             /* #e3daca 外壳旧新闻纸 */
+  --foreground: 40 8% 8%;               /* #161513 碳黑油墨 */
+  --content-area: 41 44% 92%;           /* #f4eee2 主内容纸面 */
+  --sidebar-surface: 39 36% 88%;        /* #ebe4d5 侧边栏 */
+  --tabbar-surface: 39 36% 88%;         /* #ebe4d5 顶栏（与 manifest.titlebar 对齐） */
+  --input-surface: 42 54% 95%;          /* #f9f5eb 输入纸页 */
+  --tab-surface: 41 44% 92%;            /* #f4eee2 标签页表面 */
+  --muted: 39 28% 82%;                  /* #ded5c4 次要底纹 */
+  --muted-foreground: 37 12% 31%;       /* #595146 暖炭副墨 */
+  --border: 38 16% 62%;                 /* #aea28f 制图细线 */
+  --primary: 4 74% 43%;                 /* #bf271d 信号朱红 */
+  --primary-foreground: 41 58% 95%;     /* #faf5eb 报刊纸白 */
+  --secondary: 40 32% 87%;              /* #e8e1d3 二级表面 */
+  --secondary-foreground: 40 8% 8%;     /* #161513 碳黑 */
+  --accent: 39 30% 82%;                 /* #e0d6c2 悬停底纹 */
+  --accent-foreground: 40 8% 8%;        /* #161513 碳黑 */
+  --ring: 4 74% 43%;                    /* #bf271d 聚焦环 */
+  --card: 42 54% 95%;                   /* #f9f5eb 卡片纸页 */
+  --card-foreground: 40 8% 8%;          /* #161513 碳黑 */
+  --input: 38 16% 62%;                  /* #aea28f 输入框描边 */
+  --popover: 42 54% 95%;                /* #f9f5eb 弹出层 */
+  --popover-foreground: 40 8% 8%;       /* #161513 碳黑 */
+  --dialog: 41 44% 93%;                 /* #f5f0e5 弹窗 */
+  --dialog-foreground: 40 8% 8%;        /* #161513 碳黑 */
+  --destructive: 352 62% 33%;           /* #88202e 深褐crimson（区分于信号朱红主操作） */
+  --destructive-foreground: 41 58% 95%; /* #faf5eb 报刊纸白 */
+  --stop-hover-bg: hsl(352 62% 33% / 0.14);
+  --tooltip: 40 8% 8%;                  /* #161513 墨黑 Tooltip */
+  --tooltip-foreground: 41 58% 95%;     /* #faf5eb 纸白字 */
+  --tooltip-muted: 39 14% 68%;          /* 弱化注释字 */
+  /* 代码块：深碳黑印版底 */
+  --code-bg: 40 8% 9%;                  /* #191815 */
+  /* 虚线边框色 */
+  --dashed-border: 40 8% 8% / 0.48;
+  --dashed-border-hover: 4 74% 43% / 0.85;
+
+  /* ===== 文字选区：信号朱红高对比选区 ===== */
+  --selection-bg: hsl(4 74% 43% / 0.24);
+  --selection-color: hsl(40 8% 8%);
+
+  /* ===== 外层缝隙背景：旧纸底 + 极淡制图网格 ===== */
+  --shell-bg-gradient:
+    repeating-linear-gradient(
+      90deg,
+      hsl(40 8% 8% / 0.04) 0px,
+      hsl(40 8% 8% / 0.04) 1px,
+      transparent 1px,
+      transparent 24px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      hsl(40 8% 8% / 0.04) 0px,
+      hsl(40 8% 8% / 0.04) 1px,
+      transparent 1px,
+      transparent 24px
+    ),
+    linear-gradient(135deg, hsl(40 31% 84%) 0%, hsl(39 28% 81%) 100%);
+
+  /* ===== 模式切换器 ===== */
+  --mode-slider-bg: hsl(4 74% 43%);
+  --mode-slider-shadow: 1.5px 1.5px 0 0 hsl(40 8% 8%);
+  --mode-btn-selected-color: hsl(41 58% 95%);
+
+  /* ===== 选中态（会话/工作区/Tab/自动化入口）：黑底白字 ===== */
+  --item-selected-bg: hsl(40 8% 8%);
+  --item-selected-fg: hsl(41 58% 95%);
+
+  /* ===== 工作区 Badge ===== */
+  --workspace-badge-color: hsl(40 8% 8%);
+
+  /* ===== 滚动进度条三态 ===== */
+  --scroll-thumb-bg: hsl(40 8% 8% / 0.24);
+  --scroll-thumb-hover: hsl(4 74% 43% / 0.65);
+  --scroll-thumb-active: hsl(4 74% 43% / 0.85);
+
+  /* ===== 几何与硬偏移阴影（保留壳层圆角，内层收敛为紧致圆角） ===== */
+  --radius: 0.5rem;
+  --radius-xl-extra: 2px;
+  --radius-2xl-extra: 4px;
+  --radius-shell: 14px;
+  /* 6px 面板间隙内：1px 墨框 + 2px 硬偏移 + 对侧 1px 墨框 = 4px，贴合圆角且不裁切 */
+  --shadow-shell: 0 0 0 1px hsl(40 8% 8%), 2px 2px 0 0 hsl(40 8% 8%);
+  --shadow-xs: 1px 1px 0 0 hsl(40 8% 8% / 0.85);
+  --shadow-sm: 2px 2px 0 0 hsl(40 8% 8% / 0.90);
+  --shadow-md: 3px 3px 0 0 hsl(40 8% 8%);
+  --shadow-lg: 4px 4px 0 0 hsl(40 8% 8%);
+  --shadow-xl: 6px 6px 0 0 hsl(40 8% 8%);
+  --shadow-tab: 0 0 0 1px hsl(40 8% 8%);
+
+  /* ===== 代码块与 TabBar 细节 ===== */
+  --tiptap-pre-bg: 40 8% 9%;
+  --code-block-header-bg: hsl(40 8% 12%);
+  --minimap-indicator-bg: hsl(4 74% 43%);
+  --plan-mode-stroke-color: hsl(4 74% 43% / 0.78);
+  --tabbar-shadow-color: hsl(40 8% 8%);
+}
+
+/* ===== Skin Surface Contract v2 ===== */
+:root {
+  --shell-surface: var(--background);
+  --raised-surface: var(--card);
+  --sunken-surface: var(--muted);
+  --surface-border: var(--border);
+  --surface-border-strong: 40 8% 8%;
+  --input-hover: 41 42% 90%;
+  --control-surface: var(--secondary);
+  --control-hover: var(--accent);
+  --selected-surface: 19 44% 89%;
+  --selected-foreground: 40 8% 8%;
+  --focus-ring: var(--ring);
+  --overlay: 40 8% 8%;
+  --overlay-foreground: 41 58% 95%;
+  --message-surface: var(--content-area);
+  --message-user-surface: var(--card);
+  /* 代码块为深碳黑底，必须使用高对比纸白前景色。 */
+  --code-fg: 41 36% 90%;
+  --blockquote-surface: var(--muted);
+  --table-header-surface: var(--muted);
+  --diff-addition-bg: 148 48% 32% / 0.14;
+  --diff-addition-fg: 148 56% 21%;
+  --diff-deletion-bg: 4 74% 43% / 0.13;
+  --diff-deletion-fg: 4 70% 32%;
+  --browser-host-surface: var(--content-area);
+  --success: 148 48% 24%;
+  --success-foreground: 41 58% 95%;
+  --warning: 40 78% 48%;
+  --warning-foreground: 40 8% 8%;
+  --info: 213 55% 27%;
+  --info-foreground: 41 58% 95%;
+  --chart-1: 4 74% 43%;
+  --chart-2: 213 55% 27%;
+  --chart-3: 40 78% 42%;
+  --chart-4: 148 48% 28%;
+  --chart-5: 40 8% 20%;
+  --chart-6: 18 60% 38%;
+  --chart-7: 352 52% 36%;
+  --chart-8: 198 32% 34%;
+}
+
+/* ===== 构成主义特例规则 ===== */
+
+/* 仅保留整个界面的四个外角为圆角；中间分隔缝两侧的内角切回直角。 */
+html.skin-construct-light [data-profer-sidebar] {
+  border-radius: var(--radius-shell) 0 0 var(--radius-shell);
+}
+
+html.skin-construct-light .main-area-glass-host > .rounded-shell {
+  border-radius: 0 var(--radius-shell) var(--radius-shell) 0;
+}
+
+/* 选中项左侧 3px 信号朱红标尺（inset 不改变布局宽度） */
+html.skin-construct-light .session-item-selected,
+html.skin-construct-light .workspace-item-selected,
+html.skin-construct-light .tab-item-selected {
+  box-shadow: inset 3px 0 0 0 hsl(var(--primary)) !important;
+}
+
+html.skin-construct-light .automation-entry-selected {
+  box-shadow: inset 3px 0 0 0 hsl(var(--primary)) !important;
+}
+
+/* 经典模式切换轨道：锐利直角与墨线 */
+html.skin-construct-light.ui-classic .mode-switcher-track {
+  border: 1px solid hsl(var(--foreground));
+  background-color: hsl(var(--background));
+}
+
+/* 主输入框：纸页底色 + 1.5px 墨框 + 硬偏移阴影 */
+html.skin-construct-light .agent-input-surface,
+html.skin-construct-light.ui-classic .agent-input-surface {
+  background-color: hsl(var(--input-surface)) !important;
+  border: 1.5px solid hsl(var(--foreground)) !important;
+  box-shadow: 2px 2px 0 0 hsl(var(--foreground));
+}
+
+/* 弹出对话框：墨框与硬投影 */
+html.skin-construct-light [data-radix-dialog-content] {
+  border: 1.5px solid hsl(var(--foreground));
+  box-shadow: 4px 4px 0 0 hsl(var(--foreground));
+}
+
+/* 代码块：锐利碳黑印版边框 */
+html.skin-construct-light .code-block-wrapper {
+  border: 1px solid hsl(var(--foreground));
+}
+
+html.skin-construct-light .code-block-wrapper > div:first-child {
+  border-bottom: 1px solid hsl(var(--primary));
+}
+
+/* 侧边栏与用户消息小气泡：朱红左侧引导线 */
+html.skin-construct-light .message-item.is-user [class~="bg-primary/10"] {
+  background-color: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--foreground));
+  border-left: 3px solid hsl(var(--primary));
+}

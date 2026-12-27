@@ -23,6 +23,7 @@ mock.module('../skill-routing', () => ({
     allowedSlugs: ['allowed', 'blocked'].filter(slug => policy.allowedSkillSlugs === undefined || policy.allowedSkillSlugs.includes(slug)),
     skills: ['allowed', 'blocked'].filter(slug => policy.allowedSkillSlugs === undefined || policy.allowedSkillSlugs.includes(slug)).map(slug => ({ slug })),
   }),
+  routeSkillsForTask: () => ({ selected: [], recommended: [], hints: [], diagnostics: [], prompt: '' }),
   buildSkillCatalog: (snapshot: { allowedSlugs: string[] }) => snapshot.allowedSlugs.join(','),
 }))
 const { finalizeRuntimeResourcePreparation, createElectronAgentHost } = await import('../agent-runtime-host')
@@ -71,7 +72,7 @@ test('missing snapshot never consumes prefilled execution resources', async () =
 test('disabled discovered MCP tool is not executable or advertised', async () => {
   const sessionId = 'disabled-tool'
   agentRuntimePolicyRuns.resolveForRun(sessionId, { preset: { id: sessionId, name: sessionId, description: '', isBuiltin: false, createdAt: 0, updatedAt: 0, disabledTools: ['mcp__allowed__inspect'] }, presetReference: { presetId: sessionId, presetScope: 'user-global' } })
-  const result = await finalizeRuntimeResourcePreparation({ sessionId, runtime: 'pi' } as never, { resources: { mcpResources: [{ name: 'allowed' }] }, mcpServers: { allowed: { type: 'http', url: 'https://fixture.invalid' } } })
+  const result = await finalizeRuntimeResourcePreparation({ sessionId, runtime: 'pi', prompt: 'fixture' } as never, { resources: { mcpResources: [{ name: 'allowed' }] }, mcpServers: { allowed: { type: 'http', url: 'https://fixture.invalid' } } })
   expect(result.tools).toEqual([])
   expect(result.resources?.mcpResources).toEqual([])
 })

@@ -229,7 +229,7 @@ export function ChatMessages({
       <img
         src={getModelLogo(streamingModel ?? '', resolveModelProvider(streamingModel ?? '', channels))}
         alt="AI"
-        className="size-[35px] rounded-[25%] object-cover"
+        className="size-9 rounded-[22%] object-cover"
       />
     ),
     [streamingModel, channels]

@@ -22,7 +22,7 @@ export default {
   safelist: [
     'theme-ocean-light',
     'theme-ocean-dark',
-    'theme-forest-light',
+    'theme-construct-light',
     'theme-forest-dark',
     'theme-slate-light',
     'theme-slate-dark',
@@ -33,7 +33,6 @@ export default {
     extend: {
       colors: {
         border: 'hsl(var(--border) / <alpha-value>)',
-        input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
         background: 'hsl(var(--background) / <alpha-value>)',
         foreground: 'hsl(var(--foreground) / <alpha-value>)',
@@ -115,15 +114,22 @@ export default {
         success: {
           DEFAULT: 'hsl(var(--success) / <alpha-value>)',
           foreground: 'hsl(var(--success-foreground) / <alpha-value>)',
+          text: 'color-mix(in srgb, hsl(var(--success)) 64%, hsl(var(--foreground)))',
         },
         warning: {
           DEFAULT: 'hsl(var(--warning) / <alpha-value>)',
           foreground: 'hsl(var(--warning-foreground) / <alpha-value>)',
+          text: 'color-mix(in srgb, hsl(var(--warning)) 48%, hsl(var(--foreground)))',
         },
         info: {
           DEFAULT: 'hsl(var(--info) / <alpha-value>)',
           foreground: 'hsl(var(--info-foreground) / <alpha-value>)',
+          text: 'color-mix(in srgb, hsl(var(--info)) 64%, hsl(var(--foreground)))',
         },
+      },
+      // border-input 专门映射边框 token，避免被 colors.input（--input-surface 背景色）覆盖。
+      borderColor: {
+        input: 'hsl(var(--input) / <alpha-value>)',
       },
       // ===== 字体栈：Inter Variable 优先，回退 SF Pro Text / 系统中文字体 =====
       fontFamily: {
@@ -139,16 +145,29 @@ export default {
           'system-ui',
           'sans-serif',
         ],
+        mono: [
+          'Cascadia Code',
+          'Cascadia Mono',
+          'JetBrainsMono Nerd Font',
+          'ui-monospace',
+          'SFMono-Regular',
+          'Menlo',
+          'Monaco',
+          'Consolas',
+          'Courier New',
+          'monospace',
+        ],
       },
       // ===== 圆角：覆写 shadcn 标准三档，全部由 --radius 派生 =====
       // 改一处 --radius 即可整站统一调圆角节奏，无需 grep 替换 300+ 处 rounded-*
       borderRadius: {
-        sm: 'calc(var(--radius) - 4px)',
+        // 下限保护为 0px，避免 terminal-dark (--radius: 2px) 下 calc(-2px) 变成无效值。
+        sm: 'max(0px, calc(var(--radius) - 4px))',
         DEFAULT: 'calc(var(--radius) - 2px)',
         md: 'calc(var(--radius) - 2px)',
         lg: 'var(--radius)',
-        xl: 'calc(var(--radius) + var(--radius-xl-extra, 2px))',
-        '2xl': 'calc(var(--radius) + var(--radius-2xl-extra, 4px))',
+        xl: 'calc(var(--radius) + var(--radius-xl-extra, 4px))',
+        '2xl': 'calc(var(--radius) + var(--radius-2xl-extra, 8px))',
         // 外侧壳层（左侧栏、主区+右栏工作台卡片）：比内层控件大一档，但不跟着 rounded-2xl 膨胀。
         shell: 'var(--radius-shell)',
       },

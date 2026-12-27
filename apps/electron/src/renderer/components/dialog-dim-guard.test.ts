@@ -38,6 +38,13 @@ describe('模态变暗层', () => {
     expect(source).toContain('dialog-dim')
   })
 
+  test('SearchDialog 不再在 dialog-dim 之上叠加独立 blur 遮罩', () => {
+    const source = read('apps/electron/src/renderer/components/app-shell/SearchDialog.tsx')
+
+    expect(source).not.toContain('DialogPortal')
+    expect(source).not.toContain('backdrop-blur-sm')
+  })
+
   test('.dialog-dim 用 100vmax 扩散阴影覆盖整个视口', () => {
     const css = read('apps/electron/src/renderer/styles/globals.css')
     const start = css.indexOf('.dialog-dim {')

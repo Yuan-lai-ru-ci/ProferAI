@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
-import { ensureIndependentOwner, readLocalCoreOwner, type LocalCoreOwnerOptions } from '@profer/session-store/execution-lock'
+import { ensureIndependentOwner, readLocalCoreOwner, requireLocalCoreOwnerPlatform, type LocalCoreOwnerOptions } from '@profer/session-store/execution-lock'
 import { resolveConfigDir, type PathOptions } from './paths'
 
 const LOCAL_CORE_PROTOCOL_VERSION = 1
@@ -38,6 +38,8 @@ export function resolveCoreLaunch(platform: NodeJS.Platform = process.platform, 
 
 /** Windows 的 status/stop 也必须明确同一 Core 安装，但绝不启动它。 */
 export function localCoreOwnerOptions(): LocalCoreOwnerOptions {
+  // 平台未开放时先说明限制，不误导用户再安装一份 Core。
+  if (process.platform === 'win32') requireLocalCoreOwnerPlatform()
   return process.platform === 'win32' ? { runtimeDir: resolveCoreLaunch().runtimeDir } : {}
 }
 
@@ -71,7 +73,7 @@ export async function connectLocalCore(pathOpts: PathOptions, options: { autoSta
     })
     return response.json() as Promise<T>
   }
-  const identity = await json<{ coreId?: string; version?: string; protocolVersion?: number; platform?: string } | null>('/identity')
+  const identity = await json<{ capabilities?: string[]; coreId?: string; version?: string; protocolVersion?: number; platform?: string } | null>('/identity')
   requireCompatibleLocalCoreIdentity(identity, coreId)
   const command = (input: object, signal?: AbortSignal): Promise<unknown> => new Promise((resolve, reject) => {
     const stop = signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000)
@@ -97,5 +99,20 @@ export async function connectLocalCore(pathOpts: PathOptions, options: { autoSta
     socket.addEventListener('error', () => finish(new Error('Core 操作连接失败')), { once: true })
     socket.addEventListener('close', () => finish(new Error('Core 操作连接已关闭')), { once: true })
   })
-  return { identity: { coreId, version: identity.version, protocolVersion: identity.protocolVersion, platform: identity.platform }, json, request, command }
+  const terminalSocket = () => new WebSocket(`ws://127.0.0.1:${port}/ws`, { protocols: ['profer.terminal.v1'], headers: { authorization: `Bearer ${token}` } })
+  const sessionClient = async () => {
+    const { CoreClient } = await import('@profer/core-client')
+    return new CoreClient({ baseUrl, token, recoverEvents: true })
+  }
+  return { sessionClient, sharedSessions: identity.capabilities?.includes('agent.session-client.v1') === true, terminalSocket, identity: { coreId, version: identity.version, protocolVersion: identity.protocolVersion, platform: identity.platform }, json, request, command }
+}
+
+/** 仅缺失或已死亡才能转到进程内宿主；权限、协议或身份错误不能被掩盖。 */
+export async function existingCore(pathOpts: PathOptions) {
+  try { return await connectLocalCore(pathOpts) }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ESRCH') return undefined
+    throw error
+  }
 }

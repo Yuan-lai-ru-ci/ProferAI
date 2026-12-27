@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { ChevronRight, Download, Play, RefreshCw, RotateCcw, Square } from 'lucide-react'
 import { Button } from '@profer/ui/primitives/button'
 import { Input } from '@profer/ui/primitives/input'
@@ -70,7 +71,17 @@ export function RemoteFrpSettings(): React.ReactElement {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">托管材料 Token {generated?.token ? '已生成' : '未生成'} · 控制 CA {generated?.controlCa ? '已生成' : '未生成'}</span>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => { if (window.confirm('重新生成会更换 FRP Token、控制 CA 与 server 私钥；服务器必须重新部署，正在运行的隧道会停止。继续？')) void run('regenerate', draft()) }}><RotateCcw className="size-3.5" />重新生成材料</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => {
+            void (async () => {
+              const confirmed = await confirmAction({
+                title: '重新生成隧道安全材料？',
+                description: '会更换 FRP Token、控制 CA 与 server 私钥；服务器必须重新部署，正在运行的隧道会停止。',
+                confirmLabel: '重新生成',
+                variant: 'destructive',
+              })
+              if (confirmed) await run('regenerate', draft())
+            })()
+          }}><RotateCcw className="size-3.5" />重新生成材料</Button>
         </div>
       </div>
     </details>

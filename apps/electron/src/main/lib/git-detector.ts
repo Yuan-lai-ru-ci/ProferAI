@@ -4,6 +4,7 @@
  * 负责检测系统中 Git 的可用性和获取 Git 仓库状态
  */
 
+import { windowsPathExe, probeVersion } from './runtime-tool-probe'
 import { execSync, spawnSync } from 'child_process'
 import { existsSync } from 'fs'
 import { join } from 'path'
@@ -123,7 +124,7 @@ function getGitVersion(gitPath: string): string | null {
 export async function detectGitRuntime(): Promise<GitRuntimeStatus> {
   console.log('[Git 检测] 开始检测 Git 运行时...')
 
-  const gitPath = findGitPath()
+  const gitPath = windowsPathExe('git') ?? findGitPath()
 
   if (!gitPath) {
     console.warn('[Git 检测] 未找到 Git')
@@ -135,7 +136,8 @@ export async function detectGitRuntime(): Promise<GitRuntimeStatus> {
     }
   }
 
-  const version = getGitVersion(gitPath)
+  const raw = process.platform === 'win32' ? await probeVersion(gitPath) : getGitVersion(gitPath)
+  const version = raw?.match(/git version (\d+\.\d+\.\d+)/)?.[1] ?? raw
 
   if (!version) {
     console.warn(`[Git 检测] Git 无法执行: ${gitPath}`)

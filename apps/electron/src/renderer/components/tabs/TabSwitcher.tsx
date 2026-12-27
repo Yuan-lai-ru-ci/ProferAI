@@ -314,7 +314,7 @@ export function TabSwitcher(): ReactElement | null {
           </div>
         </div>
 
-        <ScrollRegion ref={listRef} className="py-1.5 max-h-[420px] overflow-y-auto scrollbar-thin">
+        <ScrollRegion ref={listRef} className="py-1.5 max-h-[420px] overflow-y-auto">
           {switcherModel.sections.map((section, sectionIndex) => (
             <div key={section.id}>
               {sectionIndex > 0 && (

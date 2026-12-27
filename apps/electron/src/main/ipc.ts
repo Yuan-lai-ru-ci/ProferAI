@@ -261,7 +261,7 @@ import { normalizeUserSendInput } from './lib/agent-input-origin'
 import { coordinateAgentSend } from './lib/agent-send-coordinator'
 import { GoalSessionService } from './lib/goal-session-service'
 import { loadGoalStates, saveGoalStates, archiveGoalState, loadGoalHistory, loadGoalOverview } from './lib/goal-store'
-import { resolveEffectivePermissionMode, turnResourceOptions } from '@profer/shared'
+import { resolveEffectivePermissionMode, turnResourceOptions, compactProviderFields } from '@profer/shared'
 import type { AgentGoalContract, AgentGoalLimitsPatch, AgentGoalOverview, AgentGoalOverviewEntry, AgentGoalState, McpConnectionSnapshot, McpProbeFailureReason, McpServerRestartResult, McpToolSummary } from '@profer/shared'
 import { getAgentPresetByReference, presetReferenceForId, resolveSessionPresetReference } from './lib/agent-preset-manager'
 import { permissionService } from './lib/agent-permission-service'
@@ -269,7 +269,7 @@ import { askUserService } from './lib/agent-ask-user-service'
 import { goalProposalService, normalizeGoalProposalPolicy } from './lib/goal-proposal-service'
 import { exitPlanService } from './lib/agent-exit-plan-service'
 import { assertMainWindowSender } from './lib/ipc-sender-guard'
-import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, undoAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './lib/agent-rewind-gateway'
+import { prepareAgentRewind, refineAgentRewind, executeAgentRewind, submitAgentAfterRewind, legacyConversationRewind } from './lib/agent-rewind-gateway'
 import { registerVisualizationIpc } from './lib/visualization-ipc'
 import { createVisualizationCoreRoute } from './lib/visualization-core-routing'
 import { registerAutomationIpc } from './lib/automation-ipc'
@@ -293,6 +293,7 @@ function catalogCacheTarget(): { id: string; coreId?: string } {
 }
 import { routeGoalToCore } from './lib/goal-core-routing'
 import { registerCoreTargetIpc } from './lib/core-target-ipc'
+import { assertExecutionEnvironment } from './lib/execution-environment-service'
 import { registerExecutionEnvironmentIpc } from './lib/execution-environment-ipc'
 import { getActiveCoreClient, getCurrentCoreTargetId, getCoreTargetGeneration, currentCoreId, namespaceCoreSessionId, parseCoreSessionId, listCoreTargets, ownsCoreAgentStream } from './lib/core-target-service'
 import { projectRemoteRunEvent } from './lib/core-run-projection'
@@ -970,7 +971,11 @@ async function getAppIconDataUrl(appPath: string): Promise<string> {
     if (dataUrl) return dataUrl
   }
 
-  const icon = await app.getFileIcon(appPath, { size: 'large' })
+  // macOS 不支持 large：Electron 43 / macOS 27 上实测 app.getFileIcon(..., { size: 'large' })
+  // 会在 ThreadPoolForegroundWorker 里 SIGTRAP 直接崩主进程（IconLoader::ReadIcon）。
+  // `.dmg` 的默认 App DiskImageMounter 没有 .icns（上面 sips 取不到），必然落到这里；
+  // normal 返回 32×32，界面按 14–16px 展示足够。
+  const icon = await app.getFileIcon(appPath, { size: process.platform === 'darwin' ? 'normal' : 'large' })
   if (icon.isEmpty()) return ''
   return icon.toDataURL()
 }
@@ -2205,6 +2210,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     AGENT_IPC_CHANNELS.CREATE_SESSION,
     async (_, title?: string, channelId?: string, workspaceId?: string, modelId?: string, presetId?: string, reuseWorkspaceSession = false): Promise<AgentSessionMeta> => {
+      assertExecutionEnvironment()
       // Core 要求会话显式归属工作区；渲染层切换模式时工作区可能尚未恢复，按已保存选择/首个可见工作区解析。
       const resolveCoreSessionWorkspace = async (client: import('./lib/core-client').CoreClient): Promise<string> => {
         if (workspaceId) return workspaceId
@@ -2221,6 +2227,8 @@ export function registerIpcHandlers(): void {
         const generation = getCoreTargetGeneration()
         if (!coreId) throw new Error('当前远程内核身份未确认')
         const resolvedWorkspaceId = await resolveCoreSessionWorkspace(client)
+        assertExecutionEnvironment()
+        if (getActiveCoreClient() !== client || getCoreTargetGeneration() !== generation) throw new Error('执行环境已切换，请重新创建会话')
         const remote = reuseWorkspaceSession
           ? await client.ensureWorkspaceSession({ workspaceId: resolvedWorkspaceId, channelId, modelId })
           : await client.createSession({ useCoreDefaults: true, runtime: 'pi', title, channelId, modelId, workspaceId: resolvedWorkspaceId, presetId })
@@ -3100,20 +3108,6 @@ export function registerIpcHandlers(): void {
     if (core) return core.result
     return executeAgentRewind(input, { kind: 'desktop' })
   })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_UNDO, async (event, input: import('@profer/shared').UndoRewindInput, scope?: { targetId: string; generation: number }) => {
-    assertSensitiveAgentIpcSender(event)
-    if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
-    const core = await invokeCoreNative(input.sessionId, 'rewind_undo', input)
-    if (core) return core.result
-    return undoAgentRewind(input, { kind: 'desktop' })
-  })
-  ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_RECOVERIES, async (event, sessionId: string, scope: { targetId: string; generation: number }) => {
-    assertSensitiveAgentIpcSender(event)
-    if (!scope || scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration()) throw new Error('Core已切换，不能读取旧回退记录')
-    const core = await invokeCoreNative(sessionId, 'rewind_recoveries')
-    if (!core) throw new Error('当前会话未由 Core 管理')
-    return core.result
-  })
   ipcMain.handle(AGENT_IPC_CHANNELS.REWIND_SUBMIT, async (event, input: import('@profer/shared').SubmitAfterRewindInput, scope?: { targetId: string; generation: number }) => {
     assertSensitiveAgentIpcSender(event)
     if (scope && (scope.targetId !== getCurrentCoreTargetId() || scope.generation !== getCoreTargetGeneration())) throw new Error('Core已切换，未派发回退操作')
@@ -3789,6 +3783,7 @@ export function registerIpcHandlers(): void {
     AGENT_IPC_CHANNELS.SEND_MESSAGE,
     async (event, input: AgentSendInput): Promise<void> => {
       assertSensitiveAgentIpcSender(event)
+      assertExecutionEnvironment()
       // 两条发送路径都会规范化用户身份，必须在此之前检查单轮限制的来源。
       const restrictions = turnResourceOptions(input)
       if (Object.keys(restrictions).length && [input.initiator, input.triggeredBy, input.taskOrigin?.actor.type, input.messageAuthor?.type]
@@ -3807,6 +3802,7 @@ export function registerIpcHandlers(): void {
         const currentSession = (await client.listSessions()).find(session => session.id === remoteSessionId.sessionId)
         const assertCurrent = () => {
           if (getActiveCoreClient() !== client || currentCoreId() !== coreId || getCoreTargetGeneration() !== generation) throw new Error('Core已切换，拒绝向旧目标发送')
+          assertExecutionEnvironment()
         }
         assertCurrent()
         if (!currentSession) throw new Error('远程 Agent 会话不存在')
@@ -3820,7 +3816,7 @@ export function registerIpcHandlers(): void {
         const messageUuid = input.uuid ?? randomUUID()
         const context = createAgentRunContext({ sessionId: remoteSessionId.sessionId, uuid: messageUuid, initiator: 'user', triggeredBy: 'user' }, randomUUID)
         await client.sendMessage(remoteSessionId.sessionId, input.userMessage, { channelId: input.channelId, modelId: input.modelId, uuid: messageUuid, rawUserMessage: input.rawUserMessage, startedAt: input.startedAt,
-          ...restrictions, ...(currentSession.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}), context }, assertCurrent, beforeSend)
+          ...restrictions, ...(currentSession.agentRuntime === 'pi' ? compactProviderFields(input.userMessage) : {}), context }, assertCurrent, beforeSend)
         return
       }
       input = normalizeUserSendInput(input)

@@ -20,9 +20,10 @@ import {
   Send,
   FileText,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { allPendingExitPlanRequestsAtom } from '@/atoms/agent-atoms'
-import { isEditableTarget } from '@/lib/navigation-controller'
+import { hasOpenModalDialog, isEditableTarget } from '@/lib/navigation-controller'
 import type { ExitPlanModeAction, ExitPlanAllowedPrompt } from '@profer/shared'
 
 /** 选项定义 */
@@ -45,7 +46,7 @@ const PLAN_OPTIONS: PlanOption[] = [
   {
     action: 'approve_edit',
     label: '批准并自动审批',
-    description: '使用 SDK 自动审批器判断后续操作',
+    description: '自动审批后续常规操作',
     icon: <ShieldCheck className="size-3.5" />,
     variant: 'secondary',
   },
@@ -116,6 +117,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
       })
     } catch (error) {
       console.error('[ExitPlanModeBanner] 响应失败:', error)
+      toast.error('计划审批提交失败，请重试')
     } finally {
       setSubmitting(false)
     }
@@ -138,12 +140,13 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
     if (!request) return
 
     const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || hasOpenModalDialog(document)) return
       const curFocusIdx = focusedIdxRef.current
 
       // 反馈输入框与富文本编辑器内：仅 Enter 提交（输入法组合中跳过）。
       // ProseMirror/contenteditable 必须保留箭头键给原生光标移动。
       if (isEditableTarget(e.target)) {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
           if (feedbackTextRef.current.trim()) {
             handleActionRef.current?.('feedback')
@@ -164,7 +167,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
           ? (curFocusIdx + 1) % count
           : (curFocusIdx - 1 + count) % count
         setFocusedIdx(next)
-      } else if (e.key === 'Enter' && !e.isComposing) {
+      } else if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
         const option = PLAN_OPTIONS[curFocusIdx]
         if (option) {
@@ -174,7 +177,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
             handleActionRef.current?.(option.action)
           }
         }
-      } else if (e.key >= '1' && e.key <= '4') {
+      } else if (e.key >= '1' && e.key <= '4' && !e.shiftKey) {
         const idx = parseInt(e.key) - 1
         const option = PLAN_OPTIONS[idx]
         if (option) {
@@ -195,7 +198,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
   if (!request) return null
 
   return (
-    <div className="mx-4 mb-3 rounded-xl bg-card shadow-lg overflow-hidden animate-in slide-in-from-bottom-2 duration-200">
+    <div className="mx-4 mb-3 overflow-hidden rounded-xl border border-surface-border/70 bg-surface-raised shadow-lg animate-in slide-in-from-bottom-2 duration-200">
       {/* 头部 */}
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-center gap-2 mb-1">
@@ -203,11 +206,12 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
           <span className="text-sm font-medium text-foreground flex-1">Agent 计划待审批</span>
           <button
             type="button"
-            className="size-5 flex items-center justify-center rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-muted/60 transition-colors"
+            className="size-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
             onClick={handleDismiss}
             title="关闭并终止 Agent"
+            aria-label="关闭并终止 Agent"
           >
-            <X className="size-3.5" />
+            <X className="size-3.5" aria-hidden="true" />
           </button>
         </div>
         <p className="text-xs text-muted-foreground">
@@ -232,10 +236,10 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
                 className={`
                   flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-all outline-none text-left
                   ${option.variant === 'destructive'
-                    ? 'bg-muted/50 text-foreground/80 hover:bg-destructive/10 hover:text-destructive'
-                    : 'bg-muted/50 text-foreground/80 hover:bg-muted'
+                    ? 'bg-muted/55 text-foreground/85 hover:bg-destructive/10 hover:text-destructive-text'
+                    : 'bg-muted/55 text-foreground/85 hover:bg-muted'
                   }
-                  ${isFocused ? 'ring-2 ring-primary/50 ring-offset-1 ring-offset-card' : ''}
+                  ${isFocused ? 'ring-2 ring-focus/45 ring-offset-1 ring-offset-surface-raised' : ''}
                 `}
                 onClick={() => {
                   if (option.action === 'feedback') {
@@ -246,7 +250,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
                 }}
                 disabled={submitting}
               >
-                <span className="text-[10px] shrink-0 text-muted-foreground/50">
+                <span className="text-[11px] tabular-nums shrink-0 text-muted-foreground/75">
                   {idx + 1}
                 </span>
                 <span className="shrink-0 text-muted-foreground/70">{option.icon}</span>
@@ -266,7 +270,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
           <div className="flex gap-2">
             <input
               type="text"
-              className="flex-1 px-3 py-2 rounded-lg text-xs bg-muted/40 focus:bg-muted/60 focus:outline-none focus:ring-2 focus:ring-primary/30 placeholder:text-muted-foreground/40 transition-colors"
+              className="flex-1 rounded-lg border border-surface-border/70 bg-surface-sunken/70 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 transition-colors focus:border-focus focus:bg-input focus:outline-none focus:ring-2 focus:ring-focus/20"
               placeholder="输入修改意见..."
               value={feedbackText}
               onChange={(e) => setFeedbackText(e.target.value)}
@@ -298,7 +302,7 @@ export function ExitPlanModeBanner({ sessionId, onRequestStop }: ExitPlanModeBan
 
       {/* 底部提示 */}
       <div className="flex items-center px-4 pb-3">
-        <span className="text-[10px] text-muted-foreground/40">
+        <span className="text-[11px] text-muted-foreground/80">
           点击选择 · ↑↓ Enter 确认 · 1-4 快速选择
         </span>
       </div>
@@ -315,7 +319,7 @@ function AllowedPromptsList({ prompts }: { prompts: ExitPlanAllowedPrompt[] }): 
         {prompts.map((p, idx) => (
           <span
             key={idx}
-            className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] bg-primary/10 text-primary/80"
+            className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
           >
             {p.prompt}
           </span>

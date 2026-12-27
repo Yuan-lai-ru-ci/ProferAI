@@ -7,7 +7,7 @@ import {
 
 describe('Agent composer tool visual contract', () => {
   test('uses one canonical target size', () => {
-    expect(getAgentComposerToolSize()).toBe('size-[36px]')
+    expect(getAgentComposerToolSize()).toBe('size-9')
   })
 
   test('keeps one hover material and focus behavior across semantic states', () => {
@@ -28,8 +28,8 @@ describe('Agent composer tool visual contract', () => {
 
   test('maps semantic states to distinct visual signals', () => {
     expect(getAgentComposerToolTriggerClass('active')).toContain('text-primary')
-    expect(getAgentComposerToolTriggerClass('warning')).toContain('text-amber-600')
+    expect(getAgentComposerToolTriggerClass('warning')).toContain('text-warning-text')
     expect(getAgentComposerToolTriggerClass('muted')).toContain('text-muted-foreground')
-    expect(getAgentComposerToolTriggerClass('destructive')).toContain('text-destructive')
+    expect(getAgentComposerToolTriggerClass('destructive')).toContain('text-destructive-text')
   })
 })

@@ -1,12 +1,17 @@
 {
   "name": "@profer/session-store",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "license": "AGPL-3.0-only",
   "description": "Node-side Profer session storage primitives and host-neutral operation contracts.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
+    "./resource-paths": "./src/resource-paths.ts",
+    "./skill-sources": "./src/skill-sources.ts",
+    "./mcp-sources": "./src/mcp-sources.ts",
+    "./native-session-pi": "./src/native-session-pi.ts",
+    "./channel-store": "./src/channel-store.ts",
     "./execution-lock": "./src/execution-lock.ts",
     ".": "./src/index.ts",
     "./project-session-paths": "./src/project-session-paths.ts",

@@ -35,7 +35,7 @@ export async function buildCoreRuntime(output = join(coreDir, 'dist'), edition: 
   if (!bundled.success) throw new AggregateError(bundled.logs, 'Core bundle 失败')
   const result = await Bun.build({ entrypoints: [join(import.meta.dir, 'compiled-launcher.ts')], target: 'bun', compile: { outfile: plan.executable } })
   if (!result.success) throw new AggregateError(result.logs, 'Core 编译失败')
-  const deps = syncRuntimeDeps({ targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: plan.external.filter(name => !name.includes('*')) })
+  const deps = syncRuntimeDeps({ windowsStaging: 'core', targetNodeModules: join(plan.outDir, 'node_modules'), cleanTarget: true, externalRuntimePackages: plan.external.filter(name => !name.includes('*')) })
   if (process.platform === 'darwin') {
     for (const args of [['--force', '--sign', '-', plan.executable], ['--verify', '--strict', plan.executable]]) {
       const signed = Bun.spawnSync(['/usr/bin/codesign', ...args])

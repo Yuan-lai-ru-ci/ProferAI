@@ -449,6 +449,98 @@ describe('sync session index store: Pi 状态拆分', () => {
     expect(piWrites()).toBe(2)
   })
 
+  test('Pi 状态节流待写时主索引已干净，flushSync 仍须写最新 Pi 绑定（重启不回退）', async () => {
+    const { indexPath, piStatePath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      writeMode: 'coalesced',
+      flushDelayMs: 5,
+      piStateMinIntervalMs: 600_000,
+      onWrite: sample => samples.push(sample),
+    })
+    const piWrites = () => samples.filter(sample => sample.kind === 'pi-state').length
+
+    store.write({ version: 1, sessions: [meta('p', piFields)] })
+    store.flushSync()
+    expect(piWrites()).toBe(1)
+
+    // 节流窗口内改 Pi 绑定：合并窗口到点只刷轻量索引，Pi 绑定留在内存。
+    store.write({ version: 1, sessions: [meta('p', { piEntryBindings: { 'msg-2': 'entry-2' } })] })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(piWrites()).toBe(1)
+    expect((await readJson(piStatePath) as { states: Record<string, { piEntryBindings: unknown }> }).states.p?.piEntryBindings)
+      .toEqual(piFields.piEntryBindings)
+
+    // 退出前的强制刷盘必须把待写 Pi 绑定写下去，哪怕主索引早已 dirty=false。
+    store.flushSync()
+    expect(piWrites()).toBe(2)
+    expect((await readJson(piStatePath) as { states: Record<string, { piEntryBindings: unknown }> }).states.p?.piEntryBindings)
+      .toEqual({ 'msg-2': 'entry-2' })
+    // 重开（重启）后读回的仍是最新绑定。
+    expect(createSyncSessionIndexStore(() => indexPath, { writeMode: 'coalesced' }).get('p')?.piEntryBindings)
+      .toEqual({ 'msg-2': 'entry-2' })
+  })
+
+  test('Pi 状态没有待写时 flushSync 不重复写全量 Pi 旁路文件', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      writeMode: 'coalesced', flushDelayMs: 5, piStateMinIntervalMs: 600_000, onWrite: sample => samples.push(sample),
+    })
+    const piWrites = () => samples.filter(sample => sample.kind === 'pi-state').length
+    store.write({ version: 1, sessions: [meta('p', piFields)] })
+    store.flushSync()
+    expect(piWrites()).toBe(1)
+
+    // 只改标题（Pi 引用未变）：flushSync 不得把 Pi 旁路文件再写一遍。
+    store.write({ version: 1, sessions: [meta('p', { ...piFields, title: 'renamed' })] })
+    store.flushSync()
+    store.flushSync()
+    expect(piWrites()).toBe(1)
+  })
+
+  test('强制补写 Pi 后不重复通知项目镜像，也不留下会重写旧状态的计时器', async () => {
+    const { indexPath } = await setup()
+    const samples: SessionStoreWriteSample[] = []
+    let mirrored = 0
+    const store = createSyncSessionIndexStore(() => indexPath, {
+      piStateMinIntervalMs: 160, onWrite: sample => samples.push(sample), onFlushed: () => mirrored++,
+    })
+    store.write({ version: 1, sessions: [meta('p', piFields)] })
+    store.write({ version: 1, sessions: [meta('p', { piEntryBindings: { latest: 'entry' } })] })
+    store.flushSync()
+    store.flushSync()
+    await Bun.sleep(210)
+    expect(mirrored).toBe(2)
+    expect(samples.filter(sample => sample.kind === 'pi-state')).toHaveLength(2)
+  })
+
+  test('immediate 写入成功后通知 onFlushed，失败不通知', async () => {
+    const { indexPath } = await setup()
+    const flushed: AgentSessionsIndex[] = []
+    const store = createSyncSessionIndexStore(() => indexPath, { onFlushed: index => flushed.push(index) })
+    const written = { version: 1, sessions: [meta('s1', piFields)] }
+    store.write(written)
+    expect(flushed).toEqual([written])
+
+    // 写入失败（损坏索引）不得触发物化回调。
+    await writeFile(indexPath, '{broken', 'utf8')
+    const failing = createSyncSessionIndexStore(() => indexPath, { onFlushed: index => flushed.push(index) })
+    expect(() => failing.write({ version: 1, sessions: [meta('s2')] })).toThrow(SessionIndexCorruptedError)
+    expect(flushed).toHaveLength(1)
+  })
+
+  test('immediate 写入失败时不调用 onFlushed（磁盘故障）', async () => {
+    await setup()
+    const flushed: AgentSessionsIndex[] = []
+    const blockedDir = join(root, 'blocked')
+    await writeFile(blockedDir, 'x')
+    const indexPath = join(blockedDir, 'agent-sessions.json')
+    const store = createSyncSessionIndexStore(() => indexPath, { onFlushed: index => flushed.push(index) })
+    expect(() => store.write({ version: 1, sessions: [meta('s1')] })).toThrow('写入 Agent 会话索引失败')
+    expect(flushed).toEqual([])
+  })
+
   test('合并写失败保留脏数据并可在故障恢复后重试落盘', async () => {
     await setup()
     // 把索引的父目录位置先占成一个普通文件：readSafe 视作空索引，persist 的写临时文件报 ENOTDIR。

@@ -311,7 +311,16 @@ function main(): void {
   results.push(...runBuildSteps(opts.target, (buildStep) => {
     step++
     printStepStart(step, totalSteps, buildStep.name)
-    const result = runStep(buildStep.name, 'bun', ['run', buildStep.script], { verbose: opts.verbose })
+    // 仅同一批次 Mac 宿主预先编译了当前版 Renderer。仍核对静态目录、启动预算及后续发行版哨兵。
+    const prepared = process.env.PROFER_PREPARED_RENDERER
+    const reuse = opts.platform === 'mac' && prepared && /^build:renderer(:commercial)?$/.test(buildStep.script)
+    if (reuse) {
+      const { rendererDigest } = require('../../../scripts/package-desktop-host.cjs') as { rendererDigest(dir: string): string }
+      if (rendererDigest(join(import.meta.dir, '../dist/renderer')) !== prepared) throw new Error('预编译 Renderer 发生变化')
+    }
+    const result = reuse
+      ? runStep('复验预编译 Renderer 启动预算', 'node', ['scripts/check-startup-budget.mjs'], { verbose: opts.verbose })
+      : runStep(buildStep.name, 'bun', ['run', buildStep.script], { verbose: opts.verbose })
     printStepResult(result)
     return result
   }))
@@ -325,6 +334,10 @@ function main(): void {
   // 商业版用独立配置：独立产物目录、独立文件名、独立更新源（app-update.yml）。
   if (opts.target === 'commercial') {
     builderArgs.push('--config', 'electron-builder.commercial.yml')
+  }
+  // 双机批次的挂载卷按版别隔离，避免 dmg-builder 自动卸载另一个正在制作的同名卷。
+  if (opts.platform === 'mac' && process.env.PROFER_ISOLATED_DMG === '1') {
+    builderArgs.push(`--config.dmg.title=Profer-${opts.target}-` + require('../package.json').version)
   }
   // 只产出本地验收包：绝不能因 package.json 中的 GitHub publish 配置上传资产。
   // 发布一律走 push-release.cjs / push-mac-release.cjs，CI 侧也显式 --publish never。
@@ -358,14 +371,18 @@ function main(): void {
     builderEnv['DEBUG'] = 'electron-builder,electron-builder:*'
   }
 
-  results.push(
+  const record = (result: StepResult): boolean => {
+    results.push(result)
+    printStepResult(result)
+    return result.success
+  }
+
+  if (!record(
     runStep('Electron Builder', 'node', ['scripts/run-electron-builder.cjs', ...builderArgs.slice(1)], {
       verbose: true, // 打包步骤始终显示输出
       env: builderEnv,
     })
-  )
-  printStepResult(results[results.length - 1])
-  if (!results[results.length - 1].success) return printSummary(results)
+  )) return printSummary(results)
 
   if (opts.platform === 'mac') {
     // 所有 verify 步骤都指向本次发行版的产物目录；商业版在 out-commercial/。
@@ -373,65 +390,54 @@ function main(): void {
 
     step++
     printStepStart(step, totalSteps, '验证 macOS 安装包资源闭包')
-    results.push(
+    if (!record(
       runStep('验证 macOS 安装包', 'bun', ['run', 'verify:mac-package'], { verbose: opts.verbose, env: verifyEnv })
-    )
-    printStepResult(results[results.length - 1])
-    if (!results[results.length - 1].success) return printSummary(results)
+    )) return printSummary(results)
 
     step++
     printStepStart(step, totalSteps, '验证 macOS 签名契约（ad-hoc + 钉死 DR）')
-    results.push(
+    if (!record(
       runStep('验证 macOS 签名', 'bun', ['run', 'verify:mac-signature'], { verbose: true, env: verifyEnv })
-    )
-    printStepResult(results[results.length - 1])
-    if (!results[results.length - 1].success) return printSummary(results)
+    )) return printSummary(results)
 
     step++
     printStepStart(step, totalSteps, '验证 macOS 更新元数据')
     // 只产 DMG 时 latest-mac.yml 里没有 ZIP path/blockmap，这一步的断言本来就不适用（
     // --dmg 是文档里的合法选项，以前会在这里误报失败，连带把后面的启动冒烟也挡掉）。
-    results.push(
+    if (!record(
       opts.targetFormat === 'dmg'
         ? { name: '验证 macOS 更新元数据', duration: 0, success: true, skipped: true }
         : runStep('验证 macOS 更新元数据', 'node', ['scripts/verify-macos-update-assets.cjs', '--edition', opts.target], {
             verbose: opts.verbose,
             env: verifyEnv,
           })
-    )
-    printStepResult(results[results.length - 1])
-    if (!results[results.length - 1].success) return printSummary(results)
+    )) return printSummary(results)
   }
 
   if (opts.platform === 'linux') {
     step++
     printStepStart(step, totalSteps, '验证 Linux 运行依赖闭包')
-    results.push(runStep('验证 Linux 安装包', 'node', ['scripts/verify-linux-package.cjs', `${outputDir}/linux-unpacked`], { verbose: true }))
-    printStepResult(results[results.length - 1])
-    if (!results[results.length - 1].success) return printSummary(results)
+    if (!record(runStep('验证 Linux 安装包', 'node', ['scripts/verify-linux-package.cjs', `${outputDir}/linux-unpacked`], { verbose: true }))) return printSummary(results)
   }
 
   step++
   printStepStart(step, totalSteps, '验证包内 Core（独立环境 HTTP/WS/native）')
-  results.push(runStep('验证包内 Core', 'bun', ['run', 'verify:packaged-core', '--target', opts.target], {
+  if (!record(runStep('验证包内 Core', 'bun', ['run', 'verify:packaged-core', '--target', opts.target], {
     verbose: true,
     env: { PROFER_ELECTRON_OUTPUT_DIR: outputDir },
-  }))
-  printStepResult(results[results.length - 1])
-  if (!results[results.length - 1].success) return printSummary(results)
+  }))) return printSummary(results)
 
   // 启动冒烟：唯一真正启动产物的门禁。0.16.27 的四套包就是「构建/签名/元数据全绿但起不来」，
   // 只有这一步能拦住。失败必须中止，不能再往下走发布。
   step++
   printStepStart(step, totalSteps, '启动冒烟（真实拉起打包产物）')
-  results.push(
+  record(
     runStep('启动冒烟', 'bun', ['run', 'verify:startup'], {
-      verbose: opts.verbose,
+      verbose: true,
       env: { PROFER_ELECTRON_OUTPUT_DIR: outputDir },
       skip: opts.skipStartupSmoke,
     })
   )
-  printStepResult(results[results.length - 1])
 
   printSummary(results)
 }

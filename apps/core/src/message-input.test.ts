@@ -1,11 +1,23 @@
 import { describe, expect, test } from 'bun:test'
 import { WORK_CONTRACT_KEYS } from '@profer/shared'
-import { parseCoreMessageOptions } from './message-input'
+import { normalizeMessageIdentity, parseCoreMessageOptions } from './message-input'
 import { createRuntimeQuery } from './runtime'
 
 const credential = { apiKey: 'test-only-key', provider: 'anthropic' as const, forceBearerAuth: false }
 
 describe('Core 单轮请求白名单', () => {
+  test('仅分离了命令标识的 WS 才接收业务 requestId，保留旧回包关联和原本 uuid', () => {
+    const old = { requestId: 'request', uuid: 'original' }
+    expect(normalizeMessageIdentity(old, 'ws', 's')).toEqual(old)
+    expect(normalizeMessageIdentity({ requestId: 'request' }, 'ws', 's')).not.toHaveProperty('uuid')
+    expect(normalizeMessageIdentity({ requestId: 'turn', _cmdId: 'command' }, 'ws', 's').uuid).toBe('turn')
+    expect(normalizeMessageIdentity({ requestId: 'turn' }, 'http', 's').uuid).toBe('turn')
+    expect(() => normalizeMessageIdentity({ requestId: 'turn', context: userContext }, 'http', 's')).toThrow('trigger disagree')
+    expect(() => normalizeMessageIdentity(old, 'http', 's')).toThrow('disagree')
+    expect(() => normalizeMessageIdentity({ ...old, _cmdId: 'command' }, 'ws', 's')).toThrow('disagree')
+    expect(() => normalizeMessageIdentity({ requestId: ' ' }, 'http', 's')).toThrow('invalid')
+  })
+
   test('拒绝匿名凭据/作者声明，允许兼容的 prompt-only 请求', () => {
     expect(parseCoreMessageOptions({ prompt: 'hello' }, false)).toEqual({})
     expect(() => parseCoreMessageOptions({ credentials: credential }, false)).toThrow('authenticated_host_required')

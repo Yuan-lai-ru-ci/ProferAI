@@ -99,7 +99,20 @@ async function launchBrowser(executablePath: string | undefined): Promise<CoreBr
     ? 'Core 浏览器不可用：配置的本机浏览器路径不存在或不可执行。'
     : 'Core 浏览器不可用：未找到 Google Chrome / Chromium / Edge / Brave；请安装其一，或设置 PROFER_CORE_BROWSER_EXECUTABLE。')
   const profile = await mkdtemp(join(tmpdir(), 'profer-core-browser-'))
-  const child: ChildProcess = spawn(executable, [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true })
+  const args = [
+    `--user-data-dir=${profile}`,
+    '--headless=new',
+    '--remote-debugging-pipe',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-extensions',
+    '--disable-component-update',
+    '--disable-sync',
+    ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
+    'about:blank',
+  ]
+  const child: ChildProcess = spawn(executable, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true })
   const input = child.stdio[3] as Writable
   const output = child.stdio[4] as Readable
   let next = 0

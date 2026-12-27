@@ -12,6 +12,7 @@
  * 3. 从注册表读取 Git for Windows 安装路径
  */
 
+import { probeVersion } from './runtime-tool-probe'
 import { execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -60,16 +61,13 @@ function getCommonGitBashPaths(): string[] {
  * @param bashPath - bash.exe 可执行文件路径
  * @returns Bash 版本号，如果验证失败返回 null
  */
-function verifyBashPath(bashPath: string): string | null {
+async function verifyBashPath(bashPath: string): Promise<string | null> {
   try {
     if (!existsSync(bashPath)) return null
 
     // 执行 bash --version 获取版本信息
-    const output = execSync(`"${bashPath}" --version`, {
-      encoding: 'utf-8',
-      timeout: 5000,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    const output = await probeVersion(bashPath)
+    if (!output) return null
 
     // 解析版本号（示例输出："GNU bash, version 5.2.15(1)-release (x86_64-pc-msys)"）
     const versionMatch = output.match(/version\s+(\S+)/)
@@ -138,7 +136,7 @@ export async function detectGitBash(): Promise<GitBashStatus> {
 
   // 策略 1：检查常见安装路径
   for (const path of getCommonGitBashPaths()) {
-    const version = verifyBashPath(path)
+    const version = await verifyBashPath(path)
     if (version) {
       console.log(`[Git Bash 检测] 找到 Git Bash (常见路径): ${path} (${version})`)
       return {
@@ -159,7 +157,7 @@ export async function detectGitBash(): Promise<GitBashStatus> {
     ]
 
     for (const path of candidatePaths) {
-      const version = verifyBashPath(path)
+      const version = await verifyBashPath(path)
       if (version) {
         console.log(`[Git Bash 检测] 找到 Git Bash (注册表): ${path} (${version})`)
         return {
@@ -175,7 +173,7 @@ export async function detectGitBash(): Promise<GitBashStatus> {
   // 策略 3：通过 where 命令查找
   const pathBash = findBashInPath()
   if (pathBash) {
-    const version = verifyBashPath(pathBash)
+    const version = await verifyBashPath(pathBash)
     if (version) {
       console.log(`[Git Bash 检测] 找到 Git Bash (PATH): ${pathBash} (${version})`)
       return {

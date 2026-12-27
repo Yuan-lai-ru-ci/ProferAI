@@ -5,7 +5,10 @@ import type {
   AgentRuntimeQuery,
 } from '@profer/agent-runtime'
 import { homedir } from 'node:os'
-import { isInternalChipPath, canonicalAgentToolName, assertPiExecution, type ProferPermissionMode } from '@profer/shared'
+import { isInternalChipPath, canonicalAgentToolName, assertPiExecution, resolvePiThinkingLevel, type ProferPermissionMode } from '@profer/shared'
+import { getAgentSessionMeta } from './agent-session-manager'
+import { getSettings } from './settings-service'
+import { getVisibleChannelById } from './channel-manager'
 import { resolveHostAgentRuntimeEnv } from './agent-runtime-env-host'
 import { getPiTranscriptDirForSession, getSdkConfigDir } from './config-paths'
 import { collectPolicyDisallowedTools, readAgentRuntimePolicySnapshot, resolveProviderPermissionMode, stripAgentRuntimePolicyFromProviderInput } from './agent-runtime-policy-snapshot'
@@ -114,8 +117,22 @@ export function createElectronProviderQueryPreparation(
       // 编辑集：受控写入的前后字节由 provider 给出，轮末直接生成 before/after 边界，
       // 不再需要每轮 walk 整个工作区（本机 4.3 万文件 ≈ 2–4s）。
       const piShadowEditSink = input.metadata?.shadowEditSink as import('./workspace-shadow-edits').ShadowEditSink | undefined
+      // 思考档位：与旧链同源（会话级覆盖 priority > 全局开关/档次），并考虑当前渠道 provider。
+      const thinkingMeta = getAgentSessionMeta(input.sessionId)
+      const thinkingChannel = thinkingMeta?.channelId ? getVisibleChannelById(thinkingMeta.channelId) : undefined
+      const thinkingSettings = getSettings()
+      const thinkingLevel = resolvePiThinkingLevel(
+        thinkingMeta?.openAIThinkingLevel,
+        {
+          agentThinking: !(thinkingSettings.agentThinking?.type === 'disabled'),
+          agentEffort: thinkingMeta?.agentEffort ?? snapshot?.policy.effort ?? thinkingSettings.agentEffort,
+        },
+        thinkingChannel?.provider,
+      )
       return {
         ...providerInput,
+        thinkingLevel,
+        ...(thinkingMeta?.openAIThinkingLevel != null ? { openAIThinkingLevel: thinkingMeta.openAIThinkingLevel } : {}),
         apiKey: credentials.apiKey,
         baseUrl: credentials.baseUrl,
         provider: credentials.provider,

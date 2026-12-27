@@ -37,7 +37,7 @@ export function CreateGlobalSkillDialog({ open, onOpenChange, onCreated }: Props
   }
 
   return <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next) }}>
-    <DialogContent className="max-h-[85vh] overflow-y-auto scrollbar-thin sm:max-w-[680px]">
+    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[680px]">
       <DialogHeader><DialogTitle>新建全局 Skill</DialogTitle><DialogDescription>创建后保存为用户全局 Skill；工作区生效范围可在详情页单独添加。</DialogDescription></DialogHeader>
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-2 gap-3"><label className="flex flex-col gap-1.5 text-xs font-medium">名称 *<Input value={name} onChange={(event) => setName(event.target.value)} placeholder="如：代码审查" /></label><label className="flex flex-col gap-1.5 text-xs font-medium">slug *<Input value={slug} onChange={(event) => setSlug(event.target.value)} placeholder="如：code-review" /></label></div>

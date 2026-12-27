@@ -32,7 +32,7 @@ import {
 } from 'lucide-react'
 import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { Button } from '@profer/ui/primitives/button'
-import { ScrollArea } from '@profer/ui/primitives/scroll-area'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -612,9 +612,9 @@ export function FileBrowser({ rootPath, hideToolbar, embedded, hideEmpty, emptyH
       {embedded ? (
         viewMode === 'grid' ? <FileGridView entries={entries} loading={loading} error={error} emptyHint={emptyHint} onSelect={handleSelect} onDelete={handleDeleteGrid} /> : fileTree
       ) : viewMode === 'grid' ? (
-        <ScrollArea className="flex-1"><FileGridView entries={entries} loading={loading} error={error} emptyHint={emptyHint} onSelect={handleSelect} onDelete={handleDeleteGrid} /></ScrollArea>
+        <ScrollRegion className="flex-1 overflow-y-auto"><FileGridView entries={entries} loading={loading} error={error} emptyHint={emptyHint} onSelect={handleSelect} onDelete={handleDeleteGrid} /></ScrollRegion>
       ) : (
-        <ScrollArea className="flex-1">{fileTree}</ScrollArea>
+        <ScrollRegion className="flex-1 overflow-y-auto">{fileTree}</ScrollRegion>
       )}
 
       {/* 删除确认对话框 */}

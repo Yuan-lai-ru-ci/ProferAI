@@ -497,6 +497,19 @@ export class PiMcpClientManager {
     return keys.length
   }
 
+  /** 只展示当前工作区、当前连接配置的已探测名称；不触发建连。 */
+  cachedToolNames(name: string, config: PiMcpServerConfig, workspaceSlug: string): string[] | undefined {
+    const slot = this.connections.get(connectionKey(name, config, workspaceSlug))
+    return slot?.connection?.tools?.map(tool => tool.name)
+  }
+
+  /** 配置变更时淘汰旧连接；并发运行仍持有的连接等最后一轮释放。 */
+  async reconcileConfigs(servers: PiMcpServers, workspaceSlug: string): Promise<void> {
+    const active = new Set(Object.entries(servers).map(([name, config]) => connectionKey(name, config, workspaceSlug)))
+    const stale = [...this.connections].filter(([key, slot]) => slot.workspaceSlug === workspaceSlug && !active.has(key))
+    await Promise.all(stale.map(([key]) => this.retireSlot(key, '工作区 MCP 配置已改变')))
+  }
+
   /** 关闭 serverName 不在 activeServerNames 里的连接（禁用/删除即断开）。 */
   async reconcile(activeServerNames: readonly string[], workspaceSlug?: string): Promise<void> {
     const active = new Set(activeServerNames)
@@ -851,6 +864,12 @@ export async function refreshStaleMcpConnections(
   }
 }
 
+/** 目录与实际装配均检查原始名称及 Pi 规范化后的别名。 */
+export function isMcpToolAllowed(policy: EffectiveAgentPresetPolicy, originalName: string, piToolName: string): boolean {
+  return !isEffectiveAgentPresetToolDisabled(policy, originalName)
+    && !policy.disabledTools?.includes(originalName) && !policy.disabledTools?.includes(piToolName)
+}
+
 export async function buildPiMcpTools(mcpServers: PiMcpServers, policy?: EffectiveAgentPresetPolicy, options?: PiMcpBridgeOptions): Promise<ToolDefinition[]> {
   await refreshStaleMcpConnections(options?.externalStatePaths, options?.manager ?? manager, options?.workspaceSlug)
   const tools: ToolDefinition[] = []
@@ -858,7 +877,7 @@ export async function buildPiMcpTools(mcpServers: PiMcpServers, policy?: Effecti
   for (const { serverName, config, tool } of await discoverExternalMcpTools(Object.fromEntries(Object.entries(mcpServers).filter(([name]) => !policy || isEffectiveAgentPresetMcpServerAllowed(policy, name))), options)) {
     const originalName = `mcp__${serverName}__${tool.name}`
     const piToolName = mcpToolName(serverName, tool.name)
-    if (policy && (isEffectiveAgentPresetToolDisabled(policy, originalName) || policy.disabledTools?.includes(originalName) || policy.disabledTools?.includes(piToolName))) continue
+    if (policy && !isMcpToolAllowed(policy, originalName, piToolName)) continue
     if (seenToolNames.has(piToolName)) {
       if (options?.strict) throw new Error(`MCP工具名冲突：${piToolName}`)
       console.warn(`[Pi MCP] 工具名冲突 ${piToolName}，已跳过 ${serverName}/${tool.name}`)

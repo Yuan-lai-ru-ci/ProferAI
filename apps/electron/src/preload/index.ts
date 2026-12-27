@@ -427,6 +427,8 @@ export interface ElectronAPI {
   windowDragStart: () => void
   /** 结束自绘标题栏拖动 */
   windowDragEnd: () => void
+  /** macOS 27+ 自绘标题栏双击（按系统偏好缩放或最小化窗口） */
+  windowTitleBarDoubleClick: () => void
   /** 窗口是否处于最大化状态 */
   windowIsMaximized: () => Promise<boolean>
   /** macOS 窗口是否处于原生全屏状态 */
@@ -732,12 +734,16 @@ export interface ElectronAPI {
   removeCoreEndpoint: (id: string, endpointId: string) => Promise<import('../types').CoreTargetsSnapshot>
   /** 切换当前 Core 目标。 */
   selectCoreTarget: (id: string) => Promise<import('../types').CoreTargetsSnapshot>
-  /** 环境：用户可见的执行目标（本地/配对/SSH），不含传输细节。 */
-  listEnvironments: () => Promise<{ environments: import('@profer/shared').ProferEnvironment[]; currentId?: string }>
+  /** 环境：用户可见的执行目标（本地/配对/SSH），不含传输细节；快照按本窗口路由解释 currentId。 */
+  listEnvironments: () => Promise<import('@profer/shared').EnvironmentListSnapshot>
   createEnvironment: (input: import('@profer/shared').EnvironmentCreateInput) => Promise<import('@profer/shared').ProferEnvironment>
   updateEnvironment: (input: import('@profer/shared').EnvironmentUpdateInput) => Promise<import('@profer/shared').ProferEnvironment>
-  deleteEnvironment: (id: string) => Promise<{ environments: import('@profer/shared').ProferEnvironment[]; currentId?: string }>
+  deleteEnvironment: (id: string) => Promise<import('@profer/shared').EnvironmentListSnapshot>
   openEnvironment: (id: string) => Promise<{ environment: import('@profer/shared').ProferEnvironment; targetId: string }>
+  /** 显式回到本机：环境删光后仍可恢复本机执行目标。 */
+  openLocalEnvironment: () => Promise<{ environment: import('@profer/shared').ProferEnvironment; targetId: string }>
+  /** 订阅环境失效通知（无载荷）；各窗口收到后各自重拉 listEnvironments 快照。 */
+  onEnvironmentsChanged: (callback: () => void) => () => void
   /** 移除远程 Core 目标。 */
   removeCoreTarget: (id: string) => Promise<import('../types').CoreTargetsSnapshot>
   /** 订阅当前 Core 目标/连接状态变化。 */
@@ -1062,8 +1068,6 @@ export interface ElectronAPI {
   prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').PrepareRewindPlanResult>
   refineRewind: (input: import('@profer/shared').RefineRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').PrepareRewindPlanResult>
   executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').RewindResult>
-  undoRewind: (input: import('@profer/shared').UndoRewindInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').RewindResult>
-  listRewindRecoveries: (sessionId: string, scope: CoreResourceScope) => Promise<import('@profer/shared').CoreRewindRecoverySummary[]>
   submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput, scope?: CoreResourceScope) => Promise<import('@profer/shared').SubmitAfterRewindResult>
 
   /** 扫描所有会话的孤儿记录和文件系统不一致 */
@@ -2178,6 +2182,10 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.send(IPC_CHANNELS.WINDOW_DRAG_END)
   },
 
+  windowTitleBarDoubleClick: () => {
+    ipcRenderer.send(IPC_CHANNELS.WINDOW_TITLEBAR_DOUBLE_CLICK)
+  },
+
   windowIsMaximized: () => {
     return ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED)
   },
@@ -2572,6 +2580,17 @@ const electronAPI: ElectronAPI = {
   updateEnvironment: (input) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.UPDATE, input),
   deleteEnvironment: (id) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.DELETE, id),
   openEnvironment: (id) => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.OPEN, id),
+  openLocalEnvironment: () => ipcRenderer.invoke(EXECUTION_ENVIRONMENT_IPC_CHANNELS.OPEN_LOCAL),
+  onEnvironmentsChanged: callback => {
+    const listener = (): void => callback()
+    ipcRenderer.on(EXECUTION_ENVIRONMENT_IPC_CHANNELS.CHANGED, listener)
+    // 底层 WebSocket 状态按窗口推送；只通知刷新，不转发目标列表或线路信息。
+    ipcRenderer.on('core-target:changed', listener)
+    return () => {
+      ipcRenderer.removeListener(EXECUTION_ENVIRONMENT_IPC_CHANNELS.CHANGED, listener)
+      ipcRenderer.removeListener('core-target:changed', listener)
+    }
+  },
   removeCoreTarget: (id) => ipcRenderer.invoke(CORE_TARGET_IPC_CHANNELS.REMOVE, id),
   onCoreChatSnapshot: callback => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: import('../types').CoreChatSnapshot): void => {
@@ -3032,8 +3051,6 @@ const electronAPI: ElectronAPI = {
   prepareRewind: (input: import('@profer/shared').PrepareRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_PREPARE, input, scope),
   refineRewind: (input: import('@profer/shared').RefineRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_REFINE, input, scope),
   executeRewind: (input: import('@profer/shared').ExecuteRewindPlanInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_EXECUTE, input, scope),
-  undoRewind: (input: import('@profer/shared').UndoRewindInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_UNDO, input, scope),
-  listRewindRecoveries: (sessionId: string, scope: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_RECOVERIES, sessionId, scope),
   submitAfterRewind: (input: import('@profer/shared').SubmitAfterRewindInput, scope?: CoreResourceScope) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_SUBMIT, input, scope),
   rewindSession: (input: RewindSessionInput) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.REWIND_SESSION, input),
 

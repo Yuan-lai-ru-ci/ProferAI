@@ -51,10 +51,33 @@ export interface EnvironmentUpdateInput {
   lifecycle?: EnvironmentLifecycle
 }
 
+/** 环境连接状态：未探测不显示在线；error 携带可展示原因，不含线路/凭据。 */
+export type EnvironmentConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
+
+export interface EnvironmentConnectionState {
+  status: EnvironmentConnectionStatus
+  error?: string
+}
+
+/**
+ * 列表快照（每个窗口按自己的执行路由解释 currentId，列表与连接状态共享）。
+ * revision 单调递增，供 Renderer 丢弃迟到快照；openingId 是主进程当前正在打开的环境。
+ */
+export interface EnvironmentListSnapshot {
+  environments: ProferEnvironment[]
+  currentId?: string
+  revision: number
+  states: Record<string, EnvironmentConnectionState>
+  openingId?: string
+}
+
 export const EXECUTION_ENVIRONMENT_IPC_CHANNELS = {
   LIST: 'execution-environment:list',
   CREATE: 'execution-environment:create',
   UPDATE: 'execution-environment:update',
   DELETE: 'execution-environment:delete',
   OPEN: 'execution-environment:open',
+  OPEN_LOCAL: 'execution-environment:open-local',
+  /** 主进程只广播失效通知（无快照载荷），每个窗口各自重拉自己的快照。 */
+  CHANGED: 'execution-environment:changed',
 } as const

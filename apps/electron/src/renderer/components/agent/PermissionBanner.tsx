@@ -11,15 +11,17 @@
 import * as React from 'react'
 import { useAtom } from 'jotai'
 import { Shield, ShieldAlert, Check, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { allPendingPermissionRequestsAtom } from '@/atoms/agent-atoms'
+import { hasOpenModalDialog, isEditableTarget } from '@/lib/navigation-controller'
 import type { DangerLevel } from '@profer/shared'
 
 /** 危险等级对应的图标颜色 */
 const DANGER_ICON_STYLES: Record<DangerLevel, string> = {
-  safe: 'text-green-500',
+  safe: 'text-success-text',
   normal: 'text-primary',
-  dangerous: 'text-amber-500',
+  dangerous: 'text-warning-text',
 }
 
 /** 解析工具显示名称（MCP 工具显示 server / tool） */
@@ -44,16 +46,14 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
   const respondRef = React.useRef<(behavior: 'allow' | 'deny', alwaysAllow?: boolean) => void>()
 
   const request = requests[0] ?? null
+  const isDangerous = request?.dangerLevel === 'dangerous'
 
-  // Enter 键快捷允许
+  // 非危险操作才支持裸 Enter 快捷允许；危险操作必须显式点击按钮确认。
   React.useEffect(() => {
-    if (!request) return
+    if (!request || isDangerous) return
     const handleKeyDown = (e: KeyboardEvent): void => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        (e.target instanceof HTMLElement && e.target.isContentEditable)
-      ) return
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      if (isEditableTarget(e.target) || hasOpenModalDialog(document)) return
       if (e.key === 'Enter') {
         e.preventDefault()
         respondRef.current?.('allow')
@@ -61,7 +61,7 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [request?.requestId])
+  }, [request?.requestId, isDangerous])
 
   /** 关闭权限请求，并经统一入口请求停止 Agent。 */
   const handleDismiss = (): void => {
@@ -76,7 +76,6 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
   if (!request) return null
 
   const iconColor = DANGER_ICON_STYLES[request.dangerLevel]
-  const isDangerous = request.dangerLevel === 'dangerous'
   const IconComponent = isDangerous ? ShieldAlert : Shield
 
   /** 响应权限请求 */
@@ -103,6 +102,7 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
       })
     } catch (error) {
       console.error('[PermissionBanner] 响应失败:', error)
+      toast.error('权限响应失败，请重试')
     } finally {
       setResponding(false)
     }
@@ -112,7 +112,7 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
 
   return (
     <div
-      className="mx-4 mb-3 rounded-xl bg-card shadow-lg overflow-hidden animate-in slide-in-from-bottom-2 duration-200"
+      className="mx-4 mb-3 overflow-hidden rounded-xl border border-surface-border/70 bg-surface-raised shadow-lg animate-in slide-in-from-bottom-2 duration-200"
     >
       {/* 头部 */}
       <div className="flex items-center justify-between px-3 py-2">
@@ -133,11 +133,12 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
           </span>
           <button
             type="button"
-            className="size-5 flex items-center justify-center rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-muted/60 transition-colors"
+            className="size-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
             onClick={handleDismiss}
             title="关闭并终止 Agent"
+            aria-label="关闭并终止 Agent"
           >
-            <X className="size-3.5" />
+            <X className="size-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -154,11 +155,11 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
         )}
         {/* Bash 命令：始终展示代码块 */}
         {request.command ? (
-          <pre className="text-xs font-mono bg-background/50 rounded px-2 py-1.5 overflow-x-auto whitespace-pre-wrap break-all max-h-[120px] overflow-y-auto">
+          <pre className="max-h-[120px] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-all rounded-lg border border-surface-border/55 bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed">
             {request.command}
           </pre>
         ) : !request.sdkTitle && Object.keys(request.toolInput).length > 0 ? (
-          <pre className="text-xs font-mono bg-background/50 rounded px-2 py-1.5 overflow-x-auto whitespace-pre-wrap break-all max-h-[120px] overflow-y-auto">
+          <pre className="max-h-[120px] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-all rounded-lg border border-surface-border/55 bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed">
             {JSON.stringify(request.toolInput, null, 2)}
           </pre>
         ) : !request.sdkTitle ? (
@@ -170,15 +171,15 @@ export function PermissionBanner({ sessionId, onRequestStop }: PermissionBannerP
 
       {/* 操作按钮 */}
       <div className="flex items-center justify-end gap-1.5 px-3 pb-2.5">
-        <span className="text-[10px] text-muted-foreground/40 mr-auto">
-          Enter 允许
+        <span className="mr-auto text-[11px] text-muted-foreground">
+          {isDangerous ? '危险操作请点击按钮确认' : 'Enter 允许'}
         </span>
         <Button
           variant="ghost"
           size="sm"
           onClick={() => respond('deny')}
           disabled={responding}
-          className="h-7 px-3 text-xs text-muted-foreground hover:text-destructive"
+          className="h-7 px-3 text-xs text-muted-foreground hover:text-destructive-text"
         >
           <X className="size-3 mr-1" />
           拒绝

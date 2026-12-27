@@ -273,7 +273,7 @@ function rebuild(sessionId: string, path: string, stamp: Stamp): CacheEntry {
     ino: stamp.ino,
     dev: stamp.dev,
     processedBytes: stamp.size,
-    prefixWindowHash: sha256(prefixWindowOf(path, stamp.size)),
+    prefixWindowHash: sha256(bytes.subarray(Math.max(0, bytes.length - PREFIX_WINDOW_BYTES))),
     prefixWindowBytes: Math.min(PREFIX_WINDOW_BYTES, stamp.size),
     tailMessages,
     closedEntries,
@@ -325,14 +325,16 @@ function sha256(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-/** 淘汰最久未用的会话，直到常驻尾部消息量回到预算内（至少保留最近使用的一个）。 */
+const MAX_CACHED_SESSIONS = 32
+
+/** 淘汰最久未用的会话，同时约束常驻会话数与尾部消息预算（至少保留最近使用的一个）。 */
 function evictOverBudget(): void {
   const total = (): number => {
     let n = 0
     for (const entry of cache.values()) n += entry.tailMessages.length
     return n
   }
-  while (cache.size > 1 && total() > MAX_TAIL_MESSAGES) {
+  while (cache.size > 1 && (cache.size > MAX_CACHED_SESSIONS || total() > MAX_TAIL_MESSAGES)) {
     const oldest = cache.keys().next().value
     if (oldest === undefined) return
     cache.delete(oldest)

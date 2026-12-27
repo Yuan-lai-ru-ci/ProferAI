@@ -11,8 +11,9 @@
  * 输出约定沿用 CLI 全局规则：数据走 stdout，提示走 stderr。
  * 因此 `profer profile get address` 可以直接被 `$(...)` 消费。
  */
+import { visibleWidth } from '@earendil-works/pi-tui'
 import { register } from '../registry'
-import { emitJson, emitText, info, EXIT_OK, UsageError } from '../output'
+import { cliStyle, errStyle, emitJson, emitText, info, shouldColor, EXIT_OK, UsageError } from '../output'
 import { numFlag } from '../args'
 import { resolveConfigDir } from '../paths'
 import {
@@ -88,22 +89,26 @@ register({
       return EXIT_OK
     }
 
+    const pad = (text: string, target: number) => text + ' '.repeat(Math.max(0, target - visibleWidth(text)))
+    const fieldLabelWidth = Math.max(8, ...fields.map(f => visibleWidth(f.title) + 2))
+    const fileLabelWidth = Math.max(24, ...files.map(f => visibleWidth(f.relativePath) + 2))
     const lines: string[] = []
-    lines.push(`用户名: ${profile.userName}`)
-    lines.push(`头像: ${profile.avatar}`)
-    lines.push(`配置目录: ${configDir}`)
-    lines.push(`记忆目录: ${memoryDir}`)
-    lines.push(`记忆: ${summary.fileCount} 个文件 · ${formatBytes(summary.totalSize)} · 更新 ${formatTime(summary.updatedAt)}`)
+    lines.push(`${cliStyle.accent(cliStyle.bold('◆ 用户画像'))}  ${cliStyle.bold(profile.userName)}`)
+    lines.push(cliStyle.gray('─'.repeat(56)))
+    lines.push(`  ${pad(cliStyle.dim('头像'), 10)}${profile.avatar}`)
+    lines.push(`  ${pad(cliStyle.dim('配置目录'), 10)}${cliStyle.dim(configDir)}`)
+    lines.push(`  ${pad(cliStyle.dim('记忆目录'), 10)}${cliStyle.dim(memoryDir)}`)
+    lines.push(`  ${pad(cliStyle.dim('记忆'), 10)}${summary.fileCount} 个文件 · ${formatBytes(summary.totalSize)} · 更新 ${formatTime(summary.updatedAt)}`)
     lines.push('')
-    lines.push('字段:')
+    lines.push(cliStyle.bold('字段'))
     for (const field of fields) {
-      const value = field.value || '—'
-      lines.push(`  ${field.title.padEnd(6, '　')} ${value}`)
+      const value = field.value || cliStyle.dim('—')
+      lines.push(`  ${pad(cliStyle.cyan(field.title), fieldLabelWidth)}${value}`)
     }
     lines.push('')
-    lines.push('文件:')
+    lines.push(cliStyle.bold('文件'))
     for (const file of files) {
-      lines.push(`  ${file.relativePath.padEnd(28)} ${formatBytes(file.size)}`)
+      lines.push(`  ${pad(file.relativePath, fileLabelWidth)}${cliStyle.dim(formatBytes(file.size))}`)
     }
     emitText(lines.join('\n'))
     return EXIT_OK
@@ -155,7 +160,7 @@ register({
       emitJson(field)
       return EXIT_OK
     }
-    info(`已写入 ${field.file} → ${field.title}`)
+    info(`${errStyle.accent('✓')} 已写入 ${field.file} → ${errStyle.bold(field.title)}`)
     emitText(field.value)
     return EXIT_OK
   },
@@ -202,7 +207,13 @@ register({
       info(`（没有命中: ${query}）`)
       return EXIT_OK
     }
-    emitText(hits.map((hit) => `${hit.relativePath}\n${hit.content.trim()}`).join('\n\n---\n\n'))
+    if (!shouldColor(process.stdout)) {
+      emitText(hits.map((hit) => `${hit.relativePath}\n${hit.content.trim()}`).join('\n\n---\n\n'))
+      return EXIT_OK
+    }
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(escaped, 'gi')
+    emitText(hits.map((hit) => `${cliStyle.cyan(`◆ ${hit.relativePath}`)}\n${hit.content.trim().replace(re, m => cliStyle.bold(cliStyle.yellow(m)))}`).join(`\n\n${cliStyle.gray('───')}\n\n`))
     return EXIT_OK
   },
 })

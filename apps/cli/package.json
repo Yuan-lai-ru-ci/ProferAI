@@ -1,6 +1,6 @@
 {
   "name": "@profer/cli",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "AGPL-3.0-only",
   "description": "profer — Profer 命令行工具。面向有限上下文的 Agent 消费者，提供会话的渐进式读取（list / info / outline / search / export）与用户画像读写（profile show / get / set / context / search）。",
   "type": "module",
@@ -13,10 +13,17 @@
     "start": "bun src/index.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
+    "@earendil-works/pi-tui": "0.86.1",
+    "@profer/agent-host": "workspace:*",
+    "@profer/core-client": "workspace:*",
+    "@profer/core-daemon": "workspace:*",
+    "@profer/sdk": "workspace:*",
     "@profer/session-core": "workspace:*",
     "@profer/session-store": "workspace:*",
     "@profer/shared": "workspace:*",
-    "@profer/user-memory": "workspace:*"
+    "@profer/user-memory": "workspace:*",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "typescript": "^5.0.0"

@@ -9,6 +9,7 @@ import * as React from 'react'
 import { Skeleton, SkeletonGroup } from '@profer/ui'
 import { SettingsLoadingRows } from './SettingsLoadingRows'
 import { toast } from 'sonner'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import {
   ChevronDown,
   ChevronRight,
@@ -177,7 +178,13 @@ export function SkillFilesPanel({ workspaceSlug, skillSlug, onFileCountChange }:
 
   const deleteEntry = async (node: SkillFileNode): Promise<void> => {
     const label = node.type === 'directory' ? '目录及其内容' : '文件'
-    if (!window.confirm(`确认删除${label} "${node.relativePath}"？此操作不可撤销。`)) return
+    const confirmed = await confirmAction({
+      title: `删除${label}「${node.relativePath}」？`,
+      description: '此操作不可撤销。',
+      confirmLabel: '删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       await window.electronAPI.deleteSkillEntry(workspaceSlug, skillSlug, node.relativePath)
       toast.success('已删除')

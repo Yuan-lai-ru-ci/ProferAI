@@ -4,6 +4,7 @@
  * 负责检测系统中 Node.js 的可用性和版本信息
  */
 
+import { windowsPathExe, probeVersion } from './runtime-tool-probe'
 import { execSync, spawnSync } from 'child_process'
 import { existsSync } from 'fs'
 import { join } from 'path'
@@ -169,7 +170,7 @@ function meetsVersion(version: string, target: string): boolean {
 export async function detectNodeRuntime(): Promise<NodeRuntimeStatus> {
   console.log('[Node.js 检测] 开始检测 Node.js 运行时...')
 
-  const nodePath = findNodePath()
+  const nodePath = windowsPathExe('node') ?? findNodePath()
 
   if (!nodePath) {
     console.warn('[Node.js 检测] 未找到 Node.js')
@@ -181,7 +182,7 @@ export async function detectNodeRuntime(): Promise<NodeRuntimeStatus> {
     }
   }
 
-  const version = getNodeVersion(nodePath)
+  const version = process.platform === 'win32' ? (await probeVersion(nodePath))?.replace(/^v/, '') ?? null : getNodeVersion(nodePath)
 
   if (!version) {
     console.warn(`[Node.js 检测] Node.js 无法执行: ${nodePath}`)

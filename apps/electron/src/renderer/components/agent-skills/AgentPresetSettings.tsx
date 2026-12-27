@@ -10,6 +10,7 @@ import { fillPresetExample, validatePresetEditor } from './preset-editor'
 import { FileText, Cpu, Blocks, WandSparkles, ListPlus } from 'lucide-react'
 import * as React from "react";
 import { toast } from "sonner";
+import { confirmAction } from "@/atoms/confirm-dialog-atom";
 import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
   Plus,
@@ -239,7 +240,7 @@ function PickList({
           </Button>
         </div>
       </div>
-      <div className="max-h-56 overflow-y-auto scrollbar-thin">
+      <div className="max-h-56 overflow-y-auto">
         {visible.length === 0 ? (
           <p className="p-3 text-center text-xs text-muted-foreground">
             {emptyHint}
@@ -767,9 +768,12 @@ export function AgentPresetSettings({
         );
         if (
           counterpart &&
-          !window.confirm(
-            "当前工作区同时存在同名的工作区预设与全局/元预设，同时启用可能导致配置重复或行为冲突，不推荐这样使用。是否仍要继续启用？",
-          )
+          !(await confirmAction({
+            title: "确认同时启用同名预设？",
+            description: "当前工作区同时存在同名的工作区预设与全局/元预设，同时启用可能导致配置重复或行为冲突，不推荐这样使用。",
+            confirmLabel: "仍要启用",
+            variant: "default",
+          }))
         )
           return;
       }

@@ -1,6 +1,7 @@
+import { selectEnvironmentTarget, syncPairedEnvironment } from './execution-environment-service'
 import { readCatalogCache } from './core-catalog-cache'
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
-import { addCoreTarget, currentCorePrincipal, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, selectCoreTarget, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
+import { addCoreTarget, currentCorePrincipal, getActiveCoreClient, listCoreTargets, removeCoreEndpoint, removeCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, testCoreTarget, updateCoreTarget } from './core-target-service'
 import { CORE_TARGET_IPC_CHANNELS, CORE_CONNECTION_IPC_CHANNELS } from '../../types'
 import { getCoreConnectionState, retryLocalCoreConnection, setCoreSharing, createCoreInvitation, pairCoreInvitation, pairAndSelectCoreInvitation, revokeCoreBinding } from './core-connection-service'
 
@@ -96,12 +97,17 @@ export function registerCoreTargetIpc(authorize: (event: IpcMainInvokeEvent) => 
     return result
   })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.TEST, (event, input) => { authorize(event); return testCoreTarget(input) })
-  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.ADD, (event, input) => { authorize(event); return addCoreTarget(input) })
+  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.ADD, async (event, input) => {
+    authorize(event)
+    const target = await addCoreTarget(input)
+    await syncPairedEnvironment(target.id, false)
+    return target
+  })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.UPDATE, (event, id, input) => { authorize(event); return updateCoreTarget(id, input) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.SAVE_ENDPOINT, (event, id, input) => { authorize(event); return saveCoreEndpoint(id, input) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.SELECT_ENDPOINT, (event, id, endpointId) => { authorize(event); return selectCoreEndpoint(id, endpointId) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.TEST_ENDPOINT, (event, id, endpointId) => { authorize(event); return testCoreEndpoint(id, endpointId) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.REMOVE_ENDPOINT, (event, id, endpointId) => { authorize(event); return removeCoreEndpoint(id, endpointId) })
-  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.SELECT, (event, id: string) => { authorize(event); return selectCoreTarget(id) })
+  ipcMain.handle(CORE_TARGET_IPC_CHANNELS.SELECT, (event, id: string) => { authorize(event); return selectEnvironmentTarget(id) })
   ipcMain.handle(CORE_TARGET_IPC_CHANNELS.REMOVE, (event, id: string) => { authorize(event); return removeCoreTarget(id) })
 }

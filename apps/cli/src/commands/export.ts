@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { register } from '../registry'
 import { resolveSession } from '../sessions'
-import { emitJson, emitText, errorLine, info, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
+import { errStyle, emitJson, emitText, errorLine, info, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
 import { readSessionMessages } from '@profer/session-core/node'
 import { groupIntoTurns, toTranscript, selectTurns, renderTranscriptMarkdown, type MessageGroup } from '@profer/session-core'
 import { numFlag, strFlag, boolFlag, parseRange } from '../args'
@@ -65,7 +65,7 @@ register({
       writeFileTo(outPath, md)
       const result = { written: outPath, bytes, turns: turns.length, totalTurns: allTurns.length }
       if (ctx.json) emitJson(result)
-      else info(`已写入 ${outPath}（${turns.length} turns, ${(bytes / 1024).toFixed(1)} KB）`)
+      else info(`${errStyle.accent('✓')} 已写入 ${errStyle.bold(outPath)}${errStyle.dim(`（${turns.length} turns, ${(bytes / 1024).toFixed(1)} KB）`)}`)
       return EXIT_OK
     }
 
@@ -85,8 +85,8 @@ register({
       if (ctx.json) {
         emitJson(result)
       } else {
-        info(`⚠️ 输出 ${(bytes / 1024).toFixed(0)}KB 超过预算 ${(maxBytes / 1024).toFixed(0)}KB，已落盘到 ${fallback}`)
-        info(result.hint)
+        info(`${errStyle.yellow('⚠')} 输出 ${(bytes / 1024).toFixed(0)}KB 超过预算 ${(maxBytes / 1024).toFixed(0)}KB，已落盘到 ${errStyle.bold(fallback)}`)
+        info(errStyle.dim(result.hint))
       }
       return EXIT_OK
     }

@@ -109,6 +109,23 @@ describe('Pi model registry host boundaries', () => {
     expect(fixture.configurations).toHaveLength(0)
   })
 
+  test('Codex：宿主串行刷新时交给 Pi 的是最新值，其他窗口已刷新则不重复交换', async () => {
+    const fixture = fakeSdk()
+    const newer = { ...credentials, access: 'already-refreshed', expires: Date.now() + 3_600_000 }
+    const model = (await getCodexCatalogModels())[0]!.id
+    await buildModel(fixture.sdk, { provider: 'openai-codex', channelId: 'account', sessionId: 'one', model,
+      apiKey: '', codexOAuthCredentials: credentials }, { modifyCodex: async (id, modify) => {
+      expect(id).toBe('account')
+      return await modify(newer) ?? newer
+    } })
+    const store = fixture.configurations[0]!.credentials!
+    const actual = await store.modify('openai-codex', async current => {
+      expect(current).toMatchObject({ type: 'oauth', ...newer })
+      return undefined
+    })
+    expect(actual).toMatchObject(newer)
+  })
+
   test('Given Codex credentials When SDK replaces them Then refresh metadata reaches the callback and model selection is preserved', async () => {
     const fixture = fakeSdk()
     const model = (await getCodexCatalogModels())[0]!.id

@@ -66,7 +66,6 @@ function makePorts(options: { shadowOk?: boolean; mode?: RewindMode } = {}) {
       async backup() { calls.push('recovery:backup'); return 'recovery-1' },
       async journal(input: { recoveryId: string; status: string }) { journal.push(input.status) },
       async retain() { calls.push('recovery:retain') },
-      async undo() { calls.push('recovery:undo') },
       async readPlan() { return undefined },
     },
     lock: { async withSessionLock<T>(_id: string, operation: () => Promise<T>): Promise<T> { return operation() } },
@@ -80,7 +79,6 @@ async function createService(ports: unknown) {
       prepare(input: { sessionId: string; mode: RewindMode; target: RewindTarget }): Promise<{ plan: RewindPlan }>
       execute(input: { sessionId: string; planId: string; expectedRevision: RewindRevision }): Promise<import('@profer/shared').RewindResult>
       refine(input: { sessionId: string; previousPlanId: string; excludedItemIds: string[] }): Promise<{ plan: RewindPlan }>
-      undo(input: { sessionId: string; recoveryId: string; expectedRevision?: RewindRevision }): Promise<import('@profer/shared').RewindResult>
     }
   }
   return module.createAgentRewindService({ ports })
@@ -150,15 +148,5 @@ describe('Phase 4：不给出会骗人的按钮', () => {
     await expect(
       service.refine({ sessionId: 'session-1', previousPlanId: plan.planId, excludedItemIds: ['shadow:a:src/a.ts'] }),
     ).rejects.toThrow('不支持按文件剔除')
-  })
-
-  test('撤销被拒绝：旧恢复流程会把文件留在回退后的状态', async () => {
-    const { ports } = makePorts()
-    const service = await createService(ports)
-    const { plan } = await service.prepare({ sessionId: 'session-1', mode: 'both', target })
-    const result = await service.execute({ sessionId: 'session-1', planId: plan.planId, expectedRevision: plan.revision })
-    await expect(
-      service.undo({ sessionId: 'session-1', recoveryId: result.recoveryId! }),
-    ).rejects.toThrow('暂不支持撤销')
   })
 })

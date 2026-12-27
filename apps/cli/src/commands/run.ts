@@ -3,11 +3,16 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { clearLine, cursorTo } from 'node:readline'
 import { createInterface } from 'node:readline/promises'
 import { stripVTControlCharacters } from 'node:util'
-import { classifyAgentHistory, type AgentSessionMeta, type AgentWorkspace, type AskUserRequest, type ExitPlanModeRequest, type PendingRequestsSnapshot, type PermissionRequest } from '@profer/shared'
+import { resolveSessionModelPreference, type AgentSessionMeta, type AgentWorkspace, type AskUserRequest, type ExitPlanModeRequest, type PendingRequestsSnapshot, type PermissionRequest } from '@profer/shared'
 import { boolFlag, strFlag } from '../args'
 import { connectLocalCore } from '../local-core'
+import { ownerChannels } from '../owner-channels'
+import { resolveConfigDir } from '../paths'
+import { readTuiPreferences } from '../tui/preferences'
 import { emitJson, emitText, EXIT_ERROR, EXIT_OK, info, UsageError } from '../output'
 import { register, type CommandContext } from '../registry'
+import { assertRunnableHistory, selectRunHost } from './run-core'
+import { runDefaultLocal, runLocal } from './run-local'
 
 const PRINTABLE_TTY = /[\x00-\x08\x0B-\x1F\x7F-\x9F]/g
 const terminalText = (text: string) => stripVTControlCharacters(text).replace(PRINTABLE_TTY, '')
@@ -42,14 +47,7 @@ function belongsTo(path: string, root: string): boolean {
   return diff === '' || (!isAbsolute(diff) && diff !== '..' && !diff.startsWith(`..${sep}`))
 }
 
-/** 续接只对可执行的 Pi 历史开放：旧引擎/未知来源只读，不改绑不换会话不落本地。 */
-function assertRunnableHistory(session: Session): void {
-  if (classifyAgentHistory(session.agentRuntime) !== 'pi') {
-    throw new Error('此历史会话仅可查看或导出，不能用终端续接。请新建 Pi 会话。')
-  }
-}
-
-async function selectSession(core: LocalCore, flags: CommandContext['args']['flags']): Promise<Session> {
+async function selectSession(core: LocalCore, { args: { flags }, pathOpts }: CommandContext): Promise<Session> {
   const resume = strFlag(flags, 'resume')
   const continueLatest = boolFlag(flags, 'continue')
   const workspaceRef = strFlag(flags, 'workspace')
@@ -80,11 +78,13 @@ async function selectSession(core: LocalCore, flags: CommandContext['args']['fla
     assertRunnableHistory(latest)
     return latest
   }
-  // 新请求按需显式 Pi，兼容不认识缺省 pi 的旧 Core。
+  const requested = { channelId: strFlag(flags, 'channel'), modelId: strFlag(flags, 'model') }
+  const pref = !requested.channelId && !requested.modelId ? readTuiPreferences(resolveConfigDir(pathOpts)).selection : undefined
+  // 无偏好时不增加 Core 请求，沿用所属 Core 的默认选择。
+  const choice = pref ? resolveSessionModelPreference(requested, pref, await ownerChannels(core).list()) : requested
   return core.json<Session>('/sessions/configured', {
     workspaceId: workspace.id,
-    channelId: strFlag(flags, 'channel'),
-    modelId: strFlag(flags, 'model'),
+    ...choice,
     runtime: strFlag(flags, 'runtime') ?? 'pi',
   })
 }
@@ -328,9 +328,10 @@ async function answerInteraction(core: Pick<LocalCore, 'command'>, interaction: 
 
 register({
   name: 'run',
-  summary: '在当前工作区开始终端会话；--print 运行一轮后退出',
-  usage: 'run [-p PROMPT] [--continue | --resume ID] [--workspace ID|SLUG] [--channel ID] [--model MODEL] [--runtime pi] [--output-format text|json|stream-json]',
-  async run({ args, pathOpts, json }) {
+  summary: '在当前工作区开始终端会话；--print 运行一轮后退出（默认不冷启 Core）',
+  usage: 'run [-p PROMPT] [--continue | --resume ID] [--workspace ID|SLUG] [--channel ID] [--model MODEL] [--runtime pi] [--output-format text|json|stream-json] [--local | --core]',
+  async run(ctx) {
+    const { args, json } = ctx
     const { flags } = args
     const prompt = args.positionals.join(' ').trim() || strFlag(flags, 'print')?.trim() || ''
     const print = flags.print !== undefined
@@ -352,9 +353,24 @@ register({
     const format = strFlag(flags, 'output-format') ?? (json ? 'json' : 'text')
     if (format !== 'text' && format !== 'json' && format !== 'stream-json') throw new UsageError('无效的 --output-format')
     if (interactive && format !== 'text') throw new UsageError('机器输出格式需要 --print')
-    const core = await connectLocalCore(pathOpts, { autoStart: true })
+
+    const host = await selectRunHost(ctx)
+    if (host.kind === 'sdk') {
+      if (boolFlag(flags, 'local')) {
+        if (interactive) throw new UsageError('--local 需要 --print 一次输入（例如 profer run --local --config-dir DIR -p "你好"）')
+        if (continueLatest) throw new UsageError('--local 首版只支持 --resume ID，不支持 --continue')
+        return runLocal(ctx, format, prompt)
+      }
+      if (interactive) {
+        const { launch } = await import('../tui/app')
+        await launch(ctx, false, prompt)
+        return EXIT_OK
+      }
+      return runDefaultLocal(ctx, host.configDir, host.channelDir, format, prompt)
+    }
+    const core = host.core
     if (!interactive) {
-      const session = await selectSession(core, flags)
+      const session = await selectSession(core, ctx)
       return runTurn(core, session.id, prompt, format)
     }
     // 读取第一条非空输入才创建会话；直接退出不会留下空历史。
@@ -371,13 +387,13 @@ register({
     }
     const terminal = { signal: AbortSignal.any([disconnect.signal, closedInput.signal]), ask: nextLine }
     const turn = async (text: string) => {
-      session ??= await selectSession(core, flags)
+      session ??= await selectSession(core, ctx)
       return runTurn(core, session.id, text, 'text', terminal)
     }
     try {
       info('输入 /exit 或 Ctrl-D 退出。')
       if (!prompt && (strFlag(flags, 'resume') || boolFlag(flags, 'continue'))) {
-        session = await selectSession(core, flags)
+        session = await selectSession(core, ctx)
         await runTurn(core, session.id, undefined, 'text', terminal)
       }
       let line: string | undefined = prompt || undefined

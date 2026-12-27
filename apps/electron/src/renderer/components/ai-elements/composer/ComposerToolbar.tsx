@@ -171,7 +171,7 @@ export function ComposerToolbar({
   return (
     <div
       data-profer-navigation-region="toolbar"
-      className={cn('flex h-[48px] items-center justify-between gap-4 px-2 py-1', className)}
+      className={cn('flex h-[50px] items-center justify-between gap-3 px-2.5 pb-2 pt-1', className)}
     >
       <div ref={containerRef} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         {visibleItems.map((item) => (

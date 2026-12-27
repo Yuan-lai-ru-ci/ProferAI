@@ -179,7 +179,15 @@ function main() {
 
   assertSameBuild(resolve(opts.metafile), resolve(opts.bundle))
   const modulePaths = readModulePaths(resolve(opts.metafile))
-  const bundle = readFileSync(resolve(opts.bundle), 'utf8')
+  const bundleParts = [readFileSync(resolve(opts.bundle), 'utf8')]
+  for (const [file, output] of Object.entries(readJson(resolve(opts.metafile)).outputs ?? {})) {
+    const chunk = /(?:^|\/)lazy\/([\w-]+\.cjs)$/.exec(file)
+    if (!chunk) continue
+    const bytes = readFileSync(resolve(opts.bundle, '..', 'lazy', chunk[1]))
+    if (output.bytes !== bytes.length) throw new Error(`延迟模块和构建清单不匹配：${file}`)
+    bundleParts.push(bytes.toString('utf8'))
+  }
+  const bundle = bundleParts.join('\n')
   const moduleHits = findModuleViolations(modulePaths, modulePatterns)
   const markerHits = findMarkerViolations(bundle, markers)
 

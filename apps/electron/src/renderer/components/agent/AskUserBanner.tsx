@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 import { Button } from '@profer/ui/primitives/button'
 import { allPendingAskUserRequestsAtom, askUserAnswersAtom, type AskUserQuestionAnswer } from '@/atoms/agent-atoms'
 import { requestConversationFollowAtom } from '@/atoms/conversation-scroll-intents'
-import { isEditableTarget } from '@/lib/navigation-controller'
+import { hasOpenModalDialog, isEditableTarget } from '@/lib/navigation-controller'
 import type { AskUserQuestion } from '@profer/shared'
 
 const EMPTY_ANSWER: AskUserQuestionAnswer = { selected: [], customText: '', showCustom: false }
@@ -125,6 +125,7 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
     if (!request || questions.length === 0) return
 
     const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || hasOpenModalDialog(document)) return
       const curTab = activeTabRef.current
       const qs = questionsRef.current
       const curFocusIdx = focusedOptIdxRef.current
@@ -136,7 +137,7 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
       // 自由文本与富文本编辑器内：仅 Enter 生效（输入法组合中跳过）。
       // ProseMirror/contenteditable 必须保留箭头键给原生光标移动。
       if (isEditableTarget(e.target)) {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
           if (lastTab) submitRef.current?.()
           else setActiveTab((prev) => prev + 1)
@@ -159,7 +160,7 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
         } else {
           toggleCustomByState(curTab)
         }
-      } else if (e.key === 'Enter' && !e.isComposing) {
+      } else if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
         if (lastTab) submitRef.current?.()
         else setActiveTab((prev) => prev + 1)
@@ -292,7 +293,7 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
   }
 
   return (
-    <div className="ask-user-banner mx-4 mb-3 rounded-xl bg-card shadow-lg overflow-hidden animate-in slide-in-from-bottom-2 duration-200">
+    <div className="ask-user-banner mx-4 mb-3 overflow-hidden rounded-xl border border-surface-border/70 bg-surface-raised shadow-lg animate-in slide-in-from-bottom-2 duration-200">
       {/* 头部 + Tab 栏 */}
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-center justify-between mb-2">
@@ -303,18 +304,19 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
             )}
             <button
               type="button"
-              className="size-5 flex items-center justify-center rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-muted/60 transition-colors"
+              className="size-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
               onClick={handleDismiss}
               title="关闭并终止 Agent"
+              aria-label="关闭并终止 Agent"
             >
-              <X className="size-3.5" />
+              <X className="size-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Tab 栏（多问题时显示） */}
         {questions.length > 1 && (
-          <div className="flex gap-1">
+          <div role="tablist" aria-label="待回答问题" className="flex gap-1">
             {questions.map((q, idx) => {
               const isActive = idx === activeTab
               const hasAnswer = getAnswer(idx).selected.length > 0
@@ -323,8 +325,10 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
                 <button
                   key={idx}
                   type="button"
+                  role="tab"
+                  aria-selected={isActive}
                   className={`
-                    px-2.5 py-1 rounded-lg text-xs font-medium transition-all outline-none
+                    px-2.5 py-1 rounded-lg text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus
                     ${isActive
                       ? 'bg-primary text-primary-foreground shadow-sm'
                       : hasAnswer
@@ -373,7 +377,7 @@ export function AskUserBanner({ sessionId, onRequestStop }: AskUserBannerProps):
 
       {/* 底部 */}
       <div className="flex items-center justify-end gap-1.5 px-4 pb-3">
-        <span className="text-[10px] text-muted-foreground/40 mr-auto">
+        <span className="text-[11px] text-muted-foreground/80 mr-auto">
           ↑↓ 选择 · Enter {isLastTab ? '确认' : '下一个'}
         </span>
         {isLastTab && (
@@ -430,7 +434,7 @@ function QuestionCard({
             {`${questionIndex + 1}-${question.multiSelect ? '多选' : '单选'}${question.header ? `：${question.header}` : ''}`}
           </span>
         )}
-        <div className="text-sm text-foreground prose prose-sm dark:prose-invert max-w-none prose-p:my-0 prose-headings:my-0.5 prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <div className="text-sm text-foreground prose prose-theme prose-sm max-w-none prose-p:my-0 prose-headings:my-0.5 prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
           <Markdown remarkPlugins={PREVIEW_REMARK_PLUGINS} urlTransform={safeUrlTransform}>
             {question.question}
           </Markdown>
@@ -450,18 +454,18 @@ function QuestionCard({
                 flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all outline-none text-left
                 ${isSelected
                   ? 'ask-user-option-selected bg-primary text-primary-foreground shadow-sm'
-                  : 'bg-muted/50 text-foreground/80 hover:bg-muted'
+                  : 'bg-muted/55 text-foreground/85 hover:bg-muted'
                 }
-                ${isFocused ? 'ask-user-option-focused ring-2 ring-primary/50 ring-offset-1 ring-offset-card' : ''}
+                ${isFocused ? 'ask-user-option-focused ring-2 ring-focus/45 ring-offset-1 ring-offset-surface-raised' : ''}
               `}
               onClick={() => onToggleOption(option.label)}
             >
-              <span className={`text-[10px] shrink-0 ${isSelected ? 'text-primary-foreground/60' : 'text-muted-foreground/50'}`}>
+              <span className={`text-[11px] tabular-nums shrink-0 ${isSelected ? 'text-primary-foreground/70' : 'text-muted-foreground/75'}`}>
                 {idx + 1}
               </span>
               <span className="font-medium">{option.label}</span>
               {option.description && (
-                <span className={`ask-user-option-description text-[11px] ${isSelected ? 'ask-user-option-description-selected text-primary-foreground/70' : ''} ${isFocused ? 'ask-user-option-description-focused' : 'text-muted-foreground'}`}>
+                <span className={`ask-user-option-description text-[11px] ${isSelected ? 'ask-user-option-description-selected text-primary-foreground/75' : ''} ${isFocused ? 'ask-user-option-description-focused' : 'text-muted-foreground'}`}>
                   {option.description}
                 </span>
               )}
@@ -476,13 +480,13 @@ function QuestionCard({
             flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all outline-none text-left
             ${answer.showCustom
               ? 'bg-primary text-primary-foreground shadow-sm'
-              : 'bg-muted/50 text-foreground/80 hover:bg-muted'
+              : 'bg-muted/55 text-foreground/85 hover:bg-muted'
             }
-            ${focusedIndex === optionCount ? 'ring-2 ring-primary/50 ring-offset-1 ring-offset-card' : ''}
+            ${focusedIndex === optionCount ? 'ring-2 ring-focus/45 ring-offset-1 ring-offset-surface-raised' : ''}
           `}
           onClick={onToggleCustom}
         >
-          <span className={`text-[10px] shrink-0 ${answer.showCustom ? 'text-primary-foreground/60' : 'text-muted-foreground/50'}`}>
+          <span className={`text-[11px] tabular-nums shrink-0 ${answer.showCustom ? 'text-primary-foreground/70' : 'text-muted-foreground/75'}`}>
             {optionCount + 1}
           </span>
           <span className="font-medium">其他...</span>
@@ -493,7 +497,7 @@ function QuestionCard({
       {answer.showCustom && (
         <input
           type="text"
-          className="w-full px-3 py-2 rounded-lg text-xs bg-muted/40 focus:bg-muted/60 focus:outline-none focus:ring-2 focus:ring-primary/30 placeholder:text-muted-foreground/40 transition-colors"
+          className="w-full rounded-lg border border-surface-border/70 bg-surface-sunken/70 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 transition-colors focus:border-focus focus:bg-input focus:outline-none focus:ring-2 focus:ring-focus/20"
           placeholder="输入自定义答案..."
           value={answer.customText}
           onChange={(e) => onCustomTextChange(e.target.value)}
@@ -510,7 +514,7 @@ function QuestionCard({
 
       {/* 选项 Preview（聚焦或选中时展示） */}
       {previewContent && (
-        <div className="mt-2 rounded-lg bg-muted/40 p-3 text-xs prose prose-sm dark:prose-invert max-w-none prose-p:my-0 prose-headings:my-0.5 prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <div className="mt-2 rounded-lg border border-surface-border/50 bg-surface-sunken/60 p-3 text-xs prose prose-theme prose-sm max-w-none prose-p:my-0 prose-headings:my-0.5 prose-li:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
           <Markdown remarkPlugins={PREVIEW_REMARK_PLUGINS} urlTransform={safeUrlTransform}>
             {previewContent}
           </Markdown>

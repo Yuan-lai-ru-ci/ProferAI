@@ -208,6 +208,15 @@ function AgentSkillsBody(): React.ReactElement {
   if (!data.hasWorkspace && !globalConfigOpen) {
     return (
       <FullScreenView region="agent-skills" controlsId="agent-skills">
+        <ViewHeader
+          width="standard"
+          title="Agent 技能"
+          subtitle="请先选择工作区或管理全局配置"
+          back={{
+            label: "返回当前 Agent 会话",
+            onClick: () => setActiveView("conversations"),
+          }}
+        />
         <ViewBody width="standard" className="items-center justify-center gap-3 text-center">
           <div className="flex size-16 items-center justify-center rounded-2xl bg-foreground/[0.04]">
             <Blocks className="size-8 text-foreground/30" />

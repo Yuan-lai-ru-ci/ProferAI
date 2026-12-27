@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { encodeCoreInvitation } from './core-invitation'
+import { decodeCoreInvitation, encodeCoreInvitation } from './core-invitation'
 import { decodeCorePairLink, handleCorePairLink, readCorePairLinkFromArgv, shouldAutoSelectPairLink } from './core-deep-link'
 
 function invitationFixture() {
@@ -14,6 +14,12 @@ function invitationFixture() {
     bindingTtlSeconds: 86_400,
   })
 }
+
+test('IPC 漏传或误传邀请时与空字符串返回同一提示', () => {
+  for (const input of [undefined, null, {}, 42, '   ']) {
+    expect(() => decodeCoreInvitation(input)).toThrow('Core 邀请无效或已过期，请重新生成')
+  }
+})
 
 test('从 argv 提取配对深链并忽略其他参数', () => {
   const link = invitationFixture()

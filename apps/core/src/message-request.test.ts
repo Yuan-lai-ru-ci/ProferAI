@@ -49,14 +49,17 @@ describe('Core 每轮凭据与作者集成', () => {
         if (event.payload?.event?.type === 'run_completed') completions.push({ sessionId: event.sessionId, errors: event.payload.event.resultErrors })
       })
       await new Promise<void>((resolve, reject) => { socket!.once('open', resolve); socket!.once('error', reject) })
-      const sendMessage = (sessionId: string, prompt: string, options: CoreMessageOptions): Promise<void> => new Promise((resolve, reject) => {
+      const sendMessage = (sessionId: string, prompt: string, options: CoreMessageOptions): Promise<{ runId?: string; deduplicated?: boolean }> => new Promise((resolve, reject) => {
         const body = JSON.stringify({ ...options, prompt })
         const req = request({ hostname: '127.0.0.1', port, path: `/sessions/${sessionId}/messages`, method: 'POST',
           headers: { authorization: 'Bearer host-test-token', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
         }, response => {
           let result = ''
           response.on('data', chunk => { result += chunk.toString() })
-          response.on('end', () => response.statusCode === 202 ? resolve() : reject(new Error(result)))
+          response.on('end', () => {
+            if (response.statusCode !== 202) return reject(new Error(result))
+            try { resolve(JSON.parse(result)) } catch (error) { reject(error) }
+          })
         })
         req.on('error', reject)
         req.end(body)
@@ -88,7 +91,7 @@ describe('Core 每轮凭据与作者集成', () => {
       // 同一进程、同一原生上下文，在下一次请求更换 Key/地址/渠道/模型。
       transport = createScriptedTransport([{ textChunks: ['second answer'] }])
       const second = options(old.id, 'user-second', 'offline-second-key', 'second-channel', 'claude-sonnet-4-6', 'https://second.test')
-      await sendMessage(old.id, 'second engine prompt', second)
+      const receipt = await sendMessage(old.id, 'second engine prompt', second)
       await waitForCompletions(2)
       expect(completions[1]?.errors).toBeUndefined()
       expect(keys.at(-1)).toMatchObject({ key: 'offline-second-key' })
@@ -122,8 +125,10 @@ describe('Core 每轮凭据与作者集成', () => {
       // 同一 UUID 不重发模型、不重复落消息。
       transport = createScriptedTransport([])
       const beforeCount = messages.length
-      await sendMessage(old.id, 'second engine prompt', second)
-      await waitForCompletions(3)
+      const repeated = await sendMessage(old.id, 'second engine prompt', second)
+      expect(receipt.runId).toBeTruthy()
+      expect(repeated).toMatchObject({ runId: receipt.runId, deduplicated: true })
+      expect(completions).toHaveLength(2)
       expect(transport.calls).toHaveLength(0)
       expect(runtime.sessions.readMessages(old.id)).toHaveLength(beforeCount)
 
@@ -135,7 +140,8 @@ describe('Core 每轮凭据与作者集成', () => {
         sendMessage(a.id, 'parallel a', options(a.id, 'uuid-a', 'offline-key-a', 'channel-a')),
         sendMessage(b.id, 'parallel b', options(b.id, 'uuid-b', 'offline-key-b', 'channel-b')),
       ])
-      await waitForCompletions(5)
+      await waitForCompletions(4)
+      expect(completions.map(event => event.sessionId).sort()).toEqual([old.id, old.id, a.id, b.id].sort())
       expect(completions.slice(-2).every(event => event.errors === undefined)).toBe(true)
       expect(keys).toContainEqual({ provider: `profer-anthropic-${a.id}`, key: 'offline-key-a' })
       expect(keys).toContainEqual({ provider: `profer-anthropic-${b.id}`, key: 'offline-key-b' })

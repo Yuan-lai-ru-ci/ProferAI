@@ -9,6 +9,7 @@
 import * as React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { toast } from 'sonner'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import {
   agentWorkspacesAtom,
   currentAgentWorkspaceIdAtom,
@@ -126,7 +127,12 @@ export function useAgentSkillsData(): AgentSkillsData {
       const duplicate = skills.find(
         (skill) => skill.slug === slug && skill.enabled && skillListKey(skill) !== targetKey,
       )
-      if (duplicate && typeof window !== 'undefined' && !window.confirm('当前工作区同时存在该 Skill 的工作区副本与全局/元 Skill，同时启用可能导致能力重复或行为冲突，不推荐这样使用。是否仍要继续启用？')) return
+      if (duplicate && !(await confirmAction({
+        title: '确认同时启用重复 Skill？',
+        description: '当前工作区同时存在该 Skill 的工作区副本与全局/元 Skill，同时启用可能导致能力重复或行为冲突，不推荐这样使用。',
+        confirmLabel: '仍要启用',
+        variant: 'default',
+      }))) return
     }
     try {
       await window.electronAPI.toggleWorkspaceSkill(workspaceSlug, slug, enabled, sourceSkillId)

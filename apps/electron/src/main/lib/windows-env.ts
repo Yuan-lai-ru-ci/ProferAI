@@ -11,6 +11,7 @@
  * 合并到 process.env.PATH，确保 scoop、chocolatey 等安装的工具可被发现。
  */
 
+import { runToolProbe } from './runtime-tool-probe'
 import { execSync } from 'child_process'
 import { existsSync } from 'fs'
 import { app } from 'electron'
@@ -164,19 +165,25 @@ export async function loadWindowsEnv(): Promise<ShellEnvResult> {
   try {
     let totalAdded = 0
 
-    // 读取系统 PATH
-    const systemPath = readRegistryValue(
-      'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
-      'Path',
-    )
+    // 两个只读查询并发，合并时仍然先系统后用户。
+    const queryPath = async (key: string): Promise<string | null> => {
+      try {
+        const { stdout } = await runToolProbe('reg.exe', ['query', key, '/v', 'Path'], {
+          encoding: 'utf8', timeout: 5000, windowsHide: true,
+        })
+        return stdout.match(/Path\s+REG_\w+\s+(.+)/i)?.[1]?.trim() || null
+      } catch { return null }
+    }
+    const [systemPath, userPath] = await Promise.all([
+      queryPath('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'),
+      queryPath('HKCU\\Environment'),
+    ])
     if (systemPath) {
       const added = mergeRegistryPath(systemPath)
       totalAdded += added
       console.log(`[Windows 环境] 系统 PATH: 新增 ${added} 个路径`)
     }
 
-    // 读取用户 PATH
-    const userPath = readRegistryValue('HKCU\\Environment', 'Path')
     if (userPath) {
       const added = mergeRegistryPath(userPath)
       totalAdded += added

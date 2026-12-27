@@ -5,9 +5,10 @@
 import type { Readable, Writable } from 'node:stream'
 import type { JsonFrameDecoder } from '@profer/shared'
 
-/** 有序写队列：write 返回 false 时等待 drain，避免把整帧挤进内核缓冲区后失序。 */
+/** 有序写队列：write 返回 false 时等待 drain，避免把整帧挤进内核缓冲区后失序；游标出队保证均摊 O(1)。 */
 export class FrameWriteQueue {
   private readonly queue: Uint8Array[] = []
+  private head = 0
   private writing = false
   private failed = false
 
@@ -19,13 +20,26 @@ export class FrameWriteQueue {
     this.flush()
   }
 
-  close(): void { this.failed = true; this.queue.length = 0 }
+  close(): void { this.failed = true; this.queue.length = 0; this.head = 0 }
+
+  private shiftFrame(): Uint8Array | undefined {
+    if (this.head >= this.queue.length) return undefined
+    const frame = this.queue[this.head++]
+    if (this.head > 64 && this.head * 2 >= this.queue.length) {
+      this.queue.splice(0, this.head)
+      this.head = 0
+    } else if (this.head === this.queue.length) {
+      this.queue.length = 0
+      this.head = 0
+    }
+    return frame
+  }
 
   private flush(): void {
     if (this.writing || this.failed) return
     this.writing = true
-    while (this.queue.length > 0 && !this.failed) {
-      const frame = this.queue.shift()!
+    while (this.head < this.queue.length && !this.failed) {
+      const frame = this.shiftFrame()!
       try {
         if (!this.output.write(frame)) {
           this.output.once('drain', () => { this.writing = false; this.flush() })
@@ -35,6 +49,7 @@ export class FrameWriteQueue {
         // 写入已销毁/已退出的流（EPIPE、ERR_STREAM_DESTROYED）：丢弃队列，由退出路径收敛。
         this.failed = true
         this.queue.length = 0
+        this.head = 0
         return
       }
     }
@@ -46,16 +61,35 @@ const QUEUE_END = Symbol('frame-queue-end')
 type END = typeof QUEUE_END
 type Waiter<T> = { resolve: (value: T | END) => void; reject: (error: Error) => void }
 
-/** 可关闭的异步消息队列；先入先出，失败后所有等待者立即收到错误。 */
+/** 可关闭的异步消息队列；先入先出，均摊 O(1) 出队，失败后所有等待者立即收到错误。 */
 export class AsyncFrameQueue<T> {
   private readonly items: T[] = []
+  private itemsHead = 0
   private readonly waiters: Waiter<T>[] = []
+  private waitersHead = 0
   private error: Error | undefined
   private ended = false
 
+  private dequeue<U>(buffer: U[], getHead: () => number, setHead: (n: number) => void): U | undefined {
+    const head = getHead()
+    if (head >= buffer.length) return undefined
+    const item = buffer[head]
+    const nextHead = head + 1
+    if (nextHead === buffer.length) {
+      buffer.length = 0
+      setHead(0)
+    } else if (nextHead > 64 && nextHead * 2 >= buffer.length) {
+      buffer.splice(0, nextHead)
+      setHead(0)
+    } else {
+      setHead(nextHead)
+    }
+    return item
+  }
+
   push(item: T): void {
     if (this.ended || this.error) return
-    const waiter = this.waiters.shift()
+    const waiter = this.dequeue(this.waiters, () => this.waitersHead, n => { this.waitersHead = n })
     if (waiter) { waiter.resolve(item); return }
     this.items.push(item)
   }
@@ -63,19 +97,25 @@ export class AsyncFrameQueue<T> {
   end(): void {
     if (this.ended) return
     this.ended = true
-    for (const waiter of this.waiters.splice(0)) waiter.resolve(QUEUE_END)
+    const pending = this.waiters.splice(this.waitersHead)
+    this.waiters.length = 0
+    this.waitersHead = 0
+    for (const waiter of pending) waiter.resolve(QUEUE_END)
   }
 
   fail(error: Error): void {
     if (this.error || this.ended) return
     this.error = error
-    for (const waiter of this.waiters.splice(0)) waiter.reject(error)
+    const pending = this.waiters.splice(this.waitersHead)
+    this.waiters.length = 0
+    this.waitersHead = 0
+    for (const waiter of pending) waiter.reject(error)
   }
 
   async *iterate(): AsyncIterable<T> {
     while (true) {
       if (this.error) throw this.error
-      const item = this.items.shift()
+      const item = this.dequeue(this.items, () => this.itemsHead, n => { this.itemsHead = n })
       if (item !== undefined) { yield item; continue }
       if (this.ended) return
       const next = await new Promise<T | END>((resolve, reject) => { this.waiters.push({ resolve, reject }) })

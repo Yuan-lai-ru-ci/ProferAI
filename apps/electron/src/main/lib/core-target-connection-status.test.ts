@@ -10,7 +10,7 @@ const factory = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(
 
 type Status = 'connecting' | 'open' | 'closed' | 'error'
 class FixtureClient {
-  constructor(readonly options: { onStatus: (status: Status) => void; onWorkspaceEvent: () => void }) {}
+  constructor(readonly options: { reconnect: boolean; onStatus: (status: Status) => void; onWorkspaceEvent: () => void }) {}
   emit(status: Status): void { this.options.onStatus(status) }
   workspace(): void { this.options.onWorkspaceEvent() }
 }
@@ -47,16 +47,22 @@ function harness() {
   `)
   const fixture = create(FixtureClient, () => 'fixture-token', () => currentId, () => { publications++ },
     { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (channel: string) => channels.push(channel) } }] }, AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS) as {
-    clientFor(target: { id: string }, endpoint: { baseUrl: string; encryptedToken: string }): FixtureClient
+    clientFor(target: { id: string }, endpoint: { label: string; baseUrl: string; encryptedToken: string }): FixtureClient
     activate(client: FixtureClient | null): void
     status(): string
     generation(): number
   }
   return { ...fixture, setTarget: (id: string) => { currentId = id }, publications: () => publications, channels }
 }
-const target = { id: 'remote', coreId: 'owner-core', baseUrl: 'http://127.0.0.1:17792', encryptedToken: 'fixture' }
+const target = { id: 'remote', label: '默认地址', coreId: 'owner-core', baseUrl: 'http://127.0.0.1:17792', encryptedToken: 'fixture' }
 
 describe('Core target connection status ownership', () => {
+  test('仅普通 owner 地址自行重连，SSH 临时端口不自行重连', () => {
+    const h = harness()
+    expect(h.clientFor(target, target).options.reconnect).toBe(true)
+    expect(h.clientFor(target, { ...target, label: 'ssh:env-test' }).options.reconnect).toBe(false)
+  })
+
   test('late events from a retired connection cannot overwrite its replacement for the same target', () => {
     const h = harness()
     const retired = h.clientFor(target, target)

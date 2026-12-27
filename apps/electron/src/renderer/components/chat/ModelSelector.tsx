@@ -548,7 +548,7 @@ export function ModelSelector({
           </div>
 
           {/* 模型列表 */}
-          <div className="max-h-[420px] overflow-y-auto scrollbar-thin">
+          <div className="max-h-[420px] overflow-y-auto">
             {filteredGrouped.size === 0 ? (
               <div className="py-10 text-center text-sm text-muted-foreground">
                 未找到模型

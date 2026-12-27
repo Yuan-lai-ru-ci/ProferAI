@@ -10,7 +10,9 @@
  * 检测命令：wsl.exe --list --verbose
  */
 
-import { execSync } from 'node:child_process'
+import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { runToolProbe } from './runtime-tool-probe'
 import iconv from 'iconv-lite'
 import type { WslStatus } from '@profer/shared'
 
@@ -154,10 +156,10 @@ export async function detectWsl(): Promise<WslStatus> {
   try {
     // 执行 wsl.exe --list --verbose
     // 不指定 encoding，接收原始 Buffer，然后用 smartDecode 做编码转换
-    const buffer = execSync('wsl.exe --list --verbose', {
-      timeout: 10000,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }) as Buffer
+    const systemWsl = process.env.SystemRoot && join(process.env.SystemRoot, 'System32', 'wsl.exe')
+    const { stdout: buffer } = await runToolProbe(systemWsl && existsSync(systemWsl) ? systemWsl : 'wsl.exe', ['--list', '--verbose'], {
+      timeout: 10000, windowsHide: true, encoding: 'buffer',
+    })
 
     const output = smartDecode(buffer)
     const parsed = parseWslListOutput(output)

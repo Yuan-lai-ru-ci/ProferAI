@@ -59,7 +59,7 @@ import { LOCAL_RUNTIME_PRESETS, localRuntimePresetBaseUrl, resolveLocalRuntimePr
 import { applyModelDiscoveryResult, buildModelDiscoveryAttemptKey, shouldAutoDiscoverModels } from '@/lib/channel-model-discovery'
 import { addManualModel } from '@/lib/channel-manual-model'
 import { resolveModel1MToggleState } from '@/lib/model-1m-toggle'
-import { ScrollArea } from '@profer/ui/primitives/scroll-area'
+import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1617,7 +1617,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
             </div>
           )}
 
-          <ScrollArea className={availableModels.length > 8 ? 'h-[280px]' : undefined}>
+          <ScrollRegion className={cn('overflow-y-auto', availableModels.length > 8 ? 'h-[280px]' : undefined)}>
             <div className="divide-y divide-border/50">
               {availableModels.map((model) => (
                 <div
@@ -1658,7 +1658,7 @@ export function ChannelForm({ channel, remoteCore = false, onSaved, onAgentEligi
                 </div>
               )}
             </div>
-          </ScrollArea>
+          </ScrollRegion>
 
           {/* 手动添加模型 */}
           <div className="flex items-center gap-2 px-4 py-2.5 border-t border-border/50">

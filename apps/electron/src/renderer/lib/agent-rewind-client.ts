@@ -5,14 +5,13 @@ import type {
   RewindPlan,
   RewindResult,
   RewindService,
-  UndoRewindInput,
 } from '@profer/shared'
 
-export interface RewindClient extends Pick<RewindService, 'prepare' | 'execute' | 'undo'> {
+export interface RewindClient extends Pick<RewindService, 'prepare' | 'execute'> {
   refine?(input: { sessionId: string; previousPlanId: string; excludedItemIds: string[] }): Promise<PrepareRewindPlanResult>
 }
 
-export type RewindClientState = 'idle' | 'preparing' | 'executing' | 'undoing'
+export type RewindClientState = 'idle' | 'preparing' | 'executing'
 
 export interface RewindClientSnapshot {
   state: RewindClientState
@@ -47,17 +46,6 @@ export class RewindRequestCoordinator {
   execute(client: RewindClient, input: ExecuteRewindPlanInput): Promise<RewindResult> | null {
     if (this.activeRequest) return null
     const request = client.execute(input)
-    this.activeRequest = request
-    void request.then(
-      () => { if (this.activeRequest === request) this.activeRequest = null },
-      () => { if (this.activeRequest === request) this.activeRequest = null },
-    )
-    return request
-  }
-
-  undo(client: RewindClient, input: UndoRewindInput): Promise<RewindResult> | null {
-    if (this.activeRequest) return null
-    const request = client.undo(input)
     this.activeRequest = request
     void request.then(
       () => { if (this.activeRequest === request) this.activeRequest = null },

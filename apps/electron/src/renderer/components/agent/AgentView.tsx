@@ -119,8 +119,10 @@ import {
   agentDefaultPermissionModeAtom,
   sessionPersistedPermissionModeAtom,
   agentSessionPathMapAtom,
+  allPendingPermissionRequestsAtom,
   allPendingAskUserRequestsAtom,
   allPendingExitPlanRequestsAtom,
+  allPendingGoalProposalsAtom,
   finalizeStreamingActivities,
   workspaceCapabilitiesVersionAtom,
   agentMessageQueueAtomFamily,
@@ -160,7 +162,8 @@ import { RAIL_INSET_STYLE } from '@/components/ai-elements/scroll-minimap'
 import { markUserMessageEntering } from '@/lib/user-message-pop-in'
 import { clearSessionReferenceDragState, getSessionReferenceDragData, canReferenceDraggedSession } from '@/lib/session-reference-drag'
 import { getFileReferenceDragData, isFileReferenceDrag, toFileReferenceMentions } from '@/lib/file-reference-drag'
-import { isSupportedInputDrop } from '@/lib/input-drop-payload'
+import { extractDroppedText, isDropInsideEditor, isSupportedInputDrop, resolveInputDropHint } from '@/lib/input-drop-payload'
+import { ComposerDropHint } from '@/components/ai-elements/composer/ComposerDropHint'
 import { buildQuotedSelectionBlock, buildQuotedSelectionsPrefix, collectQuotedSelectionsFromTexts, getQuoteSourceSignature, parseQuotedSelectionRefs, quotedSelectionFromParsedRef, stripQuoteMarkers } from '@/lib/quoted-selection'
 import {
   createAgentQueuedMessage,
@@ -191,7 +194,6 @@ import { buildGoalToastDescription } from '@/lib/goal-toast'
 import { getUserTextFromSDKMessage, resolveRegenerateTarget, resolveRewriteSubmitBlock, resolveRewriteTarget, type RewriteSubmitBlock } from '@/lib/agent-regenerate-anchor'
 import type { EditResendRequest } from './SDKMessageRenderer'
 import type { RewindClient } from '@/lib/agent-rewind-client'
-import { RewindRecoveryPanel } from './RewindRecoveryPanel'
 import { RewindDialog, type RewindDialogIntent } from './RewindDialog'
 import type { RewindResult, RewindTarget } from '@profer/shared'
 
@@ -375,17 +377,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   }, [ownerStreaming, sessionId, setPersistedGraph])
   const stoppedByUserSessions = useAtomValue(stoppedByUserSessionsAtom)
   const sendWithCmdEnter = useAtomValue(sendWithCmdEnterAtom)
-  const setSendWithCmdEnter = useSetAtom(sendWithCmdEnterAtom)
-  /** 发送按钮浮层里的拨码开关：与设置页走同一条写入路径，切换后全应用同步 */
-  const handleToggleSendWithCmdEnter = React.useCallback((next: boolean): void => {
-    setSendWithCmdEnter(next)
-    window.electronAPI.updateSettings({ sendWithCmdEnter: next })
-      .then((settings) => setSendWithCmdEnter(settings.sendWithCmdEnter ?? next))
-      .catch((error) => {
-        setSendWithCmdEnter(!next)
-        toast.error('发送快捷键保存失败', { description: error instanceof Error ? error.message : String(error) })
-      })
-  }, [setSendWithCmdEnter])
   const longTextPasteAsAttachmentEnabled = useAtomValue(longTextPasteAsAttachmentEnabledAtom)
   const stoppedByUser = stoppedByUserSessions.has(sessionId)
   const liveMessages = useAtomValue(liveMessagesAtomFamily(sessionId))
@@ -837,7 +828,8 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const sessionPath = isRemoteCore ? null : (sessionPathMap.get(sessionId) ?? null)
   const [workspaceFilesPathState, setWorkspaceFilesPath] = React.useState<string | null>(null)
   const workspaceFilesPath = isRemoteCore ? null : workspaceFilesPathState
-  const [isDragOver, setIsDragOver] = React.useState(false)
+  const [dragHint, setDragHint] = React.useState<string | null>(null)
+  const isDragOver = dragHint !== null
   const [errorCopied, setErrorCopied] = React.useState(false)
 
 
@@ -1473,32 +1465,34 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 避免「看起来能放、松手什么都没发生」的误导。
     if (!isSupportedInputDrop(e.dataTransfer)) {
       e.stopPropagation()
-      setIsDragOver(false)
+      setDragHint(null)
       return
     }
     e.preventDefault()
     e.stopPropagation()
     // 文件面板拖入显式声明为复制，光标提示与「插入引用」语义一致
     if (isFileReferenceDrag(e.dataTransfer)) e.dataTransfer.dropEffect = 'copy'
-    setIsDragOver(true)
+    setDragHint(resolveInputDropHint(e.dataTransfer))
   }, [])
 
   const handleDragLeave = React.useCallback((e: React.DragEvent): void => {
     e.preventDefault()
     e.stopPropagation()
-    setIsDragOver(false)
+    // 鼠标在卡片内部子元素间移动也会触发 dragleave，避免高亮与提示闪动
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    setDragHint(null)
   }, [])
 
   const handleDrop = React.useCallback(async (e: React.DragEvent): Promise<void> => {
     e.stopPropagation()
-    setIsDragOver(false)
+    setDragHint(null)
     // 与 dragover 同一口径：未知载荷不接管，也不误清其它拖拽的内存态
     if (!isSupportedInputDrop(e.dataTransfer)) return
-    e.preventDefault()
     clearSessionReferenceDragState()
 
     const draggedSession = getSessionReferenceDragData(e.dataTransfer)
     if (draggedSession) {
+      e.preventDefault()
       if (!canReferenceDraggedSession(draggedSession, sessionId)) {
         toast.warning('不能引用当前会话')
         return
@@ -1510,6 +1504,7 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     // 右侧文件面板拖入：插入 @ 文件引用胶囊，而不是当附件上传
     const draggedFileReferences = getFileReferenceDragData(e.dataTransfer)
     if (draggedFileReferences) {
+      e.preventDefault()
       richTextInputRef.current?.insertFileMentions(
         toFileReferenceMentions(draggedFileReferences, sessionPath),
       )
@@ -1517,7 +1512,18 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
     }
 
     const droppedFiles = Array.from(e.dataTransfer.files)
-    if (droppedFiles.length === 0) return
+    if (droppedFiles.length === 0) {
+      // 纯文本/链接：落在编辑区内时不 preventDefault，让 ProseMirror 原生插入到光标落点；
+      // 落在卡片边缘/工具栏上时，显式读取文本补插进编辑器。
+      if (isDropInsideEditor(e.target)) return
+      const droppedText = extractDroppedText(e.dataTransfer)
+      if (droppedText) {
+        e.preventDefault()
+        richTextInputRef.current?.insertText(droppedText)
+      }
+      return
+    }
+    e.preventDefault()
 
     // 通过 preload 的 webUtils.getPathForFile 获取真实路径
     const pathMap = new Map<string, File>()
@@ -2837,7 +2843,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const rewindClient = React.useMemo<RewindClient>(() => ({
     prepare: (input) => window.electronAPI.prepareRewind(input, rewindScope),
     execute: (input) => window.electronAPI.executeRewind(input, rewindScope),
-    undo: (input) => window.electronAPI.undoRewind(input, rewindScope),
   }), [rewindScope])
   const [rewindResend, setRewindResend] = React.useState<{
     input: import('@profer/shared').SubmitAfterRewindInput
@@ -2879,18 +2884,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       rewindResendInFlight.current = false
     }
   }, [store, sessionId])
-  const [recoveryList, setRecoveryList] = React.useState<import('@profer/shared').CoreRewindRecoverySummary[] | null>(null)
-  const recoveryScope = React.useMemo(() => ({ targetId: coreTarget.currentId, generation: coreTarget.generation }), [coreTarget.currentId, coreTarget.generation])
-  const loadRewindRecoveries = React.useCallback(async () => {
-    try {
-      const records = await window.electronAPI.listRewindRecoveries(sessionId, recoveryScope)
-      if (store.get(coreTargetsAtom).generation === recoveryScope.generation) setRecoveryList(records)
-    } catch (error) {
-      if (store.get(coreTargetsAtom).generation === recoveryScope.generation) toast.error('无法读取回退记录', { description: String(error) })
-    }
-  }, [sessionId, recoveryScope, store])
-  React.useEffect(() => { setRecoveryList(null) }, [sessionId, recoveryScope])
-  const recoveryClient = React.useMemo<RewindClient>(() => ({ ...rewindClient, undo: input => window.electronAPI.undoRewind(input, recoveryScope) }), [rewindClient, recoveryScope])
   const [graphDialogOpen, setGraphDialogOpen] = React.useState(false)
   const [graphRefreshVersion, setGraphRefreshVersion] = React.useState(0)
 
@@ -3021,11 +3014,31 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   // ObjectURL 或删除 base64 缓存；否则返回该会话时缩略图会指向已撤销的 blob URL，
   // 发送也会因缓存丢失而失败。删除/归档会话时由 LeftSidebar.cleanupMapAtoms 统一清理。
 
+  const allPermissionRequests = useAtomValue(allPendingPermissionRequestsAtom)
   const allAskUserRequests = useAtomValue(allPendingAskUserRequestsAtom)
   const allExitPlanRequests = useAtomValue(allPendingExitPlanRequestsAtom)
-  const hasBannerOverlay =
-    (allAskUserRequests.get(sessionId)?.length ?? 0) > 0 ||
-    (allExitPlanRequests.get(sessionId)?.length ?? 0) > 0
+  const allGoalProposals = useAtomValue(allPendingGoalProposalsAtom)
+  const permissionCount = allPermissionRequests.get(sessionId)?.length ?? 0
+  const askUserCount = allAskUserRequests.get(sessionId)?.length ?? 0
+  const exitPlanCount = allExitPlanRequests.get(sessionId)?.length ?? 0
+  const goalProposalCount = allGoalProposals.get(sessionId)?.length ?? 0
+  // 交互横幅按紧急度互斥展示，保证同一时刻只有一张横幅注册全局键盘监听。
+  const activeBanner: 'permission' | 'ask-user' | 'exit-plan' | 'goal-proposal' | null =
+    permissionCount > 0
+      ? 'permission'
+      : askUserCount > 0
+        ? 'ask-user'
+        : exitPlanCount > 0
+          ? 'exit-plan'
+          : goalProposalCount > 0
+            ? 'goal-proposal'
+            : null
+  const queuedOtherBannerCount =
+    (activeBanner === 'permission' ? 0 : permissionCount) +
+    (activeBanner === 'ask-user' ? 0 : askUserCount) +
+    (activeBanner === 'exit-plan' ? 0 : exitPlanCount) +
+    (activeBanner === 'goal-proposal' ? 0 : goalProposalCount)
+  const hasBannerOverlay = activeBanner === 'ask-user' || activeBanner === 'exit-plan'
 
   // ===== 预览快捷键（Tab 化：打开/聚焦当前文件的预览 Tab） =====
   const previewFileMap = useAtomValue(previewFileMapAtom)
@@ -3187,18 +3200,18 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
   const inputTrailingNode = (streaming || streamState?.stopping) ? (
     <AgentComposerToolTrigger
       label="停止 Agent"
+      data-composer-primary-action="true"
       tooltip={<>停止 Agent<br />{getAcceleratorDisplay(getActiveAccelerator('stop-generation'))}</>}
       state="destructive"
-      className="hover:!text-[hsl(0,75%,55%)] hover:!bg-[var(--stop-hover-bg)]"
+      className="size-[34px] rounded-full bg-foreground text-background shadow-xs hover:bg-destructive hover:text-destructive-foreground active:scale-[0.94]"
       onClick={handleStop}
     >
-      <Square className="size-[16px]" fill="currentColor" strokeWidth={0} />
+      <Square className="size-[11px] rounded-[2px]" fill="currentColor" strokeWidth={0} />
     </AgentComposerToolTrigger>
   ) : (
     <AgentSendButton
       canSend={canSend}
       sendWithCmdEnter={sendWithCmdEnter}
-      onToggleSendWithCmdEnter={handleToggleSendWithCmdEnter}
       onSend={() => { void handleSend() }}
     />
   )
@@ -3220,9 +3233,9 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             <div
               ref={composerCardRef}
               className={cn(
-                'agent-input-surface relative z-10 rounded-[24px] border-[0.5px] border-border bg-background/70 backdrop-blur-sm transition-[background-color,border-color,box-shadow] duration-200 [.composer-stack:has(.service-rail)_&]:-mt-5',
+                'agent-input-surface relative z-10 rounded-[24px] border border-surface-border transition-[background-color,border-color,box-shadow] duration-200 [.composer-stack:has(.service-rail)_&]:-mt-5',
                 (isPlanMode || isPermissionPlanMode) && !isDragOver && 'plan-mode-border',
-                isDragOver && 'border-[2px] border-dashed border-[#2ecc71] bg-[#2ecc71]/[0.03]'
+                isDragOver && 'agent-input-dragover'
               )}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
@@ -3237,9 +3250,10 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
               ) : null}
 
             {(isPlanMode || isPermissionPlanMode) && !isDragOver && <PlanModeDashedBorder />}
+            {dragHint && <ComposerDropHint label={dragHint} />}
             {/* 无 Agent 渠道 / 会话绑定失效 / 无可用模型提示 */}
             {bindingState !== null && bindingState !== 'ok' && (
-              <div className="flex items-center gap-2 px-4 py-2 text-sm text-amber-600 dark:text-amber-400">
+              <div className="flex items-center gap-2 px-4 py-2 text-sm text-warning-text">
                 <Settings size={14} />
                 <span>
                   {bindingState === 'unbound' && unboundModelHint}
@@ -3300,17 +3314,21 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             {/* Agent 建议提示 */}
             {suggestion && !streaming && (
               <div className="px-3 pt-2.5 pb-1.5">
-                <button
-                  type="button"
-                  className="group flex items-start gap-2 w-full rounded-lg border border-dashed border-primary/30 bg-primary/[0.03] px-3 py-2.5 text-left text-sm transition-colors hover:border-primary/50 hover:bg-primary/[0.06]"
-                  onClick={() => { void handleSend() }}
-                >
-                  <Sparkles className="size-4 shrink-0 mt-0.5 text-primary/60 group-hover:text-primary/80" />
-                  <span className="flex-1 min-w-0 text-foreground/80 group-hover:text-foreground line-clamp-3">{suggestion}</span>
-                  <X
-                    className="size-3.5 shrink-0 mt-0.5 text-muted-foreground/40 hover:text-foreground transition-colors"
-                    onClick={(e) => {
-                      e.stopPropagation()
+                <div className="group flex items-start gap-2 w-full rounded-lg border border-dashed border-primary/30 bg-primary/[0.03] px-3 py-2.5 text-sm transition-colors hover:border-primary/50 hover:bg-primary/[0.06]">
+                  <button
+                    type="button"
+                    className="flex flex-1 min-w-0 items-start gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    onClick={() => { void handleSend() }}
+                  >
+                    <Sparkles className="size-4 shrink-0 mt-0.5 text-primary/60 group-hover:text-primary/80" aria-hidden="true" />
+                    <span className="flex-1 min-w-0 text-foreground/80 group-hover:text-foreground line-clamp-3">{suggestion}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="忽略建议"
+                    title="忽略建议"
+                    className="shrink-0 mt-0.5 rounded p-0.5 text-muted-foreground/60 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
+                    onClick={() => {
                       setPromptSuggestions((prev) => {
                         if (!prev.has(sessionId)) return prev
                         const map = new Map(prev)
@@ -3318,8 +3336,10 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
                         return map
                       })
                     }}
-                  />
-                </button>
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3493,19 +3513,28 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
           hidden={isEmptySession && !isHistoryReadOnly}
         />
 
-        {/* 权限请求横幅 */}
-        <div className="shrink-0">
-          <PermissionBanner sessionId={sessionId} onRequestStop={handleStop} />
-
-          {/* AskUserQuestion 交互式问答横幅 */}
-          <AskUserBanner sessionId={sessionId} onRequestStop={handleStop} />
-
-          {/* ExitPlanMode 计划审批横幅 */}
-          <ExitPlanModeBanner sessionId={sessionId} onRequestStop={handleStop} />
-
-          {/* 模型主动提议建立 Goal：不阻塞当前轮，只等用户确认 */}
-          <GoalProposalBanner sessionId={sessionId} />
-        </div>
+        {/* 交互横幅互斥队列：同一时刻只激活优先级最高的一项，避免叠加拥挤与快捷键踩踏 */}
+        {activeBanner && (
+          <div className="shrink-0">
+            {queuedOtherBannerCount > 0 && (
+              <p role="status" className="mx-4 mb-1.5 text-xs text-muted-foreground">
+                另有 {queuedOtherBannerCount} 项待处理交互，处理完当前项后显示
+              </p>
+            )}
+            {activeBanner === 'permission' && (
+              <PermissionBanner sessionId={sessionId} onRequestStop={handleStop} />
+            )}
+            {activeBanner === 'ask-user' && (
+              <AskUserBanner sessionId={sessionId} onRequestStop={handleStop} />
+            )}
+            {activeBanner === 'exit-plan' && (
+              <ExitPlanModeBanner sessionId={sessionId} onRequestStop={handleStop} />
+            )}
+            {activeBanner === 'goal-proposal' && (
+              <GoalProposalBanner sessionId={sessionId} />
+            )}
+          </div>
+        )}
 
         {/* 输入区域 — 交互横幅显示时隐藏，由横幅替代。
             只读历史（旧 Claude / 身份未辨认）不提供可写 Composer / 模型选择等执行控件：
@@ -3537,6 +3566,33 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
             </div>
           </div>
         )}
+
+        {/* 回退重发草稿状态条：置于主容器内部并按正文宽度居中，避免与 flex-1 平级造成布局断裂 */}
+        {rewindResend && rewindResend.input.sessionId === sessionId && rewindResend.targetId === coreTarget.currentId
+          && rewindResend.coreId === coreTarget.targets.find(item => item.id === coreTarget.currentId)?.coreId && (
+          <div className="shrink-0 px-2.5 pb-2 md:px-[18px]">
+            <div className="mx-auto w-full space-y-1.5" style={{ maxWidth: `min(${chatContentWidth}px, 100%)` }}>
+              <div className="rounded-lg border border-border bg-card p-2.5 text-xs shadow-sm" role="status">
+                <p className="font-medium text-foreground">{rewindResend.status === 'pending' ? '对话已回退，正在确认重发…' : '对话已回退，草稿已保留。'}</p>
+                <p className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap text-muted-foreground">{rewindResend.text}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {rewindResend.status === 'dispatch-unknown' && (
+                    <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => { void submitCommittedRewind(rewindResend, true) }}>
+                      查询同一重发提交
+                    </Button>
+                  )}
+                  {rewindResend.status !== 'pending' && (
+                    <Button type="button" variant="default" size="sm" className="h-7 text-xs" onClick={() => {
+                      setInputContent(rewindResend.text); setInputHtmlContent(''); setRewindResend(null)
+                    }}>
+                      取回草稿
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
       </div>
     </SentWorkContext.Provider>
@@ -3551,29 +3607,6 @@ export function AgentView({ sessionId, standalone = false }: AgentViewProps): Re
       </DialogContent>
     </Dialog>
 
-    {supportsRewindReceipts && !isHistoryReadOnly && <div className="mx-2 my-1 text-xs">
-      <button type="button" onClick={() => { if (recoveryList) setRecoveryList(null); else void loadRewindRecoveries() }}>
-        {recoveryList ? '关闭回退记录' : '回退记录'}
-      </button>
-      {recoveryList && <RewindRecoveryPanel sessionId={sessionId} records={recoveryList} client={recoveryClient} onUndone={() => {
-        if (store.get(coreTargetsAtom).generation !== recoveryScope.generation) return
-        payloadHistory.controller.discardStaleReadsAfterRewind()
-        store.set(agentMessageRefreshAtom, previous => new Map(previous).set(sessionId, (previous.get(sessionId) ?? 0) + 1))
-        store.set(agentDiffRefreshVersionAtom, previous => new Map(previous).set(sessionId, (previous.get(sessionId) ?? 0) + 1))
-        void loadRewindRecoveries()
-      }} />}
-    </div>}
-    {rewindResend && rewindResend.input.sessionId === sessionId && rewindResend.targetId === coreTarget.currentId
-      && rewindResend.coreId === coreTarget.targets.find(item => item.id === coreTarget.currentId)?.coreId && (
-      <div className="mx-2 my-1 rounded border p-2 text-xs" role="status">
-        <p>{rewindResend.status === 'pending' ? '对话已回退，正在确认重发…' : '对话已回退，草稿已保留。'}</p>
-        <p className="max-h-20 overflow-auto whitespace-pre-wrap">{rewindResend.text}</p>
-        {rewindResend.status === 'dispatch-unknown' && <button type="button" onClick={() => { void submitCommittedRewind(rewindResend, true) }}>查询同一重发提交</button>}
-        {rewindResend.status !== 'pending' && <button type="button" onClick={() => {
-          setInputContent(rewindResend.text); setInputHtmlContent(''); setRewindResend(null)
-        }}>取回草稿</button>}
-      </div>
-    )}
     <RewindDialog
       open={rewindRequest !== null && rewindRequest.scope.targetId === coreTarget.currentId && rewindRequest.scope.generation === coreTarget.generation}
       onOpenChange={(open) => { if (!open) setRewindRequest(null) }}

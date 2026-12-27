@@ -169,7 +169,7 @@ function AgentNotice({ message, fallback }: { message: SDKSystemMessage; fallbac
   return (
     <TimelineNoticeCard tone="warning">
       <div className="flex items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-text" />
         <p className="min-w-0 break-words">{text}</p>
       </div>
     </TimelineNoticeCard>
@@ -262,7 +262,7 @@ function PermissionDeniedNotice({ message }: { message: SDKSystemMessage }): Rea
   return (
     <TimelineNoticeCard tone="warning">
       <div className="flex items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-text" />
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">自动审批已拒绝操作</span>
@@ -317,29 +317,46 @@ export function extractTurnUsage(
   turnMessages: SDKMessage[],
   sessionModelId?: string,
 ): { durationMs?: number; usage?: AgentEventUsage } {
-  for (const msg of turnMessages) {
-    if (msg.type !== 'result') continue
-    const resultMsg = msg as SDKResultMessage
-    const raw = msg as Record<string, unknown>
-    const durationMs = typeof raw._durationMs === 'number' ? raw._durationMs : undefined
-    const u = resultMsg.usage
-    if (!u) return { durationMs }
-    const contextWindow = resolveContextWindowFromModelUsage(
-      resultMsg.modelUsage,
-      resultMsg._channelModelId ?? sessionModelId,
-    )
+  const toUsage = (message: SDKMessage): AgentEventUsage | undefined => {
+    const raw = message as Record<string, unknown>
+    const u = message.type === 'result'
+      ? (message as SDKResultMessage).usage
+      : ((message as SDKAssistantMessage).message?.usage)
+    if (!u) return undefined
+    const contextWindow = message.type === 'result'
+      ? resolveContextWindowFromModelUsage(
+        (message as SDKResultMessage).modelUsage,
+        (message as SDKResultMessage)._channelModelId ?? sessionModelId,
+      )
+      : undefined
     return {
-      durationMs,
-      usage: {
-        inputTokens: u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
-        outputTokens: u.output_tokens,
-        cacheReadTokens: u.cache_read_input_tokens,
-        cacheCreationTokens: u.cache_creation_input_tokens,
-        costUsd: resultMsg.total_cost_usd,
-        contextWindow,
-      },
+      inputTokens: u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+      outputTokens: u.output_tokens,
+      cacheReadTokens: u.cache_read_input_tokens,
+      cacheCreationTokens: u.cache_creation_input_tokens,
+      ...(message.type === 'result' ? { costUsd: (message as SDKResultMessage).total_cost_usd, contextWindow } : {}),
     }
   }
+
+  // 正常完成优先使用 result；异常停止/断流可能没有 result，回退到最后一条 assistant。
+  for (const msg of turnMessages) {
+    if (msg.type !== 'result') continue
+    const raw = msg as Record<string, unknown>
+    return {
+      durationMs: typeof raw._durationMs === 'number' ? raw._durationMs : undefined,
+      usage: toUsage(msg),
+    }
+  }
+
+  for (let index = turnMessages.length - 1; index >= 0; index -= 1) {
+    const msg = turnMessages[index]
+    if (msg?.type !== 'assistant') continue
+    const raw = msg as Record<string, unknown>
+    const durationMs = typeof raw._durationMs === 'number' ? raw._durationMs : undefined
+    const usage = toUsage(msg)
+    if (durationMs !== undefined || usage !== undefined) return { durationMs, usage }
+  }
+
   return {}
 }
 
@@ -407,12 +424,12 @@ function AssistantLogo({ model }: { model?: string }): React.ReactElement {
       <img
         src={getModelLogo(model, resolveModelProvider(model, channels))}
         alt={model}
-        className="size-[35px] rounded-[25%] object-cover"
+        className="size-9 rounded-[22%] object-cover"
       />
     )
   }
   return (
-    <div className="size-[35px] rounded-[25%] bg-primary/10 flex items-center justify-center">
+    <div className="size-9 rounded-[22%] bg-primary/10 flex items-center justify-center">
       <Bot size={18} className="text-primary" />
     </div>
   )
@@ -1236,7 +1253,7 @@ export function AssistantTurnRenderer({ sessionId: sessionIdProp, turn, allMessa
                   <button
                     type="button"
                     onClick={handleInterruptBadgeClick}
-                    className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-600 dark:text-amber-400 transition-colors cursor-pointer hover:bg-amber-500/20 hover:text-amber-600 dark:hover:text-amber-300 hover:border-amber-500/50"
+                    className="shrink-0 rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-xs text-warning-text transition-colors cursor-pointer hover:bg-warning/20 hover:border-warning/50"
                   >
                     已被用户中断
                   </button>
@@ -1548,7 +1565,7 @@ export interface EditResendRequest {
 /**
  * 用户消息的原地编辑表单（「修改重发」的编辑态）。
  *
- * 直接**复用用户消息自己的气泡与排版**：容器用 `UserMessageContent` 同一套 `rounded-[10px] bg-primary/10 px-3.5 py-2.5`，
+ * 直接**复用用户消息自己的气泡与排版**：容器用 `UserMessageContent` 同一套 `rounded-xl bg-message-user px-3.5 py-2.5`，
  * 文本域用正文同一套字号/行高（`--md-preview-font-size` + `leading-[1.6]`），且文本域自身无内边距，
  * 所以进入编辑态时字的大小、行距和起点位置都不变——不是另起一个框。
  *
@@ -1581,7 +1598,7 @@ function UserInlineEditForm({
   }, [canSubmit, onSubmit, value])
 
   return (
-    <div className="w-full rounded-[10px] bg-primary/10 px-3.5 py-2.5">
+    <div className="w-full rounded-xl bg-message-user px-3.5 py-2.5">
       <textarea
         ref={textareaRef}
         value={value}
@@ -1671,7 +1688,7 @@ function UserInputMessage({ message, basePath, basePaths, onEdit, isEditing = fa
         {provenanceAuthor?.type === 'user' ? (
           <UserAvatar avatar={userProfile.avatar} size={35} />
         ) : (
-          <div className="flex size-[35px] shrink-0 items-center justify-center rounded-[25%] bg-muted text-muted-foreground">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-[22%] bg-muted text-muted-foreground">
             <Bot size={18} />
           </div>
         )}
@@ -1853,7 +1870,7 @@ function ErrorMessage({ message, onRetry, onRetryInNewSession, onCompact }: Erro
         model={undefined}
         time={meta.createdAt ? formatMessageTime(meta.createdAt) : undefined}
         logo={
-          <div className="size-[35px] rounded-[25%] bg-destructive/10 flex items-center justify-center">
+          <div className="size-9 rounded-[22%] bg-destructive/10 flex items-center justify-center">
             <AlertTriangle size={18} className="text-destructive" />
           </div>
         }

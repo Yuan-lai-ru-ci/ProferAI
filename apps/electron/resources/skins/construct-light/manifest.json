@@ -1,0 +1,13 @@
+{
+  "id": "construct-light",
+  "name": "红黑报刊",
+  "tone": "light",
+  "version": "1.0.0",
+  "author": "Profer",
+  "description": "红黑报刊 — 构成主义先锋纸面",
+  "titlebar": {
+    "color": "#ebe4d5",
+    "symbolColor": "#161513"
+  },
+  "contractVersion": 2
+}

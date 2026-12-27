@@ -7,6 +7,7 @@ import { Button } from '@profer/ui/primitives/button'
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
+import { ArrowRight, Loader2, Paperclip, X } from 'lucide-react'
 import { fileToBase64, formatFileNames } from '@/lib/file-utils'
 import { MAX_ATTACHMENT_SIZE } from '@profer/shared'
 import { toast } from 'sonner'
@@ -371,9 +372,7 @@ export function QuickTaskApp(): React.ReactElement {
               className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
               title="添加附件"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-              </svg>
+              <Paperclip className="size-3.5" aria-hidden="true" />
               附件
             </Button>
             <input
@@ -385,7 +384,7 @@ export function QuickTaskApp(): React.ReactElement {
             />
 
             {/* 拖拽/粘贴提示 */}
-            <span className="text-[10px] text-muted-foreground/30 ml-1">
+            <span className="ml-1 text-xs text-muted-foreground">
               支持粘贴或拖拽文件
             </span>
           </div>
@@ -398,12 +397,9 @@ export function QuickTaskApp(): React.ReactElement {
             className="gap-1.5"
           >
             {isSubmitting ? (
-              <span className="inline-block size-3 animate-spin rounded-full border-2 border-primary-foreground/30 border-t-primary-foreground" />
+              <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M5 12h14" />
-                <path d="m12 5 7 7-7 7" />
-              </svg>
+              <ArrowRight className="size-3" aria-hidden="true" />
             )}
             发送
           </Button>
@@ -437,10 +433,7 @@ function AttachmentChip({ filename, mediaType, previewUrl, onRemove }: Attachmen
           size="icon-sm"
           className="absolute top-0.5 right-0.5 size-6 rounded-full bg-black/50 text-white flex items-center justify-center opacity-0 group-hover/chip:opacity-100 focus-visible:opacity-100 group-focus-within/chip:opacity-100 transition-opacity"
         >
-          <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
+          <X className="size-2.5" aria-hidden="true" />
         </Button>
       </div>
     )
@@ -448,9 +441,7 @@ function AttachmentChip({ filename, mediaType, previewUrl, onRemove }: Attachmen
 
   return (
     <div className="group/chip relative flex items-center gap-1.5 shrink-0 rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-      </svg>
+      <Paperclip className="size-3 shrink-0" aria-hidden="true" />
       <span className="max-w-[120px] truncate">{displayName}</span>
       <Button variant="ghost"
         type="button"
@@ -459,10 +450,7 @@ function AttachmentChip({ filename, mediaType, previewUrl, onRemove }: Attachmen
         size="icon-sm"
         className="ml-0.5 size-6 rounded-full flex items-center justify-center text-muted-foreground/50 hover:text-foreground hover:bg-muted opacity-0 group-hover/chip:opacity-100 focus-visible:opacity-100 group-focus-within/chip:opacity-100 transition-all"
       >
-        <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
-          <path d="M18 6 6 18" />
-          <path d="m6 6 12 12" />
-        </svg>
+        <X className="size-2.5" aria-hidden="true" />
       </Button>
     </div>
   )

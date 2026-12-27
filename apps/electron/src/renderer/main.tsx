@@ -142,6 +142,7 @@ import type { WorkspaceCapabilities } from '@profer/shared'
 import { showCapabilityChangeToasts } from './lib/capabilities-toast'
 import { invalidateFileSnapshotCache, invalidateWorkspaceCapabilitiesCache } from './components/agent/mention-query-utils'
 import { UpdateDialog } from './components/settings/UpdateDialog'
+import { GlobalConfirmDialog } from './components/app-shell/GlobalConfirmDialog'
 import { GlobalShortcuts } from './components/shortcuts/GlobalShortcuts'
 import { TabSwitcher } from './components/tabs/TabSwitcher'
 import { NavigationInputProvider } from './components/navigation/NavigationInputProvider'
@@ -1252,6 +1253,7 @@ if (isQuickTaskWindow) {
         <MarkdownFontSizeInitializer />
         <UiScaleInitializer />
         <DetachedPreviewApp />
+        <GlobalConfirmDialog />
         <ProferToaster position="top-right" offset={96} />
       </React.StrictMode>
     )
@@ -1267,6 +1269,7 @@ if (isQuickTaskWindow) {
         <ThemeInitializer />
         <PlanningInitializer />
         <PlanningWindowApp />
+        <GlobalConfirmDialog />
         <ProferToaster position="top-right" offset={96} />
       </React.StrictMode>
     )
@@ -1313,6 +1316,7 @@ if (isQuickTaskWindow) {
       <TabSwitcher />
       <App />
       <UpdateDialog />
+      <GlobalConfirmDialog />
       <ProferToaster position="top-right" offset={96} />
       </CoreStartupGate>
     </React.StrictMode>

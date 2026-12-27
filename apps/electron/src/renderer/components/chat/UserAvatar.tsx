@@ -37,7 +37,7 @@ export function UserAvatar({
     return (
       <div
         className={cn(
-          'shrink-0 overflow-hidden rounded-[20%] border-[0.5px] border-foreground/10',
+          'shrink-0 overflow-hidden rounded-[22%] border-[0.5px] border-foreground/10',
           onClick && 'cursor-pointer hover:opacity-80 transition-opacity',
           className
         )}
@@ -57,7 +57,7 @@ export function UserAvatar({
   return (
     <div
       className={cn(
-        'shrink-0 flex items-center justify-center rounded-[20%]',
+        'shrink-0 flex items-center justify-center rounded-[22%]',
         'bg-foreground/[0.04] dark:bg-foreground/[0.08] border-[0.5px] border-foreground/10',
         onClick && 'cursor-pointer hover:opacity-80 transition-opacity',
         className

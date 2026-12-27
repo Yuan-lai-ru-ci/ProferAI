@@ -2,7 +2,7 @@
 name: profer-theme-authoring
 description: The meta-prompt for Profer skins (皮肤 / skin packages) — identifies the task type, routes to the single token contract, enforces the v2 surface hierarchy, and keeps acceptance honest. Use when users ask to create, modify, reproduce or optimize a Profer skin, a special style, dark or light palettes, skin previews, skin tokens or title-bar colors, or report that a skin is not taking effect, still looks like the default colors, loses button or selected-session styles, has invisible status colors, cannot achieve a transparent background, is not followed by the settings page or input field, loads more slowly after switching, or is not synchronized across windows.
 compatibility: Modifying built-in skin source requires read/edit/bash access to the Profer source repository (apps/electron); author packages in the project; installation requires create_skin.
-version: "1.3.2"
+version: "1.3.3"
 ---
 
 # Profer Skin Meta-Prompt
@@ -29,7 +29,7 @@ All repo paths below are relative to the Profer repository root (the directory c
 - **Token contract (authoritative)**: `apps/electron/resources/skin-template/skin.css` and `manifest.json`. The Settings "authoring guide" imports these exact files and the component comment calls them the only source of truth. Read them before writing any token.
 - **Consumers of the contract**: `renderer/styles/skin-base.css` (public rules that consume optional tokens), `tailwind.config.js` (token → utility mapping), and the `:root` / `.dark` defaults in `renderer/styles/globals.css`.
 - **Validation**: `main/lib/skin-service.ts` `auditSkinCss` (what CSS is rejected) and `main/lib/skin-manager-service.ts` (package limits, manifest fields).
-- **Built-in skins are examples, not the contract.** Read at most one light and one dark (`forest-light` / `forest-dark`) to compare real layer separation. All built-in skins map v2 tokens onto their v1 palette (`--shell-surface: var(--background)`); that is a compatibility shape, not the canonical contract. Only `skin-template/skin.css` assigns v2 surfaces directly — use it for token syntax.
+- **Built-in skins are examples, not the contract.** Read at most one light and one dark (`ocean-light` / `forest-dark`) to compare real layer separation. All built-in skins map v2 tokens onto their v1 palette (`--shell-surface: var(--background)`); that is a compatibility shape, not the canonical contract. Only `skin-template/skin.css` assigns v2 surfaces directly — use it for token syntax.
 - **Wallpaper-driven skins**: `references/wallpaper-visibility.md`. Material check, brightness-based alpha table, CSS skeleton and screenshot acceptance. Read it before writing any `.shell-bg` rule.
 - Mechanism, title bar, caching and install locations: `references/mechanism.md`.
 - **Hierarchy, value formats, cascade and failure modes**: `references/layering.md`. Read it before touching any surface or diagnosing a "style disappeared" report. It supersedes older wording that "an undefined token simply falls back to the component default" — for `skin-base.css` tokens an undefined bare `var()` resolves to `unset` (usually transparent), and `!important` then hides the component's own fallback.

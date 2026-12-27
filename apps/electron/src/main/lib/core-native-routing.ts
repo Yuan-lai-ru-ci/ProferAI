@@ -1,5 +1,5 @@
 import { isLocalCoreEnabled } from './core-local-mode'
-import type { CoreClient } from './core-client'
+import type { CoreClient, CoreNativeSnapshot } from './core-client'
 import { getLocalCoreClient } from './core-local-bridge'
 import { currentCoreId, getActiveCoreClient, getCoreTargetGeneration, getCurrentCoreTargetId, namespaceCoreSessionId, parseCoreSessionId } from './core-target-service'
 
@@ -35,15 +35,8 @@ export function captureCoreNativeRoute(sessionId: string): CoreNativeRoute | nul
   }
 }
 
-export interface CoreNativeSnapshot {
-  sessionId: string
-  revision: string
-  metadataRevision: number
-  unchanged: boolean
-  meta?: import('@profer/shared').AgentSessionMeta
-  messages?: import('@profer/shared').SDKMessage[]
-}
-export type CoreNativeOperation = 'fork' | 'rewind' | 'graph' | 'graph_summary' | 'graph_append' | 'harness' | 'rewind_prepare' | 'rewind_refine' | 'rewind_execute' | 'rewind_undo' | 'rewind_submit' | 'rewind_recoveries'
+export type { CoreNativeSnapshot } from '@profer/core-client'
+export type CoreNativeOperation = 'fork' | 'rewind' | 'graph' | 'graph_summary' | 'graph_append' | 'harness' | 'rewind_prepare' | 'rewind_refine' | 'rewind_execute' | 'rewind_submit'
 export interface CoreNativeTransport {
   snapshot(client: CoreClient, sessionId: string, since?: string, assertCurrent?: () => void): Promise<CoreNativeSnapshot>
   operation<T>(client: CoreClient, sessionId: string, operation: CoreNativeOperation, input: Record<string, unknown>, assertCurrent?: () => void): Promise<T>

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { Code2, Eye, FileText, Folder, Loader2, RefreshCw, Save, Search, Trash2 } from 'lucide-react'
 import type { GlobalMemorySummary, SkillFileNode } from '@profer/shared'
@@ -128,7 +129,12 @@ export function GlobalMemoryFilesView(): React.ReactElement {
 
   const selectFile = async (path: string): Promise<void> => {
     if (path === selectedPath) return
-    if (content !== savedContent && !window.confirm('当前文件有未保存修改，确定切换文件吗？')) return
+    if (content !== savedContent && !(await confirmAction({
+      title: '切换文件并放弃未保存修改？',
+      description: '当前文件存在尚未保存的更改，切换后会丢失这些更改。',
+      confirmLabel: '放弃并切换',
+      variant: 'destructive',
+    }))) return
     setLoadingFile(true)
     try {
       const file = await window.electronAPI.readGlobalMemoryFile(path)
@@ -161,7 +167,12 @@ export function GlobalMemoryFilesView(): React.ReactElement {
   }
 
   const remove = async (): Promise<void> => {
-    if (!selectedPath || selectedPath === 'MEMORY.md' || !window.confirm(`确定删除 ${selectedPath}？`)) return
+    if (!selectedPath || selectedPath === 'MEMORY.md' || !(await confirmAction({
+      title: `删除 ${selectedPath}？`,
+      description: '此操作不可撤销。',
+      confirmLabel: '删除',
+      variant: 'destructive',
+    }))) return
     try {
       await window.electronAPI.deleteGlobalMemoryFile(selectedPath)
       toast.success('记忆文件已删除')

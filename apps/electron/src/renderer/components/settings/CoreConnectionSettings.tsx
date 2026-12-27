@@ -177,7 +177,7 @@ export function CoreConnectionView({ state, busy, error, message, feedbackScope 
     {state?.localDesktop ? (
       <p className="rounded-lg bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">本机由桌面直接运行，不提供设备共享。需要共享执行时，请部署独立 Core 并通过其 owner 端点连接后再管理。</p>
     ) : !state ? (
-      error ? <p role="alert" className="text-sm text-destructive-text">{error}</p> : <SettingsLoadingRows label="正在读取设备共享状态" rows={1} />
+      !error && busy && feedbackScope === 'manage' && <SettingsLoadingRows label="正在读取设备共享状态" rows={1} />
     ) : !manageable ? (
       <p className="rounded-lg bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">当前连接不能管理该 Core 的设备共享：只有 owner 连接（地址 + Token，或 SSH 转发的 owner 端口）可以开启共享与生成邀请。{state.local.error ? `（${state.local.error}）` : ''}</p>
     ) : (
@@ -192,15 +192,16 @@ export function CoreConnectionView({ state, busy, error, message, feedbackScope 
       </div>
     )}
     {feedback('manage')}
-    <div className="space-y-2"><Label htmlFor={`${invitationId}-connect`}>通过邀请连接远程 Core</Label><div className="flex gap-2"><Input id={`${invitationId}-connect`} className="min-w-0 flex-1" value={invitationText} disabled={busy} onChange={event => onInvitationTextChange(event.target.value)} placeholder="输入邀请 Token" /><Button size="sm" disabled={busy || !invitationText.trim() || (useTunnel && !tunnelUrl.trim())} onClick={() => onAction({ kind: 'pair', invitation: invitationText, ...(useTunnel ? { tunnelUrl: tunnelUrl.trim() } : {}) })}>{busy && feedbackScope === 'pair' ? '连接中…' : '连接'}</Button></div><p className="text-xs text-muted-foreground">局域网／VPN 直连，或使用下方隧道地址；Token 不提供公网中继。</p><CoreTunnelInput id={`${invitationId}-tunnel`} enabled={useTunnel} value={tunnelUrl} busy={busy} onEnabledChange={setUseTunnel} onChange={setTunnelUrl} />{feedback('pair')}</div>
-    {manageable && state && state.bindings.length > 0 && <SettingsSection title="已授权访问该 Core">{feedback('bindings')}<div className="divide-y divide-border/50">{state.bindings.map(binding => <SettingsRow key={binding.id} label={binding.name} description={authorizationExpiryLabel(binding.expiresAt, now)}><AlertDialog><AlertDialogTrigger asChild><Button size="sm" variant="ghost" disabled={busy} aria-label={`撤销 ${binding.name} 的授权`}>撤销</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>撤销设备授权？</AlertDialogTitle><AlertDialogDescription>“{binding.name}”将无法继续连接该 Core。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={() => onAction({ kind: 'revoke', id: binding.id })}>撤销授权</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></SettingsRow>)}</div></SettingsSection>}
+    <div className="space-y-2"><Label htmlFor={`${invitationId}-connect`}>通过邀请配对设备</Label><div className="flex gap-2"><Input id={`${invitationId}-connect`} className="min-w-0 flex-1" value={invitationText} disabled={busy} onChange={event => onInvitationTextChange(event.target.value)} placeholder="输入邀请 Token" /><Button size="sm" disabled={busy || !invitationText.trim() || (useTunnel && !tunnelUrl.trim())} onClick={() => onAction({ kind: 'pair', invitation: invitationText, ...(useTunnel ? { tunnelUrl: tunnelUrl.trim() } : {}) })}>{busy && feedbackScope === 'pair' ? '连接中…' : '配对并使用'}</Button></div><p className="text-xs text-muted-foreground">配对成功后将切换到该设备。可通过局域网、VPN 或下方隧道连接；Token 不提供公网中继。</p><CoreTunnelInput id={`${invitationId}-tunnel`} enabled={useTunnel} value={tunnelUrl} busy={busy} onEnabledChange={setUseTunnel} onChange={setTunnelUrl} />{feedback('pair')}</div>
+    {manageable && state && state.bindings.length > 0 && <SettingsSection title="已授权的设备">{feedback('bindings')}<div className="divide-y divide-border/50">{state.bindings.map(binding => <SettingsRow key={binding.id} label={binding.name} description={authorizationExpiryLabel(binding.expiresAt, now)}><AlertDialog><AlertDialogTrigger asChild><Button size="sm" variant="ghost" disabled={busy} aria-label={`撤销 ${binding.name} 的授权`}>撤销</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>撤销设备授权？</AlertDialogTitle><AlertDialogDescription>“{binding.name}”将无法继续连接该 Core。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={() => onAction({ kind: 'revoke', id: binding.id })}>撤销授权</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></SettingsRow>)}</div></SettingsSection>}
   </div>
 }
 
 export function CoreConnectionSettings({ disabled = false }: { disabled?: boolean }): React.ReactElement {
   const targets = useAtomValue(coreTargetsAtom)
   const [state, setState] = React.useState<CoreConnectionState>()
-  const [busy, setBusy] = React.useState(true)
+  const [loading, setLoading] = React.useState(true)
+  const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string>()
   const [message, setMessage] = React.useState<string>()
   const [feedbackScope, setFeedbackScope] = React.useState<ViewProps['feedbackScope']>('manage')
@@ -208,19 +209,34 @@ export function CoreConnectionSettings({ disabled = false }: { disabled?: boolea
   const [invitationText, setInvitationText] = React.useState('')
   const inFlight = React.useRef(false)
 
-  const refresh = React.useCallback(async (): Promise<void> => {
-    try {
-      setState(await window.electronAPI.getCoreConnectionState())
-      setError(undefined)
-    } catch (cause) {
-      setError(coreConnectionError(cause))
-    }
-  }, [])
+  // 换设备或连接代际后，旧的刷新和操作结果都不能覆盖当前窗口的状态。
+  const route = React.useRef(0)
 
-  React.useEffect(() => { void refresh() }, [refresh, targets.currentId, targets.generation])
+  React.useEffect(() => {
+    const request = route.current
+    setLoading(true)
+    setState(undefined)
+    setInvitation(undefined)
+    setError(undefined)
+    setMessage(undefined)
+    setFeedbackScope('manage')
+    async function refresh(): Promise<void> {
+      try {
+        const next = await window.electronAPI.getCoreConnectionState()
+        if (request === route.current) setState(next)
+      } catch (cause) {
+        if (request === route.current) setError(coreConnectionError(cause))
+      } finally {
+        if (request === route.current) setLoading(false)
+      }
+    }
+    void refresh()
+    return () => { route.current += 1 }
+  }, [targets.currentId, targets.generation])
 
   async function run(action: CoreConnectionAction): Promise<void> {
-    if (inFlight.current || disabled) return
+    if (inFlight.current || loading || disabled) return
+    const request = route.current
     inFlight.current = true
     setBusy(true)
     setError(undefined)
@@ -228,18 +244,19 @@ export function CoreConnectionSettings({ disabled = false }: { disabled?: boolea
     setFeedbackScope(action.kind === 'pair' ? 'pair' : action.kind === 'invite' ? 'invite' : action.kind === 'revoke' ? 'bindings' : 'manage')
     try {
       const result = await performCoreConnectionAction(window.electronAPI, action)
+      if (action.kind === 'pair') setInvitationText('')
+      if (request !== route.current) return
       if (result.state) setState(result.state)
       if (result.invitation) setInvitation(result.invitation)
       if (action.kind === 'share' && !action.enabled) setInvitation(undefined)
-      if (action.kind === 'pair') setInvitationText('')
       setMessage(result.message)
     } catch (cause) {
-      setError(coreConnectionError(cause))
+      if (request === route.current) setError(coreConnectionError(cause))
     } finally {
       inFlight.current = false
       setBusy(false)
     }
   }
 
-  return <CoreConnectionView state={state} busy={busy || disabled} error={error} message={message} feedbackScope={feedbackScope} invitation={invitation} invitationText={invitationText} onInvitationTextChange={setInvitationText} onAction={action => void run(action)} />
+  return <CoreConnectionView state={state} busy={loading || busy || disabled} error={error} message={message} feedbackScope={feedbackScope} invitation={invitation} invitationText={invitationText} onInvitationTextChange={setInvitationText} onAction={action => void run(action)} />
 }

@@ -136,8 +136,25 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
   }
   const indexPath = desktopIndexPath && desktopIndexWritable ? desktopIndexPath : join(configDir, 'workspaces.json')
   const indexVersion = desktopIndexPath && desktopIndexWritable ? 4 : 1
+  let cachedIndex: { signature: string; index: WorkspaceIndex } | null = null
+  const signatureOf = (): string | null => {
+    try {
+      const stat = statSync(indexPath)
+      return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+  }
   const read = (): WorkspaceIndex => {
-    if (!existsSync(indexPath)) return { version: indexVersion, workspaces: [] }
+    const signature = signatureOf()
+    if (signature === null) {
+      cachedIndex = null
+      return { version: indexVersion, workspaces: [] }
+    }
+    if (cachedIndex && cachedIndex.signature === signature) {
+      return { ...cachedIndex.index, workspaces: cachedIndex.index.workspaces.map(item => ({ ...item })) }
+    }
     const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as Partial<WorkspaceIndex>
     if (parsed.version !== indexVersion || !Array.isArray(parsed.workspaces)) throw new Error('Core 工作区索引格式无效')
     const ids = new Set<string>(), slugs = new Set<string>(), roots = new Set<string>()
@@ -156,13 +173,16 @@ export function createCoreWorkspaceStore(configDir: string, workspaceRoot: strin
       }
       return { ...item, storageMode: project || item.storageMode === 'project' || item.degradedFromProject ? 'project' : 'managed' } as AgentWorkspace
     })
-    return { ...parsed, version: indexVersion, workspaces }
+    const normalized = { ...parsed, version: indexVersion, workspaces }
+    cachedIndex = { signature, index: normalized }
+    return { ...normalized, workspaces: workspaces.map(item => ({ ...item })) }
   }
   const write = (index: WorkspaceIndex): void => {
     mkdirSync(configDir, { recursive: true })
     const temp = `${indexPath}.${randomUUID()}.tmp`
     writeFileSync(temp, JSON.stringify(index, null, 2), { mode: 0o600 })
     renameSync(temp, indexPath)
+    cachedIndex = null
     // 索引是权威；观察者失败不撤销已经提交的写入。
     try { onChanged?.() } catch (error) { console.error('[Core] 工作区变更通知失败，重连后可重新读取：', error) }
   }

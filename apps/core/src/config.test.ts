@@ -77,6 +77,8 @@ describe('parseCoreConfig', () => {
   })
 
   test('rejects invalid ports and hosts', () => {
+    expect(parseCoreConfig({ argv: ['--mock-agent', '--listen', '127.0.0.1:0'] }).port).toBe(0)
+    expect(() => parseCoreConfig({ argv: ['--mock-agent', '--listen', '0.0.0.0:0'] })).toThrow('invalid listen port')
     expect(() => parseCoreConfig({ argv: ['--listen', '127.0.0.1:0'] })).toThrow('invalid listen port')
     expect(() => parseCoreConfig({ argv: ['--listen', 'bad host:7788'] })).toThrow('invalid listen host')
   })

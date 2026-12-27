@@ -25,7 +25,6 @@ export interface CoreRewindHostPorts {
  exclusive<T>(id: string, action: () => Promise<T>): Promise<T>
  updateMeta(id: string, patch: Partial<AgentSessionMeta>): void
  writeConversation(id: string, value: { messages: string[]; nativeResume: string }): Promise<void>
- restoreConversation(id: string, messages: SDKMessage[], nativeResume?: string, recoveryId?: string): Promise<void>
  backupNative(id: string, recoveryId: string): void
  repairCaches(id: string): void
  resolveShadow(input: { sessionId: string; fromTurnIndex: number }): Promise<WorkspaceShadowRewindResolution>
@@ -328,7 +327,7 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
               runtime,
               supported: false,
               reason: shadowReason,
-              capability: { runtime, supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: true, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
+              capability: { runtime, supportsConversation: true, supportsFiles: false, supportsBoth: false, supportsUndo: false, supportsRefine: true, supportsSubmission: true, reasons: { files: shadowReason } },
             }
           }
           // Pi 的对话边界只由 `session.resolveTarget` 给出。
@@ -341,7 +340,7 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
               supportsConversation: true,
               supportsFiles: filesAvailable,
               supportsBoth: filesAvailable,
-              supportsUndo: true, supportsRefine: true, supportsSubmission: true,
+              supportsUndo: false, supportsRefine: true, supportsSubmission: true,
               ...(filesAvailable ? {} : { reasons: { files: shadowReason } }),
             },
             ...(shadowFiles ? { files: shadowFiles, shadow: { turns: shadowTurns } } : {}),
@@ -509,48 +508,6 @@ function createElectronRewindFilePort(sessionId: string, shadowPlan = false) {
           return value as { plan: import('@profer/shared').RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> } | undefined
         },
         async retain() {},
-        async undo(sessionId, recoveryId, expectedRevision) {
-          const store = createRewindStore(ports.paths, sessionId)
-          const manifest = await store.readManifest(recoveryId)
-          const journal = await store.readJournal(recoveryId)
-          if (!manifest || !['applying', 'recovery-required', 'committed'].includes(manifest.status)) throw new Error('恢复记录不存在或状态不可撤销')
-          const metadata = manifest.metadata ?? {}
-          const meta = ports.getMeta(sessionId)
-          if (!meta) throw new Error('会话不存在')
-          const currentMessages = ports.messages(sessionId)
-          const currentRevision = Number.parseInt(createHash('sha256').update(JSON.stringify(currentMessages)).digest('hex').slice(0, 12), 16)
-          if (expectedRevision && currentRevision !== expectedRevision.session) throw Object.assign(new Error('恢复期间会话已变化'), { code: 'PLAN_STALE' })
-          const appliedRevision = metadata.appliedRevision
-          const currentRevisionHash = createHash('sha256').update(JSON.stringify(currentMessages)).digest('hex')
-          const permitted = typeof appliedRevision === 'string' ? [appliedRevision] : [metadata.beforeRevision, metadata.plannedRevision]
-          if (!permitted.includes(currentRevisionHash)) {
-            throw Object.assign(new Error('回退后会话已变化，不能安全覆盖恢复'), { code: 'PLAN_STALE' })
-          }
-          const fileActions = (journal?.actions?.length ? journal.actions : (metadata.fileActions as import('@profer/session-store').RewindJournalFileAction[] | undefined) ?? [])
-          const filePort = createElectronRewindFilePort(sessionId, Boolean((metadata.plan as { shadowTurns?: string[] } | undefined)?.shadowTurns?.length))
-          const resolvedActions = fileActions.map(action => ({ action, scope: { sessionId, rootId: action.rootId, relativePath: action.relativePath } }))
-          const currentFiles = [] as Array<{ action: typeof fileActions[number]; version: import('@profer/session-store').StoredFileVersion }>
-          for (const entry of resolvedActions) {
-            const inspected = await filePort.inspect(entry.action.rootId, entry.action.relativePath)
-            const currentRevision = inspected.version.kind === 'absent' ? 'absent' : `${inspected.version.sha256}:${inspected.version.mode ?? 0}`
-            if (currentRevision !== entry.action.afterRevision) throw Object.assign(new Error(`文件在恢复前已变化: ${entry.action.relativePath}`), { code: 'CONFLICT' })
-            if (entry.action.before.kind === 'file') await store.readVersion(entry.action.before)
-            currentFiles.push({ action: entry.action, version: inspected.version })
-          }
-          for (const entry of currentFiles) {
-            const content = await store.readVersion(entry.action.before)
-            await filePort.write(entry.action.rootId, entry.action.relativePath, content, entry.action.before.kind === 'file' ? entry.action.before.mode : undefined, entry.version)
-          }
-          const version = metadata.messageVersion as { kind?: string; contentRef?: string; sha256?: string; size?: number } | undefined
-          if (!version || version.kind !== 'file' || !version.contentRef || !version.sha256 || typeof version.size !== 'number') {
-            throw new Error('恢复记录缺少消息对象')
-          }
-          const content = await store.readVersion(version as import('@profer/session-store').StoredFileVersion)
-          if (!content) throw new Error('恢复记录消息对象不存在')
-          const saved = JSON.parse(content.toString('utf8')) as SDKMessage[]
-          await ports.restoreConversation(sessionId, saved, typeof metadata.nativeResume === "string" ? metadata.nativeResume : undefined, recoveryId)
-          await store.writeManifest({ ...manifest, status: 'committed', metadata: { ...metadata, undone: true } })
-        },
       },
       shadow: {
         async apply(input) {

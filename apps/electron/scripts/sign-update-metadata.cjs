@@ -8,7 +8,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 
 const appRoot = path.resolve(__dirname, '..')
-const metadataPath = path.join(appRoot, 'out', 'latest.yml')
+const metadataPath = path.join(appRoot, process.env.PROFER_ELECTRON_OUTPUT_DIR || 'out', 'latest.yml')
 const signaturePath = `${metadataPath}.sig`
 
 function readSecret(envName, fileEnvName) {

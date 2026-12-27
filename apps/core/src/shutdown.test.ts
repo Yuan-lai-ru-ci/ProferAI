@@ -179,7 +179,11 @@ for (const transport of ['HTTP', 'WebSocket'] as const) {
   })
 }
 
-test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影响独立 Core：配对客户端继续运行、同根拒绝第二进程、owner 可重连', async () => {
+for (const restart of ['profer-core', 'profer serve'] as const) {
+  test.skipIf(!['darwin', 'linux'].includes(process.platform))(`owner 断连不影响独立 Core：配对客户端继续运行、同根拒绝第二进程、${restart} 重启沿用配对和历史`, () => checkOwnerRecovery(restart), 30_000)
+}
+
+async function checkOwnerRecovery(restart: 'profer-core' | 'profer serve') {
   const port = await freePort()
   const fixture = createCoreTestFixture('core-owner-disconnect-')
   const { root } = fixture
@@ -196,9 +200,19 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
   }
   const ownerSocket = () => new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`)
   const open = (ws: WebSocket) => bounded(new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) }))
+  // /health 在监听后即可访问，owner 连接文件在监听之后才原子发布。
+  const waitForOwner = () => bounded((async () => {
+    for (;;) {
+      if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text())
+      try { return readLocalCoreOwner(root) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        await Bun.sleep(30)
+      }
+    }
+  })())
   try {
     await waitForMockCore(child, baseUrl)
-    const endpoint = readLocalCoreOwner(root)
+    const endpoint = await waitForOwner()
     expect(endpoint).toMatchObject({ pid: child.pid, port, token })
     owner = ownerSocket()
     await open(owner)
@@ -252,7 +266,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
     reopened = ownerSocket()
     await open(reopened)
     expect(await ownerRequest('/identity')).toEqual(identity)
-    expect((await ownerRequest('/connection/state')).bindings).toContainEqual(expect.objectContaining({ id: binding.bindingId }))
+    expect(await ownerRequest('/connection/state')).toMatchObject({ bindings: expect.arrayContaining([expect.objectContaining({ id: binding.bindingId })]) })
     expect(JSON.stringify(await ownerRequest(path))).toContain(MOCK_AGENT_NOTICE)
     for (const token of [undefined, credential]) {
       const denied = await fetch(`${baseUrl}/connection/shutdown`, {
@@ -269,13 +283,13 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
     expect(await accepted.json()).toEqual({ accepted: true })
     expect(await bounded(child.exited)).toBe(0)
     expect(() => readLocalCoreOwner(root)).toThrow()
-    child = spawnMockCore(fixture, undefined, '--desktop-independent')
-    const restarted = await bounded((async () => {
-      for (;;) {
-        if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text())
-        try { return readLocalCoreOwner(root) } catch { await Bun.sleep(30) }
-      }
-    })())
+    child = restart === 'profer-core' ? spawnMockCore(fixture, undefined, '--desktop-independent') : Bun.spawn([
+      process.execPath, '--no-env-file', join(import.meta.dir, '../../cli/src/index.ts'), 'serve', '--config-dir', root,
+    ], {
+      cwd: root, env: fixture.env({ PROFER_CORE_API_KEY: token }),
+      stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    })
+    const restarted = await waitForOwner()
     expect(restarted).toMatchObject({ pid: child.pid, coreId: endpoint.coreId })
     expect(restarted.port).toBeGreaterThan(0)
     const restartedIdentity = await fetch(`http://127.0.0.1:${restarted.port}/identity`, {
@@ -294,4 +308,4 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('owner 断连不影
     }
     fixture.cleanup()
   }
-}, 30000)
+}

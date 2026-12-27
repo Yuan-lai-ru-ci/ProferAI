@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { acquireCoreExecutionLock } from './execution-lock'
-import { holdWindowsCoreOwner, requestWindowsOwner, resolveWindowsOwnerHelper } from './windows-core-owner'
+import { OWNER_STARTUP_TIMEOUT_MS, holdWindowsCoreOwner, requestWindowsOwner, resolveWindowsOwnerHelper } from './windows-core-owner'
 
 const runtimeDir = process.env.PROFER_TEST_CORE_RUNTIME_DIR
 const native = process.platform === 'win32' && Boolean(runtimeDir)
@@ -25,7 +25,7 @@ test.skipIf(!native)('Given Windows 原生成品 helper When TS 控制流持锁�
   let lease: Awaited<ReturnType<typeof holdWindowsCoreOwner>> | undefined
   try {
     const absent = join(temporary, 'absent')
-    expect(() => requestWindowsOwner(runtimeDir!, 'read', absent)).toThrow()
+    expect(() => requestWindowsOwner(runtimeDir!, 'read', absent)).toThrow('未发现本机 Core 连接文件')
     expect(existsSync(absent)).toBe(false)
     lease = await holdWindowsCoreOwner(runtimeDir!, root, () => { lost++ })
     expect(() => acquireCoreExecutionLock(root)).toThrow('已有 Core')
@@ -36,7 +36,7 @@ test.skipIf(!native)('Given Windows 原生成品 helper When TS 控制流持锁�
     expect(requestWindowsOwner(runtimeDir!, 'read', root)).toEqual(endpoint)
     expect(requestWindowsOwner(runtimeDir!, 'released', root, process.pid)).toBe(false)
     await lease.remove()
-    expect(() => requestWindowsOwner(runtimeDir!, 'read', root)).toThrow()
+    expect(() => requestWindowsOwner(runtimeDir!, 'read', root)).toThrow('未发现本机 Core 连接文件')
     // remove 只撤连接文件，不能提前释放 writer 锁。
     expect(() => acquireCoreExecutionLock(root)).toThrow()
     await Promise.all([lease.release(), lease.release()])
@@ -45,7 +45,8 @@ test.skipIf(!native)('Given Windows 原生成品 helper When TS 控制流持锁�
     expect(requestWindowsOwner(runtimeDir!, 'released', root, process.pid)).toBe(true)
     const oldWriter = acquireCoreExecutionLock(root); oldWriter()
   } finally { await lease?.release(); rmSync(temporary, { recursive: true, force: true }) }
-}, 30_000)
+// 此用例包含两次持锁启动与五次独立读探测，不能把单次冷启动预算当作整条链路预算。
+}, 5 * OWNER_STARTUP_TIMEOUT_MS)
 
 test.skipIf(!native)('Given release 原生收尾失败 When helper 已关闭写锁句柄 Then TS 必须视为失锁而非继续写入', async () => {
   const temporary = privateTemporary('core-owner-release-failure-')

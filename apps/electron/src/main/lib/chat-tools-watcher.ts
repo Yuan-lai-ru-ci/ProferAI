@@ -17,6 +17,7 @@ import { getChatToolsConfigPath } from './config-paths'
 const DEBOUNCE_MS = 500
 
 let watcher: FSWatcher | null = null
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * 启动 chat-tools.json 文件监听
@@ -24,14 +25,13 @@ let watcher: FSWatcher | null = null
  * 文件变化时向所有窗口广播 CUSTOM_TOOL_CHANGED 事件。
  */
 export function startChatToolsWatcher(): void {
+  if (watcher) return
   const filePath = getChatToolsConfigPath()
 
   if (!existsSync(filePath)) {
     console.log('[Chat 工具监听] 配置文件不存在，跳过:', filePath)
     return
   }
-
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
   try {
     watcher = watch(filePath, (_eventType) => {
@@ -66,6 +66,10 @@ export function startChatToolsWatcher(): void {
  * 停止 chat-tools.json 文件监听
  */
 export function stopChatToolsWatcher(): void {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
   if (watcher) {
     watcher.close()
     watcher = null

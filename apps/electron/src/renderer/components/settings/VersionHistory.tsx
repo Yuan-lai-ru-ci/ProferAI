@@ -79,7 +79,7 @@ function VersionEntry({ entry, index }: {
       {expanded && entry.notes && (
         <div className="border-t border-border/50 px-4 py-3">
           <div className="rounded-md bg-muted/35 px-4 py-3 overflow-x-auto">
-            <div className="prose dark:prose-invert max-w-none text-sm prose-p:my-1.5 prose-p:leading-[1.65] prose-li:my-1 prose-li:leading-[1.65] prose-ul:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+            <div className="prose prose-theme max-w-none text-sm prose-p:my-1.5 prose-p:leading-[1.65] prose-li:my-1 prose-li:leading-[1.65] prose-ul:my-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
               <Markdown
                 remarkPlugins={[remarkGfm]}
                 components={{

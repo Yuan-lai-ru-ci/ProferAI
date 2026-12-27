@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, realpathSync, statSync, lstatSync, copyFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, lstatSync, copyFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join, relative, isAbsolute } from 'node:path'
 import type { EffectiveAgentPresetPolicy, RuntimeSkillsProjection } from '@profer/shared'
 import { createSkillRoutingSnapshot, buildSkillCatalog, routeSkillsForTask } from '@profer/agent-provider-pi/skills/skill-routing'
@@ -6,17 +7,42 @@ import { assertSafeSkillSegment } from '@profer/agent-provider-pi/skills/skill-p
 import { resolveCoreSkillSources } from './skill-sources'
 import type { CoreConfig } from './config'
 
+const SKIP_ENTRIES = new Set(['node_modules', '.git', '.source.json', 'skill-library.json'])
+const PROJECTION_CACHE_LIMIT = 128
+const projectionCache = new Map<string, { fingerprint: string; snapshot: Awaited<ReturnType<typeof createSkillRoutingSnapshot>> }>()
+
 function contained(root: string, path: string): boolean {
   const rel = relative(realpathSync(root), realpathSync(path))
   return rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)
+}
+function hashSkillTree(source: string, hash: ReturnType<typeof createHash>, root = source, prefix = ''): void {
+  if (lstatSync(source).isSymbolicLink() || !contained(root, source)) throw new Error('Skill含不支持的软链或越界路径')
+  const st = statSync(source)
+  if (st.isFile()) {
+    hash.update(`F:${prefix}:${st.size}:${st.mtimeMs}\n`)
+    return
+  }
+  hash.update(`D:${prefix}\n`)
+  for (const item of readdirSync(source, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (SKIP_ENTRIES.has(item.name)) continue
+    hashSkillTree(join(source, item.name), hash, root, prefix ? `${prefix}/${item.name}` : item.name)
+  }
 }
 function copySkill(source: string, destination: string, root = source): void {
   if (lstatSync(source).isSymbolicLink() || !contained(root, source)) throw new Error('Skill含不支持的软链或越界路径')
   if (statSync(source).isFile()) { copyFileSync(source, destination); return }
   mkdirSync(destination, { recursive: true })
   for (const item of readdirSync(source, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (item.name === 'node_modules' || item.name === '.git' || item.name === '.source.json' || item.name === 'skill-library.json') continue
+    if (SKIP_ENTRIES.has(item.name)) continue
     copySkill(join(source, item.name), join(destination, item.name), root)
+  }
+}
+function setProjectionCache(key: string, entry: { fingerprint: string; snapshot: Awaited<ReturnType<typeof createSkillRoutingSnapshot>> }): void {
+  if (projectionCache.has(key)) projectionCache.delete(key)
+  projectionCache.set(key, entry)
+  if (projectionCache.size > PROJECTION_CACHE_LIMIT) {
+    const oldest = projectionCache.keys().next().value
+    if (oldest !== undefined) projectionCache.delete(oldest)
   }
 }
 
@@ -45,6 +71,21 @@ export async function prepareCoreWorkspaceSkills(input: {
   // 固定会话级路径（不含 runId）：保证 system prompt 的 skill_root 跨轮稳定。
   const projectionPath = join(input.config.configDir, 'core-resources', input.sessionId, 'skill-projection')
   const projectionSkillsPath = join(projectionPath, 'skills')
+  const hasher = createHash('sha256')
+  hasher.update(JSON.stringify({
+    policy: input.policy,
+    toolNames: [...input.toolNames].sort(),
+  }))
+  for (const skill of [...skills].sort((a, b) => a.slug.localeCompare(b.slug))) {
+    hasher.update(`\nS:${skill.slug}:${skill.path}\n`)
+    hashSkillTree(skill.path, hasher)
+  }
+  const fingerprint = hasher.digest('hex')
+  const cached = projectionCache.get(projectionPath)
+  if (cached && cached.fingerprint === fingerprint && existsSync(projectionSkillsPath)) {
+    const routed = routeSkillsForTask(cached.snapshot, { userMessage: input.prompt })
+    return { system: buildSkillCatalog(cached.snapshot), task: routed.prompt, loaded: [...cached.snapshot.allowedSlugs] }
+  }
   const source: RuntimeSkillsProjection = { ...resolution, path: projectionPath, skills }
   const checked = await createSkillRoutingSnapshot({ projection: source, policy: input.policy, toolNames: input.toolNames, useSourcePaths: true })
   if (selected && checked.skills.some(skill => skill.blocked)) throw new Error(`Core所需Skill依赖不可用：${checked.skills.filter(skill => skill.blocked).map(skill => `${skill.slug}:${skill.blocked}`).join(', ')}`)
@@ -52,8 +93,10 @@ export async function prepareCoreWorkspaceSkills(input: {
   // 清掉上一轮投影，避免预设缩小后旧 skill 目录残留；本会话的 Run 串行执行。
   rmSync(projectionSkillsPath, { recursive: true, force: true })
   mkdirSync(projectionSkillsPath, { recursive: true })
-  for (const skill of skills.filter(skill => allowed.includes(skill.slug))) copySkill(skill.path, join(projectionSkillsPath, skill.slug))
-  const snapshot = await createSkillRoutingSnapshot({ projection: { ...source, path: projectionPath, skills: skills.filter(skill => allowed.includes(skill.slug)) }, policy: input.policy, toolNames: input.toolNames })
+  const allowedSkills = skills.filter(skill => allowed.includes(skill.slug))
+  for (const skill of allowedSkills) copySkill(skill.path, join(projectionSkillsPath, skill.slug))
+  const snapshot = await createSkillRoutingSnapshot({ projection: { ...source, path: projectionPath, skills: allowedSkills }, policy: input.policy, toolNames: input.toolNames })
+  setProjectionCache(projectionPath, { fingerprint, snapshot })
   const routed = routeSkillsForTask(snapshot, { userMessage: input.prompt })
   return { system: buildSkillCatalog(snapshot), task: routed.prompt, loaded: [...snapshot.allowedSlugs] }
 }

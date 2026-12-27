@@ -48,7 +48,7 @@ import type {
   AgentThinkingLevel,
   ErrorCode,
 } from '@profer/shared'
-import { isInternalChipPath, normalizeAgentRuntime, assertPiExecution, classifyAgentHistory, AgentExecutionRejectedError, resolveAgentRuntimeChannelConflict } from '@profer/shared'
+import { isInternalChipPath, normalizeAgentRuntime, assertPiExecution, classifyAgentHistory, AgentExecutionRejectedError, resolveAgentRuntimeChannelConflict, compactProviderFields } from '@profer/shared'
 import {
   SAFE_TOOLS,
   THINKING_SIGNATURE_ERROR_CODE,
@@ -1128,20 +1128,25 @@ export class AgentOrchestrator {
 
     if (toPersist.length === 0) return
 
-    // 为没有 _createdAt 的消息补上时间戳（assistant 消息来自 SDK 原始输出，不含时间）
+    const hasResult = toPersist.some((message) => message.type === 'result')
+    const lastAssistantIndex = toPersist.reduce((lastIndex, message, index) => message.type === 'assistant' ? index : lastIndex, -1)
+
+    // 为没有 _createdAt 的消息补上时间戳（assistant 消息来自 SDK 原始输出，不含时间）。
+    // result 不是每条异常路径都会产生：用户停止、provider 断流或进程意外结束时，
+    // 也要把本轮耗时挂到最后一条 assistant 消息，避免历史回放丢失耗时/用量入口。
     const now = Date.now()
-    const withTimestamps = toPersist.map((m) => {
+    const withTimestamps = toPersist.map((m, index) => {
       const msg = m as Record<string, unknown>
-      if (typeof msg._createdAt === 'number') return m
-      // 为 result 消息附加 _durationMs
-      if (m.type === 'result' && durationMs != null) {
-        return {
-          ...m,
-          _createdAt: now,
-          _durationMs: durationMs,
-        } as unknown as SDKMessage
+      const normalized: Record<string, unknown> = {
+        ...msg,
+        ...(typeof msg._createdAt === 'number' ? {} : { _createdAt: now }),
       }
-      return { ...m, _createdAt: now } as unknown as SDKMessage
+      const shouldAttachDuration = durationMs != null
+        && (m.type === 'result' || (!hasResult && m.type === 'assistant' && index === lastAssistantIndex))
+      if (shouldAttachDuration && typeof msg._durationMs !== 'number') {
+        normalized._durationMs = durationMs
+      }
+      return normalized as SDKMessage
     })
 
     this.sessionPort.enqueueMessages?.(sessionId, withTimestamps)
@@ -2346,7 +2351,7 @@ export class AgentOrchestrator {
           skillMentions: skillRuntimeOptions.skillMentions,
           ...(piCustomTools && { prepared: { tools: piCustomTools, collaborationAvailable: piCollaborationAvailable } }),
           ...(sessionMeta?.codexFastMode && { codexFastMode: true }),
-          ...(userMessage.trim() === '/compact' && { compactRequest: true }),
+          ...compactProviderFields(userMessage),
         }),
         ...(maxTurns != null && { maxTurns }),
         sdkPermissionMode: sdkPermissionModeForProferMode(initialPermissionMode),
@@ -3902,6 +3907,11 @@ export class AgentOrchestrator {
     const policy = this.activePresetPolicies.get(sessionId)
     const permissionMode = this.sessionPermissionModes.get(sessionId)
     return policy && permissionMode ? { ...policy, permissionMode } : policy
+  }
+
+  /** 终端旁观只读本轮账本身份，不暴露执行控制器。 */
+  getActiveRunId(sessionId: string): string | undefined {
+    return this.activeRunFacts.get(sessionId)?.run.id
   }
 
   /** 检查指定会话是否正在处理或停止中。 */

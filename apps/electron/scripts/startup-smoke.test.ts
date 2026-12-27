@@ -255,3 +255,75 @@ describe('启动冒烟：参数解析', () => {
     expect(() => parseArgs(['--max-runtime-ready-ms', '-1'], {})).toThrow(/--max-runtime-ready-ms/)
   })
 })
+
+test('真实探针通过套接字通知，JSONL 记录保序，不依靠文件轮询', async () => {
+  const { listenForProbe } = await import('./startup-smoke')
+  const { writeStartupProbe, resetStartupProbeClockForTest } = await import('../src/main/lib/startup-probe')
+  const { readFileSync } = await import('node:fs')
+  const file = join(tempRoot(), 'events.jsonl')
+  const saved = [process.env.PROFER_STARTUP_PROBE_FILE, process.env.PROFER_STARTUP_PROBE_SOCKET]
+  let ready!: (pid: number) => void
+  const result = new Promise<number>(resolve => { ready = resolve })
+  const listener = await listenForProbe(ready)
+  try {
+    process.env.PROFER_STARTUP_PROBE_FILE = file
+    process.env.PROFER_STARTUP_PROBE_SOCKET = listener.address
+    writeStartupProbe('main-loaded')
+    writeStartupProbe('desktop-runtime-ready')
+    writeStartupProbe('window-created')
+    expect(await result).toBe(process.pid)
+    expect(parseProbeStages(readFileSync(file, 'utf8'))).toEqual(['main-loaded', 'desktop-runtime-ready', 'window-created'])
+  } finally {
+    listener.close()
+    resetStartupProbeClockForTest()
+    for (const [index, key] of ['PROFER_STARTUP_PROBE_FILE', 'PROFER_STARTUP_PROBE_SOCKET'].entries()) {
+      if (saved[index] === undefined) delete process.env[key]
+      else process.env[key] = saved[index]
+    }
+  }
+})
+
+test('启动通知支持分帧，拒绝非数字 PID', async () => {
+  const { createConnection } = await import('node:net')
+  const { listenForProbe } = await import('./startup-smoke')
+  const received: number[] = []
+  const listener = await listenForProbe(pid => received.push(pid))
+  try {
+    for (const [first, last] of [['12', 'x\n'], ['12', '3\n']] as const) {
+      await new Promise<void>((resolve, reject) => {
+        const socket = createConnection(listener.address)
+        socket.once('error', reject)
+        socket.once('close', () => resolve())
+        socket.once('connect', () => socket.write(first, () => socket.write(last)))
+      })
+    }
+    expect(received).toEqual([123])
+  } finally { listener.close() }
+})
+
+test.skipIf(process.platform === 'win32')('端到端：主进程就绪、崩溃和降级通过真实子进程返回不同退出码', async () => {
+  const root = tempRoot()
+  const app = join(root, 'probe.cjs')
+  writeFileSync(app, `#!/usr/bin/env node
+const { appendFileSync } = require('node:fs')
+const { createConnection, createServer } = require('node:net')
+if (process.env.SCENARIO === 'exit') process.exit(7)
+createServer().listen(0, '127.0.0.1')
+if (process.env.SCENARIO === 'fatal') console.error('App threw an error during load')
+else {
+  const stages = ['main-loaded', 'window-created', process.env.SCENARIO === 'ready' ? 'desktop-runtime-ready' : 'bootstrap-failed']
+  for (const stage of stages) appendFileSync(process.env.PROFER_STARTUP_PROBE_FILE, JSON.stringify({pid:process.pid, at:new Date().toISOString(), stage})+'\\n')
+  createConnection(process.env.PROFER_STARTUP_PROBE_SOCKET).end(process.pid+'\\n')
+}
+`, { mode: 0o755 })
+  for (const scenario of ['ready', 'exit', 'fatal', 'degraded']) {
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, 'startup-smoke.ts'), '--app', app], {
+      env: { ...process.env, SCENARIO: scenario }, stdout: 'pipe', stderr: 'pipe',
+    })
+    const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+    expect(code).toBe(scenario === 'ready' ? 0 : 1)
+    if (scenario === 'exit') expect(err).toContain('exit 7')
+    if (scenario === 'fatal') expect(err).toContain('stderr 命中')
+    if (scenario === 'degraded') expect(err).toContain('bootstrap-failed')
+  }
+})

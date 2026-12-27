@@ -423,7 +423,7 @@ button.bg-secondary:hover {
   --raised-surface: var(--card);
   --sunken-surface: var(--muted);
   --surface-border: var(--border);
-  --surface-border-strong: var(--border);
+  --surface-border-strong: 90 12% 29%;
   --input-hover: var(--muted);
   --control-surface: var(--secondary);
   --control-hover: var(--accent);
@@ -442,11 +442,11 @@ button.bg-secondary:hover {
   --diff-deletion-bg: 0 70% 52% / 0.20;
   --diff-deletion-fg: 0 80% 78%;
   --browser-host-surface: var(--content-area);
-  --success: 142 65% 45%;
+  --success: 142 72% 29%;
   --success-foreground: 0 0% 100%;
   --warning: 38 92% 50%;
   --warning-foreground: 26 83% 14%;
-  --info: 217 91% 60%;
+  --info: 217 85% 44%;
   --info-foreground: 0 0% 100%;
   --chart-1: 100 40% 52%;
   --chart-2: 70 35% 58%;

@@ -66,6 +66,8 @@ interface QueryOptions {
   permissionDeny?: string
   /** 手动压缩请求（等价于用户发 /compact）；不进 prompt 链。 */
   compactRequest?: boolean
+  /** 手动压缩的自定义摘要指令（`/compact <说明>`）。 */
+  compactInstructions?: string
   /** 续接已有 Pi 会话；用于验证跨 query 的历史与守卫状态。 */
   resumeSessionId?: string
   onSessionId?: (sdkSessionId: string) => void
@@ -104,6 +106,7 @@ async function runPiQuery(adapter: PiAgentAdapterInstance, options: QueryOptions
       model: 'claude-sonnet-4-5',
       permissionMode: 'auto',
       ...(options.compactRequest ? { compactRequest: true } : {}),
+      ...(options.compactInstructions ? { compactInstructions: options.compactInstructions } : {}),
       systemPrompt: '你是一个用于验证的最小 Agent。',
       piAgentDir: options.piAgentDir,
       piSessionDir: options.piSessionDir,
@@ -468,6 +471,58 @@ export async function scenarioManualCompactionSkip(): Promise<void> {
   }
 }
 
+/** 场景：`/compact <说明>` 的自定义指令真的进入 Pi 的压缩摘要请求。 */
+export async function scenarioManualCompactionInstructions(): Promise<void> {
+  const host = createMinimalPiHost()
+  const adapter = new PiAgentAdapter(host.ports)
+  const dirs = createDirs()
+  let piSessionId = ''
+  try {
+    // 两轮都要足够长：切点必须落在「第二轮之内」，这样第一轮会进入 messagesToSummarize，
+    // 走带 customInstructions 的历史摘要路径（只切当前轮前缀时 Pi 不带自定义指令）。
+    const longReply = '验证用的长上下文内容。'.repeat(8_000)
+    const first = await runPiQuery(adapter, {
+      script: [{ textChunks: [longReply] }],
+      host,
+      sessionId: 'minimal-compaction-instructions',
+      onSessionId: (sdkSessionId) => { piSessionId = sdkSessionId },
+      ...dirs,
+    })
+    check('自定义压缩：首轮完成', first.error === undefined && piSessionId.length > 0, `${String(first.error ?? '')} piSessionId=${piSessionId}`)
+
+    const second = await runPiQuery(adapter, {
+      script: [{ textChunks: [longReply] }],
+      host,
+      sessionId: 'minimal-compaction-instructions',
+      resumeSessionId: piSessionId,
+      ...dirs,
+    })
+    check('自定义压缩：第二轮续接同一会话', second.error === undefined, String(second.error ?? ''))
+
+    const third = await runPiQuery(adapter, {
+      script: [{ textChunks: ['压缩摘要'] }],
+      host,
+      sessionId: 'minimal-compaction-instructions',
+      resumeSessionId: piSessionId,
+      compactRequest: true,
+      compactInstructions: '只保留部署相关决定 MARKER_COMPACT_INSTRUCTION',
+      ...dirs,
+    })
+    const boundary = third.messages.find((message) => jsonOf(message).type === 'system' && jsonOf(message).subtype === 'compact_boundary')
+    check('自定义压缩：真的执行了压缩', Boolean(boundary), JSON.stringify(third.messages.map(jsonOf)).slice(0, 300))
+    // 历史摘要请求里 Pi 把自定义指令拼成 `Additional focus: …`。
+    const allText = (lastTransport?.calls ?? []).flatMap(call => call.userTexts).join('\n')
+    check(
+      '自定义压缩：说明进入模型压缩请求',
+      allText.includes('Additional focus: 只保留部署相关决定 MARKER_COMPACT_INSTRUCTION'),
+      `calls=${JSON.stringify((lastTransport?.calls ?? []).map(call => call.userTexts.join('').includes('Additional focus')))}`,
+    )
+  } finally {
+    adapter.dispose()
+    cleanupDirs(dirs)
+  }
+}
+
 export const allScenarios: Array<[string, () => Promise<void>]> = [
   ['real-sdk-load', scenarioRealSdkLoaded],
   ['message-flow-and-terminal', scenarioMessageFlowAndTerminal],
@@ -478,6 +533,7 @@ export const allScenarios: Array<[string, () => Promise<void>]> = [
   ['dispose-and-release', scenarioDispose],
   ['manual-compaction-skip', scenarioManualCompactionSkip],
   ['manual-compaction-runs', scenarioManualCompactionRuns],
+  ['manual-compaction-instructions', scenarioManualCompactionInstructions],
 ]
 
 export async function runAllScenarios(): Promise<ScenarioResult[]> {

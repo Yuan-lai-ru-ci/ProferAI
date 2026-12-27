@@ -20,6 +20,7 @@
  */
 
 import * as React from 'react'
+import { Check, Copy } from 'lucide-react'
 import { getDisplayName, highlightToTokens, onHighlighterReady } from '@profer/core'
 import type { HighlightToken, HighlightTokensResult } from '@profer/core'
 
@@ -77,23 +78,6 @@ function extractCodeInfo(children: React.ReactNode): { language: string; code: s
     code: extractText(props.children),
   }
 }
-
-// ===== SVG 图标路径常量 =====
-
-const ICON_ATTRS = {
-  width: 14, height: 14, viewBox: '0 0 24 24',
-  fill: 'none', stroke: 'currentColor', strokeWidth: 2,
-  strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const,
-}
-
-const copyIconPath = (
-  <>
-    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-  </>
-)
-
-const checkIconPath = <polyline points="20 6 9 17 4 12" />
 
 // ===== 逐行渲染子组件 =====
 
@@ -205,26 +189,25 @@ export function CodeBlock({ children }: CodeBlockProps): React.ReactElement {
   }, [trimmedCode])
 
   return (
-    <div className="code-block-wrapper not-prose group/code rounded-lg overflow-hidden my-2 border border-border/50">
-      {/* 头部栏：语言标签 + 复制按钮 */}
-      <div className="flex items-center justify-between h-[34px] px-2 py-1 bg-muted/60 text-muted-foreground text-xs">
-        <span className="font-medium select-none">{getDisplayName(language)}</span>
+    <div className="code-block-wrapper not-prose group/code my-2.5 overflow-hidden rounded-lg border border-surface-border/60 bg-[hsl(var(--code-bg))] shadow-xs">
+      {/* 头部栏：与代码主体同色系 + 极细底边，对齐正文 16px 内边距 */}
+      <div className="flex h-[34px] items-center justify-between border-b border-white/[0.08] bg-[hsl(var(--code-bg))] px-4 text-xs text-[hsl(var(--code-fg)/0.68)]">
+        <span className="select-none font-mono text-[11.5px] font-medium tracking-[0.01em]">{getDisplayName(language)}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1.5 px-1.5 py-0.5 rounded hover:bg-foreground/10 transition-colors text-muted-foreground hover:text-foreground"
+          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[hsl(var(--code-fg)/0.72)] transition-colors hover:bg-white/[0.08] hover:text-[hsl(var(--code-fg))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
         >
-          <svg {...ICON_ATTRS}>{copied ? checkIconPath : copyIconPath}</svg>
+          {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
 
       {/* 代码区域：逐行渲染 */}
       <pre
-        className="shiki overflow-x-auto p-4 m-0 text-[0.875em] leading-[1.6] bg-[hsl(var(--code-bg))]"
+        className="shiki m-0 overflow-x-auto bg-[hsl(var(--code-bg))] p-4 text-[0.875em] leading-[1.65]"
         style={{
-          color: tokenResult?.fgColor ?? '#e1e4e8',
-          borderRadius: '0 0 8px 8px',
+          color: tokenResult?.fgColor ?? 'hsl(var(--code-fg))',
         }}
       >
         <code>

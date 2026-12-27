@@ -99,6 +99,7 @@ function assertExistingRelease() {
     throw new Error(`无法确认 GitHub Release ${tag} 状态：${result.out.slice(-300)}`)
   }
   const release = JSON.parse(result.out)
+  if (release.isDraft && process.argv.includes('--new-release-only')) throw new Error(`GitHub 已有 ${tag} 草稿，请先核对，不自动覆盖。`)
   if (!release.isDraft && !allowPublishedRelease) {
     throw new Error(`GitHub Release ${tag} 已发布；如需补充本平台资产请显式允许补充已发布 Release。`)
   }

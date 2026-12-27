@@ -123,7 +123,7 @@ export function PlanningGroupManager({ scope, groups, trigger, itemLabel, getUsa
           <Button type="button" size="icon" className="size-10" aria-label="确认新建分组" disabled={!newName.trim() || savingAction === 'create'} onClick={() => void createGroup()}><Check size={16} /></Button>
         </div>}
 
-        <div className="mt-2 max-h-72 space-y-1 overflow-y-auto scrollbar-thin">
+        <div className="mt-2 max-h-72 space-y-1 overflow-y-auto">
           {groups.length ? groups.map((group) => {
             const usageCount = getUsageCount(group.id)
             const renaming = renamingId === group.id

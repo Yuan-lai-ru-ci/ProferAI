@@ -8,15 +8,15 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
       <input
         type={type}
         className={cn(
-          // 基础：吃 token 圆角与 shadow-xs；border 用 60% 透明度以呈现"hairline"细线
-          "flex h-9 w-full rounded-md border border-surface-border/60 bg-input/40 px-3 py-1 text-base shadow-xs",
+          // 基础：吃 token 圆角与 shadow-xs；hairline 边框在暖纸与深色卡片上均清晰可辨
+          "flex h-9 w-full rounded-md border border-surface-border/75 bg-input px-3 py-1 text-base shadow-xs",
           "transition-[border-color,box-shadow,background-color] duration-150 ease-out",
           "file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
           "placeholder:text-muted-foreground/70",
           // hover：边框轻微加深，给反馈但不抢戏
-          "hover:border-surface-border-strong hover:bg-input-hover/50",
-          // 聚焦：双层光晕（4px 半透明 ring + 1px 实色 border）+ 背景纯化，焦点位置清晰且不刺眼
-          "focus-visible:outline-none focus-visible:border-focus focus-visible:bg-input focus-visible:ring-4 focus-visible:ring-focus/15",
+          "hover:border-surface-border-strong hover:bg-input-hover/40",
+          // 聚焦：2px 主题光晕 + 1px 实色 border，与按钮焦环统一语言
+          "focus-visible:outline-none focus-visible:border-focus focus-visible:bg-input focus-visible:ring-2 focus-visible:ring-focus/20",
           "disabled:cursor-not-allowed disabled:opacity-50",
           "md:text-sm",
           className

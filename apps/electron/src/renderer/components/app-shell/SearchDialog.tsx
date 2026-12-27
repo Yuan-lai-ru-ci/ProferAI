@@ -18,7 +18,7 @@
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { Search, X, MessageSquare, Bot, Archive, Loader2 } from 'lucide-react'
-import { Dialog, DialogContent, DialogPortal, DialogTitle } from '@profer/ui/primitives/dialog'
+import { Dialog, DialogContent, DialogTitle } from '@profer/ui/primitives/dialog'
 import { cn } from '@/lib/utils'
 import { navigationController } from '@/lib/navigation-controller'
 import { searchDialogOpenAtom } from '@/atoms/search-atoms'
@@ -125,9 +125,9 @@ function HighlightSnippet({ snippet, matchStart, matchLength }: {
 
 function SearchResultIcon({ result }: { result: SearchResult }): React.ReactElement {
   return result.type === 'chat' ? (
-    <MessageSquare size={14} className="flex-shrink-0 text-foreground/40" />
+    <MessageSquare size={14} className="flex-shrink-0 text-muted-foreground" />
   ) : (
-    <Bot size={14} className="flex-shrink-0 text-blue-500/70" />
+    <Bot size={14} className="flex-shrink-0 text-primary/85" />
   )
 }
 
@@ -513,20 +513,7 @@ export function SearchDialog(): React.ReactElement {
 
   return (
     <Dialog open={open} onOpenChange={setOpen} modal={false}>
-      {/* 非交互式背景遮罩：modal=false 时 Radix 不渲染原生 overlay（避免拦截 hover 预览的事件），
-       * 这里手动通过 DialogPortal 在 document.body 渲染一个 pointer-events-none 的 blur 层——
-       * Portal 是关键：直接渲染会被父级 stacking context（如 MainContentPanel）困住，导致只覆盖到
-       * 左侧栏；用 Portal 后 fixed inset-0 真正覆盖整个视口。
-       * z-[99] 在 DialogContent (z-[100]) 之下，在所有 app 内容之上。
-       */}
-      {open && (
-        <DialogPortal>
-          <div
-            aria-hidden
-            className="fixed inset-0 z-[99] bg-black/40 backdrop-blur-sm pointer-events-none animate-in fade-in-0 duration-150"
-          />
-        </DialogPortal>
-      )}
+      {/* modal={false} 用于不拦截 hover 预览事件；变暗由 DialogContent 自带的 .dialog-dim 承担，不再额外叠加 backdrop-blur 遮罩层。 */}
       <DialogContent
         hideClose
         className="sm:max-w-[520px] p-0 gap-0 overflow-hidden"
@@ -534,8 +521,8 @@ export function SearchDialog(): React.ReactElement {
       >
         <DialogTitle className="sr-only">搜索对话</DialogTitle>
         {/* 搜索输入框 */}
-        <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
-          <Search size={16} className="text-foreground/40 flex-shrink-0" />
+        <div className="flex items-center gap-2 px-4 py-3 border-b border-surface-border/60">
+          <Search size={16} className="text-muted-foreground flex-shrink-0" />
           <input
             ref={inputRef}
             value={query}
@@ -544,13 +531,13 @@ export function SearchDialog(): React.ReactElement {
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
             placeholder="输入关键词，按 Enter 或点击搜索"
-            className="flex-1 bg-transparent text-[14px] text-foreground placeholder:text-foreground/40 outline-none"
+            className="flex-1 bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground/75 outline-none"
           />
           {query && (
             <button
               onClick={handleClearQuery}
               title="清空"
-              className="p-0.5 rounded text-foreground/30 hover:text-foreground/60 transition-colors"
+              className="p-0.5 rounded-md text-muted-foreground hover:text-foreground transition-colors"
             >
               <X size={14} />
             </button>
@@ -559,10 +546,10 @@ export function SearchDialog(): React.ReactElement {
             onClick={() => void runSearch()}
             disabled={!canSearch}
             className={cn(
-              'flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium transition-colors',
+              'flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors',
               canSearch
                 ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                : 'bg-foreground/[0.06] text-foreground/30 cursor-not-allowed'
+                : 'bg-foreground/[0.06] text-muted-foreground/60 cursor-not-allowed'
             )}
           >
             {loading ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
@@ -573,10 +560,10 @@ export function SearchDialog(): React.ReactElement {
             disabled={trimmedQuery.length < 2}
             title="适合在精准搜索找不到的情况下使用，Agent 会帮助你搜索整个 Profer 会话空间"
             className={cn(
-              'flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium transition-colors',
+              'flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors',
               trimmedQuery.length >= 2
-                ? 'bg-blue-500/10 text-blue-500 hover:bg-blue-500/20'
-                : 'bg-foreground/[0.06] text-foreground/30 cursor-not-allowed'
+                ? 'bg-primary/15 text-primary hover:bg-primary/20'
+                : 'bg-foreground/[0.06] text-muted-foreground/60 cursor-not-allowed'
             )}
           >
             <Bot size={12} />
@@ -586,9 +573,9 @@ export function SearchDialog(): React.ReactElement {
 
         {/* 搜索结果 */}
         <div className="relative">
-          <div ref={listRef} className="max-h-[400px] overflow-y-auto scrollbar-thin">
+          <div ref={listRef} className="max-h-[400px] overflow-y-auto">
           {!hasSearched && (
-            <div className="py-12 text-center text-[13px] text-foreground/40">
+            <div className="py-12 text-center text-[13px] text-muted-foreground">
               {trimmedQuery.length === 0
                 ? '输入关键词后按 Enter 或点击搜索'
                 : trimmedQuery.length < 2
@@ -598,18 +585,18 @@ export function SearchDialog(): React.ReactElement {
           )}
 
           {hasSearched && loading && allResults.length === 0 && (
-            <div className="py-12 flex items-center justify-center gap-2 text-[13px] text-foreground/40">
+            <div className="py-12 flex items-center justify-center gap-2 text-[13px] text-muted-foreground">
               <Loader2 size={14} className="animate-spin" />
               <span>正在搜索...</span>
             </div>
           )}
 
           {hasSearched && !loading && allResults.length === 0 && (
-            <div className="py-8 flex flex-col items-center gap-3 text-[13px] text-foreground/40">
+            <div className="py-8 flex flex-col items-center gap-3 text-[13px] text-muted-foreground">
               <span>未找到匹配结果</span>
               <button
                 onClick={() => void handleAgentSearch()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-primary/15 text-primary hover:bg-primary/20 transition-colors"
               >
                 <Bot size={12} />
                 <span>试试 Agent 搜索</span>
@@ -620,7 +607,7 @@ export function SearchDialog(): React.ReactElement {
           {/* 标题匹配区域 */}
           {titleResults.length > 0 && (
             <div className="py-1 animate-in fade-in duration-150">
-              <div className="px-4 pt-2 pb-1 text-[11px] font-medium text-foreground/40 select-none">
+              <div className="px-4 pt-2 pb-1 text-[11px] font-medium text-muted-foreground select-none">
                 标题匹配
               </div>
               {titleResults.map((result, idx) => (
@@ -640,10 +627,10 @@ export function SearchDialog(): React.ReactElement {
 
           {/* 内容匹配区域 */}
           {(contentResults.length > 0 || (loading && hasSearched && titleResults.length > 0)) && (
-            <div className="py-1 border-t border-border/30 animate-in fade-in duration-150">
-              <div className="px-4 pt-2 pb-1 flex items-center gap-2 text-[11px] font-medium text-foreground/40 select-none">
+            <div className="py-1 border-t border-surface-border/45 animate-in fade-in duration-150">
+              <div className="px-4 pt-2 pb-1 flex items-center gap-2 text-[11px] font-medium text-muted-foreground select-none">
                 <span>消息内容匹配</span>
-                {loading && <Loader2 size={12} className="animate-spin text-foreground/30" />}
+                {loading && <Loader2 size={12} className="animate-spin text-muted-foreground" />}
               </div>
               {contentResults.map((result, i) => (
                 <SearchResultRow
@@ -663,7 +650,7 @@ export function SearchDialog(): React.ReactElement {
         </div>
 
         {/* 底部快捷键提示 */}
-        <div className="flex items-center gap-3 px-4 py-2 border-t border-border/30 text-[11px] text-foreground/30">
+        <div className="flex items-center gap-3 px-4 py-2 border-t border-surface-border/45 text-[11px] text-muted-foreground/80">
           <span className="flex items-center gap-1">
             <kbd className="px-1 py-0.5 rounded bg-foreground/[0.06] font-mono">↵</kbd>
             <span>{isQueryDirty || !hasSearched ? '搜索' : '打开'}</span>

@@ -6,6 +6,10 @@ import { PlanningReminderRail } from './components/planning/PlanningReminderRail
 import { TutorialBanner } from './components/tutorial/TutorialBanner'
 import { TooltipProvider } from '@profer/ui/primitives/tooltip'
 import { environmentCheckDialogOpenAtom } from './atoms/environment'
+import { authStatusAtom } from './atoms/identity-atoms'
+import { getBuildTarget } from './lib/build-target'
+import { getWindowBootstrap } from './lib/window-bootstrap'
+import { readStartupAccount } from './components/auth/startup-account'
 import { replayIntroOpenAtom } from './atoms/intro-atoms'
 import { WelcomeHandoff } from './components/onboarding/IntroWaterRipple'
 import { CoachTourOverlay } from './components/onboarding/coach-tour/CoachTourOverlay'
@@ -15,6 +19,9 @@ import { applyOnboardingCompletion, shouldScheduleCoachTour } from './components
 import type { AppShellContextType } from './contexts/AppShellContext'
 
 /** 懒加载非首屏组件——减少首次渲染的 JS 解析量 */
+const StartupLogin = typeof __PROFER_BUILD_TARGET__ !== 'undefined' && __PROFER_BUILD_TARGET__ === 'commercial'
+  ? React.lazy(() => import('./components/auth/StartupLogin'))
+  : null
 const OnboardingView = React.lazy(() => import('./components/onboarding/OnboardingView').then(m => ({ default: m.OnboardingView })))
 const EnvironmentCheckDialog = React.lazy(() => import('./components/environment/EnvironmentCheckDialog').then(m => ({ default: m.EnvironmentCheckDialog })))
 const MigrationImportDialog = React.lazy(() => import('./components/migration/MigrationImportDialog').then(m => ({ default: m.MigrationImportDialog })))
@@ -26,48 +33,61 @@ const onboardingChat = {
 }
 
 export default function App(): React.ReactElement {
-  // [FLASH-DEBUG] 监控 App 组件重渲染（如果看到频繁日志，说明根组件被频繁重渲染）
-  const appRenderCountRef = React.useRef(0)
-  appRenderCountRef.current++
-  if (appRenderCountRef.current > 1) {
-    console.warn(`[FLASH-DEBUG] App re-render #${appRenderCountRef.current}, isLoading/showOnboarding may have changed`)
-  }
-
   const store = useStore()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [accountStep, setAccountStep] = React.useState<'checking' | 'login' | 'error' | 'done'>(StartupLogin ? 'checking' : 'done')
+  const [loginReady, setLoginReady] = React.useState(false)
+  const markLoginReady = React.useCallback(() => setLoginReady(true), [])
   const [showOnboarding, setShowOnboarding] = React.useState(false)
   const [replay, setReplay] = useAtom(replayIntroOpenAtom)
   /** 本次启动刚走完首次引导：主界面已有界面蒙层引导在播，不再叠教程横幅 */
   const [justFinishedOnboarding, setJustFinishedOnboarding] = React.useState(false)
 
-  // 初始化：检查是否需要显示 Onboarding
-  // macOS/Linux 上 SDK 自带 claude native binary 不依赖宿主 Node/Git；
-  // Windows 上仍需 Git Bash/WSL，由 Onboarding Step 2 与聊天错误卡片引导用户安装。
   React.useEffect(() => {
-    const initialize = async () => {
-      try {
-        const settings = await window.electronAPI.getSettings()
-        if (!settings.onboardingCompleted) {
-          setShowOnboarding(true)
-        } else if ((settings.coachTourVersion ?? 0) < CURRENT_COACH_TOUR_VERSION) {
-          // 界面引导版本化接力：Onboarding 已完成的用户（含升级后版本偏低的老用户）
-          // 等主界面首帧稳定后自动播放一次；退出时写入版本，不会重复出现。
-          window.setTimeout(() => store.set(coachTourOpenAtom, true), 800)
-        }
-      } catch (error) {
-        console.error('[App] 初始化失败:', error)
-      } finally {
-        setIsLoading(false)
-      }
-    }
+    if (!StartupLogin || accountStep !== 'checking') return
+    let disposed = false
+    void getWindowBootstrap().then(({ isPrimary }) => {
+      if (disposed || !isPrimary) return null
+      return readStartupAccount(getBuildTarget(), window.electronAPI.auth)
+    }).then(status => {
+      if (disposed) return
+      if (status) store.set(authStatusAtom, status)
+      setAccountStep(status && !status.isLoggedIn ? 'login' : 'done')
+    }).catch(error => {
+      if (disposed) return
+      console.error('[启动] 读取登录状态失败:', error)
+      store.set(authStatusAtom, { isLoggedIn: false })
+      setAccountStep('error')
+    })
+    return () => { disposed = true }
+  }, [accountStep, store])
 
-    initialize()
+  // 两项检查并行；首屏结束前不启动主界面的引导计时器。
+  const [needsCoach, setNeedsCoach] = React.useState(false)
+  React.useEffect(() => {
+    let disposed = false
+    void window.electronAPI.getSettings().then(settings => {
+      if (disposed) return
+      setShowOnboarding(!settings.onboardingCompleted)
+      setNeedsCoach(!!settings.onboardingCompleted && (settings.coachTourVersion ?? 0) < CURRENT_COACH_TOUR_VERSION)
+    }).catch(error => console.error('[App] 初始化失败:', error)).finally(() => {
+      if (!disposed) setIsLoading(false)
+    })
+    return () => { disposed = true }
   }, [])
+  React.useEffect(() => {
+    if (!needsCoach || accountStep !== 'done') return
+    const timer = window.setTimeout(() => store.set(coachTourOpenAtom, true), 800)
+    return () => window.clearTimeout(timer)
+  }, [accountStep, needsCoach, store])
 
   // 首启包是懒加载的；只等设置返回会在 Suspense 仍为空时就撤掉启动画面。
   const [welcomeReady, setWelcomeReady] = React.useState(false)
   const markWelcomeReady = React.useCallback(() => setWelcomeReady(true), [])
-  const canPresent = !isLoading && ((!showOnboarding && !replay) || welcomeReady)
+  const showLogin = accountStep === 'login' || accountStep === 'error'
+  const canPresent = !isLoading && accountStep !== 'checking' && (
+    showLogin ? loginReady : (!showOnboarding && !replay) || welcomeReady
+  )
   const rendererPresented = React.useRef(false)
   React.useEffect(() => {
     if (!canPresent || rendererPresented.current) return
@@ -108,7 +128,7 @@ export default function App(): React.ReactElement {
   }
 
   // 加载中状态
-  if (isLoading) {
+  if (isLoading || accountStep === 'checking') {
     return (
       <div className="flex h-screen items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-4">
@@ -116,6 +136,15 @@ export default function App(): React.ReactElement {
           <p className="text-sm text-muted-foreground">正在初始化...</p>
         </div>
       </div>
+    )
+  }
+
+  if (StartupLogin && showLogin) {
+    return (
+      <React.Suspense fallback={<div className="flex h-screen items-center justify-center bg-background" />}>
+        <StartupLogin onReady={markLoginReady} onContinue={() => setAccountStep('done')}
+          onRetry={accountStep === 'error' ? () => setAccountStep('checking') : undefined} />
+      </React.Suspense>
     )
   }
 

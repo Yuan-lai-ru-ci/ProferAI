@@ -1,10 +1,27 @@
 import * as React from 'react'
 
-/** 主壳和首启使用同一个标题栏拖动策略。 */
+const INTERACTIVE_TITLEBAR_SELECTOR =
+  '.titlebar-no-drag, .mac-traffic-lights, [data-tab-id], [data-right-tab-id], button, input, textarea, select, a, [contenteditable="true"], [role="button"], [role="tab"]'
+const DRAG_SURFACE_SELECTOR = '.titlebar-drag-region, [data-tab-surface="main"]'
+
+/** 判定点击/双击目标是否落在可响应窗口拖动与双击缩放的顶栏空白区域。 */
+export function isTitleBarBlankTarget(target: EventTarget | null): boolean {
+  const element = target instanceof Element
+    ? target
+    : target instanceof Node
+      ? target.parentElement
+      : null
+  if (!element) return false
+  if (element.closest(INTERACTIVE_TITLEBAR_SELECTOR)) return false
+  return element.closest(DRAG_SURFACE_SELECTOR) !== null
+}
+
+/** 主壳和首启使用同一个标题栏拖动与双击策略。 */
 export function useWindowDrag(): void {
   // macOS 27 起自绘标题栏的原生拖动（performWindowDragWithEvent:）出现回归，
   // 按住标题栏经常完全不响应（Apple FB25207761）。这里把 drag 区改成 no-drag，
-  // 改由主进程按光标位移移动窗口；非受影响系统仍走原生拖动，行为不变。
+  // 改由主进程按光标位移移动窗口，并同步补齐被降级屏蔽的系统双击动作；
+  // 非受影响系统仍走原生拖动与原生双击，行为不变。
   const needsJsWindowDrag = typeof window !== 'undefined' && window.electronAPI?.needsJsWindowDrag === true
 
   React.useEffect(() => {
@@ -22,12 +39,9 @@ export function useWindowDrag(): void {
 
     const handleMouseDown = (event: MouseEvent): void => {
       if (event.button !== 0) return
-      const target = event.target as Element | null
-      if (!target) return
       // 标签栏的滚动视口在拖动底层之上，空白处的事件目标不是 drag 层本身。
       // 按实际顶栏容器命中空白，先排除标签、操作按钮和明确的 no-drag 区域。
-      if (target.closest('.titlebar-no-drag, .mac-traffic-lights, [data-tab-id], button, input, textarea, select, a, [contenteditable="true"], [role="button"], [role="tab"]')) return
-      if (!target.closest('.titlebar-drag-region, [data-tab-surface="main"]')) return
+      if (!isTitleBarBlankTarget(event.target)) return
       pressed = true
       dragging = false
       startX = event.screenX
@@ -36,7 +50,7 @@ export function useWindowDrag(): void {
 
     const handleMouseMove = (event: MouseEvent): void => {
       if (!pressed || dragging) return
-      // 3px 阈值：单击、双击标题栏（最大化/还原）仍然交给系统处理。
+      // 3px 阈值：单击与双击不启动拖动；双击由下方 dblclick 监听转发给主进程。
       if (Math.abs(event.screenX - startX) < 3 && Math.abs(event.screenY - startY) < 3) return
       dragging = true
       window.electronAPI.windowDragStart()
@@ -48,14 +62,22 @@ export function useWindowDrag(): void {
       dragging = false
     }
 
+    const handleDoubleClick = (event: MouseEvent): void => {
+      if (event.button !== 0) return
+      if (!isTitleBarBlankTarget(event.target)) return
+      window.electronAPI.windowTitleBarDoubleClick()
+    }
+
     document.addEventListener('mousedown', handleMouseDown, true)
     document.addEventListener('mousemove', handleMouseMove, true)
     document.addEventListener('mouseup', handleMouseUp, true)
+    document.addEventListener('dblclick', handleDoubleClick, true)
     return () => {
       handleMouseUp()
       document.removeEventListener('mousedown', handleMouseDown, true)
       document.removeEventListener('mousemove', handleMouseMove, true)
       document.removeEventListener('mouseup', handleMouseUp, true)
+      document.removeEventListener('dblclick', handleDoubleClick, true)
     }
   }, [needsJsWindowDrag])
 }

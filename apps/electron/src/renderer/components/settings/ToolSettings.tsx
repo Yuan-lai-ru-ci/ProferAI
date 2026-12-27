@@ -274,7 +274,7 @@ const IMAGE_PROVIDER_OPTIONS: Array<{ value: GptImageProvider; label: string }> 
 /** AI 图片生成工具设置区域 */
 function GptImageSettings(): React.ReactElement {
   const target = useAtomValue(coreTargetsAtom)
-  // 官方生图走 Profer 团队账号扣积分，属于商业版能力；开源版只保留「自带 API Key」。
+  // 官方生图走 Profer 账号扣积分，属于商业版能力；开源版只保留「自带 API Key」。
   const canUseOfficial = isCommercialBuild()
   const [provider, setProvider] = React.useState<GptImageProvider>('openai')
   const [mode, setMode] = React.useState<'official' | 'byok'>(canUseOfficial ? 'official' : 'byok')
@@ -546,7 +546,7 @@ function GptImageSettings(): React.ReactElement {
           {mode === 'official' ? (
             <div className="rounded-lg bg-muted/50 p-3 space-y-1 text-sm text-muted-foreground">
               <p>
-                官方服务要求登录 Profer 团队账号；文生图和参考图编辑均固定输出 1
+                官方服务要求登录 Profer 账号；文生图和参考图编辑均固定输出 1
                 张图片。
               </p>
               <p className="text-xs">

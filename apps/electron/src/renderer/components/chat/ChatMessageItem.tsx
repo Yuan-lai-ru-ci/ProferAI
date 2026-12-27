@@ -178,7 +178,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
               <img
                 src={getModelLogo(message.model ?? '', resolveModelProvider(message.model ?? '', channels))}
                 alt={message.model ?? 'AI'}
-                className="size-[35px] rounded-[25%] object-cover"
+                className="size-9 rounded-[22%] object-cover"
               />
             }
           />

@@ -1,7 +1,7 @@
 import { shutdownIndependentCore } from '@profer/session-store/execution-lock'
 import { connectLocalCore, localCoreOwnerOptions } from '../local-core'
 import { resolveConfigDir } from '../paths'
-import { emitJson, emitText, EXIT_OK, UsageError } from '../output'
+import { cliStyle, emitJson, emitText, EXIT_OK, UsageError } from '../output'
 import { register } from '../registry'
 
 const summaries = {
@@ -26,7 +26,7 @@ for (const name of ['status', 'start', 'stop'] as const) {
         const stopped = await shutdownIndependentCore(resolveConfigDir(pathOpts), localCoreOwnerOptions())
         if (!stopped) throw new Error('未发现本机独立 Core')
         if (json) emitJson({ status: 'stopped', coreId: stopped.coreId })
-        else emitText(`本机 Core 已停止：${stopped.coreId}`)
+        else emitText(`${cliStyle.yellow('○')} 本机 Core 已停止：${cliStyle.cyan(stopped.coreId)}`)
         return EXIT_OK
       }
       const { identity } = await connectLocalCore(pathOpts, { autoStart: name === 'start' }).catch((error: unknown) => {
@@ -37,7 +37,7 @@ for (const name of ['status', 'start', 'stop'] as const) {
         throw error
       })
       if (json) emitJson({ status: 'running', ...identity })
-      else emitText(`Core 正在运行：${identity.coreId}${identity.version ? `（${identity.version}）` : ''}`)
+      else emitText(`${cliStyle.accent('●')} Core 正在运行：${cliStyle.cyan(identity.coreId)}${identity.version ? cliStyle.dim(`（${identity.version}）`) : ''}`)
       return EXIT_OK
     },
   })

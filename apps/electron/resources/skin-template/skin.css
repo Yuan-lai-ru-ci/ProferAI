@@ -66,11 +66,11 @@
   --browser-host-surface: 222 30% 9%;
 
   /* 语义状态 */
-  --success: 142 71% 45%;
+  --success: 142 72% 29%;
   --success-foreground: 0 0% 100%;
   --warning: 38 92% 50%;
   --warning-foreground: 26 83% 14%;
-  --info: 212 85% 61%;
+  --info: 217 85% 44%;
   --info-foreground: 0 0% 100%;
 
   /* 图表系列色：皮肤可覆写，原生图表与导出图表共用。 */

@@ -10,7 +10,7 @@
 import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { BriefcaseBusiness, Loader2, Settings2, ListChecks } from 'lucide-react'
+import { BriefcaseBusiness, Check, Loader2, Settings2, ListChecks } from 'lucide-react'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { WorkPolicyPanel, type TurnResourceControls } from './WorkPolicyPanel'
 import { AgentComposerToolMenuItem, AgentComposerToolPopover, AgentComposerToolTrigger } from '@/components/ai-elements/composer/ComposerTool'
@@ -206,8 +206,8 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
                   <span className="flex w-full min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium">
                     <span className={cn('flex w-4 shrink-0 justify-center text-center', preset === current ? 'text-primary' : 'text-transparent')}>
                       {switchingReference && selectablePresetMatchesReference(preset, switchingReference, workspaceSlug)
-                        ? <Loader2 className="size-3 animate-spin text-primary" aria-hidden="true" />
-                        : '✓'}
+                        ? <Loader2 className="size-3 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
+                        : <Check className="size-3.5" aria-hidden="true" />}
                     </span>
                     <span className="truncate" title={preset.name}>{preset.name}</span>
                     {preset.isBuiltin && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">内置</span>}
@@ -215,7 +215,7 @@ export function PresetSelector({ sessionId, persistedPresetId, persistedPresetRe
                     {preset.permissionMode && <span className="rounded bg-muted px-1 py-px text-[10px] font-normal text-foreground/50">权限·{PERMISSION_LABEL[preset.permissionMode] ?? preset.permissionMode}</span>}
                   </span>
                   {!compactMode && (
-                    <span className="w-full truncate pl-5.5 text-[11px] leading-4 text-foreground/55" title={preset.description}>{preset.description}</span>
+                    <span className="w-full truncate pl-[22px] text-[11px] leading-4 text-muted-foreground" title={preset.description}>{preset.description}</span>
                   )}
                 </AgentComposerToolMenuItem>
               ))}

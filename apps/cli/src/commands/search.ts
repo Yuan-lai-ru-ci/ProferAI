@@ -4,7 +4,7 @@
  */
 import { register } from '../registry'
 import { resolveSession } from '../sessions'
-import { emitJson, emitText, errorLine, info, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
+import { cliStyle, emitJson, emitText, errorLine, info, shouldColor, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
 import { readSessionMessages } from '@profer/session-core/node'
 import { groupIntoTurns, toTranscript, searchTurns } from '@profer/session-core'
 import { numFlag, boolFlag } from '../args'
@@ -25,10 +25,11 @@ register({
     }
 
     const turns = toTranscript(groupIntoTurns(readSessionMessages(resolved.filePath)))
+    const caseSensitive = boolFlag(ctx.args.flags, 'case-sensitive')
     const hits = searchTurns(turns, query, {
       context: numFlag(ctx.args.flags, 'context'),
       limit: numFlag(ctx.args.flags, 'limit'),
-      caseSensitive: boolFlag(ctx.args.flags, 'case-sensitive'),
+      caseSensitive,
     })
 
     if (ctx.json) {
@@ -39,8 +40,14 @@ register({
       info(`未命中: "${query}"`)
       return EXIT_OK
     }
+    const highlight = (snippet: string) => {
+      if (!shouldColor(process.stdout) || !query) return snippet
+      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return snippet.replace(new RegExp(escaped, caseSensitive ? 'g' : 'gi'), match => cliStyle.bold(cliStyle.yellow(match)))
+    }
     for (const h of hits) {
-      emitText(`#${h.index} [${h.role}] (${h.matchCount}处) ${h.snippet}`)
+      const roleStyled = h.role === 'user' ? cliStyle.magenta(`[${h.role}]`) : cliStyle.accent(`[${h.role}]`)
+      emitText(`${cliStyle.cyan(`#${h.index}`)} ${roleStyled} ${cliStyle.dim(`(${h.matchCount}处)`)} ${highlight(h.snippet)}`)
     }
     return EXIT_OK
   },

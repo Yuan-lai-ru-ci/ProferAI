@@ -204,6 +204,8 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   permissionMode: ProferPermissionMode
   /** Core 权威模式读取；提供时即使初始 bypass 也保留工具包装以支持运行中收紧。 */
   getPermissionMode?: () => ProferPermissionMode
+  /** 宿主在 bypass 模式下仍要求统一执行自定义工具权限包装。 */
+  enforceToolPermissions?: boolean
   canUseTool?: (
     toolName: string,
     input: Record<string, unknown>,
@@ -230,6 +232,9 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   /** 禁用集合是硬门禁，独立于审批模式与 allowedTools。 */
   disallowedTools?: readonly string[]
   onSessionId?: (sdkSessionId: string, sessionFile?: string) => void
+  /** 仅本轮受信终端可使用原生队列；不暴露会话、模型或工具控制面。 */
+  onInputQueue?: (queue: Pick<AgentSession, 'steer' | 'followUp' | 'clearQueue' | 'getSteeringMessages' | 'getFollowUpMessages' | 'isStreaming'>) => void
+  onQueuedInputStarted?: (text: string) => void
   /** Profer assistant UI UUID → Pi 树状 session entry ID 的持久映射；分叉/回退依赖它定位 branch 点。 */
   onPiEntryBindings?: (bindings: Record<string, string>) => void
   /** Host-owned logical turn boundaries; observer failures never affect the provider run. */
@@ -280,6 +285,8 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   processRegistration?: ProcessRegistrationPort
   /** 手动压缩请求：走 pi 原生 session.compact()，而非把 /compact 当普通 prompt 发给模型 */
   compactRequest?: boolean
+  /** 手动压缩的自定义摘要指令（`/compact <说明>`）；仅与 compactRequest 同时生效 */
+  compactInstructions?: string
   /** ChatGPT Codex Fast Mode；仅 openai-codex 的受支持模型实际注入 priority service tier。 */
   codexFastMode?: boolean
   /** Pi 的 OAuth credential store 使用真实 expires 和 refresh，不读取 ~/.pi。 */
@@ -296,6 +303,7 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   onXaiOAuthCredentialsRefreshed?: (credentials: XaiOAuthCredentials) => void | Promise<void>
   /** 会话级 OpenAI（Codex OAuth / Responses API）思考深度。 */
   openAIThinkingLevel?: AgentThinkingLevel
+  /** 宿主在默认 bypass 下显式安装受控权限包装。兼容宿主缺省关闭。 */
   prepared?: AgentRuntimePreparedContext
   metadata?: Readonly<Record<string, unknown>>
   /**
@@ -357,11 +365,13 @@ export function applyPiPreparedQuery(input: PiAgentQueryOptions): PiAgentQueryOp
     ...(prepared.tools && { customTools: prepared.tools as ToolDefinition[] }),
     disallowedTools: [...new Set([...(input.disallowedTools ?? []), ...(prepared.disallowedTools ?? [])])],
     ...(prepared.collaborationAvailable !== undefined && { metadata: { ...input.metadata, collaborationAvailable: prepared.collaborationAvailable } }),
-    // 旧桌面宿主在初始 bypass 下不安装审批回调，保持既有无人值守语义。
-    // Core 提供实时模式读取器时始终保留包装，由其权威 gate 决定放行/拒绝/等待；
-    // 否则从 bypass 收紧到 plan/auto 时会绕过后续工具的权限检查。
-    ...(preparedCanUseTool && (input.getPermissionMode || input.permissionMode !== 'bypassPermissions')
-      ? { canUseTool: (toolName, toolInput, options) => preparedCanUseTool(toolName, toolInput, options) }
+    // 旧桌面宿主默认 bypass 时沿用无需 canUseTool 的旧语义；显式受管宿主可安装权限包装，
+    // 即使模型会话初始 bypass，也必须经过宿主门禁，便于逐次审批写入等产品专属能力。
+    ...(input.enforceToolPermissions || preparedCanUseTool && (input.getPermissionMode || input.permissionMode !== 'bypassPermissions')
+      ? { canUseTool: (toolName, toolInput, options) => {
+          if (!preparedCanUseTool) return Promise.resolve({ behavior: 'deny', message: '宿主权限处理器未准备' })
+          return preparedCanUseTool(toolName, toolInput, options)
+        } }
       : {}),
   }
 }
@@ -1847,7 +1857,8 @@ function withBashFileChangeObservation(
       const scanRoot = resolve(executionCwd || cwd)
       const captureContent = !!onShellFileVersions && scanRoot === resolve(cwd)
       const snapshot = () => snapshotTree(scanRoot, { captureContent }).catch(() => null)
-      const before = await snapshot()
+      // 仅在需要采集文件内容用于回退对比时才遍历工作区树，避免边缘主机每次 Bash 调用空耗数万次 stat。
+      const before = captureContent ? await snapshot() : null
       const finishChipObservation = await startBashChipObservation(command, scanRoot, additionalDirectories)
       let result: Awaited<ReturnType<BashOperations['exec']>>
       try {
@@ -2834,6 +2845,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             }
           }
           switch (event.type) {
+            case 'message_start': {
+              if (input.onQueuedInputStarted && event.message.role === 'user') {
+                const content = event.message.content
+                input.onQueuedInputStarted(typeof content === 'string' ? content : content.map(block => block.type === 'text' ? block.text : '').join(''))
+              }
+              break
+            }
             case 'message_update': {
               if (!isAssistantPiMessage(event.message)) break
               lastPartialAssistant = event.message
@@ -3044,6 +3062,11 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         }
       })
       unsubscribe = () => { unsubscribeTiming?.(); unsubscribeEvents() }
+      input.onInputQueue?.({
+        steer: text => session.steer(text), followUp: text => session.followUp(text),
+        clearQueue: () => session.clearQueue(), getSteeringMessages: () => session.getSteeringMessages(),
+        getFollowUpMessages: () => session.getFollowUpMessages(), get isStreaming() { return session.isStreaming },
+      })
 
       if (input.compactRequest) {
         // 手动压缩：走 pi 原生 session.compact()，而非把 /compact 当普通 prompt 发给模型。
@@ -3073,7 +3096,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         } else {
           let compactionOutcome: 'compacted' | 'failed' | 'noop' = 'failed'
           this.manualCompactionGuard.begin(session.sessionId)
-          session.compact()
+          session.compact(input.compactInstructions)
             .then(() => {
               compactionOutcome = 'compacted'
               finishManualCompaction()

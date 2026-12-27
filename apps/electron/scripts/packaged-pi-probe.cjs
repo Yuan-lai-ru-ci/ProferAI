@@ -80,6 +80,17 @@ async function runProbe(resourcesDir) {
   assert(existsSync(appArchive), `缺少 packaged app.asar: ${appArchive}`)
   assert(existsSync(unpackedNodeModules), `缺少 app.asar.unpacked/node_modules: ${unpackedNodeModules}`)
 
+  // 在真实 Electron ASAR 中加载延迟模块，缺文件或 CJS 外部依赖不可解析立即失败。
+  if (process.platform === 'win32') {
+    const meta = JSON.parse(readFileSync(join(appArchive, 'package.json'), 'utf8'))
+    assert(meta.main === 'dist/main.cjs' && existsSync(join(appArchive, meta.main)), 'Windows 主入口配置不匹配')
+  }
+  const lazy = join(appArchive, 'dist', 'lazy')
+  assert(typeof require(join(lazy, 'pdf.cjs')) === 'function', 'PDF 解析模块不可用')
+  assert(typeof require(join(lazy, 'office.cjs')).parseOfficeAsync === 'function', 'Office 解析模块不可用')
+  const lark = require(join(lazy, 'feishu.cjs'))
+  assert(typeof lark.createLarkChannel === 'function' && typeof lark.registerApp === 'function', '飞书模块不可用')
+
   const imported = new Map()
   for (const packageName of PI_PACKAGES) {
     imported.set(packageName, await importFromArchive(appArchive, packageName))

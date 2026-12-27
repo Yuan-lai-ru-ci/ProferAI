@@ -46,6 +46,8 @@ mock.module('../../domains/credits/credits-api', () => ({
   requestCredits: async () => ({ kind: 'disabled' }),
   createSubscriptionPurchase: async (input: unknown) => { purchases += 1; lastPurchase = input; return purchaseReader() },
   createSubscriptionStatusReader: async () => statusReader,
+  requestPendingOrders: async () => ({ orders: [] }),
+  cancelSubscriptionOrder: async () => ({ kind: 'success', data: { success: true, status: 'cancelled' } }),
   openCreditsPaymentPage: async () => { paymentPages += 1 }, redeemCredits: async () => { redeems += 1; return { kind: 'failed' } },
   claimCreditsDrip: async () => { claims += 1; return claimReader() },
 }))
@@ -200,11 +202,11 @@ describe('CreditsSettings 余额与用量互不冒充', () => {
 })
 
 describe('SubscriptionSettings 只用真实报价', () => {
-  test('初始 SSR 不展示硬编码价格；价格失败禁用 VIP 且重试成功使用服务端分值', async () => {
+  test('加载、失败和报价恢复后都隐藏 VIP，重试只展示服务端套餐价格', async () => {
     api(); pricingReader = async () => null
     const html = renderToStaticMarkup(<SubscriptionSettings />)
     expect(html).toContain('aria-label="正在获取套餐价格"')
-    expect(html).toContain('aria-label="正在加载会员权益"')
+    expect(html).not.toContain('正在加载会员权益')
     expect(html.match(/border-radius:50%/g)).toHaveLength(4)
     expect((html.match(/react-loading-skeleton/g) ?? []).length).toBeGreaterThan(12)
     expect(html).not.toContain('价格暂不可用')
@@ -225,18 +227,17 @@ describe('SubscriptionSettings 只用真实报价', () => {
     pendingHost.dispose()
     pricingReader = async () => null
     const host = mount(SubscriptionSettings); await tick(); host.render()
-    expect(host.text()).toContain('价格暂不可用')
-    expect(host.button('购买 VIP').disabled).toBe(true)
-    await click(host.button('购买 VIP'))
+    expect(host.text()).not.toContain('VIP')
+    expect(host.text()).not.toContain('升级到')
     expect(purchases).toBe(0)
     expect(host.text()).toContain('价格加载失败')
     pricingReader = async () => pricingFixture
     click(host.button('重试价格')); await tick(); host.render()
     expect(host.text()).toContain('¥29.15')
     expect(host.text()).toContain('首购红包73 积分')
-    expect(host.text()).toContain('8.5 折')
-    expect(host.text()).not.toContain('85折')
-    expect(host.button('购买 VIP').disabled).toBe(false)
+    expect(host.text()).not.toContain('8.5 折')
+    expect(host.text()).not.toContain('VIP')
+    expect(host.button('升级到 Standard').disabled).toBe(false)
   })
   test('刷新时保留已加载的四档，报价更新后恢复购买', async () => {
     api(); pricingReader = async () => pricingFixture
@@ -246,15 +247,16 @@ describe('SubscriptionSettings 只用真实报价', () => {
     click(host.button('刷新')); host.render()
     for (const name of ['Free', 'Standard', 'Plus', 'Pro']) expect(host.text()).toContain(name)
     expect(host.button('升级到 Standard').disabled).toBe(true)
-    expect(host.button('购买 VIP').disabled).toBe(true)
+    expect(host.text()).not.toContain('VIP')
     next.resolve(pricingFixture); await tick(); host.render()
     expect(host.button('升级到 Standard').disabled).toBe(false)
     expect(purchases).toBe(0)
   })
   test('损坏/非有限报价阻断；购买重复事件只创建一单，失败后可重试', async () => {
-    api(); pricingReader = async () => ({ ...pricingFixture, vip: { ...pricingFixture.vip, price: Number.NaN } })
+    api(); pricingReader = async () => ({ ...pricingFixture, plans: { ...pricingFixture.plans, plus: { ...pricingFixture.plans.plus, monthlyRmb: Number.NaN } } })
     const bad = mount(SubscriptionSettings); await tick(); bad.render()
-    expect(bad.button('购买 VIP').disabled).toBe(true)
+    expect(bad.text()).toContain('价格加载失败')
+    expect(bad.text()).not.toContain('升级到')
     pricingReader = async () => pricingFixture
     const pending = deferred<unknown>()
     purchaseReader = () => pending.promise
@@ -304,26 +306,44 @@ describe('SubscriptionSettings 只用真实报价', () => {
       expect(lastPurchase).toMatchObject({ product: 'subscription', plan: 'standard', cycle: 'yearly' })
       expect(waiting.text()).toContain('等待支付：')
       expect(waiting.button('升级到 Standard').disabled).toBe(true)
-      expect(waiting.button('检查支付结果').disabled).toBe(false)
+      expect(waiting.button('查询支付状态').disabled).toBe(false)
       statusReader = async () => ({ status: 'paid' })
-      click(waiting.button('检查支付结果')); await tick(); waiting.render()
+      click(waiting.button('查询支付状态')); await tick(); waiting.render()
       expect(reloads).toBe(2)
       expect(waiting.button('升级到 Standard').disabled).toBe(false)
     } finally { Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: originalTimer }) }
+  })
+  test('扫码购买只展示服务端折后应付金额；收起保留恢复条，完结后才释放', async () => {
+    api(); pricingReader = async () => pricingFixture; paymentPages = 0
+    purchaseReader = async () => ({ kind: 'success', data: { orderId: 'bafed013-plan', amountRmb: 4178, payInfo: { method: 'manual', qrcode: 'data:image/png;base64,ZmFrZQ==', adminWechat: 'fixture-operator' } } })
+    const host = mount(SubscriptionSettings); await tick(); host.render()
+    await click(host.button('升级到 Plus')); host.render()
+    const dialog = host.elements().find((item) => typeof item.type === 'function' && item.type.name === 'ManualPaymentDialog')!
+    expect(dialog.props.order).toMatchObject({ orderId: 'bafed013-plan', amountRmb: 4178, label: 'Plus 月付', adminWechat: 'fixture-operator' })
+    expect(host.button('升级到 Plus').disabled).toBe(true)
+    ;(dialog.props.onMinimize as () => void)(); host.render()
+    expect(host.button('升级到 Plus').disabled).toBe(true)
+    expect(host.elements().some((item) => typeof item.type === 'function' && item.type.name === 'PendingManualOrderCard')).toBe(true)
+    const card = host.elements().find((item) => typeof item.type === 'function' && item.type.name === 'PendingManualOrderCard')!
+    ;(card.props.onResume as () => void)(); host.render()
+    const reopened = host.elements().find((item) => typeof item.type === 'function' && item.type.name === 'ManualPaymentDialog')!
+    ;(reopened.props.onClose as () => void)(); host.render()
+    expect(host.button('升级到 Plus').disabled).toBe(false)
+    expect(paymentPages).toBe(0); expect(reloads).toBe(0)
   })
   test('手动订单与取消订单保留既有分支，不伪称开通', async () => {
     api(); pricingReader = async () => pricingFixture
     purchaseReader = async () => ({ kind: 'success', data: { orderId: 'fixture-manual', payInfo: { method: 'manual' } } })
     const manual = mount(SubscriptionSettings); await tick(); manual.render()
-    await click(manual.button('购买 VIP')); manual.render()
+    await click(manual.button('升级到 Standard')); manual.render()
     expect(reloads).toBe(0)
-    expect(manual.button('购买 VIP').disabled).toBe(false)
+    expect(manual.button('升级到 Standard').disabled).toBe(false)
     purchaseReader = async () => ({ kind: 'success', data: { orderId: 'fixture-cancelled', payInfo: { method: 'online' } } })
     statusReader = async () => ({ status: 'cancelled' })
     const originalTimer = globalThis.setTimeout
     Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: (callback: () => void) => { queueMicrotask(callback); return 1 } })
     try {
-      await click(manual.button('购买 VIP')); manual.render()
+      await click(manual.button('升级到 Standard')); manual.render()
       expect(reloads).toBe(0)
       expect(manual.text()).not.toContain('等待支付：')
       expect(errors.at(-1)).toBe('订单未完成支付')

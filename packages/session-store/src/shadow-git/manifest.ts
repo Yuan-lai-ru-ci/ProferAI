@@ -64,12 +64,16 @@ export class ShadowManifest {
   }
 
   /**
-   * 用本次采集的结果整份替换。
+   * 用本次采集的结果整份替换，并返回是否相对已加载清单发生变化。
    *
    * 只保留本次出现的根：根被移除后它的清单没有任何用处，留着只会让文件无限增长。
+   * 当根路径、条目集合与全部 stat/mode/sha 字段均完全一致时返回 false，
+   * 避免无变动轮次反复 fsyncSync 重写大型 manifest.json（旧清单缺 mode 仍会返回 true 补写一次）。
    */
-  replaceRoots(roots: Record<string, ShadowManifestRoot>): void {
+  replaceRoots(roots: Record<string, ShadowManifestRoot>): boolean {
+    const changed = !rootsEqual(this.#roots, roots)
     this.#roots = roots
+    return changed
   }
 
   /** 原子落盘；失败只返回 false（采集本身已经成功，不能因为清单写不进去就回滚快照）。 */
@@ -163,6 +167,39 @@ function readEntry(value: unknown): ShadowManifestEntry | undefined {
     ...(mode === undefined ? {} : { mode }),
     sha,
   }
+}
+
+function rootsEqual(
+  previous: Record<string, ShadowManifestRoot>,
+  next: Record<string, ShadowManifestRoot>,
+): boolean {
+  const prevRootIds = Object.keys(previous)
+  const nextRootIds = Object.keys(next)
+  if (prevRootIds.length !== nextRootIds.length) return false
+  for (const rootId of nextRootIds) {
+    const prevRoot = previous[rootId]
+    const nextRoot = next[rootId]
+    if (!prevRoot || !nextRoot || prevRoot.rootPath !== nextRoot.rootPath) return false
+    const prevFiles = prevRoot.files
+    const nextFiles = nextRoot.files
+    const prevPaths = Object.keys(prevFiles)
+    const nextPaths = Object.keys(nextFiles)
+    if (prevPaths.length !== nextPaths.length) return false
+    for (const filePath of nextPaths) {
+      const a = prevFiles[filePath]
+      const b = nextFiles[filePath]
+      if (
+        !a || !b
+        || a.sha !== b.sha
+        || a.size !== b.size
+        || a.mtimeMs !== b.mtimeMs
+        || a.ctimeMs !== b.ctimeMs
+        || a.ino !== b.ino
+        || a.mode !== b.mode
+      ) return false
+    }
+  }
+  return true
 }
 
 function writeAtomic(path: string, content: string): void {

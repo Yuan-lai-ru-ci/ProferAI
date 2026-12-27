@@ -54,7 +54,7 @@ export function SystemPromptSelector(): React.ReactElement {
         </button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="w-56 z-[60]">
+      <DropdownMenuContent align="end" className="w-56 z-[100]">
         {config.prompts.map((prompt) => (
           <div
             key={prompt.id}

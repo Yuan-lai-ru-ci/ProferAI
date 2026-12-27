@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { Brain, ChevronRight, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { Spinner } from '@profer/ui/primitives/spinner'
 import { cn } from '@/lib/utils'
 import { extractSkillNameFromTool, getToolDisplayName, getToolIcon } from './tool-utils'
 import { getToolPhrase } from './tool-phrase'
@@ -301,8 +300,6 @@ export function ProcessBlockGroup({ blocks, isStreaming, scrollAnchorId, keepExp
           )}
         />
         <span className="min-w-0 truncate text-[14px] text-muted-foreground">{summary}</span>
-        {/* 折叠状态下的活动提示：过程收起时也必须能看出这一轮仍在运行。 */}
-        {isStreaming && <Spinner size="sm" aria-hidden="true" className="shrink-0 text-primary/60" />}
         {visibleToolBadges.length > 0 && (
           <span className="flex shrink-0 items-center gap-1 text-muted-foreground/60">
             {visibleToolBadges.map((badge) => {

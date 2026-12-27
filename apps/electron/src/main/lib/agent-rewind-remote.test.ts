@@ -18,13 +18,12 @@ function createService(calls: string[]): RewindService {
           runtime: 'pi',
           createdAt: 1,
           revision: { session: 1, files: 1, state: 1 },
-          capability: { runtime: 'pi', supportsConversation: true, supportsFiles: true, supportsBoth: true, supportsUndo: true, supportsRefine: true, supportsSubmission: true },
+          capability: { runtime: 'pi', supportsConversation: true, supportsFiles: true, supportsBoth: true, supportsUndo: false, supportsRefine: true, supportsSubmission: true },
         },
       }
     },
     async refine() { throw new Error('unused') },
     async execute(input) { calls.push(`execute:${input.sessionId}`); return { status: 'committed', sessionId: input.sessionId, planId: input.planId, revision: { session: 1, files: 1, state: 2 }, mode: 'conversation' } },
-    async undo() { throw new Error('unused') },
     async submitAfterRewind() { throw new Error('unused') },
   }
 }

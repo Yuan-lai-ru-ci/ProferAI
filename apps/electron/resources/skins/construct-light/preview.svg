@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120" width="320" height="120" role="img" aria-label="红黑报刊">
+  <!-- Aged newsprint base -->
+  <rect width="320" height="120" fill="#ebe4d5"/>
+  <rect x="0" y="0" width="176" height="120" fill="#f4eee2"/>
+  <rect x="176" y="0" width="144" height="120" fill="#e3daca"/>
+
+  <!-- Architectural drafting grid -->
+  <g stroke="#cfc4b0" stroke-width="0.75">
+    <line x1="40" y1="0" x2="40" y2="120"/>
+    <line x1="88" y1="0" x2="88" y2="120"/>
+    <line x1="136" y1="0" x2="136" y2="120"/>
+    <line x1="224" y1="0" x2="224" y2="120"/>
+    <line x1="272" y1="0" x2="272" y2="120"/>
+    <line x1="0" y1="30" x2="320" y2="30"/>
+    <line x1="0" y1="60" x2="320" y2="60"/>
+    <line x1="0" y1="90" x2="320" y2="90"/>
+  </g>
+
+  <!-- Vertical structural rule & top vermilion band -->
+  <rect x="0" y="0" width="320" height="5" fill="#bf271d"/>
+  <rect x="174" y="5" width="3" height="115" fill="#161513"/>
+
+  <!-- Diagonal axis guide -->
+  <line x1="16" y1="120" x2="292" y2="0" stroke="#161513" stroke-width="1.25"/>
+
+  <!-- Constructivist black disc with cream ring -->
+  <circle cx="96" cy="64" r="38" fill="#161513"/>
+  <circle cx="96" cy="64" r="18" fill="#f4eee2"/>
+  <rect x="78" y="61" width="36" height="6" fill="#bf271d" transform="rotate(-24 96 64)"/>
+
+  <!-- Signal vermilion wedge piercing into the disc -->
+  <polygon points="104,60 296,10 264,96" fill="#bf271d"/>
+  <polygon points="104,60 296,10 282,19 124,62" fill="#88202e" opacity="0.45"/>
+
+  <!-- Geometric editorial print bars -->
+  <rect x="20" y="18" width="52" height="9" fill="#161513"/>
+  <rect x="20" y="32" width="30" height="4" fill="#595146"/>
+  <rect x="20" y="102" width="128" height="4" fill="#161513"/>
+  <rect x="20" y="92" width="16" height="6" fill="#bf271d"/>
+
+  <!-- Right-side registration blocks & ink rule -->
+  <rect x="204" y="94" width="60" height="12" fill="#161513"/>
+  <rect x="272" y="94" width="32" height="12" fill="#f4eee2" stroke="#161513" stroke-width="2"/>
+  <rect x="278" y="98" width="20" height="4" fill="#bf271d"/>
+
+  <!-- Corner frame & press mark -->
+  <rect x="190" y="16" width="10" height="10" fill="#161513"/>
+  <rect x="204" y="16" width="10" height="10" fill="none" stroke="#161513" stroke-width="2"/>
+  <rect x="1" y="1" width="318" height="118" fill="none" stroke="#161513" stroke-width="2"/>
+</svg>

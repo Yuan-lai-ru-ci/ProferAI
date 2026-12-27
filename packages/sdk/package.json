@@ -1,0 +1,29 @@
+{
+  "name": "@profer/sdk",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "Profer 进程内可编程入口：用公开 API 驱动工作区、会话与两轮运行。",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./embedded": "./src/embedded.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@profer/agent-host": "workspace:*",
+    "@profer/agent-provider-pi": "workspace:*",
+    "@profer/agent-runtime": "workspace:*",
+    "@profer/core": "workspace:*",
+    "@profer/session-store": "workspace:*",
+    "@profer/shared": "workspace:*",
+    "@profer/user-memory": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

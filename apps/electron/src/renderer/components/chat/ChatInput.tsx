@@ -16,7 +16,7 @@ import * as React from 'react'
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { pendingSideQuotesAtom } from '@/lib/side-chat'
 import { buildQuotedSelectionsPrefix } from '@/lib/quoted-selection'
-import { CornerDownLeft, Square, Brain, Paperclip } from 'lucide-react'
+import { ArrowUp, Square, Brain, Paperclip } from 'lucide-react'
 import { openComposerFileDialog } from '@/domains/composer/composer-api'
 import { createChatComposerToolbarItems } from './chat-composer-toolbar-config'
 import { composerToolbarPreferencesAtom } from '@/atoms/composer-toolbar-preferences'
@@ -27,7 +27,9 @@ import { RichTextInput } from '@/components/ai-elements/rich-text-input'
 import { useLoadVoiceDictationSettings } from '@/components/ai-elements/speech-button'
 import { voiceDictationEnabledAtom } from '@/atoms/voice-dictation-atoms'
 import { ComposerToolbar } from '@/components/ai-elements/composer/ComposerToolbar'
+import { ComposerDropHint } from '@/components/ai-elements/composer/ComposerDropHint'
 import { AgentComposerToolTrigger } from '@/components/ai-elements/composer/ComposerTool'
+import { extractDroppedText, isDropInsideEditor, isSupportedInputDrop, resolveInputDropHint } from '@/lib/input-drop-payload'
 import { getActiveAccelerator, getAcceleratorDisplay } from '@/lib/shortcut-registry'
 import {
   conversationDraftsAtom,
@@ -117,7 +119,8 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   const [selectedModel] = useConversationModel()
   const [thinkingEnabled, setThinkingEnabled] = useConversationThinkingEnabled()
   const setPendingAttachments = onSetPendingAttachments
-  const [isDragOver, setIsDragOver] = React.useState(false)
+  const [dragHint, setDragHint] = React.useState<string | null>(null)
+  const isDragOver = dragHint !== null
   const stagedAttachmentDataRef = React.useRef(new Map<string, { base64: string; previewUrl?: string }>())
 
   // 异步准备附件时先暂存资源；只有真正进入 state 的附件才写入全局缓存。
@@ -327,28 +330,44 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
 
   // 拖放处理
   const handleDragOver = React.useCallback((e: React.DragEvent): void => {
+    if (!isSupportedInputDrop(e.dataTransfer, { allowReferences: false })) {
+      e.stopPropagation()
+      setDragHint(null)
+      return
+    }
     e.preventDefault()
     e.stopPropagation()
-    setIsDragOver(true)
+    setDragHint(resolveInputDropHint(e.dataTransfer, { allowReferences: false }))
   }, [])
 
   const handleDragLeave = React.useCallback((e: React.DragEvent): void => {
     e.preventDefault()
     e.stopPropagation()
-    setIsDragOver(false)
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    setDragHint(null)
   }, [])
 
   const handleDrop = React.useCallback((e: React.DragEvent): void => {
-    e.preventDefault()
     e.stopPropagation()
-    setIsDragOver(false)
+    setDragHint(null)
+    if (!isSupportedInputDrop(e.dataTransfer, { allowReferences: false })) return
 
     const files = Array.from(e.dataTransfer.files)
-    if (files.length === 0) return
+    if (files.length === 0) {
+      if (isDropInsideEditor(e.target)) return
+      const droppedText = extractDroppedText(e.dataTransfer)
+      if (droppedText) {
+        e.preventDefault()
+        if (!richTextInputRef.current?.insertText(droppedText)) {
+          setContent(content.trim().length > 0 ? `${content} ${droppedText}` : droppedText)
+        }
+      }
+      return
+    }
 
-
+    e.preventDefault()
     addFilesAsAttachments(files)
-  }, [addFilesAsAttachments])
+  }, [addFilesAsAttachments, content, setContent])
 
   // 监听快捷键系统分发的 clear-context 事件（Cmd+K）
   React.useEffect(() => {
@@ -389,21 +408,27 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
   const trailingNode = streaming ? (
     <AgentComposerToolTrigger
       label="停止生成"
+      data-composer-primary-action="true"
       tooltip={`停止生成 (${getAcceleratorDisplay(getActiveAccelerator('stop-generation'))})`}
       state="destructive"
+      className="size-[34px] rounded-full bg-foreground text-background shadow-xs hover:bg-destructive hover:text-destructive-foreground active:scale-[0.94]"
       onClick={onStop}
     >
-      <Square className="size-[16px]" fill="currentColor" strokeWidth={0} />
+      <Square className="size-[11px] rounded-[2px]" fill="currentColor" strokeWidth={0} />
     </AgentComposerToolTrigger>
   ) : (
     <AgentComposerToolTrigger
       label="发送消息"
+      data-composer-primary-action="true"
       tooltip="发送消息"
       state={canSend ? 'active' : 'muted'}
+      className={canSend
+        ? 'size-[34px] rounded-full bg-primary text-primary-foreground shadow-[0_1px_2px_hsl(var(--primary)/0.28),inset_0_1px_0_rgb(255_255_255/0.16)] hover:bg-primary/90 hover:text-primary-foreground active:scale-[0.94] disabled:cursor-not-allowed'
+        : 'size-[34px] rounded-full bg-foreground/[0.08] text-muted-foreground/75 hover:bg-foreground/[0.08] hover:text-muted-foreground/75 disabled:cursor-not-allowed disabled:opacity-80'}
       onClick={() => handleSend()}
       disabled={!canSend}
     >
-      <CornerDownLeft className="size-[22px]" />
+      <ArrowUp className="size-[17px] stroke-[2.25]" />
     </AgentComposerToolTrigger>
   )
 
@@ -413,14 +438,14 @@ export function ChatInput({ conversationId, streaming, pendingAttachments, onSet
         <div
           ref={composerCardRef}
           className={cn(
-            'agent-input-surface relative rounded-[24px] border-[0.5px] border-surface-border bg-input/70 backdrop-blur-sm transition-all duration-200',
-            'focus-within:border-focus/40 focus-within:ring-2 focus-within:ring-focus/10',
-            isDragOver && 'border-[2px] border-dashed border-[#2ecc71] bg-[#2ecc71]/[0.03]'
+            'agent-input-surface relative rounded-[24px] border border-surface-border transition-[background-color,border-color,box-shadow] duration-200',
+            isDragOver && 'agent-input-dragover'
           )}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
+          {dragHint && <ComposerDropHint label={dragHint} />}
           {/* 手写板：卡片内部的一块区域，笔一点输入框就展开 */}
           {PEN_INK_ENABLED ? (
             <PenInkLayerSafe

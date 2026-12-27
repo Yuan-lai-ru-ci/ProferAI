@@ -61,7 +61,7 @@ export function SettingsDialog({ tabsOverride }: SettingsDialogProps): React.Rea
             if (target instanceof HTMLInputElement && target.id === 'settings-nav-search' && target.value) event.preventDefault()
           }}
           data-browser-blocking
-          className="settings-dialog dialog-dim fixed left-[50%] top-[50%] z-[100] translate-x-[-50%] translate-y-[-50%] h-[calc(100dvh-24px)] w-[calc(100vw-24px)] max-h-[860px] max-w-[1120px] overflow-hidden rounded-lg border border-surface-border/60 bg-dialog text-dialog-foreground titlebar-no-drag md:h-[88dvh] md:w-[92vw] motion-safe:transition-all motion-safe:duration-100 data-[state=open]:opacity-100 data-[state=closed]:opacity-0"
+          className="settings-dialog dialog-dim fixed left-[50%] top-[50%] z-[100] translate-x-[-50%] translate-y-[-50%] h-[calc(100dvh-24px)] w-[calc(100vw-24px)] max-h-[860px] max-w-[1120px] overflow-hidden rounded-2xl border border-surface-border/70 bg-dialog text-dialog-foreground titlebar-no-drag md:h-[88dvh] md:w-[92vw] duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98]"
         >
           <DialogPrimitive.Title className="sr-only">设置</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">应用偏好、模型与连接配置</DialogPrimitive.Description>

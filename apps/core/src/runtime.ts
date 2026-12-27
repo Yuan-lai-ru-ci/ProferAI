@@ -1,6 +1,6 @@
 import { createTodoScheduler } from '@profer/agent-runtime'
 import { prepareTodoSession, resolveTodoTarget } from './planning-operations'
-import { isInternalChipPath, resolveExecutionPreferences, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
+import { isInternalChipPath, resolveExecutionPreferences, compactProviderFields, type TodoExecution, type TodoExecutionResult } from '@profer/shared'
 import { createCoreDomainOperations } from './domain-operations'
 import { corePerfMetrics } from './perf-metrics'
 import { PiExecutorAdapter } from './pi-executor-host'
@@ -149,6 +149,7 @@ export interface CoreAgentRuntime {
   respondToPermission(sessionId: string, requestId: string, behavior: 'allow' | 'deny', alwaysAllow?: boolean, runId?: string): boolean
   updateSessionMeta(sessionId: string, patch: Partial<Pick<AgentSessionMeta, 'channelId' | 'modelId' | 'presetId' | 'presetReference' | 'permissionMode' | 'agentRuntime' | 'codexFastMode' | 'openAIThinkingLevel' | 'agentEffort' | 'title'>>, expectedRevision?: number): Promise<AgentSessionMeta>
   applySessionUiAction(sessionId: string, action: AgentSessionUiAction, expectedRevision?: number): Promise<AgentSessionMeta>
+  contextReading: ReturnType<typeof createCoreContextUsageStore>['get']
   listPendingPermissions(sessionId: string): import('@profer/shared').PermissionRequest[]
   todoScheduler: ReturnType<typeof createTodoScheduler>
   planning: PlanningStore
@@ -265,6 +266,7 @@ function createCoreSessionStore(config: CoreConfig, workspaces: CoreWorkspaceSto
     onWrite: writeObserver,
     writeMode: 'coalesced',
     flushDelayMs: 400,
+    piStateMinIntervalMs: 10_000,
     onFlushed: snapshot => materializeProjectMirrors(snapshot),
   })
   const messages = createSyncSessionMessageStore(() => paths, {
@@ -490,7 +492,10 @@ function channelFor(channels: readonly CoreChannelConfig[], channelId: string | 
   return channelId ? channels.find(channel => channel.id === channelId) : channels[0]
 }
 
-export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; mockAgentDelay?: (ms: number) => Promise<void>; chatFetch?: typeof fetch } = {}): CoreAgentRuntime {
+export function createCoreAgentRuntime(config: CoreConfig, dependencies: { independent?: boolean; mockAgentDelay?: (ms: number) => Promise<void>; chatFetch?: typeof fetch
+  /** 一次性可编程实例：只保留 Pi 真执行与必要存储一致性，隔离所有无关恢复与后台副作用。 */
+  programmatic?: boolean } = {}): CoreAgentRuntime {
+  const programmatic = dependencies.programmatic === true
   const ownedChannels = readCoreChannelStore(config.configDir, config.channels ?? [])
   const listeners = new Set<(event: CoreEvent) => void>()
   const publish = (event: CoreEvent): void => { for (const listener of listeners) listener(event) }
@@ -766,11 +771,24 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       join(config.configDir, 'session-workspaces', sessionId, '.context', 'plan')),
     toolDisabled,
   )
+  let unreadModeCache: { signature: string; mode: AgentUnreadPolicyMode } | null = null
   const unreadMode = (): AgentUnreadPolicyMode => {
     const path = join(config.configDir, 'settings.json')
-    if (!existsSync(path)) return 'auto'
-    const settings = JSON.parse(readFileSync(path, 'utf8')) as { manualReadConfirmEnabled?: boolean }
-    return settings.manualReadConfirmEnabled === true ? 'manual' : 'auto'
+    try {
+      const stat = statSync(path)
+      const signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+      if (unreadModeCache?.signature === signature) return unreadModeCache.mode
+      const settings = JSON.parse(readFileSync(path, 'utf8')) as { manualReadConfirmEnabled?: boolean }
+      const mode: AgentUnreadPolicyMode = settings.manualReadConfirmEnabled === true ? 'manual' : 'auto'
+      unreadModeCache = { signature, mode }
+      return mode
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        unreadModeCache = null
+        return 'auto'
+      }
+      throw error
+    }
   }
   const runEvidence = new Map<string, Awaited<ReturnType<ReturnType<typeof createCoreRewindRuntime>['prepareRun']>>>()
   const harness = createCoreHarnessRuntime({ configDir: config.configDir,
@@ -943,7 +961,40 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       return { name: file.resolvedPath, bytes }
     },
   })
-  const browserSessions = new Map<string, CoreBrowserTools>()
+  const BROWSER_IDLE_TTL_MS = 5 * 60_000
+  const MAX_IDLE_BROWSER_SESSIONS = 1
+  const MCP_IDLE_TTL_MS = 10 * 60_000
+  const browserSessions = new Map<string, { tools: CoreBrowserTools; lastUsedAt: number }>()
+  const isSessionBusy = (sessionId: string): boolean =>
+    runLedger.list().some(item => item.sessionRef === sessionId && ['running', 'waiting'].includes(item.status))
+  const reapIdleBrowsers = (): void => {
+    const now = Date.now()
+    const idleEntries: Array<[string, { tools: CoreBrowserTools; lastUsedAt: number }]> = []
+    for (const [id, entry] of browserSessions) {
+      if (isSessionBusy(id)) { entry.lastUsedAt = now; continue }
+      if (now - entry.lastUsedAt >= BROWSER_IDLE_TTL_MS) {
+        browserSessions.delete(id)
+        void entry.tools.host.dispose().catch(() => undefined)
+        continue
+      }
+      idleEntries.push([id, entry])
+    }
+    if (idleEntries.length > MAX_IDLE_BROWSER_SESSIONS) {
+      idleEntries.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
+      const excess = idleEntries.slice(0, idleEntries.length - MAX_IDLE_BROWSER_SESSIONS)
+      for (const [id, entry] of excess) {
+        browserSessions.delete(id)
+        void entry.tools.host.dispose().catch(() => undefined)
+      }
+    }
+  }
+  // 定期回收空闲 MCP stdio 子进程与无头 Chromium，防止边缘主机常驻内存持续上涨。
+  // 一次性可编程实例生命周期短，不挂常驻回收；退出时 shutdown 仍会释放已建资源。
+  const resourceReaperTimer = programmatic ? undefined : setInterval(() => {
+    void mcpManager.reapIdle(MCP_IDLE_TTL_MS)
+    reapIdleBrowsers()
+  }, 60_000)
+  resourceReaperTimer?.unref?.()
   const hostToolsFor = (session: AgentSessionMeta) => new CoreHostTools(desktopHosts, authorizedHostFiles(session))
   // 会话绑定了仍在线的外壳宿主时，浏览器工具走桌面内置浏览器；否则由 Core 自管本机 Chromium。
   const browserDesktopPort = (session: AgentSessionMeta): CoreBrowserDesktopPort => ({
@@ -966,9 +1017,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     },
   })
   const browserFor = (session: AgentSessionMeta) => {
-    let tools = browserSessions.get(session.id)
-    if (!tools) {
-      tools = new CoreBrowserTools(new CoreBrowserHost({ executablePath: config.browser?.executablePath,
+    let entry = browserSessions.get(session.id)
+    if (!entry) {
+      const tools = new CoreBrowserTools(new CoreBrowserHost({ executablePath: config.browser?.executablePath,
         readAuthorizedFile: (path, maxBytes, signal) => authorizedHostFiles(sessions.getMeta(session.id) ?? session).readAuthorizedFile(path, maxBytes, signal ?? new AbortController().signal),
         openFilePreview: async (path, signal) => {
           const run = runLedger.list().find(item => item.sessionRef === session.id && ['running', 'waiting'].includes(item.status))
@@ -977,9 +1028,12 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
           return hostToolsFor(session).preview({ connectionId, sessionId: session.id, runId: run.id, signal: signal ?? new AbortController().signal }, { path })
         },
       }), browserDesktopPort(session))
-      browserSessions.set(session.id, tools)
+      entry = { tools, lastUsedAt: Date.now() }
+      browserSessions.set(session.id, entry)
+    } else {
+      entry.lastUsedAt = Date.now()
     }
-    return tools
+    return entry.tools
   }
   const webConfig = loadCoreWebServiceConfig(config.configDir, config.webSearch)
   const askUser = new AgentAskUserService()
@@ -1261,7 +1315,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
   }
   // Electron 仍有自己的执行链；单独保存 Core 台账，避免两个进程并发覆写/对账同一文件。
   const runLedger = new AgentRunLedger(createFileRunLedgerPort(join(config.configDir, 'core-agent-runs.json')))
-  const interruptedRunIds = new Set(runLedger.reconcileInterrupted().map(run => run.id))
+  // 一次性可编程实例不代其他进程对账中断记录：这些 run 的归属未确认，改写即改无关历史。
+  const interruptedRunIds = new Set(programmatic ? [] : runLedger.reconcileInterrupted().map(run => run.id))
   const evidenceDrains = new Map<string, Promise<void>>()
   const withEvidenceFinalizer = (adapter: AgentRuntimeAdapter): AgentRuntimeAdapter => ({
     ...adapter,
@@ -1328,7 +1383,8 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     } catch (error) { console.error('[Core Planning] reminder check failed', error) }
   }
   // Core 是提醒业务唯一领取者，包含 Electron 组合模式；桌面仅消费通知事件。
-  const planningTimer = setInterval(checkPlanningReminders, 30_000)
+  // 一次性可编程实例不领取他人到期提醒，也不挂任何后台轮询。
+  const planningTimer = programmatic ? undefined : setInterval(checkPlanningReminders, 30_000)
   planningTimer?.unref()
   const sessionUpdates = new Map<string, Promise<unknown>>()
   // 对外仅暴露可信配置入口；模型工具必须显式传 trustedUser=false，不从patch/发送参数读取来源。
@@ -1702,6 +1758,7 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
       return applying
     },
     respondToPermission: (sessionId, requestId, behavior, alwaysAllow, runId) => permissions.respond(sessionId, requestId, behavior, alwaysAllow, runId),
+    contextReading: contextUsage.get,
     listPendingPermissions: sessionId => permissions.listPending(sessionId),
     planning,
     todoScheduler,
@@ -1923,6 +1980,9 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     createQuery: (session, prompt, options) => {
       assertAcceptingRuns()
       assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
+      // 一次性可编程实例不代其他进程做原生回退恢复；带着未完成回退事务的会话必须拒绝，
+      // 不能默默在可能与索引不一致的 transcript 上继续执行。
+      if (programmatic && pendingPiRewindSessionIds.has(session.id)) throw new Error('该会话有未完成的原生回退事务，当前本地实例不代为恢复，请先在原宿主完成回退后重试')
       const selected = channelFor(channels, options?.channelId ?? session.channelId)
       // 桌面提供的逐轮凭据已经按其自身确认的目标解析；本地持有的凭据须单独校验。
       if (selected && !config.mockAgent) {
@@ -2019,46 +2079,52 @@ export function createCoreAgentRuntime(config: CoreConfig, dependencies: { indep
     assertAcceptingRuns,
     shutdown: () => {
       closing = true
-      shutdownPromise ??= (async () => { account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; await Promise.all([...browserSessions.values()].map(tools => tools.host.dispose())); await mcpManager.dispose(); runtime.dispose() })()
+      shutdownPromise ??= (async () => { if (resourceReaperTimer) clearInterval(resourceReaperTimer); account?.dispose(); await chat.shutdown(); await deletions.shutdown(); await automations.shutdown(); await delegations.shutdown(); await goals.shutdown(); await coordinator.stopAll('core_shutdown'); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; await Promise.all([...browserSessions.values()].map(entry => entry.tools.host.dispose())); browserSessions.clear(); await mcpManager.dispose(); runtime.dispose() })()
       return shutdownPromise
     },
-    dispose: () => { try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; runtime.todoScheduler.dispose(); desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); pi.dispose() },
+    dispose: () => { if (resourceReaperTimer) clearInterval(resourceReaperTimer); try { sessions.flushSync() } catch (error) { console.error('[Core] 会话索引合并落盘失败：', error) }; account?.dispose(); closing = true; runtime.todoScheduler.dispose(); desktopHosts.dispose(); deletions.dispose(); delegations.dispose(); automations.dispose(); goals.dispose(); for (const session of sessions.list()) { askUser.clearSessionPending(session.id); exitPlan.clearSessionPending(session.id) }; clearInterval(planningTimer); planning.closePlanningDatabase(); pi.dispose() },
   }
   // 恢复必须在所有busy依赖初始化后、任何调度器绑定前进行。
   nativePorts.recover()
   payloadHost.recover()
+  // 一次性可编程实例不代他人恢复原生回退事务（不写盘），改为在准入时拒绝该会话。
+  const pendingPiRewindSessionIds = new Set<string>()
   const pendingPiRewinds = listNativePiRewindSessionIds(config.configDir)
   for (const meta of sessions.list()) {
     if (meta.agentRuntime !== 'pi' || !meta.sdkSessionId || !pendingPiRewinds.has(meta.sdkSessionId)) continue
-    // 工作区被删除后残留的原生会话无法恢复，也不能因此让整个 Core 启动失败；
-    // 其他恢复错误仍然抛出，避免带着损坏的回退事务继续运行。
     if (meta.workspaceId && !workspaces.list().some(workspace => workspace.id === meta.workspaceId)) {
       console.warn(`[Core] 会话 ${meta.id} 所属工作区已不存在，跳过原生回退恢复`)
       continue
     }
-    nativeSessions.recoverPi(meta.id, config.configDir)
+    if (programmatic) pendingPiRewindSessionIds.add(meta.id)
+    else nativeSessions.recoverPi(meta.id, config.configDir)
   }
   nativeRecovering = false
-  goals.bindRuntime(runtime)
-  delegations.bindRuntime(runtime)
+  // 一次性可编程实例：只建立引用与订阅，不收敛旧记录、不改写存储、不启动后台调度。
+  const bindOptions = programmatic ? { deferRecovery: true } : {}
+  goals.bindRuntime(runtime, bindOptions)
+  delegations.bindRuntime(runtime, bindOptions)
   automations.setNotificationPort(createCoreAutomationNotificationHost({ configDir: config.configDir, readMessages: id => sessions.readMessages(id) }))
-  automations.bindRuntime(runtime)
-  deletions.bindRuntime(runtime)
-  runtime.todoScheduler.start()
+  automations.bindRuntime(runtime, bindOptions)
+  deletions.bindRuntime(runtime, bindOptions)
+  if (!programmatic) runtime.todoScheduler.start()
   return runtime
 }
 
 export function createRuntimeQuery(session: AgentSessionMeta, prompt: string, config?: CoreConfig, options: CoreMessageOptions = {}): AgentRuntimeQuery {
   const runtime = assertPiExecution(undefined, classifyAgentHistory(session.agentRuntime))
   if (options.compactRequest !== undefined && typeof options.compactRequest !== 'boolean') throw new Error('invalid compact request')
-  const compactRequest = options.compactRequest ?? (runtime === 'pi' && prompt.trim() === '/compact' ? true : undefined)
+  // 与 Pi 适配器同一判据：整条消息是 `/compact`，或 `/compact <自定义摘要指令>`。
+  const compact = runtime === 'pi' ? compactProviderFields(prompt) : {}
+  const compactRequest = options.compactRequest ?? compact.compactRequest
+  const compactInstructions = compact.compactInstructions
   const uuid = options.uuid || crypto.randomUUID()
   const context = options.context ?? createAgentRunContext({ sessionId: session.id, uuid, initiator: 'external' }, () => crypto.randomUUID())
   const actor = context.trigger.actor.type
   const initiator = actor === 'user' ? 'user' : actor === 'automation' ? 'automation' : actor === 'agent' ? 'delegation' : 'external'
   return {
     sessionId: session.id,
-    ...(compactRequest !== undefined ? { providerInput: { compactRequest } } : {}),
+    ...(compactRequest !== undefined ? { providerInput: { compactRequest, ...(compactInstructions ? { compactInstructions } : {}) } } : {}),
     initiator,
     prompt,
     runtime,

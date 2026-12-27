@@ -25,6 +25,7 @@
  */
 
 import * as React from 'react'
+import { Check, Copy, ZoomIn, ZoomOut } from 'lucide-react'
 import type { DiagramColors, RenderOptions } from 'beautiful-mermaid'
 
 interface MermaidBlockProps {
@@ -208,36 +209,6 @@ async function renderMermaidSvg(code: string): Promise<string> {
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
-
-// ===== 图标（与 CodeBlock 一致） =====
-
-const ICON_ATTRS = {
-  width: 14, height: 14, viewBox: '0 0 24 24',
-  fill: 'none', stroke: 'currentColor', strokeWidth: 2,
-  strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const,
-}
-const copyIconPath = (
-  <>
-    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-  </>
-)
-const checkIconPath = <polyline points="20 6 9 17 4 12" />
-const zoomInPath = (
-  <>
-    <circle cx="11" cy="11" r="8" />
-    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-    <line x1="11" y1="8" x2="11" y2="14" />
-    <line x1="8" y1="11" x2="14" y2="11" />
-  </>
-)
-const zoomOutPath = (
-  <>
-    <circle cx="11" cy="11" r="8" />
-    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-    <line x1="8" y1="11" x2="14" y2="11" />
-  </>
-)
 
 // ===== 主组件 =====
 
@@ -486,19 +457,19 @@ export function MermaidBlock({ code }: MermaidBlockProps): React.ReactElement {
         <div className="flex items-center gap-1">
           {renderedSvg && (
             <div className="flex items-center gap-0.5 mr-2">
-              <button type="button" onClick={handleZoomOut} onMouseDown={(e) => e.preventDefault()} className="p-0.5 rounded hover:bg-foreground/10 transition-colors" title="缩小">
-                <svg {...ICON_ATTRS}>{zoomOutPath}</svg>
+              <button type="button" onClick={handleZoomOut} onMouseDown={(e) => e.preventDefault()} aria-label="缩小" className="p-0.5 rounded hover:bg-foreground/10 transition-colors" title="缩小">
+                <ZoomOut className="size-3.5" aria-hidden="true" />
               </button>
               <button type="button" onClick={handleZoomReset} onMouseDown={(e) => e.preventDefault()} className="px-1 py-0.5 rounded hover:bg-foreground/10 transition-colors min-w-[40px] text-center tabular-nums" title="重置缩放">
                 {zoomPercent}%
               </button>
-              <button type="button" onClick={handleZoomIn} onMouseDown={(e) => e.preventDefault()} className="p-0.5 rounded hover:bg-foreground/10 transition-colors" title="放大">
-                <svg {...ICON_ATTRS}>{zoomInPath}</svg>
+              <button type="button" onClick={handleZoomIn} onMouseDown={(e) => e.preventDefault()} aria-label="放大" className="p-0.5 rounded hover:bg-foreground/10 transition-colors" title="放大">
+                <ZoomIn className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
           <button type="button" onClick={handleCopy} onMouseDown={(e) => e.preventDefault()} className="flex items-center gap-1.5 px-1.5 py-0.5 rounded hover:bg-foreground/10 transition-colors text-muted-foreground hover:text-foreground">
-            <svg {...ICON_ATTRS}>{copied ? checkIconPath : copyIconPath}</svg>
+            {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
             <span>{copied ? '已复制' : '复制'}</span>
           </button>
         </div>

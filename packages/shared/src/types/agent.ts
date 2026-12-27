@@ -2736,8 +2736,6 @@ export const AGENT_IPC_CHANNELS = {
   REWIND_PREPARE: 'agent:rewind-prepare',
   REWIND_REFINE: 'agent:rewind-refine',
   REWIND_EXECUTE: 'agent:rewind-execute',
-  REWIND_UNDO: 'agent:rewind-undo',
-  REWIND_RECOVERIES: 'agent:rewind-recoveries',
   REWIND_SUBMIT: 'agent:rewind-submit',
   /** 扫描所有会话的孤儿记录和文件系统不一致 */
   FIND_ORPHAN_SESSIONS: 'agent:find-orphan-sessions',

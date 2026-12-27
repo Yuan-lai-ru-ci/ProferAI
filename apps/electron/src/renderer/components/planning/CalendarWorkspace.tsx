@@ -1,4 +1,5 @@
 import { useTodoPlans } from './TodoExecution'
+import { confirmAction } from '@/atoms/confirm-dialog-atom'
 import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { CalendarLink, calendarPlan, type CalendarPlanDraft } from './CalendarTodoPlan'
 import * as React from 'react'
@@ -563,7 +564,7 @@ export function MonthCalendar({ monthStart, today, events, todos, automations, o
     return result
   }, [automations, events, todos, visibleDays])
 
-  return <div className="flex h-full min-h-0 flex-col"><div className="grid shrink-0 grid-cols-7 border-b border-border/60 text-center text-xs text-muted-foreground">{['日', '一', '二', '三', '四', '五', '六'].map((day) => <div key={day} className="py-2.5">{day}</div>)}</div><div className="grid min-h-0 flex-1 grid-cols-7" style={{ gridTemplateRows: `repeat(${weekCount}, minmax(0, 1fr))` }}>{cells.map((day, index) => { const valid = day > 0 && day <= days; const timestamp = valid ? startOfDay(new Date(monthDate.getFullYear(), monthDate.getMonth(), day, 9).getTime()) : undefined; const items = timestamp === undefined ? undefined : itemsByDay.get(timestamp); return <div key={index} className="flex min-h-0 flex-col border-b border-r border-border/50 p-2 last:border-r-0 hover:bg-muted/20 sm:p-2.5"><time className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs tabular-nums', timestamp === today && 'bg-primary text-primary-foreground')}>{valid ? day : ''}</time><div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto scrollbar-thin">{items?.events.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px]" />)}{items?.todos.map(({ todo, kind }) => <TodoCalendarMarker key={kind + todo.id} kind={kind} todo={todo} onSelect={() => onSelectTodo(todo.id)} />)}{items?.automations.map((entry) => <AutomationCalendarMarker key={entry.automation.id} automation={entry.automation} occurrenceCount={entry.count} className="flex min-w-0 items-center gap-1 bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-700 dark:text-violet-300" />)}</div></div> })}</div></div>
+  return <div className="flex h-full min-h-0 flex-col"><div className="grid shrink-0 grid-cols-7 border-b border-border/60 text-center text-xs text-muted-foreground">{['日', '一', '二', '三', '四', '五', '六'].map((day) => <div key={day} className="py-2.5">{day}</div>)}</div><div className="grid min-h-0 flex-1 grid-cols-7" style={{ gridTemplateRows: `repeat(${weekCount}, minmax(0, 1fr))` }}>{cells.map((day, index) => { const valid = day > 0 && day <= days; const timestamp = valid ? startOfDay(new Date(monthDate.getFullYear(), monthDate.getMonth(), day, 9).getTime()) : undefined; const items = timestamp === undefined ? undefined : itemsByDay.get(timestamp); return <div key={index} className="flex min-h-0 flex-col border-b border-r border-border/50 p-2 last:border-r-0 hover:bg-muted/20 sm:p-2.5"><time className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs tabular-nums', timestamp === today && 'bg-primary text-primary-foreground')}>{valid ? day : ''}</time><div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto">{items?.events.map((event) => <CalendarEventMarker key={event.id} event={event} onSelect={() => onSelectEvent(event.id)} className="flex w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px]" />)}{items?.todos.map(({ todo, kind }) => <TodoCalendarMarker key={kind + todo.id} kind={kind} todo={todo} onSelect={() => onSelectTodo(todo.id)} />)}{items?.automations.map((entry) => <AutomationCalendarMarker key={entry.automation.id} automation={entry.automation} occurrenceCount={entry.count} className="flex min-w-0 items-center gap-1 rounded bg-info/15 px-1.5 py-0.5 text-[11px] text-info-text" />)}</div></div> })}</div></div>
 }
 
 function TodoCalendarMarker({ todo, kind = 'due', onSelect, className }: { kind?: TodoMark['kind']; todo: Todo; onSelect: () => void; className?: string }): React.ReactElement {
@@ -571,7 +572,7 @@ function TodoCalendarMarker({ todo, kind = 'due', onSelect, className }: { kind?
   const label = plan ? (plan.endAt ? `${formatTime(plan.startAt)}–${formatTime(plan.endAt)}` : `开始 ${formatTime(plan.startAt)}`)
     : todo.dueAt && !isTodoDateOnly(todo.dueAt) ? `截止 ${formatTime(todo.dueAt)}` : '截止'
   const completed = todo.status === 'completed'
-  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 rounded border border-current/25 px-1.5 py-0.5 text-left text-xs shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-amber-500/15 text-amber-800 dark:text-amber-200', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{label} · {todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
+  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(event) => { event.stopPropagation(); onSelect() }} className={cn('flex w-full min-w-0 items-center gap-1 rounded border border-current/25 px-1.5 py-0.5 text-left text-xs shadow-sm', completed ? 'bg-muted/60 text-muted-foreground line-through opacity-70' : 'bg-warning/15 text-warning-text', className)}><ListTodo className="size-3 shrink-0" /><span className="truncate">{label} · {todo.title}</span></button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-lg p-3"><TodoPreviewContent todo={todo} /></TooltipContent></Tooltip>
 }
 
 function TodoPreviewContent({ todo }: { todo: Todo }): React.ReactElement {
@@ -610,14 +611,14 @@ function AutomationPreviewContent({ automation, occurrenceCount }: { automation:
 }
 
 function AutomationCalendarMarker({ automation, occurrenceCount = 1, className, iconClassName, style }: { automation: Automation; occurrenceCount?: number; className: string; iconClassName?: string; style?: React.CSSProperties }): React.ReactElement {
-  return <Tooltip delayDuration={250}><TooltipTrigger asChild><div data-calendar-item className={className} style={style}><Repeat2 className={cn('size-3 shrink-0', iconClassName)} /><span className="truncate">{automation.name}</span>{occurrenceCount > 1 && <span className="shrink-0 tabular-nums opacity-70">×{occurrenceCount}</span>}</div></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><AutomationPreviewContent automation={automation} occurrenceCount={occurrenceCount} /></TooltipContent></Tooltip>
+  return <Tooltip delayDuration={250}><TooltipTrigger asChild><div data-calendar-item className={className} style={style}><Repeat2 className={cn('size-3 shrink-0', iconClassName)} /><span className="truncate">{automation.name}</span>{occurrenceCount > 1 && <span className="shrink-0 tabular-nums opacity-70">×{occurrenceCount}</span>}</div></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-lg p-3"><AutomationPreviewContent automation={automation} occurrenceCount={occurrenceCount} /></TooltipContent></Tooltip>
 }
 
 
 function CalendarEventMarker({ event, onSelect, className, style, children }: { event: CalendarEvent; onSelect: () => void; className: string; style?: React.CSSProperties; children?: React.ReactNode }): React.ReactElement {
   const groupColor = calendarEventGroupColor(event)
   const markerStyle = groupColor ? { ...style, backgroundColor: groupColor } : style
-  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(click) => { click.stopPropagation(); onSelect() }} className={cn('transition-[filter,opacity] hover:brightness-95', groupColor ? 'text-white' : 'bg-primary/90 text-primary-foreground hover:bg-primary', className)} style={markerStyle}>{children ?? <><CalendarDays className="size-3 shrink-0" /><span className="truncate">{event.title}</span></>}</button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-none p-3"><CalendarEventPreviewContent event={event} /></TooltipContent></Tooltip>
+  return <Tooltip delayDuration={250}><TooltipTrigger asChild><button type="button" onClick={(click) => { click.stopPropagation(); onSelect() }} className={cn('transition-[filter,opacity] hover:brightness-95', groupColor ? 'text-white' : 'bg-primary/90 text-primary-foreground hover:bg-primary', className)} style={markerStyle}>{children ?? <><CalendarDays className="size-3 shrink-0" /><span className="truncate">{event.title}</span></>}</button></TooltipTrigger><TooltipContent side="right" className="w-72 rounded-lg p-3"><CalendarEventPreviewContent event={event} /></TooltipContent></Tooltip>
 }
 
 function CalendarEventPreviewContent({ event }: { event: CalendarEvent }): React.ReactElement {
@@ -1036,7 +1037,7 @@ function WeekCalendar({ dayCount, weekStart, events, todos, automations, draftPr
             </div>
           </div>
         </div>
-        <div ref={timeScrollRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
+        <div ref={timeScrollRef} className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex min-w-0" style={{ height: `${totalHeight}px` }}>
             <div className="relative w-14 shrink-0 border-r border-surface-border">
               {hours.map((hour) => <div key={hour} className="absolute left-0 right-0 border-t border-surface-border pr-2 text-right text-[11px] text-muted-foreground" style={{ top: `${hour * hourHeight}px` }}><span className="relative -top-2.5 bg-card px-0.5 tabular-nums">{String(hour).padStart(2, '0')}:00</span></div>)}
@@ -1150,8 +1151,18 @@ function CalendarEventDetail({ event, groups, tags, todos, tagUsageCounts, onCre
     setSaveState('saved')
   }
   const handleClose = (): void => {
-    if (serializedDraft !== savedDraftRef.current && !window.confirm('有未保存的日程修改，确定关闭吗？')) return
-    onClose()
+    if (serializedDraft === savedDraftRef.current) {
+      onClose()
+      return
+    }
+    void confirmAction({
+      title: '放弃未保存的日程修改？',
+      description: '关闭详情后尚未自动保存的变更将会丢失。',
+      confirmLabel: '放弃并关闭',
+      variant: 'destructive',
+    }).then((confirmed) => {
+      if (confirmed) onClose()
+    })
   }
   const statusLabel = saveState === 'saving' ? '正在自动保存…'
     : saveState === 'failed' ? '保存失败，请继续编辑后重试'

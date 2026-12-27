@@ -393,14 +393,13 @@ export function createConversationStore(ports: ConversationStorePorts) {
 
     try {
       const line = serialize(id, message, context) + '\n'
-      readIndex()
+      const index = readIndex()
       readAllMessagesFresh(id, context)
       ports.assertWritable?.()
       appendFileSync(filePath, line, 'utf-8')
       invalidateMessagesCache(id)
 
-      // 追加消息时更新 updatedAt，若已归档则自动恢复活跃
-      const index = readIndex()
+      // 追加消息时更新 updatedAt，若已归档则自动恢复活跃（复用前面已读取校验的索引）
       const idx = index.conversations.findIndex((c) => c.id === id)
       if (idx !== -1) {
         const conv = index.conversations[idx]!
@@ -679,7 +678,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
       // 1) 主消息流
       const mainPath = getConversationMessagesPath(conv.id)
       if (existsSync(mainPath)) {
-        const mainHits = await findMatchesInJsonl(mainPath, conv.id, queryLower, query.length, 'main')
+        const remaining = maxResults - results.length
+        const mainHits = await findMatchesInJsonl(mainPath, conv.id, queryLower, query.length, 'main', remaining)
         for (const hit of mainHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -700,7 +700,8 @@ export function createConversationStore(ports: ConversationStorePorts) {
       // 2) sidecar 历史段
       const discardedPath = getConversationDiscardedPath(conv.id)
       if (existsSync(discardedPath)) {
-        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, conv.id, queryLower, query.length)
+        const remaining = maxResults - results.length
+        const discardedHits = await findMatchesInDiscardedSegments(discardedPath, conv.id, queryLower, query.length, remaining)
         for (const hit of discardedHits) {
           if (results.length >= maxResults) break
           results.push({
@@ -738,6 +739,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     queryLower: string,
     queryLength: number,
     _fileLabel: 'main',
+    limit = Infinity,
   ): Promise<Array<{
     messageId: string
     role: ChatMessage['role']
@@ -752,6 +754,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
       matchStart: number
       version: MessageSearchResult['version']
     }> = []
+    if (limit <= 0) return out
     const stream = createReadStream(filePath, { encoding: 'utf-8' })
     const rl = createInterface({ input: stream, crlfDelay: Infinity })
 
@@ -777,6 +780,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
               matchStart: hit.matchStart,
               version: { source: 'current' },
             })
+            if (out.length >= limit) break
           }
         }
 
@@ -802,6 +806,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
     conversationId: string,
     queryLower: string,
     queryLength: number,
+    limit = Infinity,
   ): Promise<Array<{
     messageId: string
     role: ChatMessage['role']
@@ -818,12 +823,14 @@ export function createConversationStore(ports: ConversationStorePorts) {
       version: MessageSearchResult['version']
       segmentEntryId?: string
     }> = []
+    if (limit <= 0) return out
 
     const stream = createReadStream(filePath, { encoding: 'utf-8' })
     const rl = createInterface({ input: stream, crlfDelay: Infinity })
 
     try {
       for await (const line of rl) {
+        if (out.length >= limit) break
         if (!line.trim()) continue
         let record: DiscardedSegmentRecord
         try {
@@ -848,6 +855,7 @@ export function createConversationStore(ports: ConversationStorePorts) {
               },
               segmentEntryId: record.entryId,
             })
+            if (out.length >= limit) break
           }
         }
       }

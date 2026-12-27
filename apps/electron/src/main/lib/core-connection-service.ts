@@ -1,7 +1,8 @@
 import { isCoreConnectionTtl } from '@profer/shared'
 import { safeStorage } from 'electron'
 import type { CoreConnectionState, LocalCoreState } from '../../types/core-connection'
-import { currentCorePrincipal, getActiveCoreClient, listCoreTargets, savePairedCoreTarget, selectCoreTarget } from './core-target-service'
+import { currentCorePrincipal, getActiveCoreClient, listCoreTargets, savePairedCoreTarget } from './core-target-service'
+import { syncPairedEnvironment } from './execution-environment-service'
 import { consumeCoreInvitation, decodeCoreInvitation, encodeCoreInvitation, withCoreInvitationTunnel } from './core-invitation'
 import type { CoreClient } from './core-client'
 import { CoreClientError } from './core-client'
@@ -97,13 +98,13 @@ async function pairAndSaveCoreInvitation(input: string, tunnelUrl?: string) {
 }
 
 export async function pairCoreInvitation(input: string, tunnelUrl?: string) {
-  await pairAndSaveCoreInvitation(input, tunnelUrl)
-  return listCoreTargets()
+  const target = await pairAndSaveCoreInvitation(input, tunnelUrl)
+  return syncPairedEnvironment(target.id, false)
 }
 
 export async function pairAndSelectCoreInvitation(input: string, tunnelUrl?: string): Promise<import('../../types').CoreTargetsSnapshot> {
   const target = await pairAndSaveCoreInvitation(input, tunnelUrl)
-  try { return await selectCoreTarget(target.id, { reconnect: true }) }
+  try { return await syncPairedEnvironment(target.id, true) }
   catch { throw new Error('已配对，但连接失败，可在设备列表重试连接') }
 }
 

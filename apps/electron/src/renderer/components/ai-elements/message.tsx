@@ -123,14 +123,14 @@ export function MessageHeader({
       {...props}
     >
       {logo && (
-        <div className="flex size-[35px] shrink-0 items-center justify-center overflow-hidden rounded-[25%]">
+        <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[22%]">
           {logo}
         </div>
       )}
-      <div className={cn('flex flex-col', author ? 'min-h-[35px] h-auto justify-start gap-1' : 'justify-between h-[35px]')}>
-        {author && <span className="message-header-author text-sm font-medium text-foreground/60 leading-none">{author}</span>}
-        {model && <span className="message-header-model text-sm font-medium text-foreground/60 leading-none">{model}</span>}
-        {time && <span className="message-time text-[10px] text-foreground/[0.38] leading-none">{time}</span>}
+      <div className={cn('flex flex-col', author ? 'min-h-9 h-auto justify-start gap-1' : 'justify-between h-9')}>
+        {author && <span className="message-header-author text-sm font-medium text-foreground/75 leading-none">{author}</span>}
+        {model && <span className="message-header-model text-sm font-medium text-foreground/75 leading-none">{model}</span>}
+        {time && <span className="message-time text-[11px] tabular-nums text-muted-foreground leading-none">{time}</span>}
       </div>
       {children}
     </div>
@@ -299,9 +299,9 @@ type MentionType = 'file' | 'skill' | 'mcp' | 'session'
 
 const MENTION_STYLES: Record<MentionType, { icon: typeof FileText; className: string }> = {
   file: { icon: FileText, className: 'bg-primary/10 text-primary' },
-  skill: { icon: Sparkles, className: 'bg-[hsl(270_60%_60%/0.15)] text-[hsl(270_60%_50%)]' },
-  mcp: { icon: Server, className: 'bg-[hsl(160_60%_45%/0.15)] text-[hsl(160_60%_35%)]' },
-  session: { icon: MessageSquareText, className: 'bg-[hsl(200_80%_50%/0.14)] text-[hsl(200_80%_40%)]' },
+  skill: { icon: Sparkles, className: 'bg-[hsl(270_55%_55%/0.12)] text-[hsl(270_55%_42%)] dark:bg-[hsl(270_60%_65%/0.18)] dark:text-[hsl(270_75%_80%)]' },
+  mcp: { icon: Server, className: 'bg-success/10 text-success-text' },
+  session: { icon: MessageSquareText, className: 'bg-info/10 text-info-text' },
 }
 
 function safeDecode(raw: string): string {
@@ -542,9 +542,41 @@ export function localFileUrlToPath(url: string): string | null {
   }
 }
 
-/** 允许 mention:// 与 wikilink:// 以及安全的本机 file:// 协议通过 URL 清洗。 */
-function mentionUrlTransform(url: string): string {
+/** 带 URL scheme 的地址（http:、mailto:、mention: …）；Windows 盘符 `C:` 不算 scheme。 */
+function hasUrlScheme(url: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(url)) return false
+  return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)
+}
+
+/**
+ * Markdown 链接 href → 本机文件路径；不是本机文件链接时返回 null（http(s)、mailto、mention:// 等）。
+ *
+ * react-markdown 的 mdast 解析会按 URI 规范化链接目标：非 ASCII、空格等被 percent-encode
+ * （`/tmp/报告.html` → `/tmp/%E6%8A%A5%E5%91%8A.html`）。把编码串直接当文件路径去预览，
+ * 主进程在磁盘上找不到文件，预览 Tab 只会显示「文件不存在或无法读取」——用户看到的就是空白。
+ * 这里统一解码并去掉 `#片段`，同时覆盖 file://、`~/`、Windows 盘符和 `docs/a.md` 这类相对路径。
+ */
+export function markdownHrefToLocalPath(href: string): string | null {
+  const trimmed = href.trim()
+  if (!trimmed) return null
+  const filePathFromUrl = localFileUrlToPath(trimmed)
+  if (filePathFromUrl) return filePathFromUrl
+  if (trimmed.startsWith('#') || hasUrlScheme(trimmed)) return null
+  // 先切掉 #片段 再解码：文件名里的 # 在 mdast 里是 %23，解码后才是字面量。
+  const withoutFragment = trimmed.split('#')[0] ?? ''
+  if (!withoutFragment) return null
+  try {
+    return decodeURIComponent(withoutFragment)
+  } catch {
+    return withoutFragment
+  }
+}
+
+/** 允许 mention:// 与 wikilink://、本机 file:// 以及 Windows 盘符路径通过 URL 清洗。 */
+export function mentionUrlTransform(url: string): string {
   if (url.startsWith('mention://') || url.startsWith('wikilink://') || localFileUrlToPath(url)) return url
+  // defaultUrlTransform 会把 `C:\...` 当成未知 scheme 清空成空串，点击时就成了「点了没反应」。
+  if (/^[A-Za-z]:[\\/]/.test(url)) return url
   return defaultUrlTransform(url)
 }
 
@@ -598,7 +630,8 @@ const MarkdownLink = React.memo(function MarkdownLink({
     }
   }
 
-  const isBareLocalFile = typeof href === 'string' && /^[^?#/]+\.[A-Za-z0-9]{1,8}(?:[?#].*)?$/.test(href)
+  // href 已按 URI 规范化（非 ASCII 被 percent-encode），先还原成本机文件路径再交给预览。
+  const localPath = typeof href === 'string' ? markdownHrefToLocalPath(href) : null
   const link = (
     <a
       {...linkProps}
@@ -606,36 +639,23 @@ const MarkdownLink = React.memo(function MarkdownLink({
       onClick={(e) => {
         e.preventDefault()
         if (!href) return
-        if (href.startsWith('http://') || href.startsWith('https://')) {
+        if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
           window.electronAPI.openExternal(href)
           return
         }
-
-        const filePathFromUrl = localFileUrlToPath(href)
-        if (filePathFromUrl) {
-          // Markdown 的 [标题](file://...) 链接也走统一预览路径，避免跳到空白页面。
-          // 主进程会用 sessionId 与 FileAccessOptions 保持既有安全校验。
-          if (sessionId) {
-            openPreview(sessionId, {
-              filePath: filePathFromUrl,
-              dirPath: ctxBasePaths?.[0],
-              previewOnly: true,
-              readOnly: true,
-              basePaths: ctxBasePaths,
-            })
-          }
-        } else if (sessionId && (isBareLocalFile || /^[A-Za-z]:[\\/]/.test(href) || href.startsWith('/') || href.startsWith('~') || href.startsWith('.'))) {
-          // 有来源会话时统一走受授权的预览入口；无来源会话 fail closed。
-          openPreview(sessionId, {
-            filePath: href,
-            dirPath: ctxBasePaths?.[0],
-            previewOnly: true,
-            readOnly: true,
-            basePaths: ctxBasePaths,
-          })
-        }
+        if (!localPath) return
+        // 有来源会话时统一走受授权的预览入口；无来源会话 fail closed。
+        // 主进程会用 sessionId 与 FileAccessOptions 保持既有安全校验。
+        if (!sessionId) return
+        openPreview(sessionId, {
+          filePath: localPath,
+          dirPath: ctxBasePaths?.[0],
+          previewOnly: true,
+          readOnly: true,
+          basePaths: ctxBasePaths,
+        })
       }}
-      title={href}
+      title={localPath ?? href}
     >
       {linkChildren}
     </a>
@@ -754,7 +774,7 @@ const AGENT_BLOCK_INTERACTION_SELECTOR = 'a,button,input,textarea,select,img,[ro
 /** 判断本地 Markdown 图片地址是否确实指向支持的图片文件。 */
 function isLocalNonImageMarkdownSource(src: string): boolean {
   if (/^(?:https?:|data:|blob:)/i.test(src)) return false
-  const localPath = localFileUrlToPath(src) ?? src
+  const localPath = markdownHrefToLocalPath(src) ?? src
   const hasLocalPathShape = /^(?:[A-Za-z]:[\\/]|\/|~(?:[\\/]|$)|\.{1,2}[\\/])/.test(localPath)
     || /^[^?#/]+\.[A-Za-z0-9]{1,8}(?:[?#].*)?$/.test(localPath)
   if (!hasLocalPathShape) return false
@@ -769,7 +789,7 @@ const MarkdownImage = React.memo(function MarkdownImage({ src, alt }: React.ImgH
 
   React.useEffect(() => {
     if (!src || !sessionId) return
-    const filePath = localFileUrlToPath(src) ?? src
+    const filePath = markdownHrefToLocalPath(src) ?? src
     if (/^(https?:|data:|blob:)/.test(src)) {
       setResolvedSrc(src)
       return
@@ -868,7 +888,7 @@ const MarkdownInlineCode = React.memo(function MarkdownInlineCode({
 
   return (
     <code
-      className="rounded bg-foreground/10 px-[0.35em] py-[0.15em] text-[0.875em] font-mono font-medium"
+      className="rounded-[5px] border border-surface-border/45 bg-foreground/[0.048] px-[0.38em] py-[0.12em] font-mono text-[0.86em]"
       {...codeProps}
     >
       {codeChildren}
@@ -1051,7 +1071,7 @@ function CopyableMarkdownBlock({ block, components, remarkPlugins, selected, sel
           onMouseEnter={onToolbarEnter}
           onMouseLeave={onToolbarLeave}
         >
-          <div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background/95 px-0.5 py-0.5 shadow-sm" onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
+          <div className="flex items-center gap-0.5 rounded-lg border border-surface-border/70 bg-popover/95 px-0.5 py-0.5 shadow-md backdrop-blur-sm" onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
             {toolbarBlock.kind === 'markdown' && (selecting || toolbarExpanded) && (selectionFormatMode === 'markdown' || selectionFormatMode === 'plainText') && (
               <div className="flex items-center rounded bg-muted/70 p-0.5 text-xs">
                 <button type="button" className={cn('rounded px-1.5 py-0.5 transition-[background-color,box-shadow,color] duration-150 ease-out', markdownFormat === 'markdown' && 'bg-background shadow-sm')} onClick={() => onMarkdownFormatChange('markdown')}>Markdown</button>
@@ -1174,7 +1194,7 @@ export const MessageResponse = React.memo(
       code: (props: React.HTMLAttributes<HTMLElement>) => <MarkdownInlineCode {...props} basePath={basePath} basePaths={basePaths} />,
       table: MarkdownTable,
     }), [basePath, basePaths])
-    const containerClassName = cn('prose dark:prose-invert max-w-none text-[length:var(--md-preview-font-size,15px)]', 'prose-p:my-1.5 prose-p:leading-[1.6] prose-li:leading-[1.6] prose-pre:my-0 prose-headings:my-2 prose-hr:my-3', '[&_.code-block-wrapper+.code-block-wrapper]:mt-4', className)
+    const containerClassName = cn('prose prose-theme max-w-none text-[length:var(--md-preview-font-size,15px)]', 'prose-p:my-1.5 prose-pre:my-0 prose-headings:my-2.5 prose-hr:my-4', '[&_.code-block-wrapper+.code-block-wrapper]:mt-4', className)
 
     const tableFormatFor = React.useCallback((block: AgentMarkdownBlock): 'markdown' | 'tsv' => tableFormats.get(block.id) ?? 'markdown', [tableFormats])
     const updateTableFormat = React.useCallback((blockId: string, format: 'markdown' | 'tsv') => {
@@ -1364,7 +1384,7 @@ export const UserMessageContent = React.memo(
     }, [])
 
     return (
-      <div className={cn('relative inline-block max-w-full rounded-[10px] bg-primary/10 px-3.5 py-2.5', shouldCollapse && !isExpanded && 'pb-6', className)} {...props}>
+      <div className={cn('relative inline-block max-w-full rounded-xl bg-message-user px-3.5 py-2.5', shouldCollapse && !isExpanded && 'pb-6', className)} {...props}>
         <div
           ref={contentRef}
           className={cn(
@@ -1380,9 +1400,9 @@ export const UserMessageContent = React.memo(
             type="button"
             onClick={toggleExpand}
             className={cn(
-              'flex items-center gap-1 text-xs text-foreground/40 hover:text-foreground/70 transition-colors mt-1',
+              'flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors mt-1',
               !isExpanded &&
-                'absolute bottom-0 left-0 right-0 px-3.5 pb-2.5 pt-4 rounded-b-[10px] bg-gradient-to-t from-primary/10 to-transparent'
+                'absolute bottom-0 left-0 right-0 px-3.5 pb-2.5 pt-4 rounded-b-xl bg-gradient-to-t from-message-user to-transparent'
             )}
           >
             {isExpanded ? (

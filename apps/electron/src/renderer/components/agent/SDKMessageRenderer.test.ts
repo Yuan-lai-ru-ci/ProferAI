@@ -447,7 +447,7 @@ describe('用户消息操作入口渲染（修改重发）', () => {
     const markup = renderUserGroup({ onEdit: () => {}, onSubmitEdit: () => {}, isEditing: true })
 
     // 与 UserMessageContent 同一套气泡与内边距
-    expect(markup).toContain('rounded-[10px] bg-primary/10 px-3.5 py-2.5')
+    expect(markup).toContain('rounded-xl bg-message-user px-3.5 py-2.5')
     // 与正文同一套字号/行高（随字号设置一起变）
     expect(markup).toContain('text-[length:var(--md-preview-font-size,15px)]')
     expect(markup).toContain('leading-[1.6]')
@@ -639,6 +639,37 @@ describe('压缩切轮后的耗时归并', () => {
     expect(turns).toHaveLength(2)
     expect(extractTurnUsage(turns[0]!.turnMessages).durationMs).toBe(10_000)
     expect(extractTurnUsage(turns[1]!.turnMessages).durationMs).toBe(20_000)
+  })
+
+  test('异常中断没有 result 时，从最后一条 assistant 消息读取耗时和用量', () => {
+    const interruptedAssistant = {
+      ...assistantText('执行到一半'),
+      _durationMs: 17_300,
+      message: {
+        content: [{ type: 'text', text: '执行到一半' }],
+        usage: {
+          input_tokens: 4_302,
+          output_tokens: 1_966,
+          cache_read_input_tokens: 362_496,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    } as unknown as SDKMessage
+
+    expect(extractTurnUsage([interruptedAssistant])).toEqual({
+      durationMs: 17_300,
+      usage: {
+        inputTokens: 366_798,
+        outputTokens: 1_966,
+        cacheReadTokens: 362_496,
+        cacheCreationTokens: 0,
+      },
+    })
+  })
+
+  test('正常 result 优先于前面的 assistant 用量', () => {
+    const interruptedAssistant = { ...assistantText('过程'), _durationMs: 1_000 } as unknown as SDKMessage
+    expect(extractTurnUsage([interruptedAssistant, resultMessage(2_000)]).durationMs).toBe(2_000)
   })
 })
 

@@ -18,6 +18,7 @@ import type { CoreEndpointInput, CoreEndpointTestResult, CoreTargetInput, CoreTa
 import { attachLocalCoreClient, detachLocalCoreClient } from './core-local-bridge'
 import { readCoreTargetStore, writeCoreTargetStore, type CoreTargetStore, type StoredCoreEndpoint, type StoredCoreTarget } from './core-target-store'
 
+import { sshEndpointLabel } from './ssh-target-binding'
 import { currentCoreWindow, runCoreWindow } from './core-window-scope'
 
 export interface PairedCoreTargetInput {
@@ -46,7 +47,20 @@ type CoreIdentity = Awaited<ReturnType<CoreClient['identity']>>
 /** 窗口切换 Core 前撤销与旧 Core 关联的原生子页面，不向进程外暴露此钩子。 */
 let onWindowCoreChanged: ((sender: WebContents) => void) | undefined
 export function setWindowCoreChangedHandler(handler: typeof onWindowCoreChanged): void { onWindowCoreChanged = handler }
+function storePath(): string { return join(app.getPath('userData'), 'core-targets.json') }
+function readStore(): CoreTargetStore { return readCoreTargetStore(storePath()) }
+function writeStore(store: CoreTargetStore): void { writeCoreTargetStore(storePath(), store) }
+// 删除共享线路时，用同一个写入屏障挡住各窗口之后的读改写；平时窗口仍独立排队。
+let pendingSshRelease: Promise<void> | undefined
+
+/** 与窗口的实际执行连接同生命周期；同一设备允许有不同配置和访问方式。 */
+interface EnvironmentRoute {
+  selection?: { id: string | null; targetId: string }
+  endpointId?: string
+  failures?: Map<string, string>
+}
 function createCoreContext(windowId?: number) {
+  const environmentRoute: EnvironmentRoute = {}
   let lastPublishedTarget: string | undefined
   let disposed = false
   function recipientWindows() { return disposed ? [] : BrowserWindow.getAllWindows().filter(window => windowId === undefined ? !windowContexts.has(window.webContents.id) : window.webContents.id === windowId) }
@@ -84,13 +98,11 @@ let generation = 0
 let revision = 0
 let selectionQueue: Promise<void> = Promise.resolve()
 
-function storePath(): string { return join(app.getPath('userData'), 'core-targets.json') }
-function readStore(): CoreTargetStore { return readCoreTargetStore(storePath()) }
-function writeStore(store: CoreTargetStore): void { writeCoreTargetStore(storePath(), store) }
 function activeId(store?: CoreTargetStore): string { return selectedId ??= (store ?? readStore()).preferredId }
 
 function serialize<T>(fn: () => Promise<T> | T): Promise<T> {
-  const operation = selectionQueue.then(() => { if (disposed) throw new Error('Core 窗口已关闭'); return runCoreWindow(windowId, fn) })
+  const ready = pendingSshRelease ? Promise.all([selectionQueue, pendingSshRelease]) : selectionQueue
+  const operation = ready.then(() => { if (disposed) throw new Error('Core 窗口已关闭'); return runCoreWindow(windowId, fn) })
   selectionQueue = operation.then(() => undefined, () => undefined)
   return operation
 }
@@ -173,7 +185,7 @@ function clientFor(target: StoredCoreTarget, endpoint: StoredCoreEndpoint): Core
     token: decryptToken(endpoint.encryptedToken),
     identityPin: endpoint.identityPin,
     // 已配对设备由目标恢复流程先检查 HTTP 身份，避免独立 WS 重试绕过授权拒绝。
-    reconnect: !endpoint.bindingId,
+    reconnect: !endpoint.bindingId && !endpoint.label.startsWith('ssh:'),
     deferEventRecovery: true,
     recoverEvents: true,
     onChatEvent: event => {
@@ -307,6 +319,10 @@ function schedulePairedRecovery(client: CoreClient, targetId: string, lastError?
       const store = readStore()
       const target = requireTarget(store, targetId)
       try {
+        // 另一个窗口可能刚切到同设备的 owner 转发；配对恢复必须沿用本窗授权。
+        const active = target.endpoints.find(ep => ep.id === environmentRoute.endpointId)
+        if (!active?.identityPin) throw new PairedBindingRejected('原配对线路已移除，请重新配对')
+        target.selectedEndpointId = active.id
         await connectTarget(store, target, { accept: () => activeClient === client && activeId() === targetId && !client.isConnected })
         remoteReconnectStates.delete(targetId)
         publishSnapshot()
@@ -335,14 +351,19 @@ function requireTarget(store: CoreTargetStore, id: string): StoredCoreTarget {
   return target
 }
 
+function windowEndpoint(target: StoredCoreTarget): StoredCoreEndpoint {
+  const active = target.id === activeId() && target.endpoints.find(ep => ep.id === environmentRoute.endpointId)
+  return active || selectedEndpoint(target)
+}
+
 function summaries(store: CoreTargetStore): CoreTargetSummary[] {
   const currentId = activeId(store)
   return [
     { id: LOCAL_TARGET_ID, name: 'Desktop', kind: 'local', status: 'connected', executionOwner: 'legacy' },
     ...store.targets.map(target => ({
-      id: target.id, name: target.name, kind: 'remote' as const, baseUrl: selectedEndpoint(target).baseUrl,
+      id: target.id, name: target.name, kind: 'remote' as const, baseUrl: windowEndpoint(target).baseUrl,
       endpoints: target.endpoints.map(({ id, label, baseUrl }) => ({ id, label, baseUrl })),
-      selectedEndpointId: target.selectedEndpointId,
+      selectedEndpointId: windowEndpoint(target).id,
       status: currentId === target.id ? targetStatus : 'disconnected' as const,
       ...(currentId === target.id && targetStatus === 'connected' && latencyMs !== undefined ? { latencyMs } : {}),
       ...(currentId === target.id && targetStatus !== 'connected' && remoteReconnectStates.get(target.id)
@@ -505,7 +526,7 @@ function saveCoreEndpoint(id: string, input: CoreEndpointInput): Promise<CoreTar
       ...(old?.tunnel ? { tunnel: true } : {}),
       ...(knownPin ? { identityPin: knownPin, bindingId: old?.bindingId } : {}),
       encryptedToken: input.token?.trim() || !old ? encryptToken(token) : old.encryptedToken }
-    const activeEndpointEdited = old && activeId(store) === id && target.selectedEndpointId === old.id
+    const activeEndpointEdited = old && activeId(store) === id && environmentRoute.endpointId === old.id
       && (old.baseUrl !== baseUrl || Boolean(input.token?.trim()))
     if (old) target.endpoints = target.endpoints.map(item => item.id === old.id ? endpoint : item)
     else target.endpoints.push(endpoint)
@@ -523,7 +544,7 @@ function selectCoreEndpoint(id: string, endpointId: string): Promise<CoreTargets
     const target = requireTarget(store, id)
     const endpoint = target.endpoints.find(item => item.id === endpointId)
     if (!endpoint) throw new Error('找不到指定的 Core 地址')
-    if (target.selectedEndpointId === endpoint.id) return listCoreTargets()
+    if (target.selectedEndpointId === endpoint.id && (activeId(store) !== id || environmentRoute.endpointId === endpoint.id)) return listCoreTargets()
     if (activeId(store) === id) return changeRemoteConnection(store, target, endpoint)
     await verifyEndpoint(endpoint.baseUrl, decryptToken(endpoint.encryptedToken), target.coreId, endpoint.identityPin)
     target.selectedEndpointId = endpoint.id
@@ -556,7 +577,8 @@ function removeCoreEndpoint(id: string, endpointId: string): Promise<CoreTargets
   return serialize(() => {
     const store = readStore()
     const target = requireTarget(store, id)
-    if (target.selectedEndpointId === endpointId) throw new Error('请先选用另一条地址，再移除此地址')
+    const activeElsewhere = [defaultContext, ...windowContexts.values()].some(ctx => ctx.environmentRoute.endpointId === endpointId)
+    if (target.selectedEndpointId === endpointId || activeElsewhere) throw new Error('请先选用另一条地址，再移除此地址')
     target.endpoints = target.endpoints.filter(item => item.id !== endpointId)
     writeStore(store)
     publishSnapshot()
@@ -564,11 +586,32 @@ function removeCoreEndpoint(id: string, endpointId: string): Promise<CoreTargets
   })
 }
 
+/** 只断开实际使用被删线路的窗口。环境留空，不把剩下的配对授权当作已连接。 */
+function detachSshRoute(store: CoreTargetStore, removed: Set<string>): void {
+  if (!environmentRoute.endpointId || !removed.has(environmentRoute.endpointId)) return
+  const id = activeId(store)
+  if (!store.targets.some(target => target.id === id)) {
+    // 纯 SSH 目标已不存在，底层目录回到桌面，但禁止派发，直到用户显式打开环境。
+    environmentRoute.selection = { id: null, targetId: LOCAL_TARGET_ID }
+    activateLocal(store, false)
+    return
+  }
+  environmentRoute.selection = { id: null, targetId: id }
+  environmentRoute.endpointId = undefined
+  const previous = activeClient
+  activeClient = null
+  targetStatus = 'disconnected'
+  generation += 1
+  clearLatency()
+  previous?.close()
+}
+
 function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSnapshot {
   const changed = activeId(store) !== LOCAL_TARGET_ID
   if (persist) { if (windowId === undefined) { store.preferredId = LOCAL_TARGET_ID; writeStore(store) }; startup = undefined }
   const previous = activeClient
   selectedId = LOCAL_TARGET_ID
+  environmentRoute.endpointId = undefined
   activeClient = localClient
   targetStatus = localClient ? localTargetStatus(localStatus) : 'disconnected'
   activePrincipal = 'owner'
@@ -584,7 +627,7 @@ function activateLocal(store: CoreTargetStore, persist: boolean): CoreTargetsSna
   return listCoreTargets()
 }
 
-function selectCoreTarget(id: string, options: { reconnect?: boolean; remember?: boolean } = {}): Promise<CoreTargetsSnapshot> {
+function selectCoreTarget(id: string, options: { reconnect?: boolean; remember?: boolean; endpointId?: string } = {}): Promise<CoreTargetsSnapshot> {
   explicitSelection += 1
   clearTimeout(startupRetry)
   startupRetry = undefined
@@ -592,7 +635,17 @@ function selectCoreTarget(id: string, options: { reconnect?: boolean; remember?:
     const store = readStore()
     if (id === LOCAL_TARGET_ID) return activateLocal(store, true)
     const target = requireTarget(store, id)
-    if (!options.reconnect && id === activeId(store) && targetStatus === 'connected') return listCoreTargets()
+    const endpointId = options.endpointId ?? (activeId(store) === id ? environmentRoute.endpointId : undefined)
+    if (endpointId) {
+      if (!target.endpoints.some(item => item.id === endpointId)) throw new Error('指定线路已失效，请重新连接')
+      target.selectedEndpointId = endpointId
+    }
+    if (!endpointId && options.remember !== false && selectedEndpoint(target).label.startsWith('ssh:')) {
+      const persistent = target.endpoints.find(ep => !ep.label.startsWith('ssh:'))
+      if (!persistent) throw new Error('请从执行环境重新打开 SSH 主机')
+      target.selectedEndpointId = persistent.id
+    }
+    if (!options.reconnect && id === activeId(store) && targetStatus === 'connected' && environmentRoute.endpointId === target.selectedEndpointId) return listCoreTargets()
     // SSH 等临时线路不能写进 preferredId：桌面退出后 loopback 端口即失效，
     // 下次启动会对着死端口无限重连，甚至把 owner token 发给复用该端口的本地进程。
     return connectTarget(store, target, { remember: options.remember ?? true })
@@ -607,7 +660,8 @@ interface ConnectOptions {
 
 async function connectTarget(store: CoreTargetStore, target: StoredCoreTarget, options: ConnectOptions = {}): Promise<CoreTargetsSnapshot> {
   const selected = selectedEndpoint(target)
-  const candidates = selected.tunnel ? [selected] : [selected, ...target.endpoints.filter(endpoint => endpoint.id !== selected.id && endpoint.identityPin === selected.identityPin && !endpoint.tunnel)]
+  // 临时转发只能由明确打开 SSH 的流程使用，禁止回退到另一个身份或旧回环端口。
+  const candidates = selected.tunnel || selected.label.startsWith('ssh:') ? [selected] : [selected, ...target.endpoints.filter(endpoint => endpoint.id !== selected.id && endpoint.identityPin === selected.identityPin && !endpoint.tunnel && !endpoint.label.startsWith('ssh:'))]
   let failure: unknown
   for (const endpoint of candidates) {
     if (options.accept?.() === false) throw new Error('Core 连接已被替换')
@@ -688,9 +742,10 @@ async function changeRemoteConnection(store: CoreTargetStore, target: StoredCore
     if (!client.isConnected) throw new Error('远程 Core 已断开')
     target.selectedEndpointId = endpoint.id
     Object.assign(target, { version: identity.version, capabilities: identity.capabilities, platform: identity.platform, osId: identity.osId })
-    if (options.remember && windowId === undefined) store.preferredId = target.id
+    if (options.remember && windowId === undefined && !endpoint.label.startsWith('ssh:')) store.preferredId = target.id
     writeStore(store)
     selectedId = target.id
+    environmentRoute.endpointId = endpoint.id
     // 每个成功提交的连接实例都是新路由世代，即使 target/endpoint 未变。
     generation += 1
     // 本机桥属于进程，窗口切换不可拆除其他窗口使用的桥。
@@ -892,7 +947,7 @@ function inheritTarget(id: string): void {
 
 function restoreInheritedTarget(): Promise<void> {
   const id = activeId()
-  const pending = selectCoreTarget(id)
+  const pending = selectCoreTarget(id, { endpointId: environmentRoute.endpointId })
   const request = explicitSelection
   return pending.then(() => undefined, error => {
     if (!disposed && request === explicitSelection) { startup = 'offline'; targetStatus = 'error'; publishSnapshot() }
@@ -900,7 +955,9 @@ function restoreInheritedTarget(): Promise<void> {
   })
 }
 
-return { inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, currentCorePrincipal, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
+return { environmentRoute, detachSshRoute,
+  get selectionQueue() { return selectionQueue },
+  inheritTarget, restoreInheritedTarget, listCoreTargets, testCoreTarget, addCoreTarget, savePairedCoreTarget, updateCoreTarget, saveCoreEndpoint, selectCoreEndpoint, testCoreEndpoint, removeCoreEndpoint, selectCoreTarget, clearLocalCoreTargetClient, setLocalCoreClient, activateSavedCoreTarget, publishCoreTargetsSnapshot, getActiveCoreClient, getManagedLocalCoreClient, namespaceCoreSessionId, parseCoreSessionId, currentCoreId, currentCorePrincipal, getCoreTargetGeneration, getCurrentCoreTargetId, removeCoreTarget, dispose() {
  disposed = true
  explicitSelection += 1
  clearTimeout(probeTimer); clearTimeout(startupRetry); clearTimeout(pairedRecoveryTimer)
@@ -920,12 +977,50 @@ function context() {
  if (!target) throw new Error('Core 窗口已关闭或尚未初始化')
  return target
 }
+export function getEnvironmentRoute(): EnvironmentRoute { return context().environmentRoute }
+export function environmentInUse(id: string): boolean {
+  return [defaultContext, ...windowContexts.values()].some(ctx => ctx.environmentRoute.selection?.id === id)
+}
+/** 仅供删除 SSH 环境使用。各窗可能正持有写盘前的快照，等已有操作完成再同步回收。 */
+export function releaseSshEndpoints(environmentId: string): Promise<void> {
+  const contexts = [defaultContext, ...windowContexts.values()]
+  const operation = Promise.all(contexts.map(ctx => ctx.selectionQueue)).then(() => {
+    const store = readStore()
+    const label = sshEndpointLabel(environmentId)
+    const removed = new Set<string>()
+    store.targets = store.targets.filter(target => {
+      target.endpoints = target.endpoints.filter(ep => {
+        if (ep.label !== label || ep.identityPin || ep.bindingId || !ep.baseUrl.startsWith('http://127.0.0.1:')) return true
+        removed.add(ep.id)
+        return false
+      })
+      if (!target.endpoints.length) {
+        if (store.preferredId === target.id) store.preferredId = 'local'
+        return false
+      }
+      if (removed.has(target.selectedEndpointId)) {
+        const next = target.endpoints.find(ep => !ep.label.startsWith('ssh:')) ?? target.endpoints[0]!
+        target.selectedEndpointId = next.id
+      }
+      return true
+    })
+    if (!removed.size) return
+    writeStore(store)
+    for (const ctx of [defaultContext, ...windowContexts.values()]) ctx.detachSshRoute(store, removed)
+    publishAllContextSnapshots()
+  })
+  pendingSshRelease = operation.then(() => undefined, () => undefined)
+  return operation.finally(() => { pendingSshRelease = undefined })
+}
+
 export function initializeWindowCore(id: number, sourceId?: number, primary = false): Promise<void> {
  if (primary) { primaryWindows.add(id); return Promise.resolve() }
  const source = sourceId === undefined ? defaultContext : windowContexts.get(sourceId) ?? defaultContext
  const target = createCoreContext(id)
  windowContexts.set(id, target)
  target.inheritTarget(source.getCurrentCoreTargetId())
+ target.environmentRoute.selection = source.environmentRoute.selection
+ target.environmentRoute.endpointId = source.environmentRoute.endpointId
  const local = defaultContext.getManagedLocalCoreClient()
  if (local) target.setLocalCoreClient(local, defaultContext.localIdentityValue())
  return target.restoreInheritedTarget()

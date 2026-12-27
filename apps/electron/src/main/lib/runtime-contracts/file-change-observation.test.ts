@@ -5,7 +5,9 @@ import type { SDKMessage } from '@profer/shared'
 mock.module('../agent-runtime-env-host', () => ({ resolveHostAgentRuntimeEnv: async () => undefined }))
 mock.module('../config-paths', () => ({ getPiTranscriptDirForSession: () => '/fixture/transcripts', getSdkConfigDir: () => '/fixture/config' }))
 mock.module('../agent-workspace-manager', () => ({ getAgentWorkspace: () => undefined, getWorkspaceAutoMemoryDir: () => '/fixture/memory' }))
-mock.module('../agent-session-manager', () => ({ resolveAgentSessionWriteLayout: (slug: string) => {
+mock.module('../settings-service', () => ({ getSettings: () => ({}) }))
+mock.module('../channel-manager', () => ({ getVisibleChannelById: () => undefined }))
+mock.module('../agent-session-manager', () => ({ getAgentSessionMeta: () => undefined, resolveAgentSessionWriteLayout: (slug: string) => {
   if (slug === 'missing-root') throw new Error('workspace root missing')
   return { storageDir: '/fixture/storage' }
 } }))

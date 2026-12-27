@@ -153,7 +153,10 @@ export function createAgentHistoryController(options: HistoryPorts & {
       const persistenceNow = store.get(agentPersistenceMapAtom).get(entry.scope.sessionId)
       const decision = decideAgentHistoryLoad({ generationAtLoad, generationNow: streamNow?.startedAt, persistenceAtLoad, persistenceNow, streamNow })
       if (decision !== 'apply') {
-        if (decision === 'retry') store.set(agentMessageRefreshAtom, prev => new Map(prev).set(entry.scope.sessionId, (prev.get(entry.scope.sessionId) ?? 0) + 1))
+        // 刷新窗口时，终态回放可能先填入 startedAt；此时没有下一轮终态来触发补读。
+        // 仍拒绝旧请求，只在首屏尚无历史时按新代际再读一次。
+        const missingInitialPage = !earlier && !snapshot.loaded && generationAtLoad !== streamNow?.startedAt
+        if (decision === 'retry' || missingInitialPage) store.set(agentMessageRefreshAtom, prev => new Map(prev).set(entry.scope.sessionId, (prev.get(entry.scope.sessionId) ?? 0) + 1))
         return false
       }
       let normalized = normalizeAgentHistoryResult(value, cursor, entry.kind === 'legacy' ? options.legacyHasMore?.(entry.scope.sessionId) : undefined)

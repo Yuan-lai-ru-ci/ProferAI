@@ -10,6 +10,7 @@
  */
 
 import { appendFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
 
 export const STARTUP_PROBE_ENV = 'PROFER_STARTUP_PROBE_FILE'
 
@@ -60,6 +61,14 @@ export function writeStartupProbe(
     if (options.append) options.append(file, line)
     else appendFileSync(file, line, 'utf8')
     lastProbeWrittenAtMs = nowMs
+    // 文件保留为有序的诊断记录。独立通知只负责唤醒，乱序或重复都不会丢阶段。
+    const channel = process.env.PROFER_STARTUP_PROBE_SOCKET
+    if (!options.append && channel) {
+      const socket = createConnection(channel)
+      socket.on('error', () => socket.destroy())
+      socket.end(`${process.pid}\n`)
+      socket.unref()
+    }
   } catch {
     /* 写不进去就算了 */
   }

@@ -24,7 +24,7 @@ describe('远程内核设置', () => {
     const markup = render({ targets: [] })
     expect(markup).toContain('使用地址 + Token')
     expect(markup).not.toContain('暂无已保存设备')
-    expect(markup).toContain('桌面直接运行')
+    expect(markup).toContain('设备与授权')
     expect(markup).not.toContain('重试连接')
   })
 
@@ -38,11 +38,11 @@ describe('远程内核设置', () => {
     expect(markup).toMatch(/<button[^>]+disabled=""[^>]*title="请先选择其他线路"[^>]*>移除线路/)
   })
 
-  test('当前连接在保存列表之前，低频线路管理默认收起', () => {
+  test('统一入口保留当前设备标记，不再重复切换器，线路管理默认收起', () => {
     const markup = render({ currentId: 'remote', targets: [{ ...remote, status: 'connected', latencyMs: 24 }] })
-    expect(markup.indexOf('当前使用：')).toBeLessThan(markup.indexOf('已保存设备'))
+    expect(markup).not.toContain('当前使用：')
     expect(markup).toContain('aria-label="Ubuntu"')
-    expect(markup.match(/data-core-system="ubuntu"/g)).toHaveLength(2)
+    expect(markup.match(/data-core-system="ubuntu"/g)).toHaveLength(1)
     expect(markup).toContain('当前使用中')
     expect(markup).toContain('管理设备 · 2 条线路')
     expect(markup).not.toContain('<details open=')
@@ -62,11 +62,11 @@ describe('远程内核设置', () => {
     expect(offline).toContain('重试连接')
   })
 
-  test('当前已断开时允许重试，必须先切回本机才能移除连接', () => {
+  test('切换与重试归环境列表，必须先切回本机才能移除连接', () => {
     const markup = render({ currentId: 'remote' })
     expect(markup).toContain('未连接')
-    expect(markup).toContain('重试连接')
-    expect(markup).toContain('使用本机')
+    expect(markup).not.toContain('重试连接')
+    expect(markup).not.toContain('使用本机')
     expect(markup).toMatch(/<button[^>]+disabled=""[^>]*title="请先切回本机"[^>]*>移除连接/)
   })
 

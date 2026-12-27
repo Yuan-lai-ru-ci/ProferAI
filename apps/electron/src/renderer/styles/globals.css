@@ -4,7 +4,8 @@
 
 /* ===== 全局字体与渲染优化 =====
  * 优先 Inter Variable（自托管，见 main.tsx 引入） → SF Pro Text（macOS 系统） → system-ui；
- * 数字使用 tabular-nums，配合 cv11/ss01/ss03 让字形接近 Vercel / Linear 的现代感。
+ * 配合 cv11/ss01/ss03 让字形接近 Vercel / Linear 的现代感；等宽数字（tnum）按需由
+ * tabular-nums 类启用，避免正文中夹杂数字时宽度显得僵硬。
  * 基准字重取 400：450 会让中文命中 PingFang Medium(500)，界面与正文整体偏重。
  */
 :root {
@@ -13,7 +14,7 @@
     'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei',
     system-ui, sans-serif;
   font-weight: 400;
-  font-feature-settings: 'cv11', 'ss01', 'ss03', 'tnum';
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -180,11 +181,11 @@
     --workspace-canvas: var(--sunken-surface);
     --panel-surface: var(--raised-surface);
     --panel-border: var(--surface-border);
-    --success: 142 71% 45%;
+    --success: 142 72% 29%;
     --success-foreground: 0 0% 100%;
     --warning: 38 92% 50%;
     --warning-foreground: 26 83% 14%;
-    --info: 217 91% 60%;
+    --info: 217 85% 44%;
     --info-foreground: 0 0% 100%;
     /* 图表系列色（数据可视化共用）：白底上取偏低明度，保证与背景对比度。 */
     --chart-1: 200 66% 44%;
@@ -198,72 +199,72 @@
   }
 
   .dark {
-    --background: 0 0% 7%;                /* 统一背景色 zinc-900 */
-    --foreground: 0 0% 98%;
-    --muted: 0 0% 14.9%;
-    --muted-foreground: 0 0% 63.9%;
-    --border: 0 0% 14.9%;
-    --input: 0 0% 14.9%;
-    --ring: 0 0% 83.1%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 0 0% 9%;
-    --secondary: 0 0% 14.9%;
-    --secondary-foreground: 0 0% 98%;
-    --accent: 0 0% 40%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 55% 45%;
+    --background: 204 10% 11.5%;          /* 深色基准画布（不再是 flat 7% 死黑） */
+    --foreground: 42 14% 91%;             /* 温润纸白墨色 */
+    --muted: 204 8% 17%;
+    --muted-foreground: 204 7% 64%;
+    --border: 204 9% 22%;
+    --input: 204 9% 22%;
+    --ring: 193 42% 58%;
+    --primary: 193 42% 58%;
+    --primary-foreground: 204 20% 9%;
+    --secondary: 204 8% 17%;
+    --secondary-foreground: 42 14% 91%;
+    --accent: 204 9% 20%;
+    --accent-foreground: 42 14% 93%;
+    --destructive: 0 58% 48%;
     --destructive-foreground: 0 0% 98%;
-    --stop-hover-bg: hsl(0, 40%, 18%);
-    --card: 0 0% 7%;                      /* 卡片背景 = 背景色 */
-    --card-foreground: 0 0% 98%;
-    --popover: 0 0% 7%;                   /* 弹出层 = 背景色 */
-    --popover-foreground: 0 0% 98%;
-    --dialog: 0 0% 12%;                   /* 设置弹窗：比背景更亮，悬浮感 */
-    --dialog-foreground: 0 0% 98%;
-    --content-area: 0 0% 7%;              /* 主内容区域背景 zinc-900 */
-    --sidebar-surface: 0 0% 7%;
-    --tabbar-surface: 0 0% 7%;
-    --input-surface: 0 0% 7%;
-    --tab-surface: 0 0% 7%;
+    --stop-hover-bg: hsl(0, 40%, 19%);
+    --card: 204 9% 15.5%;                 /* 卡片浮于画布之上 */
+    --card-foreground: 42 14% 91%;
+    --popover: 204 9% 15.5%;              /* 弹出层 */
+    --popover-foreground: 42 14% 91%;
+    --dialog: 204 9% 17%;                 /* 设置弹窗：最高层浮面 */
+    --dialog-foreground: 42 14% 91%;
+    --content-area: 204 10% 12%;          /* 主内容区域画布 */
+    --sidebar-surface: 204 9% 10.5%;
+    --tabbar-surface: 204 9% 8.5%;
+    --input-surface: 204 9% 15.5%;
+    --tab-surface: 204 9% 15.5%;
     /* 毛玻璃 Tooltip：深色半透明背景 + 白色文字 */
-    --tooltip: 0 0% 20%;
-    --tooltip-foreground: 0 0% 98%;
-    --tooltip-muted: 0 0% 70%;
-    /* 代码块背景 */
-    --code-bg: 210 13% 12%;                   /* #1e2228 */
+    --tooltip: 204 10% 21%;
+    --tooltip-foreground: 42 14% 94%;
+    --tooltip-muted: 204 8% 72%;
+    /* 代码块背景：比主画布深一档，保持层次 */
+    --code-bg: 206 14% 9%;
     /* 虚线边框色（新会话按钮、搜索按钮） */
-    --dashed-border: 0 0% 98% / 0.25;
-    --dashed-border-hover: 0 0% 98% / 0.40;
+    --dashed-border: 42 14% 91% / 0.22;
+    --dashed-border-hover: 193 42% 58% / 0.55;
 
-    /* Skin Surface Contract v2：深色默认值必须让框架、浮层、内容与状态表面可辨。 */
-    --shell-surface: 0 0% 7%;
-    --raised-surface: 0 0% 10.5%;
-    --sunken-surface: 0 0% 5.5%;
-    --surface-border: 0 0% 18%;
-    --surface-border-strong: 0 0% 30%;
-    --input-hover: 0 0% 17%;
-    --control-surface: 0 0% 14.9%;
-    --control-hover: 0 0% 21%;
-    --selected-surface: 0 0% 24%;
-    --selected-foreground: 0 0% 98%;
-    --focus-ring: 0 0% 83.1%;
-    --overlay: 0 0% 0%;
-    --overlay-foreground: 0 0% 98%;
-    --message-surface: 0 0% 9.5%;
-    --message-user-surface: 0 0% 14.9%;
-    --code-fg: 0 0% 92%;
-    --blockquote-surface: 0 0% 12%;
-    --table-header-surface: 0 0% 12%;
-    --diff-addition-bg: 142 65% 45% / 0.18;
-    --diff-addition-fg: 142 60% 75%;
-    --diff-deletion-bg: 0 70% 52% / 0.20;
-    --diff-deletion-fg: 0 80% 78%;
-    --browser-host-surface: 0 0% 7%;
-    --success: 142 65% 45%;
+    /* Skin Surface Contract v2：深色五级明度让框架、浮层、内容与状态表面清晰可辨。 */
+    --shell-surface: 204 10% 6%;
+    --raised-surface: 204 9% 15.5%;
+    --sunken-surface: 204 11% 8.5%;
+    --surface-border: 204 9% 22%;
+    --surface-border-strong: 204 9% 32%;
+    --input-hover: 204 9% 18.5%;
+    --control-surface: 204 9% 16.5%;
+    --control-hover: 204 9% 22%;
+    --selected-surface: 193 26% 20%;
+    --selected-foreground: 193 45% 84%;
+    --focus-ring: 193 42% 58%;
+    --overlay: 204 20% 4%;
+    --overlay-foreground: 42 14% 96%;
+    --message-surface: 204 10% 12%;
+    --message-user-surface: 204 9% 16.8%;
+    --code-fg: 42 10% 90%;
+    --blockquote-surface: 204 9% 15%;
+    --table-header-surface: 204 9% 16%;
+    --diff-addition-bg: 142 55% 45% / 0.16;
+    --diff-addition-fg: 142 56% 74%;
+    --diff-deletion-bg: 0 65% 52% / 0.18;
+    --diff-deletion-fg: 0 76% 78%;
+    --browser-host-surface: 204 10% 12%;
+    --success: 142 56% 31%;
     --success-foreground: 0 0% 100%;
-    --warning: 38 92% 50%;
+    --warning: 38 88% 52%;
     --warning-foreground: 26 83% 14%;
-    --info: 217 91% 60%;
+    --info: 212 72% 48%;
     --info-foreground: 0 0% 100%;
     /* 图表系列色：深底上抬高明度，避免系列之间互相糊在一起。 */
     --chart-1: 200 70% 62%;
@@ -427,46 +428,48 @@
     --dashed-border-hover: 210 28% 48% / 0.55;
   }
 
-  /* ===== 森系色系 ===== */
+  /* ===== 构成主义色系 ===== */
 
-  /* 森息晨光（浅色） - 自然绿调，清新明亮 */
-  .theme-forest-light {
-    --background: 140 25% 95%;            /* #eff5f1 背景 */
-    --foreground: 150 25% 15%;            /* #1d3026 前景文字 */
-    --content-area: 140 20% 97%;          /* #f6f9f7 内容区域 */
-    --sidebar-surface: 140 25% 95%;
-    --tabbar-surface: 140 25% 95%;
-    --input-surface: 60 14.3% 98.6%;
-    --tab-surface: 140 20% 97%;
-    --muted: 140 15% 90%;                 /* #e2e9e4 次要背景 */
-    --muted-foreground: 145 10% 45%;      /* #677e71 次要文字 */
-    --border: 140 15% 82%;                /* #cad8cf 边框 */
-    --primary: 150 35% 38%;               /* #3f8361 主色 */
-    --primary-foreground: 0 0% 100%;      /* #ffffff 主色前景 */
-    --secondary: 140 15% 92%;             /* #e8eeea 二级背景 */
-    --secondary-foreground: 150 20% 20%;  /* #293d33 二级前景 */
-    --accent: 145 20% 88%;                /* #dae7df 强调背景 */
-    --accent-foreground: 150 30% 30%;     /* #36634d 强调文字 */
-    --ring: 150 35% 38%;                  /* #3f8361 聚焦环 */
-    --card: 140 20% 97%;                  /* #f6f9f7 卡片背景 */
-    --card-foreground: 150 25% 15%;       /* #1d3026 卡片前景 */
-    --input: 140 18% 92%;                 /* #e7eee9 输入框背景 */
-    --popover: 140 18% 98%;               /* #f9fbfa 弹出层 */
-    --popover-foreground: 150 25% 15%;    /* #1d3026 弹出前景 */
-    --dialog: 140 15% 96%;                /* #f3f6f4 弹窗背景 */
-    --dialog-foreground: 150 25% 15%;     /* #1d3026 弹窗前景 */
-    --destructive: 0 72% 51%;             /* #dc2828 危险色 */
-    --destructive-foreground: 0 0% 100%;  /* #ffffff 危险前景 */
-    --stop-hover-bg: hsla(0, 70%, 50%, 0.12);
-    --tooltip: 150 20% 18%;               /* #25372e Tooltip */
-    --tooltip-foreground: 0 0% 98%;       /* #fafafa Tooltip前景 */
-    --tooltip-muted: 140 10% 60%;         /* #8fa396 Tooltip弱 */
-    /* 代码块背景 - 森林绿调 */
-    --code-bg: 150 35% 12%;               /* #142820 深森绿 */
+  /* 红黑报刊（浅色） - 构成主义先锋纸面 */
+  .theme-construct-light {
+    --background: 40 31% 84%;             /* #e3daca 外壳旧新闻纸 */
+    --foreground: 40 8% 8%;               /* #161513 碳黑油墨 */
+    --content-area: 41 44% 92%;           /* #f4eee2 主内容纸面 */
+    --sidebar-surface: 39 36% 88%;        /* #ebe4d5 侧边栏 */
+    --tabbar-surface: 39 36% 88%;         /* #ebe4d5 顶栏 */
+    --input-surface: 42 54% 95%;          /* #f9f5eb 输入纸页 */
+    --tab-surface: 41 44% 92%;            /* #f4eee2 标签页表面 */
+    --muted: 39 28% 82%;                  /* #ded5c4 次要底纹 */
+    --muted-foreground: 37 12% 31%;       /* #595146 暖炭副墨 */
+    --border: 38 16% 62%;                 /* #aea28f 制图细线 */
+    --primary: 4 74% 43%;                 /* #bf271d 信号朱红 */
+    --primary-foreground: 41 58% 95%;     /* #faf5eb 报刊纸白 */
+    --secondary: 40 32% 87%;              /* #e8e1d3 二级表面 */
+    --secondary-foreground: 40 8% 8%;     /* #161513 碳黑 */
+    --accent: 39 30% 82%;                 /* #e0d6c2 悬停底纹 */
+    --accent-foreground: 40 8% 8%;        /* #161513 碳黑 */
+    --ring: 4 74% 43%;                    /* #bf271d 聚焦环 */
+    --card: 42 54% 95%;                   /* #f9f5eb 卡片纸页 */
+    --card-foreground: 40 8% 8%;          /* #161513 碳黑 */
+    --input: 38 16% 62%;                  /* #aea28f 输入框描边 */
+    --popover: 42 54% 95%;                /* #f9f5eb 弹出层 */
+    --popover-foreground: 40 8% 8%;       /* #161513 碳黑 */
+    --dialog: 41 44% 93%;                 /* #f5f0e5 弹窗 */
+    --dialog-foreground: 40 8% 8%;        /* #161513 碳黑 */
+    --destructive: 352 62% 33%;           /* #88202e 深褐crimson */
+    --destructive-foreground: 41 58% 95%; /* #faf5eb 报刊纸白 */
+    --stop-hover-bg: hsl(352 62% 33% / 0.14);
+    --tooltip: 40 8% 8%;                  /* #161513 墨黑 Tooltip */
+    --tooltip-foreground: 41 58% 95%;     /* #faf5eb 纸白字 */
+    --tooltip-muted: 39 14% 68%;          /* 弱化注释字 */
+    /* 代码块：深碳黑印版底 */
+    --code-bg: 40 8% 9%;                  /* #191815 */
     /* 虚线边框色 */
-    --dashed-border: 150 35% 38% / 0.35;
-    --dashed-border-hover: 150 35% 38% / 0.50;
+    --dashed-border: 40 8% 8% / 0.48;
+    --dashed-border-hover: 4 74% 43% / 0.85;
   }
+
+  /* ===== 森系色系 ===== */
 
   /* 森息夜语（深色）— "雾林清晨"
    * 同样的"调灰"策略：背景饱和度 14-20% → 8-12%，逃出"发霉薄荷"区；
@@ -843,27 +846,10 @@ body.profer-js-window-drag .titlebar-drag-region {
   }
 }
 
-/* 深色特殊主题 dialog 光晕效果 */
-.theme-ocean-dark [data-radix-dialog-content],
-.theme-forest-dark [data-radix-dialog-content],
-.theme-slate-dark [data-radix-dialog-content] {
-  box-shadow:
-    0 0 40px 8px rgba(255, 255, 255, 0.06),
-    0 25px 50px -12px rgba(0, 0, 0, 0.5);
-}
-
-/* CRT 终端：暖磷光微光弹窗 */
-.theme-terminal-dark [data-radix-dialog-content] {
-  box-shadow:
-    0 0 40px 8px hsl(var(--primary) / 0.06),
-    0 0 80px 4px hsl(var(--primary) / 0.03),
-    0 25px 50px -12px rgba(0, 0, 0, 0.5);
-}
-
 /* 特殊主题外层缝隙背景色覆盖 */
 .theme-ocean-light .shell-bg { background: linear-gradient(135deg, hsl(205 35% 88%) 0%, hsl(205 30% 91%) 100%); }
 .theme-ocean-dark .shell-bg  { background: linear-gradient(135deg, hsl(210 14% 5%) 0%, hsl(210 12% 7%) 100%); }
-.theme-forest-light .shell-bg { background: linear-gradient(135deg, hsl(140 15% 90%) 0%, hsl(140 15% 92%) 100%); }
+.theme-construct-light .shell-bg { background: linear-gradient(135deg, hsl(40 31% 84%) 0%, hsl(39 28% 81%) 100%); }
 .theme-forest-dark .shell-bg { background: linear-gradient(135deg, hsl(150 10% 5%) 0%, hsl(150 10% 7%) 100%); }
 .theme-slate-light .shell-bg { background: linear-gradient(135deg, hsl(40 6% 84%) 0%, hsl(40 6% 86%) 100%); }
 .theme-slate-dark .shell-bg  { background: linear-gradient(135deg, hsl(270 10% 7%) 0%, hsl(260 8% 9%) 100%); }
@@ -888,13 +874,13 @@ body.profer-js-window-drag .titlebar-drag-region {
   color: #ffffff !important;
 }
 
-/* 森息晨光主题 */
-.theme-forest-light .mode-slider {
-  background: hsl(150 35% 38%) !important;  /* #3f8361 主色 */
-  box-shadow: 0 2px 4px rgba(63, 131, 97, 0.3);
+/* 红黑报刊主题 */
+.theme-construct-light .mode-slider {
+  background: hsl(4 74% 43%) !important;  /* #bf271d 信号朱红 */
+  box-shadow: 1.5px 1.5px 0 0 hsl(40 8% 8%);
 }
-.theme-forest-light .mode-btn-selected {
-  color: #ffffff !important;
+.theme-construct-light .mode-btn-selected {
+  color: hsl(41 58% 95%) !important;
 }
 
 /* 森息夜语：mode-slider 雾绿灰（饱和度 55→18，逃出 muddy 区） */
@@ -954,17 +940,18 @@ body.profer-js-window-drag .titlebar-drag-region {
   color: hsl(210 35% 70%) !important;
 }
 
-/* ===== 森系主题：会话/工作区选中状态 ===== */
-/* 森息晨光：浅绿背景 + 深绿文字 */
-.theme-forest-light .session-item-selected,
-.theme-forest-light .workspace-item-selected,
-.theme-forest-light .tab-item-selected {
-  background: hsl(145 25% 82%) !important;  /* 浅绿色背景 */
-  color: hsl(150 35% 25%) !important;       /* 深绿色文字 */
+/* ===== 构成主义 / 森系主题：会话/工作区选中状态 ===== */
+/* 红黑报刊：黑底纸白字 + 朱红左侧标尺 */
+.theme-construct-light .session-item-selected,
+.theme-construct-light .workspace-item-selected,
+.theme-construct-light .tab-item-selected {
+  background: hsl(40 8% 8%) !important;
+  color: hsl(41 58% 95%) !important;
+  box-shadow: inset 3px 0 0 0 hsl(4 74% 43%) !important;
 }
-.theme-forest-light .session-item-selected *,
-.theme-forest-light .workspace-item-selected *,
-.theme-forest-light .tab-item-selected * {
+.theme-construct-light .session-item-selected *,
+.theme-construct-light .workspace-item-selected *,
+.theme-construct-light .tab-item-selected * {
   color: inherit !important;
 }
 
@@ -1145,9 +1132,9 @@ body.profer-js-window-drag .titlebar-drag-region {
 .theme-ocean-dark .workspace-badge {
   color: hsl(210 35% 70%);
 }
-/* 森息晨光 */
-.theme-forest-light .workspace-badge {
-  color: hsl(150 35% 25%);
+/* 红黑报刊 */
+.theme-construct-light .workspace-badge {
+  color: hsl(40 8% 8%);
 }
 /* 森息夜语 */
 .theme-forest-dark .workspace-badge {
@@ -1197,21 +1184,50 @@ body.profer-js-window-drag .titlebar-drag-region {
   background: var(--page-edge);
 }
 
-/* 默认浅色：纸面承载阅读，白色只用于可操作的前景；导航比纸面低一档。 */
+/* 默认浅色（统一暖纸 + 青蓝）：纸面承载阅读，暖白只用于可操作前景，导航比纸面低一档。 */
 :root:not(.dark, [class*="skin-"], [class*="theme-"]) {
+  --background: 48 18% 96%;
   --foreground: 200 11% 16%;
+  --muted: 48 11% 92%;
   --muted-foreground: 192 6% 37%;
+  --border: 60 4% 80%;
+  --input: 60 4% 80%;
   --primary: 193 45% 29%;
   --primary-foreground: 0 0% 100%;
+  --secondary: 48 11% 92%;
+  --secondary-foreground: 200 11% 16%;
+  --accent: 48 12% 90%;
+  --accent-foreground: 200 11% 16%;
+  --card: 48 25% 99%;
+  --card-foreground: 200 11% 16%;
+  --popover: 48 25% 99%;
+  --popover-foreground: 200 11% 16%;
+  --dialog: 48 25% 99%;
+  --dialog-foreground: 200 11% 16%;
   --focus-ring: var(--primary);
   --ring: var(--primary);
   --shell-surface: 48 6% 86%;
+  --raised-surface: 48 25% 99%;
+  --sunken-surface: 48 11% 92%;
   --sidebar-surface: 48 10% 93%;
   --tabbar-surface: 48 8% 90%;
+  --tab-surface: 48 25% 99%;
   --content-area: 48 18% 96%;
   --message-surface: var(--content-area);
+  --message-user-surface: 48 11% 92%;
+  --blockquote-surface: 48 11% 92%;
+  --table-header-surface: 48 11% 92%;
+  --browser-host-surface: var(--content-area);
   --input-surface: var(--raised-surface);
+  --input-hover: 48 14% 94%;
+  --control-surface: var(--raised-surface);
+  --control-hover: 48 12% 92%;
+  --selected-surface: 193 30% 90%;
+  --selected-foreground: 193 45% 22%;
   --surface-border: 60 4% 80%;
+  --surface-border-strong: 60 4% 70%;
+  --dashed-border: 193 25% 29% / 0.35;
+  --dashed-border-hover: 193 35% 29% / 0.55;
   --composer-elevation: 0 2px 3px -1px hsl(var(--foreground) / 0.06), 0 9px 22px -8px hsl(var(--foreground) / 0.12);
 
   & .topbar-editorial.tabbar-bg {
@@ -1227,6 +1243,35 @@ body.profer-js-window-drag .titlebar-drag-region {
   }
   & :is(.session-item-selected, .agent-session-item-active) {
     background-color: hsl(var(--primary) / 0.11);
+  }
+  & .message-content .prose {
+    --tw-prose-body: hsl(var(--foreground));
+    --tw-prose-counters: hsl(var(--primary));
+  }
+  & .message-header-model { color: hsl(var(--foreground)); }
+  & .message-time { color: hsl(var(--muted-foreground)); }
+}
+
+/* 默认深色（暖墨石墨 + 海雾青蓝）：与暖纸浅色同源的五级明度体系。 */
+:root.dark:not([class*="skin-"], [class*="theme-"]) {
+  --composer-elevation:
+    0 2px 6px -1px rgb(0 0 0 / 0.36),
+    0 12px 28px -8px rgb(0 0 0 / 0.50),
+    inset 0 1px 0 0 hsl(42 20% 95% / 0.055);
+
+  & .topbar-editorial.tabbar-bg {
+    --page-edge: hsl(var(--surface-border));
+    --tab-label-muted: 0.64;
+    background-color: hsl(var(--tabbar-surface));
+  }
+  & [data-profer-sidebar] {
+    --muted: 204 8% 15.5%;
+  }
+  & :is(.mode-btn-selected, .session-item-selected, .agent-session-item-active) {
+    color: hsl(var(--selected-foreground));
+  }
+  & :is(.session-item-selected, .agent-session-item-active) {
+    background-color: hsl(var(--primary) / 0.16);
   }
   & .message-content .prose {
     --tw-prose-body: hsl(var(--foreground));
@@ -1328,7 +1373,7 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 .topbar-editorial .topbar-tab-active {
   z-index: 1;
   color: hsl(var(--foreground));
-  -webkit-text-stroke: 0.15px;
+  font-weight: 500;
 }
 
 /* 右栏按钮本身承担 scrollIntoView，滚到边缘时仍需露出反向圆角。 */
@@ -1561,28 +1606,6 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   }
 }
 
-.app-tab-active {
-  position: relative;
-  z-index: 1;
-  background-color: hsl(var(--tab-active-surface));
-  box-shadow: var(--shadow-tab);
-}
-
-.app-tab-inactive {
-  border-color: transparent;
-  background-color: transparent;
-}
-
-.app-tab-inactive:hover {
-  background-color: hsl(var(--tab-active-surface) / 0.55);
-}
-
-.app-tab-active:focus-visible,
-.app-tab-inactive:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: -2px;
-}
-
 /* 输入模式容器可先挂载资料引用、附件等辅助区；不能再以 first-child 推断输入框。 */
 .agent-input-surface {
   background-color: hsl(var(--input-surface)) !important;
@@ -1646,46 +1669,36 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow: inset 0 -1px 0 0 hsl(var(--border) / 0.6);
 }
 
-/* 浏览器工作区里的托管标签保留独立的浮起表面。 */
-.managed-browser-tab-active {
-  background-color: hsl(var(--tab-active-surface));
-  color: hsl(var(--foreground));
-  box-shadow: var(--shadow-tab);
-}
-.managed-browser-tab-active [role="button"] {
-  color: hsl(var(--foreground));
-}
-.managed-browser-tab-inactive {
-  color: hsl(var(--muted-foreground));
-}
-.managed-browser-tab-inactive:hover {
-  background-color: hsl(var(--tab-active-surface) / 0.55);
-  color: hsl(var(--foreground));
-}
-.managed-browser-tab-active:focus-visible,
-.managed-browser-tab-inactive:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: -2px;
-}
-
-/* 经典深色和自定义皮肤保留原有叠色；默认浅色使用不透明的输入表面。 */
+/* 经典深色和自定义皮肤保留原有叠色；默认浅色与深色均使用不透明输入表面与一致抬升阴影。 */
 .ui-classic:where(.dark, [class*="skin-"], [class*="theme-"]) .agent-input-surface {
   background-color: hsl(var(--background) / 0.7) !important;
 }
 
-:root:not(.dark, [class*="skin-"], [class*="theme-"]) .agent-input-surface {
-  &:not(.plan-mode-border, .border-dashed) {
+:root:not([class*="skin-"], [class*="theme-"]) .agent-input-surface {
+  &:not(.plan-mode-border, .agent-input-dragover) {
     border-color: hsl(var(--surface-border));
     box-shadow: var(--composer-elevation);
   }
-  &:not(.plan-mode-border, .border-dashed):focus-within {
+  &:not(.plan-mode-border, .agent-input-dragover):focus-within {
     border-color: hsl(var(--focus-ring) / 0.58);
-    box-shadow: 0 0 0 2px hsl(var(--focus-ring) / 0.09), var(--composer-elevation);
+    box-shadow: 0 0 0 3px hsl(var(--focus-ring) / 0.11), var(--composer-elevation);
   }
   & .ProseMirror p.is-editor-empty:first-child::before {
     color: hsl(var(--muted-foreground));
-    opacity: 1;
+    opacity: 0.85;
   }
+}
+
+/* 拖放态用内嵌伪元素描边表达，避免边框从 1px 跳到 2px 造成输入区布局抖动。 */
+.agent-input-dragover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px dashed hsl(var(--primary) / 0.72);
+  background-color: hsl(var(--primary) / 0.055);
+  pointer-events: none;
+  z-index: 20;
 }
 
 /* 云朵舞者：经典界面下输入框改用更浅的专用输入表面，避免暖灰叠色后发粉。 */
@@ -2263,6 +2276,27 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   content: none;
 }
 
+/* ===== 通用主题化 prose 变量（替代硬编码灰阶的 dark:prose-invert） ===== */
+.prose-theme,
+.message-content .prose {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-lead: hsl(var(--muted-foreground));
+  --tw-prose-links: hsl(var(--primary));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground) / 0.75);
+  --tw-prose-hr: hsl(var(--surface-border));
+  --tw-prose-quotes: hsl(var(--foreground) / 0.88);
+  --tw-prose-quote-borders: hsl(var(--primary) / 0.55);
+  --tw-prose-captions: hsl(var(--muted-foreground));
+  --tw-prose-code: hsl(var(--foreground));
+  --tw-prose-pre-code: hsl(var(--code-fg));
+  --tw-prose-pre-bg: hsl(var(--code-bg));
+  --tw-prose-th-borders: hsl(var(--surface-border));
+  --tw-prose-td-borders: hsl(var(--surface-border) / 0.7);
+}
+
 /* ===== 对话正文排版：以字号与留白建立层级，整体字重偏轻 =====
  * Tailwind Typography 默认 strong 600、h1 800/h2 700/h3 600，叠在中文上会命中
  * PingFang Semibold/Bold，正文再被根字重抬到 Medium；对话区因此显得厚重。
@@ -2286,13 +2320,19 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   font-weight: 500;
 }
 .message-content .prose code {
-  font-weight: 450;
+  font-weight: 400;
 }
 .message-content .prose :is(thead th, dt) {
   font-weight: 500;
 }
 .message-content .prose a {
-  font-weight: 450;
+  font-weight: 400;
+  text-decoration-color: hsl(var(--primary) / 0.36);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease, color 140ms ease;
+}
+.message-content .prose a:hover {
+  text-decoration-color: hsl(var(--primary));
 }
 .message-content .prose blockquote {
   font-weight: 400;
@@ -2879,14 +2919,14 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 /* 扫描线 — body::before 全屏 overlay
  * 1px 周期紧密排布 + 磷光暖色调暗线（非纯黑），纹理感远强于 2px 稀疏版；
  * 不透明度提到 0.18，颜色收敛后扫描线做纹理主力。
- * z-index: 100 高于主 UI 区（侧边栏 z-[60]），低于 portal 弹窗（z-[9999]），
- * 让 DropdownMenu/ContextMenu/Dialog 内部文字保持清晰可读。
+ * z-index: 95 高于主 UI 区与 webview（侧边栏 z-[70]、webview 71、分隔条 z-[90]），
+ * 低于所有弹窗/Popover（z-[100] 及以上），避免 Dialog/DropdownMenu 被扫描线和暗角压住。
  */
 .theme-terminal-dark body::before {
   content: '';
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 95;
   pointer-events: none;
   background-image: repeating-linear-gradient(
     0deg,
@@ -2908,7 +2948,7 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   content: '';
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 95;
   pointer-events: none;
   background: radial-gradient(
     ellipse at center,
@@ -3088,6 +3128,24 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   box-shadow: inset 0 0 0 2px hsl(var(--ring)) !important;
 }
 
+/* 主执行按钮（发送 / 停止）独立于左侧 ghost 工具图标，顺应 24px 输入框外弧使用正圆形态；
+ * 仅作用于带 data-composer-primary-action 的按钮，不影响工具栏内其他按钮与键盘导航测试契约。 */
+[data-profer-navigation-region="toolbar"] button[data-composer-primary-action="true"] {
+  border-radius: 9999px !important;
+  transition-property: transform, background-color, border-color, color, box-shadow !important;
+}
+
+[data-profer-navigation-region="toolbar"] button[data-composer-primary-action="true"]:focus-visible {
+  outline: none !important;
+  border-radius: 9999px !important;
+  box-shadow: 0 0 0 2px hsl(var(--input-surface)), 0 0 0 4px hsl(var(--ring) / 0.72) !important;
+}
+
+:is(.theme-terminal-dark, .skin-terminal-dark) [data-profer-navigation-region="toolbar"] button[data-composer-primary-action="true"],
+:is(.theme-terminal-dark, .skin-terminal-dark) [data-profer-navigation-region="toolbar"] button[data-composer-primary-action="true"]:focus-visible {
+  border-radius: 0 !important;
+}
+
 /* 对话编辑器覆盖整个输入面板，焦点态只保留边框反馈；背景染色会被误认为禁用遮罩。 */
 [data-profer-navigation-region="conversation"] .ProseMirror:focus-visible {
   background-color: transparent;
@@ -3126,7 +3184,8 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 }
 
 /* 用户消息内容：去掉气泡背景和圆角，纯文字 */
-.theme-terminal-dark .is-user [class*="bg-primary/10"] {
+.theme-terminal-dark .is-user [class*="bg-primary/10"],
+.theme-terminal-dark .is-user [class*="bg-message-user"] {
   background: transparent !important;
   border-radius: 0 !important;
   padding: 0 !important;
@@ -3382,7 +3441,7 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   border-radius: 10px;
   background-color: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
-  box-shadow: 0 12px 32px rgba(17, 24, 39, 0.16);
+  box-shadow: var(--shadow-lg);
   font-size: 13px;
   line-height: 1.6;
   pointer-events: none;
@@ -3497,7 +3556,7 @@ button[data-right-tab-id][data-tab-dragging='true'] {
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.16);
+  box-shadow: var(--shadow-xs);
 }
 
 ::highlight(profer-quote-source) {
@@ -3506,6 +3565,16 @@ button[data-right-tab-id][data-tab-dragging='true'] {
 }
 
 
+
+/* ===== 主题/皮肤原子切换帧 =====
+ * 仅在同步替换 skin-css 与 html classList 的 1–2 帧内挂载（避开 theme-/skin- 前缀防止误中皮肤选择器），
+ * 防止颜色、边框、圆角在不同 transition 进度下拼出半黑半白撕裂画面。 */
+html.profer-switching-theme,
+html.profer-switching-theme *,
+html.profer-switching-theme *::before,
+html.profer-switching-theme *::after {
+  transition: none !important;
+}
 
 /* ===== 模态变暗：画在对话框自身的扩散阴影里，不再用独立的整屏遮罩层 =====
  * 独立的 fixed 遮罩层在 macOS + 高刷新率外接屏上滚动时会偶发整层漏画一帧：
@@ -3576,5 +3645,26 @@ button[data-right-tab-id][data-tab-dragging='true'] {
     flex-shrink: 0;
     border-bottom-width: 0;
     border-right-width: 1px;
+  }
+}
+
+/* 减少动态效果：补齐此前漏覆盖的自定义动画类与 Tailwind/Radix 过渡动画。 */
+@media (prefers-reduced-motion: reduce) {
+  .spinner-cube,
+  .file-browser-row-flash,
+  .session-minimap-popover-enter,
+  .session-minimap-popover-exit,
+  .session-minimap-content-enter,
+  .animate-workspace-highlight,
+  .animate-branch-tree-panel-in,
+  .animate-pulse,
+  .animate-bounce,
+  .animate-ping {
+    animation: none !important;
+  }
+  .animate-in,
+  .animate-out {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

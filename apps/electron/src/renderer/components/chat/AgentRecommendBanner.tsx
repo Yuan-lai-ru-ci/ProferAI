@@ -54,7 +54,8 @@ export function AgentRecommendBanner(): React.ReactElement | null {
     const agentChannelId = store.get(agentChannelIdAtom) ?? undefined
 
     // 保存推荐数据后立即清除，避免模式切换时 ChatView 副作用
-    const { conversationId, suggestedPrompt } = recommendation
+    const savedRecommendation = recommendation
+    const { conversationId, suggestedPrompt } = savedRecommendation
     setRecommendation(null)
 
     setMigrating(true)
@@ -150,6 +151,7 @@ export function AgentRecommendBanner(): React.ReactElement | null {
           .catch((rollbackError: unknown) => console.warn('[AgentRecommendBanner] 回滚空会话失败:', rollbackError))
       }
       toast.error('切换到 Agent 模式失败')
+      setRecommendation((prev) => prev ?? savedRecommendation)
     } finally {
       setMigrating(false)
     }

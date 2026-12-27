@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createStore } from 'jotai'
 import type { CoreMessagePage, CoreMessagePayload, SDKMessage } from '@profer/shared'
 import { coreTargetsAtom } from '../atoms/core-target-atoms'
-import { agentSDKMessagesCacheAtom, agentStreamingStatesAtom, agentPersistenceMapAtom, liveMessagesMapAtom, resolvedBlobMessagesAtom, agentSessionsAtom } from '../atoms/agent-atoms'
+import { agentMessageRefreshAtom, agentSDKMessagesCacheAtom, agentStreamingStatesAtom, agentPersistenceMapAtom, liveMessagesMapAtom, resolvedBlobMessagesAtom, agentSessionsAtom } from '../atoms/agent-atoms'
 import { createAgentHistoryController } from './agent-history-controller'
 import { pendingHistoryEntry, projectedHistoryMessages, type AgentHistoryCacheEntry } from './agent-history-state'
 import { mergeMessagesByUuid } from './agent-message-merge'
@@ -36,6 +36,22 @@ function fixture() {
 }
 
 describe('actual Jotai/controller admission and raw windows', () => {
+  test('窗口刷新时终态回放先于首屏历史返回，拒绝旧快照后主动重读完整历史', async () => {
+    const f = fixture(), c = f.controller
+    try {
+      const initial = c.refresh()
+      f.store.set(agentStreamingStatesAtom, new Map([['s', { running: false, startedAt: 52, content: '', toolActivities: [] }]]))
+      f.reads[0]!.response.resolve(page())
+      await initial
+      expect(c.getSnapshot().loaded).toBeFalse()
+      expect(f.store.get(agentMessageRefreshAtom).get('s')).toBe(1)
+      const retry = c.refresh()
+      f.reads[1]!.response.resolve(page(0, 4, { total: 4, messages: [userMsg('u1'), msg('a1'), userMsg('u2'), msg('a2')], messageIndexes: [0,1,2,3] }))
+      await retry
+      expect(c.getSnapshot().messages).toHaveLength(4)
+      expect(f.store.get(agentMessageRefreshAtom).get('s')).toBe(1)
+    } finally { c.dispose() }
+  })
   test('synchronous target/coreId/generation ABA, workspace change, dispose and clear/reopen reject late callbacks', async () => {
     const f = fixture(); let c = f.controller
     try {

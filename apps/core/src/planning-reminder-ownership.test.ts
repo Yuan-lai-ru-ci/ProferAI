@@ -10,7 +10,7 @@ test('desktop组合Core唯一timer领取提醒，重复tick不重复发布', asy
   writeFileSync(index, JSON.stringify({ version: 4, workspaces: [] }))
   const original = globalThis.setInterval
   const ticks: Array<() => void> = []
-  globalThis.setInterval = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+  globalThis.setInterval = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
     if (delay === 30_000 && typeof callback === 'function') ticks.push(() => callback(...args))
     return original(callback, delay, ...args)
   }) as typeof setInterval

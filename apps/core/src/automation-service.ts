@@ -30,8 +30,9 @@ function assertAutomationEngine(automation: Pick<Automation, 'agentRuntime'>): '
 export class CoreAutomationService {
   readonly manager: AutomationManager
   private runtime?: CoreAgentRuntime
-  private timer?: ReturnType<typeof setInterval>
+  private timer?: ReturnType<typeof setTimeout>
   private stopped = false
+  private recoveryDeferred = false
   private failure?: unknown
   private readonly active = new Map<string, AgentRuntimeRunHandle>()
   private transaction?: CoreAutomationIndex
@@ -47,13 +48,23 @@ export class CoreAutomationService {
       presetReferenceForAutomation: (workspaceId, presetId) => this.resolvePreset({ workspaceId, presetId }).reference,
       assertValidBoundAutomation: automation => { this.validateRoute(this.effectiveRoute(automation)); if (automation.boundSessionId) this.validateSession(automation, this.runtime?.sessions.getMeta(automation.boundSessionId)) },
     })
+    // 节能式时钟只在 changed()/tick 后才重算下一次延迟；直接改 manager 的排期入口也要重新调度。
+    const setNextRunAt = this.manager.setNextRunAt
+    this.manager.setNextRunAt = (id, nextRunAt) => {
+      const before = this.manager.getAutomation(id)?.nextRunAt
+      setNextRunAt(id, nextRunAt)
+      if (before !== nextRunAt) this.scheduleNextTick()
+    }
   }
-  /** 自动到点调度是否开启：embedded 默认关（启动零执行），宿主显式开关可恢复。 */
+  /** 自动到点调度是否开启：embedded 默认关（启动零执行），宿主显式开关可恢复；一次性可编程实例一律关。 */
   private get schedulingEnabled(): boolean {
+    if (this.recoveryDeferred) return false
     return this.config.automationScheduling ?? this.config.profile !== 'embedded'
   }
-  bindRuntime(runtime: CoreAgentRuntime): void {
+  /** `deferRecovery`：一次性可编程实例不挂调度时钟、不改写通知/trigger/镜像状态。 */
+  bindRuntime(runtime: CoreAgentRuntime, options: { deferRecovery?: boolean } = {}): void {
     this.runtime = runtime
+    if (options.deferRecovery) { this.recoveryDeferred = true; return }
     // 重启后无法判断宿主是否已经发送，不能自动重试。
     const outboxIndex = this.store.read()
     runtime.legacyTodoLinks.replace(outboxIndex)
@@ -70,12 +81,47 @@ export class CoreAutomationService {
     if (this.runtime.workspaces.list().some(workspace => workspace.storageMode === 'project') || this.store.read().projectMirrors?.length) this.commit(this.store.read())
     this.retryProjectMirrors()
     if (this.schedulingEnabled) {
-      this.timer = setInterval(() => { try { this.tick() } catch (error) { this.failure ??= error; console.error('[Core Automation] 调度失败，已封锁后续派发：', error) } }, 1000)
-      this.timer.unref?.()
+      this.scheduleNextTick()
     } else {
       // 内嵌桌面 profile：启动零执行——不挂自动时钟，只允许显式手动运行。
       console.info('[Core Automation] 内嵌桌面 profile：自动调度关闭，仅支持手动运行（可设 PROFER_CORE_EMBEDDED_AUTOMATION=1 显式开启）')
     }
+  }
+  private scheduleNextTick(): void {
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    if (this.stopped || this.failure || !this.schedulingEnabled) return
+    let delayMs = 60_000
+    try {
+      const index = this.store.read()
+      const now = this.now()
+      const pendingByAutomation = new Set<string>()
+      let hasQueued = false
+      for (const trigger of index.triggers ?? []) {
+        if (['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status)) {
+          pendingByAutomation.add(trigger.automationId)
+        }
+        if (trigger.status === 'queued' && !this.active.has(trigger.triggerId)) {
+          hasQueued = true
+        }
+      }
+      if (hasQueued) delayMs = Math.min(delayMs, 2_000)
+      if ((index.projectMirrors ?? []).some(state => state.pending)) delayMs = Math.min(delayMs, 15_000)
+      for (const automation of index.automations) {
+        if (!automation.active || pendingByAutomation.has(automation.id)) continue
+        if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
+        const until = Math.max(250, automation.nextRunAt - now)
+        if (until < delayMs) delayMs = until
+      }
+    } catch {
+      delayMs = 5_000
+    }
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      try { this.tick() }
+      catch (error) { this.failure ??= error; console.error('[Core Automation] 调度失败，已封锁后续派发：', error) }
+      finally { this.scheduleNextTick() }
+    }, delayMs)
+    this.timer.unref?.()
   }
   /** 同一command与业务修改同盘提交；响应丢失后的重试不能再创建或手动派发。 */
   command(operationId: string, operation: string, input: Record<string, unknown>): unknown {
@@ -202,22 +248,43 @@ export class CoreAutomationService {
   }
   tick(): void {
     this.assertAvailable()
-    this.retryProjectMirrors()
+    const initial = this.store.read()
+    if ((initial.projectMirrors ?? []).some(state => state.pending)) {
+      this.retryProjectMirrors()
+    }
     const now = this.now()
-    // embedded（且未显式开启调度）不派发到期任务；手动触发在当前 tick 内仍会执行。
-    if (this.schedulingEnabled) {
-      for (const automation of this.manager.listAutomations()) {
-        if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
-        const pending = this.manager.listAutomationTriggers().some(trigger => trigger.automationId === automation.id && ['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status))
-        if (automation.active && automation.nextRunAt <= now && !pending) this.enqueue(automation, automation.nextRunAt, createAutomationTriggerId(automation.id, automation.nextRunAt), 'scheduled')
+    const hasPendingByAutomation = new Set<string>()
+    for (const trigger of initial.triggers ?? []) {
+      if (['queued', 'blocked', 'running', 'interrupted'].includes(trigger.status)) {
+        hasPendingByAutomation.add(trigger.automationId)
       }
     }
-    for (const trigger of this.manager.listAutomationTriggers('queued')) {
+    let mutated = false
+    // embedded（且未显式开启调度）不派发到期任务；手动触发在当前 tick 内仍会执行。
+    if (this.schedulingEnabled) {
+      for (const automation of initial.automations) {
+        if (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) continue
+        if (automation.active && automation.nextRunAt <= now && !hasPendingByAutomation.has(automation.id)) {
+          this.enqueue(automation, automation.nextRunAt, createAutomationTriggerId(automation.id, automation.nextRunAt), 'scheduled')
+          hasPendingByAutomation.add(automation.id)
+          mutated = true
+        }
+      }
+    }
+    const latest = mutated ? this.store.read() : initial
+    const automationById = new Map(latest.automations.map(item => [item.id, item]))
+    const runningAutomationIds = new Set<string>()
+    for (const trigger of latest.triggers ?? []) {
+      if (trigger.status === 'running') runningAutomationIds.add(trigger.automationId)
+    }
+    for (const trigger of latest.triggers ?? []) {
+      if (trigger.status !== 'queued') continue
       if (!this.schedulingEnabled && trigger.kind !== 'manual') continue
       if (this.active.has(trigger.triggerId)) continue
-      const automation = this.manager.getAutomation(trigger.automationId)
+      const automation = automationById.get(trigger.automationId)
       if (!automation || (automation.workspaceId && this.deletingWorkspaces.has(automation.workspaceId)) || (!automation.active && trigger.kind !== 'manual')) continue
-      if (this.manager.listAutomationTriggers('running').some(item => item.automationId === automation.id)) continue
+      if (runningAutomationIds.has(automation.id)) continue
+      runningAutomationIds.add(automation.id)
       this.dispatch(automation, trigger)
     }
   }
@@ -528,9 +595,10 @@ export class CoreAutomationService {
   private changed(): void {
     if (this.transaction) return
     this.retryProjectMirrors()
+    this.scheduleNextTick()
     this.runtime?.publish({ type: 'automation', sessionId: '', payload: { automations: this.list(), projectMirrors: this.projectMirrorStatuses() } })
   }
   private assertAvailable(): void { if (this.stopped || this.failure) throw new Error(`Core Automation不可调度：${this.stopped ? '服务已关闭' : String(this.failure)}`) }
-  dispose(): void { this.stopped = true; if (this.timer) clearInterval(this.timer) }
+  dispose(): void { this.stopped = true; if (this.timer) { clearTimeout(this.timer); this.timer = undefined } }
   async shutdown(): Promise<void> { this.dispose(); await Promise.all([...this.active.values()].map(async handle => { await handle.stop('core_shutdown'); await handle.promise })) }
 }

@@ -5,7 +5,7 @@ import { register } from '../registry'
 import { connectLocalCore } from '../local-core'
 import type { PathOptions } from '../paths'
 import { listSessions } from '../sessions'
-import { emitJson, emitText, info, EXIT_OK } from '../output'
+import { cliStyle, emitJson, emitText, info, EXIT_OK } from '../output'
 import { boolFlag, numFlag, strFlag } from '../args'
 
 interface MetaLike {
@@ -49,13 +49,14 @@ register({
     }
 
     if (sessions.length === 0) {
-      info('（没有会话）')
+      info('（没有会话）运行 profer 启动交互终端并新建会话')
       return EXIT_OK
     }
     for (const s of sessions) {
       const when = s.updatedAt ? new Date(s.updatedAt).toISOString().slice(0, 16).replace('T', ' ') : '—'
       const title = (s.title ?? '').replace(/\s+/g, ' ').slice(0, 50) || '(无标题)'
-      emitText(`${s.id}  ${when}  ${title}`)
+      const tag = s.archived ? cliStyle.yellow(' [归档]') : ''
+      emitText(`${cliStyle.cyan(s.id)}  ${cliStyle.dim(when)}  ${cliStyle.bold(title)}${tag}`)
     }
     return EXIT_OK
   },

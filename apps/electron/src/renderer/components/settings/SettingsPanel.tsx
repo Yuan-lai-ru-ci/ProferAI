@@ -34,6 +34,7 @@ import {
   PanelLeft,
   TextCursorInput,
   ListTodo,
+  Workflow,
 } from "lucide-react";
 import { ScrollRegion } from "@/components/ai-elements/scroll-region";
 import { Button } from '@profer/ui/primitives/button';
@@ -101,25 +102,25 @@ function resolveSettingsSearchAnchor(item: SettingsTabItem, rawQuery: string): s
 /** 模型与能力：渠道 / Agent / 提示词 / Chat 工具 */
 const MODEL_GROUP_ITEMS: SettingsTabItem[] = [
   { id: "channels", label: "模型配置", icon: <Radio size={16} />, searchTerms: ["渠道", "供应商", "模型", "API Key", "密钥", "Base URL", "endpoint", "Claude", "OpenAI", "DeepSeek"] },
-  { id: "execution-preferences", label: "执行偏好", icon: <ListTodo size={16} />, searchTerms: ["定时任务", "Todo", "子代理", "默认模型", "会话策略"] },
-  { id: "agent", label: "Agent 配置", icon: <Plug size={16} />, searchTerms: ["Agent", "代理", "推理", "内置工具", "运行时", "Claude", "Pi"] },
+  { id: "execution-preferences", label: "执行偏好", icon: <Workflow size={16} />, searchTerms: ["定时任务", "Todo", "子代理", "默认模型", "会话策略"] },
+  { id: "agent", label: "Agent 配置", icon: <Plug size={16} />, searchTerms: ["Agent", "代理", "推理", "内置工具", "运行时", "Pi"] },
   { id: "prompts", label: "提示词管理", icon: <BookOpen size={16} />, searchTerms: ["系统提示词", "提示词内容", "prompt", "默认提示词", "用户名", "日期时间"] },
   { id: "tools", label: "Chat 工具", icon: <Wrench size={16} />, searchTerms: ["工具", "联网搜索", "Tavily", "AI 图片生成", "图片", "自定义工具", "HTTP API"] },
 ];
 
 /** 连接：执行环境 / 设备与远程平台 / 桌面操控 / 代理。 */
 const CONNECTION_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "environments", label: "执行环境", icon: <Laptop size={16} />, searchTerms: ["环境", "执行目标", "本机", "远程内核", "SSH", "主机", "文件夹", "worktree", "环境变量"], searchAnchor: "settings-environments-targets" },
-  { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "远程内核", "内核连接", "工作区", "绑定", "Core", "HTTPS", "Token", "线路", "设备", "移动端", "Pocket", "配对"] },
+  { id: "environments", label: "执行环境", icon: <Laptop size={16} />, searchTerms: ["环境", "执行目标", "本机", "远程内核", "内核连接", "配对", "设备与授权", "Core", "HTTPS", "Token", "线路", "SSH", "主机", "文件夹", "worktree", "环境变量"], searchAnchor: "settings-environments-targets" },
+  { id: "bots", label: "设备与连接", icon: <Cable size={16} />, searchTerms: ["机器人", "Bot", "飞书", "钉钉", "微信", "远程", "工作区", "绑定", "设备", "移动端", "Pocket", "移动端配对"] },
   { id: "computer", label: "电脑操控", icon: <Monitor size={16} />, searchTerms: ["电脑操控", "桌面操作", "Cua Driver", "辅助功能", "屏幕录制", "驱动路径"] },
   { id: "proxy", label: "代理设置", icon: <Network size={16} />, searchTerms: ["网络代理", "HTTP proxy", "HTTPS proxy", "代理地址", "端口"] },
 ];
 
 /** 账户：身份 / 用量 / 方案。 */
 const ACCOUNT_GROUP_ITEMS: SettingsTabItem[] = [
-  { id: "account", label: "账户与资料", icon: <UserRound size={16} />, searchTerms: ["登录", "注册", "用户名", "头像", "个人信息", "团队账户", "登录设备", "设备管理", "会话设备"] },
+  { id: "account", label: "账户与资料", icon: <UserRound size={16} />, searchTerms: ["登录", "注册", "用户名", "头像", "个人信息", "Profer 账户", "登录设备", "设备管理", "会话设备"] },
   { id: "credits", label: "额度与用量", icon: <Coins size={16} />, searchTerms: ["积分", "余额", "用量", "API 请求", "请求历史"] },
-  { id: "subscription", label: "订阅方案", icon: <CreditCard size={16} />, searchTerms: ["套餐", "会员", "VIP", "兑换码", "价格"] },
+  { id: "subscription", label: "订阅方案", icon: <CreditCard size={16} />, searchTerms: ["套餐", "会员", "充值", "兑换码", "价格"] },
 ];
 
 /** 工作偏好：通用、通知、侧栏、阅读、输入与会话。 */

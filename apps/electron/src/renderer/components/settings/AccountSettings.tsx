@@ -177,11 +177,11 @@ export function AccountSettings(): React.ReactElement {
                   type="button"
                   aria-label="更换头像"
                   disabled={profileSaving}
-                  className="relative group/avatar cursor-pointer rounded-[20%] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-focus/15 disabled:opacity-60"
+                  className="relative group/avatar cursor-pointer rounded-[22%] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40 disabled:opacity-60"
                 >
                   <UserAvatar avatar={userProfile.avatar} size={64} />
                   <div className={cn(
-                    'absolute inset-0 rounded-[20%] flex items-center justify-center',
+                    'absolute inset-0 rounded-[22%] flex items-center justify-center',
                     'bg-black/40 opacity-0 group-hover/avatar:opacity-100 transition-opacity'
                   )}>
                     <Camera className="size-5 text-white" />
@@ -265,11 +265,11 @@ export function AccountSettings(): React.ReactElement {
 
       <ProfileAccessSettings />
 
-      <SettingsSection title="团队账户" description="登录后可使用服务端渠道、额度和团队协作功能">
+      <SettingsSection title="Profer 账户" description="登录后可使用服务端渠道、额度和账户同步功能">
         <SettingsCard>
           {authStatus.isLoggedIn ? (
             <div className="flex items-center gap-3 px-4 py-4">
-              <span className="w-2 h-2 rounded-full bg-green-500 flex-shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-success flex-shrink-0" />
               <span className="text-sm flex-1 truncate">{authStatus.teamEmail}</span>
               <button
                 onClick={() => void handleRefreshAuth()}

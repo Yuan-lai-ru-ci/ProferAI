@@ -525,12 +525,6 @@ return subscribe(state => {
   }, [collapseGroupSide, collapseSlide?.releasing, setTabGroupRatio, tabGroupRatio])
 
   React.useEffect(() => {
-    if (tabs.length === 0) {
-      console.warn('[FLASH-DEBUG] MainArea: tabs.length === 0, showing WelcomeView!', new Error().stack)
-    }
-  }, [tabs.length])
-
-  React.useEffect(() => {
     if (coreNavigationPhase !== null) return
     if (tabs.length > 0 && !activeTabId) {
       setActiveTabId(tabs[0]!.id)

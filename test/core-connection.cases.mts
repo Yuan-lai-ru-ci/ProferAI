@@ -11,7 +11,9 @@ import { deriveAgentRuntimeDisplay } from '../apps/electron/src/renderer/domains
 import { projectRemoteRunEvent } from '../apps/electron/src/main/lib/core-run-projection'
 
 // Electron 使用 npm ws；Bun 自带 shim 不执行 Node Agent 的 pin 校验。
-const require = createRequire(new URL('../apps/electron/package.json', import.meta.url))
+// 这里必须与 @profer/core-client 内部使用的是同一个 ws 实例：createPinnedCoreTransport
+// 由 packages/core-client 签发 socket，从 apps/electron 解析会拿到另一份 ws，instanceof 恒为 false。
+const require = createRequire(new URL('../packages/core-client/package.json', import.meta.url))
 const Ws = require(join(dirname(require.resolve('ws/package.json')), 'index.js')) as typeof import('ws')
 const { createPinnedCoreTransport } = await import('../apps/electron/src/main/lib/core-pinned-transport')
 const { CoreClient } = await import('../apps/electron/src/main/lib/core-client')

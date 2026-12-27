@@ -11,7 +11,8 @@
 
 import * as React from 'react'
 import { useAtomValue, useStore } from 'jotai'
-import { Loader2 } from 'lucide-react'
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
+import { Button } from '@profer/ui/primitives/button'
 import { appModeAtom } from '@/atoms/app-mode'
 import { currentAgentWorkspaceIdAtom, agentSettingsReadyAtom } from '@/atoms/agent-atoms'
 import { tabsAtom, activeTabIdAtom, openTab } from '@/atoms/tab-atoms'
@@ -29,6 +30,8 @@ export function WelcomeView(): React.ReactElement {
   const store = useStore()
   const { createChat, createAgent } = useCreateSession()
   const initRef = React.useRef<string | null>(null)
+  const [loadError, setLoadError] = React.useState(false)
+  const [retryToken, setRetryToken] = React.useState(0)
 
   // 将高频变化的值收集到 ref 中，避免污染 useEffect 依赖数组（否则 tabs/draftSessionIds
   // 引用变化会导致重复触发，而 createChat/createAgent 每次渲染都是新引用）
@@ -57,6 +60,7 @@ export function WelcomeView(): React.ReactElement {
     const currentMode = mode
     let cancelled = false
     initRef.current = mode
+    setLoadError(false)
 
     const restore = (type: 'chat' | 'agent', item: { id: string; title: string }) =>
       navigateWindowSession(store, { type, sessionId: item.id }, () => {
@@ -66,28 +70,29 @@ export function WelcomeView(): React.ReactElement {
         store.set(activeTabIdAtom, result.activeTabId)
       }, false)
 
+    const handleFailure = (error: unknown): void => {
+      console.error('[WelcomeView] 初始化会话列表失败:', error)
+      if (!cancelled && initRef.current === currentMode) setLoadError(true)
+    }
+
     // 从后端 IPC 拿最新数据，避免 HMR 导致 atoms 重置为空时重复创建会话
     if (currentMode === 'chat') {
       window.electronAPI.listConversations().then(async (freshConversations) => {
-        // 如果 mode 已切换，丢弃过期回调
         if (cancelled || initRef.current !== currentMode) return
         const {
           draftSessionIds: currentDrafts,
           createChat: currentCreateChat,
         } = latestRef.current
 
-        // 1. 优先复用现有非归档、非内存 draft 会话
         const existing = freshConversations.find(
           (c) => !c.archived && !currentDrafts.has(c.id),
         )
         if (existing && await restore('chat', existing) !== 'other') return
         if (cancelled || initRef.current !== currentMode) return
-        // 2. 持久化 draft 不自动恢复；没有可见会话时创建新的内存 draft。
         currentCreateChat({ draft: true })
-      }).catch(console.error)
+      }).catch(handleFailure)
     } else {
       window.electronAPI.listAgentSessions().then(async (freshSessions) => {
-        // 如果 mode 已切换，丢弃过期回调
         if (cancelled || initRef.current !== currentMode) return
         const {
           draftSessionIds: currentDrafts,
@@ -95,24 +100,42 @@ export function WelcomeView(): React.ReactElement {
           createAgent: currentCreateAgent,
         } = latestRef.current
 
-        // Agent 模式：按当前工作区过滤
-        // 1. 优先复用现有非归档、非内存/持久化 draft 会话
         const existing = freshSessions.find(
           (s) => !s.archived && !s.draft && s.workspaceId === currentWs && !currentDrafts.has(s.id),
         )
         if (existing && await restore('agent', existing) !== 'other') return
         if (cancelled || initRef.current !== currentMode) return
-        // 2. 持久化项目 draft 只能由项目入口显式打开，不能在此自动恢复。
         currentCreateAgent({ draft: true })
-      }).catch(console.error)
+      }).catch(handleFailure)
     }
     return () => { cancelled = true; initRef.current = null }
-  }, [mode, agentSettingsReady, coreReady, store])
+  }, [mode, agentSettingsReady, coreReady, store, retryToken])
+
+  if (loadError) {
+    return (
+      <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
+        <AlertCircle className="size-6 text-destructive-text" aria-hidden="true" />
+        <p className="text-sm text-foreground">无法加载会话列表</p>
+        <p className="max-w-xs text-xs text-muted-foreground">请检查当前内核或本地存储状态后重试。</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            initRef.current = null
+            setRetryToken((prev) => prev + 1)
+          }}
+        >
+          <RefreshCw className="size-3.5" aria-hidden="true" />重试
+        </Button>
+      </div>
+    )
+  }
 
   // 短暂的过渡状态（通常几十毫秒内就会被 TabContent 替换）
   return (
-    <div className="flex h-full items-center justify-center">
-      <Loader2 className="size-5 animate-spin text-muted-foreground/40" />
+    <div role="status" aria-label="正在准备会话" className="flex h-full items-center justify-center">
+      <Loader2 className="size-5 animate-spin text-muted-foreground/60 motion-reduce:animate-none" aria-hidden="true" />
     </div>
   )
 }

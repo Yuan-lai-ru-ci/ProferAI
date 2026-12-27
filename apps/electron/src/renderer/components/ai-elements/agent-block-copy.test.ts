@@ -152,7 +152,7 @@ describe('agent block copy serialization', () => {
     expect(source).toContain('function isLocalNonImageMarkdownSource')
     expect(source).toContain('return <MarkdownLink href={src}>{alt || src}</MarkdownLink>')
     expect(source).toContain("/\\.(?:png|jpe?g|gif|webp)(?:[?#].*)?$/i.test(localPath) === false")
-    expect(source).toContain('isBareLocalFile || /^[A-Za-z]:[\\\\/]/.test(href)')
+    expect(source).toContain("const localPath = typeof href === 'string' ? markdownHrefToLocalPath(href) : null")
   })
 
   test('普通格式是共享状态，表格格式仅由当前表格操作条切换', async () => {

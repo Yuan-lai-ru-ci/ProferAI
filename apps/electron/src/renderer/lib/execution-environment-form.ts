@@ -6,7 +6,7 @@ import type { EnvironmentKind } from '@profer/shared'
 
 export const ENVIRONMENT_KIND_LABELS: Record<EnvironmentKind, string> = {
   local: '这台电脑',
-  paired: '已配对内核',
+  paired: '已配对设备',
   ssh: 'SSH 主机',
 }
 

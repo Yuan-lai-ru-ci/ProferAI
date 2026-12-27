@@ -8,7 +8,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 
 const appRoot = path.resolve(__dirname, '..')
-const metadataPath = path.join(appRoot, 'out', 'latest.yml')
+const metadataPath = path.join(appRoot, process.env.PROFER_ELECTRON_OUTPUT_DIR || 'out', 'latest.yml')
 const signaturePath = `${metadataPath}.sig`
 const publicKeyPath = process.env.PROFER_UPDATE_METADATA_PUBLIC_KEY_FILE
   ? path.resolve(process.env.PROFER_UPDATE_METADATA_PUBLIC_KEY_FILE)

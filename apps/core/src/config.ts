@@ -85,7 +85,7 @@ function readFlag(argv: string[], name: string): string | undefined {
   return value && !value.startsWith('--') ? value : undefined
 }
 
-function parseListen(value: string, independent: boolean): Pick<CoreConfig, 'host' | 'port'> {
+function parseListen(value: string, allowDynamicPort: boolean): Pick<CoreConfig, 'host' | 'port'> {
   const trimmed = value.trim()
   if (!trimmed) throw new Error('listen address cannot be empty')
 
@@ -94,7 +94,7 @@ function parseListen(value: string, independent: boolean): Pick<CoreConfig, 'hos
   const portText = separator > 0 ? trimmed.slice(separator + 1) : trimmed
   const port = Number(portText)
 
-  if (!Number.isInteger(port) || port < (independent && host === '127.0.0.1' ? 0 : 1) || port > 65535) {
+  if (!Number.isInteger(port) || port < (allowDynamicPort && host === '127.0.0.1' ? 0 : 1) || port > 65535) {
     throw new Error(`invalid listen port: ${portText}`)
   }
   if (!host || host.includes('/') || host.includes(' ')) {
@@ -171,7 +171,8 @@ export function parseCoreConfig(input: CoreConfigInput = {}): CoreConfig {
   const listen = readFlag(argv, 'listen') ?? env.PROFER_CORE_LISTEN ?? `${DEFAULT_CORE_HOST}:${independent ? 0 : DEFAULT_CORE_PORT}`
   const configDir = readFlag(argv, 'config-dir') ?? env.PROFER_CONFIG_DIR ?? join(input.homeDir ?? homedir(), '.profer')
   const workspaceRoot = env.PROFER_CORE_WORKSPACE_ROOT ?? join(configDir, 'workspaces')
-  const parsedListen = parseListen(listen, independent)
+  // 冒烟进程由系统直接分配回环端口，避免先抢占再关闭造成的端口竞态。
+  const parsedListen = parseListen(listen, independent || argv.includes('--mock-agent'))
   const channels = parseChannels(env)
   const requestedProfile = env.PROFER_CORE_PROFILE?.trim()
   if (requestedProfile && requestedProfile !== 'embedded' && requestedProfile !== 'independent') {

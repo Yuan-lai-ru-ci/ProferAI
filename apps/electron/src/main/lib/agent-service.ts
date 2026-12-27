@@ -92,7 +92,7 @@ import { createContextUsageRecorder } from './agent-context-usage-recorder'
 import { deleteAgentContextUsageSnapshot, readAgentContextUsageSnapshot, saveAgentContextUsageSnapshot } from './agent-context-usage-store'
 import { createExecutionService } from './execution-service'
 import { buildPiBuiltinTools } from './adapters/pi-builtin-tools'
-import { createElectronAgentHost } from './agent-runtime-host'
+import { createElectronAgentHost, getActiveRuntimeRunId } from './agent-runtime-host'
 import { runRuntimeHeadlessEntry, type RuntimeEntryRunContext, type RuntimeEntryTitleNaming } from './agent-runtime-entry'
 import { resolveDesktopRunChain } from './agent-runtime-desktop-switch'
 import { getLocalCoreClient, shouldUseLocalCorePi, isLocalCoreSessionActive, registerLocalCoreSession, prepareLocalCoreMessage, prepareIndependentCoreMessage, sendLocalCoreMessage, stopLocalCoreSession } from './core-local-bridge'
@@ -300,6 +300,13 @@ export function listActiveAgentRuntimeContexts(sessionIds?: readonly string[]) {
  * 最终历史仍由 session JSONL 保存，故这里只保留 active run，结束立即释放。
  */
 const activeStreamEventBacklogs = new Map<string, AgentStreamPayload[]>()
+/** 旁观端复用当前轮未落盘帧，不绑定或抢占任何窗口。 */
+export function getActiveAssistantFrame(sessionId: string) {
+  const last = activeStreamEventBacklogs.get(sessionId)?.findLast(item => item.kind === 'sdk_message'
+    && (item.message.type === 'assistant' || item.message.type === 'result'))
+  if (last?.kind === 'sdk_message' && (last.message as { _partial?: boolean })._partial) return last
+}
+
 /** 已结束但尚未被刷新 Renderer 消费的终态快照，短暂保留以覆盖刷新竞态。 */
 const completedStreamEventBacklogs = new Map<string, AgentStreamPayload[]>()
 const COMPLETED_BACKLOG_TTL_MS = 60_000
@@ -1000,6 +1007,7 @@ export async function runAgent(
         outcomeReporter.onComplete(opts)
         const completion = {
           sessionId: input.sessionId,
+          runId: opts?.runId,
           messages,
           stoppedByUser: opts?.stoppedByUser ?? false,
           stopReason: opts?.stopReason,
@@ -1119,10 +1127,13 @@ export async function runAgent(
 export async function runAgentRuntimeHeadless(
   input: AgentSendInput,
   callbacks: HeadlessAgentRunCallbacks & Pick<AgentRuntimeQuery, 'takeTodoWrapUp'>,
+  terminal?: { runId: string; signal: AbortSignal; onAdmitted(): void },
 ): Promise<void> {
   const boundSession = getAgentSessionMeta(input.sessionId)
   assertPiExecution(input.agentRuntime, boundSession && classifyAgentHistory(boundSession.agentRuntime))
   input = normalizeHeadlessSendInput(input, callbacks.source)
+  // 终端只能接管空闲会话，不把另一个入口的停驻运行当成本次可取消的执行。
+  if (terminal && runOwnership.isParked(input.sessionId)) throw new Error('会话仍在后台运行，请先在桌面停止')
   if (runOwnership.isParked(input.sessionId)) {
     const owner = runOwnership.getReservation(input.sessionId)
     if (owner) {
@@ -1135,6 +1146,7 @@ export async function runAgentRuntimeHeadless(
     }
   }
   if (isIndependentLocalCore() || isLocalCorePiInput(input)) {
+    if (terminal) throw new Error('此会话不由桌面本机执行')
     const initiator = input.initiator ?? resolveRunInitiator(input.triggeredBy, callbacks.source)
     await runAgentThroughLocalCore({ ...input, initiator }, getSessionWebContents(input.sessionId) ?? agentStreamOwner(localAgentWindows(), input.sessionId) ?? undefined, callbacks)
     return
@@ -1150,7 +1162,7 @@ export async function runAgentRuntimeHeadless(
   beginActiveStreamBacklog(input.sessionId)
   // 本轮发起者：run 内不变。headless 运行没有显式 initiator 时按 source 推断（缺省 external，不清未读）。
   const initiator = input.initiator ?? resolveRunInitiator(input.triggeredBy, callbacks.source)
-  const runtimeCallbacks: AgentRuntimeCallbacks = { onEvent: () => {} }
+  const runtimeCallbacks: AgentRuntimeCallbacks = { onEvent: () => {}, onRunStarted: terminal?.onAdmitted }
   let runtimeError: string | undefined
   const forwardRuntimeError = (error: string): void => {
     runtimeError = error
@@ -1199,7 +1211,9 @@ export async function runAgentRuntimeHeadless(
       initiator,
       resolveRunContext: sendInput => buildRuntimeHeadlessRunContext(sendInput),
       execution: { ownership: runOwnership, isRunning: sessionId => runtimeCoordinator.isRunning(sessionId) },
-      run: (query, cbs) => runtimeCoordinator.run(callbacks.takeTodoWrapUp && query.initiator === 'todo' && query.runId === input.runId
+      run: (query, cbs) => runtimeCoordinator.run(terminal
+        ? { ...query, runId: terminal.runId, abortSignal: terminal.signal, metadata: { ...query.metadata, terminalInteractive: true } }
+        : callbacks.takeTodoWrapUp && query.initiator === 'todo' && query.runId === input.runId
         ? { ...query, takeTodoWrapUp: callbacks.takeTodoWrapUp }
         : query, cbs),
       onIdle: sessionId => eventBus.emit(sessionId, { kind: 'profer_event', event: { type: 'run_idle', sessionId } }),
@@ -1418,6 +1432,8 @@ export async function runAgentHeadless(
             const completion = {
               sessionId: runInput.sessionId,
               messages: completionMessages,
+              runId: completionOpts?.runId,
+              outcomeStatus: completionOpts?.outcomeStatus,
               stoppedByUser: completionOpts?.stoppedByUser ?? false,
               startedAt: completionOpts?.startedAt,
               resultSubtype: completionOpts?.resultSubtype,
@@ -1682,6 +1698,11 @@ export async function prepareAgentSessionConfigurationChange(sessionId: string):
 
 export function isAgentSessionActive(sessionId: string): boolean {
   return getAgentSessionRunState(sessionId) === 'running'
+}
+
+/** 带 Goal 提议的桌面输入走编排器；两条链共享执行锁，但各自持有本轮身份。 */
+export function getDesktopActiveRunId(sessionId: string): string | undefined {
+  return getActiveRuntimeRunId(sessionId) ?? orchestrator.getActiveRunId(sessionId)
 }
 
 export function getAgentSessionActivity(sessionId: string): { active: boolean; parked: boolean; serviceRunning: boolean } {

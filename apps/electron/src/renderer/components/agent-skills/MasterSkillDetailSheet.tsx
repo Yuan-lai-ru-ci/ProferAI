@@ -432,7 +432,7 @@ function MasterSkillBody({
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {tab === "edit" ? (
             <div className="flex flex-col gap-3">
               {/* 元数据（name / description）编辑 */}

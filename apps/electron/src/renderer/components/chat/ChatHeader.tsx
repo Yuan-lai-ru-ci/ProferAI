@@ -158,6 +158,7 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
             size="icon"
             className={cn('topbar-tool-button h-7 w-7', conversation.pinned && 'bg-accent text-accent-foreground')}
             aria-label={conversation.pinned ? '取消置顶' : '置顶对话'}
+            aria-pressed={Boolean(conversation.pinned)}
             onClick={async () => {
               const updated = await window.electronAPI.togglePinConversation(conversation.id)
               setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
@@ -176,6 +177,7 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
             size="icon"
             className={cn('topbar-tool-button h-7 w-7', parallelMode && 'bg-accent text-accent-foreground')}
             aria-label={parallelMode ? '关闭并排模式' : '并排模式'}
+            aria-pressed={parallelMode}
             onClick={() => setParallelMode(!parallelMode)}
           >
             <Columns2 className="size-3.5" />
@@ -210,19 +212,23 @@ export function ChatHeader({ conversation, onOpenHistory, standalone = false }: 
           />
           <button
             type="button"
+            aria-label="保存标题"
+            title="保存标题"
             onMouseDown={(e) => e.preventDefault()}
             onClick={saveTitle}
-            className="p-1 text-muted-foreground hover:text-foreground transition-colors"
+            className="p-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
           >
-            <Check className="size-3.5" />
+            <Check className="size-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
+            aria-label="取消编辑"
+            title="取消编辑"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setEditing(false)}
-            className="p-1 text-muted-foreground hover:text-foreground transition-colors"
+            className="p-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
           >
-            <X className="size-3.5" />
+            <X className="size-3.5" aria-hidden="true" />
           </button>
         </div>
       ) : (

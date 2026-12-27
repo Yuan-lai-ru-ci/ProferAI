@@ -1,6 +1,6 @@
 {
   "name": "@profer/agent-provider-pi",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "license": "AGPL-3.0-only",
   "description": "Host-independent Pi Agent SDK provider: full agent adapter, message conversion and Pi tool integration.",
   "type": "module",
@@ -9,8 +9,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./pi-agent-adapter": "./src/pi-agent-adapter.ts",
+    "./memory-tools": "./src/memory-tools.ts",
     "./ports": "./src/ports.ts",
     "./pi/message-adapter": "./src/pi/message-adapter.ts",
+    "./pi/codex-login": "./src/pi/codex-login.ts",
     "./pi/model-registry": "./src/pi/model-registry.ts",
     "./pi/model-runtime-options": "./src/pi/model-runtime-options.ts",
     "./pi/prompt-chain": "./src/pi/prompt-chain.ts",
@@ -61,8 +63,10 @@
     "@profer/agent-runtime": "workspace:*",
     "@profer/core": "workspace:*",
     "@profer/shared": "workspace:*",
+    "@profer/user-memory": "workspace:*",
     "typebox": "1.1.38",
     "undici": "^7.21.0",
+    "zod": "^4.0.0",
     "@modelcontextprotocol/sdk": "^1.29.0"
   },
   "devDependencies": {

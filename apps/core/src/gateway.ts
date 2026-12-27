@@ -1,3 +1,5 @@
+import { terminalOperations } from '@profer/agent-host/terminal-bridge'
+import type { TerminalHost } from '@profer/agent-host'
 import { assertPiExecution } from '@profer/shared'
 import { stopCoreAgent } from './agent-stop-operation'
 import { WebSocketServer, WebSocket } from 'ws'
@@ -8,10 +10,11 @@ import { CoreEventWindow } from './event-window'
 import { randomUUID } from 'node:crypto'
 import type { DesktopHostResponse } from './host-bridge'
 import { pairedCommandAllowed, type CoreRequestPrincipal } from './paired-policy'
-import { parseCoreMessageOptions } from './message-input'
+import { normalizeMessageIdentity, parseCoreMessageOptions } from './message-input'
 import { projectSessionForTransport } from './session-transport'
+import { submitCoreMessage } from './run-admission'
 
-export interface CoreGatewayOptions { server: Server; runtime: CoreAgentRuntime; token: string; authenticate?: (token: string | undefined) => boolean }
+export interface CoreGatewayOptions { openTerminal?: () => TerminalHost; server: Server; runtime: CoreAgentRuntime; token: string; authenticate?: (token: string | undefined) => boolean }
 
 function tokenFromUpgrade(request: IncomingMessage): string | undefined {
   const authorization = request.headers.authorization
@@ -65,15 +68,44 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
     },
     handleProtocols: protocols => [...protocols].find(protocol => protocol.startsWith('profer.')) ?? false,
   })
+  const MAX_CLIENT_BUFFERED_BYTES = 16 * 1024 * 1024
   const clients = new Set<WebSocket>()
   const window = new CoreEventWindow()
   const broadcast = (frame: import('./event-window').CoreEventFrame) => {
-    const encoded = JSON.stringify(window.append(frame))
-    for (const client of clients) if (client.readyState === WebSocket.OPEN) client.send(encoded)
+    // 无在线客户端时跳过整帧 JSON.stringify，降低空闲/无人值守 Core 的 CPU 与堆分配。
+    const hasOpenClient = clients.size > 0
+    if (!hasOpenClient) {
+      window.append(frame)
+      return
+    }
+    const appended = window.append(frame)
+    const encoded = JSON.stringify(appended)
+    for (const client of clients) {
+      if (client.readyState !== WebSocket.OPEN) continue
+      // 慢客户端背压保护：缓冲超限则断开让其按游标/快照恢复，防止拖垮低内存边缘主机。
+      if (client.bufferedAmount > MAX_CLIENT_BUFFERED_BYTES) {
+        try { client.close(1013, 'slow consumer') } catch { client.terminate() }
+        clients.delete(client)
+        continue
+      }
+      client.send(encoded)
+    }
   }
   const snapshot = () => {
     // 会话列表与快照共用同一份读取结果，避免一次快照里两次扫描索引。
     const sessions = options.runtime.sessions.list()
+    const askUsersBySession = new Map<string, ReturnType<typeof options.runtime.askUser.getPendingRequests>>()
+    for (const request of options.runtime.askUser.getPendingRequests()) {
+      let bucket = askUsersBySession.get(request.sessionId)
+      if (!bucket) { bucket = []; askUsersBySession.set(request.sessionId, bucket) }
+      bucket.push(request)
+    }
+    const exitPlansBySession = new Map<string, ReturnType<typeof options.runtime.exitPlan.getPendingRequests>>()
+    for (const request of options.runtime.exitPlan.getPendingRequests()) {
+      let bucket = exitPlansBySession.get(request.sessionId)
+      if (!bucket) { bucket = []; exitPlansBySession.set(request.sessionId, bucket) }
+      bucket.push(request)
+    }
     return {
       chat: options.runtime.chat.snapshot(),
       deletionStatuses: options.runtime.deletions.statusSnapshots(),
@@ -82,8 +114,8 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
       delegations: options.runtime.delegations.snapshot(), runs: options.runtime.listRuns(),
       pending: sessions.map(session => ({ sessionId: session.id,
         permissions: options.runtime.listPendingPermissions(session.id),
-        askUsers: options.runtime.askUser.getPendingRequests().filter(request => request.sessionId === session.id),
-        exitPlans: options.runtime.exitPlan.getPendingRequests().filter(request => request.sessionId === session.id),
+        askUsers: askUsersBySession.get(session.id) ?? [],
+        exitPlans: exitPlansBySession.get(session.id) ?? [],
       })),
       cursor: window.cursor,
     }
@@ -128,7 +160,9 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
         : runtimeEvent && typeof runtimeEvent === 'object' && 'type' in runtimeEvent
           ? eventPayload(runtimeEvent as AgentRuntimeEvent)
           : runtimeEvent
-    if (isRunCompletedFrame(projected)) {
+    if (event.type === 'error') {
+      startedAtBySession.delete(event.sessionId)
+    } else if (isRunCompletedFrame(projected)) {
       const startedAt = startedAtBySession.get(event.sessionId)
       startedAtBySession.delete(event.sessionId)
       if (startedAt !== undefined) projected.event.startedAt = startedAt
@@ -146,6 +180,24 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
     const principal: CoreRequestPrincipal = options.authenticate ? 'paired' : 'owner'
     const connectionId = randomUUID()
     let detachHost: (() => void) | undefined
+    // 独立终端使用专用子协议，不订阅其它会话广播，也不注册桌面宿主。
+    if (ws.protocol === 'profer.terminal.v1') {
+      if (principal !== 'owner' || !options.openTerminal) { ws.close(1008, 'terminal unavailable'); return }
+      const host = options.openTerminal()
+      const dispatch = terminalOperations(host)
+      ws.once('close', () => { void host.close().catch(() => console.warn('[终端] 运行清理失败')) })
+      ws.on('message', raw => {
+        let frame: { id: number; method: string; args: unknown[] }
+        try { frame = JSON.parse(raw.toString()) } catch { ws.close(1007); return }
+        if (!Number.isSafeInteger(frame?.id) || !Array.isArray(frame.args)) { ws.close(1007); return }
+        const reply = (data: object) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: frame.id, ...data }))
+        }
+        void dispatch(frame.method, frame.args).then(value => reply({ value }), error => reply({ error: error instanceof Error ? error.message : '终端操作失败' }))
+      })
+      ws.send(JSON.stringify({ kind: 'terminal_ready' }))
+      return
+    }
     clients.add(ws)
     ws.send(JSON.stringify({ kind: 'hello', serverTime: Date.now() }))
     ws.on('close', () => { detachHost?.(); if (principal === 'owner') options.runtime.unbindDesktopHost(connectionId); clients.delete(ws) })
@@ -257,30 +309,30 @@ export function attachCoreWebSocketGateway(options: CoreGatewayOptions): WebSock
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
             const meta = options.runtime.sessions.getMeta(sessionId)
             if (!meta) throw new Error('session not found')
-            data = type === 'session_detail' ? { meta: projectSessionForTransport(meta), messages: options.runtime.sessions.readMessages(sessionId) } : options.runtime.sessions.readMessages(sessionId)
+            const messages = options.runtime.sessions.readMessages(sessionId)
+            if (type === 'session_detail' && command.includeActivity === true) {
+              // 同一个事件循环内读取历史、运行、待答和水位，客户端只补快照之后的帧。
+              const run = options.runtime.listRuns().findLast(item => item.sessionRef === sessionId)
+              const partial = run && (run.status === 'running' || run.status === 'waiting') ? window.partialAssistant(sessionId, run.id) : undefined
+              data = { meta: projectSessionForTransport(meta), messages, run, partial, cursor: window.cursor,
+                usage: options.runtime.contextReading(sessionId),
+                permissions: options.runtime.listPendingPermissions(sessionId),
+                askUsers: options.runtime.askUser.getPendingRequests().filter(item => item.sessionId === sessionId),
+                exitPlans: options.runtime.exitPlan.getPendingRequests().filter(item => item.sessionId === sessionId) }
+            } else data = type === 'session_detail' ? { meta: projectSessionForTransport(meta), messages } : messages
           } else if (type === 'send_message') {
             const sessionId = typeof command.sessionId === 'string' ? command.sessionId : ''
             const meta = options.runtime.sessions.getMeta(sessionId)
             const prompt = typeof command.userMessage === 'string' ? command.userMessage : typeof command.prompt === 'string' ? command.prompt : ''
-            if (!meta || !prompt) throw new Error('session or message missing')
+            if (!meta || !prompt.trim()) throw new Error('session or message missing')
             options.runtime.assertAcceptingRuns()
             if (detachHost) options.runtime.bindDesktopHost(sessionId, connectionId)
-            await options.runtime.goals.prepareUserTurn(sessionId)
-            options.runtime.assertAcceptingRuns()
-            let settleAdmission!: (failure?: string) => void
-            const admission = new Promise<string | undefined>(resolve => { settleAdmission = resolve })
-            const messageOptions = parseCoreMessageOptions(principal === 'paired' ? { ...command, context: undefined } : command, principal === 'owner')
+            const body = normalizeMessageIdentity(principal === 'paired' ? { ...command, context: undefined } : command, 'ws', sessionId)
+            const messageOptions = parseCoreMessageOptions(body, principal === 'owner')
             if (principal === 'paired') messageOptions.context = createAgentRunContext({ sessionId, uuid: messageOptions.uuid, initiator: 'user' }, randomUUID)
-            const handle = options.runtime.coordinator.run({ ...options.runtime.createQuery(meta, prompt, messageOptions), initiator: 'user' }, {
-              onEvent() {}, onError() {},
-              onRunStarted() { settleAdmission() },
-              onPreparationFailure(failure) { settleAdmission(failure.message) },
-              onComplete(outcome) { settleAdmission(outcome.status === 'failed' ? outcome.error : undefined) },
-            })
-            void handle.promise.then(outcome => settleAdmission(outcome.status === 'failed' ? outcome.error : undefined), error => settleAdmission(error instanceof Error ? error.message : String(error)))
-            const preparationError = await admission
-            if (preparationError) throw new Error(preparationError)
-            data = { accepted: true, sessionId }
+            const receipt = await submitCoreMessage(options.runtime, meta, prompt.trim(), messageOptions, 'user')
+            // 保持既有 WS 回包形状；需要业务运行身份时显式请求完整回执。
+            data = command.includeRunReceipt === true ? receipt : { accepted: receipt.accepted, sessionId }
           } else if (type === 'queue_message') {
             const sessionId = String(command.sessionId ?? '')
             const prompt = typeof command.prompt === 'string' ? command.prompt : ''

@@ -35,7 +35,7 @@ function ArchivedListSkeleton({ rows }: { rows: number }): React.ReactElement {
     <SkeletonGroup label="正在加载已归档列表" className="flex flex-col gap-px px-1 pt-1">
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex h-[30px] items-center gap-2 rounded-md px-1.5">
-          <Skeleton variant="circle" className="size-[15px] rounded-[4px]" />
+          <Skeleton variant="circle" className="size-[15px]" />
           <Skeleton variant="text" className="h-[9px]" style={{ width: `${52 + ((index * 17) % 34)}%` }} />
         </div>
       ))}
@@ -94,12 +94,12 @@ function CurrentSessionSection({ s }: { s: SidebarModel }): React.ReactElement {
     <div className="flex-none pb-1 titlebar-no-drag">
       <div className="flex h-[26px] items-center justify-between px-2">
         <span className={SIDEBAR_SECTION_TITLE_CLASS}>当前会话</span>
-        <span className="text-[10.5px] tabular-nums text-foreground/[0.26]">{openSessionEntries.length}</span>
+        <span className="text-[11px] tabular-nums text-muted-foreground/75">{openSessionEntries.length}</span>
       </div>
       {/* 高度取 min(内容, N 行, 视口剩余空间)：N 是上限而非目标高度，
           超出后在区内滚动，下方项目/会话列表由各自的 min-height 保底。 */}
       <ScrollRegion
-        className="sidebar-session-scroll flex flex-col gap-px overflow-y-auto scrollbar-thin"
+        className="sidebar-session-scroll flex flex-col gap-px overflow-y-auto"
         style={{ maxHeight: buildCurrentSessionMaxHeight(currentSessionVisibleCount) }}
         onDragEnter={reorder.onListDragEnter}
         onDragOver={reorder.onListDragOver}
@@ -306,7 +306,7 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
             <button
               onClick={() => setSearchDialogOpen(true)}
               aria-label="搜索"
-              className="mt-2 flex size-10 flex-none items-center justify-center rounded-xl border border-border/60 bg-primary/5 text-foreground/40 transition-[background-color,border-color,color] duration-150 titlebar-no-drag hover:border-border hover:bg-primary/10 hover:text-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="mt-2 flex size-10 flex-none items-center justify-center rounded-xl border border-transparent bg-foreground/[0.045] text-muted-foreground transition-[background-color,border-color,color] duration-150 titlebar-no-drag hover:border-surface-border/60 hover:bg-foreground/[0.075] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40"
             >
               <Search size={17} />
             </button>
@@ -344,7 +344,7 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
                 置顶
               </div>
               <ScrollRegion
-                className="sidebar-session-scroll overflow-y-auto scrollbar-thin"
+                className="sidebar-session-scroll overflow-y-auto"
                 style={{ maxHeight: PINNED_SESSION_MAX_HEIGHT }}
               >
                 <div className="flex flex-col gap-px">
@@ -375,7 +375,7 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
             <span className={SIDEBAR_SECTION_TITLE_CLASS}>对话</span>
           </div>
 
-          <ScrollRegion className="sidebar-session-scroll min-h-0 flex-1 overflow-y-auto pb-2 scrollbar-thin titlebar-no-drag">
+          <ScrollRegion className="sidebar-session-scroll min-h-0 flex-1 overflow-y-auto pb-2 titlebar-no-drag">
             {progressiveConversationGroups.map((group) => (
               <div key={group.label} className="mb-1">
                 <div className={cn('flex h-[26px] items-center px-2', SIDEBAR_SECTION_TITLE_CLASS)}>
@@ -479,7 +479,7 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
             </div>
           </div>
 
-          <ScrollRegion className="sidebar-session-scroll min-h-0 flex-1 overflow-y-auto pb-2 scrollbar-thin titlebar-no-drag">
+          <ScrollRegion className="sidebar-session-scroll min-h-0 flex-1 overflow-y-auto pb-2 titlebar-no-drag">
             <div className="flex flex-col gap-0.5">
               {agentProjectGroups.slice(0, progressiveCount).map((group) => (
                 <AgentProjectGroupItem
@@ -540,7 +540,7 @@ export function ExpandedSidebar({ s }: { s: SidebarModel }): React.ReactElement 
           )}
 
           {/* 归档视图：单列表布局 */}
-          <ScrollRegion className="sidebar-session-scroll min-h-[160px] flex-1 overflow-y-auto pb-2 pt-1 scrollbar-thin titlebar-no-drag">
+          <ScrollRegion className="sidebar-session-scroll min-h-[160px] flex-1 overflow-y-auto pb-2 pt-1 titlebar-no-drag">
             {/* 归档视图：数据在途时给骨架，加载完仍为空时给明确空态，不再是一片空白 */}
             {archivedListState === 'loading' && <ArchivedListSkeleton rows={5} />}
             {archivedListState === 'empty' && (

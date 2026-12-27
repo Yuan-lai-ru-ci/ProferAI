@@ -16,7 +16,6 @@ import type {
   RewindTarget,
   SubmitAfterRewindInput,
   SubmitAfterRewindResult,
-  UndoRewindInput,
 } from '@profer/shared'
 
 type ConversationState = { messages: string[]; nativeResume: string }
@@ -76,7 +75,6 @@ export interface RewindServicePorts {
     backup(input: { sessionId: string; files: string[]; fileActions?: Array<{ rootId: string; relativePath: string; action: 'restore' | 'delete'; before: { revision: string; value?: string } | undefined; after: { revision: string; value?: string } | undefined; ownerKey?: string }>; messages: string[]; nativeResume: string; planId?: string; plan?: RewindPlan; expectedRevision?: RewindRevision; callerKey?: string }): Promise<string>
     journal(input: { sessionId?: string; recoveryId: string; status: 'applying' | 'recovery-required' | 'committed' }): Promise<void>
     retain(recoveryId: string): Promise<void>
-    undo(sessionId: string, recoveryId: string, expectedRevision?: RewindRevision): Promise<void>
     /** Optional durable hooks. Hosts that provide them survive process restart. */
     persistPlan?(input: { sessionId: string; plan: RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> }): Promise<void>
     readPlan?(sessionId: string, planId: string): Promise<{ plan: RewindPlan; targetValues: Record<string, string | undefined>; targetBackupRefs: Record<string, string | undefined> } | undefined>
@@ -198,7 +196,7 @@ function makeCapability(runtime: AgentRuntime, mode: RewindMode, reason?: string
     supportsConversation: mode !== 'files',
     supportsFiles: mode !== 'conversation',
     supportsBoth: mode === 'both',
-    supportsUndo: true,
+    supportsUndo: false,
     supportsRefine: true,
     supportsSubmission: true,
     ...(reason ? { reasons: { [mode]: reason } } : {}),
@@ -258,27 +256,6 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
     }
     plans.set(planId, prepared)
     return prepared
-  }
-
-  async function loadRecovery(sessionId: string, recoveryId: string): Promise<RecoveryRecord | undefined> {
-    const cached = recoveries.get(recoveryId)
-    if (cached && cached.sessionId === sessionId) return cached
-    if (!ports.recovery.readRecovery) return undefined
-    const saved = await ports.recovery.readRecovery(sessionId, recoveryId)
-    if (saved && saved.sessionId === sessionId) recoveries.set(recoveryId, saved)
-    return saved
-  }
-
-  async function saveRecovery(record: RecoveryRecord, patch?: { status?: RewindResult['status']; result?: RewindResult; undone?: RewindResult }): Promise<void> {
-    recoveries.set(record.recoveryId, record)
-    if (ports.recovery.updateRecovery && patch) {
-      await ports.recovery.updateRecovery({ sessionId: record.sessionId, recoveryId: record.recoveryId, patch })
-    }
-  }
-  async function planUsesShadow(sessionId: string, planId: string): Promise<boolean> {
-    const cached = plans.get(planId)?.plan
-    const plan = cached ?? (await ports.recovery.readPlan?.(sessionId, planId))?.plan
-    return (plan?.shadowTurns?.length ?? 0) > 0
   }
 
   async function prepare(input: PrepareRewindPlanInput): Promise<PrepareRewindPlanResult> {
@@ -571,38 +548,6 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
     if (record) recoveries.set(input.recoveryId, record)
   }
 
-  async function undo(input: UndoRewindInput, callerKey?: string): Promise<RewindResult> {
-    const record = recoveries.get(input.recoveryId) ?? await ports.recovery.readRecovery?.(input.sessionId, input.recoveryId)
-    if (!record || record.sessionId !== input.sessionId) {
-      throw new RewindServiceError('RECOVERY_REQUIRED', '恢复记录不存在或不属于当前会话', { sessionId: input.sessionId })
-    }
-    if (record.ownerKey && record.ownerKey !== callerKey) throw new RewindServiceError('RECOVERY_REQUIRED', '恢复记录不属于当前调用方')
-    const owner = ports.recoveryOwners?.get(input.recoveryId)
-    if (owner && (owner.sessionId !== input.sessionId || owner.callerId !== callerKey)) throw new RewindServiceError('RECOVERY_REQUIRED', '恢复记录不属于当前调用方')
-
-    if (record.undone) return record.undone
-    if (await planUsesShadow(input.sessionId, record.planId)) {
-      // 旧恢复流程只能把对话和「按文件存的备份」放回去；文件是工作区回退改的，
-      // 它没有对应备份，undo 会造成「对话回去了、文件没回」的半恢复状态。
-      throw new RewindServiceError('CAPABILITY_UNAVAILABLE', '工作区文件回退暂不支持撤销')
-    }
-    return ports.lock.withSessionLock(input.sessionId, async () => {
-      const session = await readSession(input.sessionId)
-      assertRevision(input.expectedRevision, session.revision, { recoveryId: input.recoveryId })
-      try { await ports.recovery.undo(input.sessionId, input.recoveryId, session.revision) }
-      catch (error) { throwMapped(error, 'RECOVERY_REQUIRED', '恢复记录撤销失败') }
-      const result: RewindResult = {
-        status: 'committed', sessionId: input.sessionId, planId: record.planId,
-        recoveryId: input.recoveryId, revision: (await readSession(input.sessionId)).revision, mode: record.mode,
-      }
-      await notifyAfterExecute(ports.afterExecute, result)
-      result.revision = (await readSession(input.sessionId)).revision
-      record.undone = result
-      await ports.recovery.updateRecovery?.({ sessionId: input.sessionId, recoveryId: input.recoveryId, patch: { undone: result } })
-      return result
-    })
-  }
-
   async function refine(input: RefineRewindPlanInput): Promise<PrepareRewindPlanResult> {
     const previous = plans.get(input.previousPlanId)
     if (!previous || previous.plan.sessionId !== input.sessionId) throw new RewindServiceError('PLAN_STALE', '原回退计划不存在或不属于当前会话')
@@ -632,5 +577,5 @@ export function createAgentRewindService(options: { ports: RewindServicePorts })
     return operation
   }
 
-  return { prepare, execute, undo, refine, submitAfterRewind, bindRecoveryOwner }
+  return { prepare, execute, refine, submitAfterRewind, bindRecoveryOwner }
 }

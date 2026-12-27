@@ -1,6 +1,6 @@
 {
   "name": "@profer/user-memory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "AGPL-3.0-only",
   "description": "Headless user profile and global memory store. Single source of truth shared by the Electron app, the profer CLI and any future surface that needs the user's profile without a UI.",
   "type": "module",

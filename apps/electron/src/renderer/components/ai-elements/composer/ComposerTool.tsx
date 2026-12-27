@@ -23,15 +23,15 @@ export const AGENT_COMPOSER_TOOL_BASE_CLASS = [
 ].join(' ')
 
 const STATE_CLASS: Record<AgentComposerToolState, string> = {
-  default: 'text-foreground/60 hover:text-foreground',
+  default: 'text-foreground/65 hover:text-foreground',
   active: 'text-primary hover:text-primary',
-  warning: 'text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300',
+  warning: 'text-warning-text hover:text-warning-text',
   muted: 'text-muted-foreground hover:text-foreground',
-  destructive: 'text-destructive hover:text-destructive',
+  destructive: 'text-destructive-text hover:text-destructive-text',
 }
 
 export function getAgentComposerToolSize(): string {
-  return 'size-[36px]'
+  return 'size-9'
 }
 
 export function getAgentComposerToolTriggerClass(

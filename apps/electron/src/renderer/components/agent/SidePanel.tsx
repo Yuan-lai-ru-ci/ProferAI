@@ -787,7 +787,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
                       onFilePreview={handleFilePreview}
                     />
                   )}
-                  <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+                  <div className="flex-1 min-h-0 overflow-y-auto">
                     {attachedFiles.length > 0 && (
                       <AttachedFilesSection
                         attachedFiles={attachedFiles}
@@ -892,7 +892,7 @@ function CoreSidePanel({ sessionId, sessionPath, activeTab, onTabChange, width =
                     onFilePreview={handleFilePreview}
                   />
                 )}
-                <div className="flex-1 min-h-0 overflow-y-auto pb-1 scrollbar-thin">
+                <div className="flex-1 min-h-0 overflow-y-auto pb-1">
                   {wsAttachedFiles.length > 0 && (
                     <AttachedFilesSection
                       attachedFiles={wsAttachedFiles}

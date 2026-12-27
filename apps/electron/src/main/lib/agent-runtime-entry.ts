@@ -39,7 +39,7 @@ import type {
   AgentRunOutcome,
   SessionPort,
 } from '@profer/agent-runtime'
-import { assertPiExecution, classifyAgentHistory, turnResourceOptions } from '@profer/shared'
+import { assertPiExecution, classifyAgentHistory, compactProviderFields, turnResourceOptions } from '@profer/shared'
 import { createAgentRunRejectionError, resolveAgentInputOperationSource } from '@profer/agent-runtime'
 import { createElectronAgentRuntimeQuery, clearAgentRuntimeRunFacts, resolveRuntimeSessionWriteLayout, setAgentRuntimeRunFacts } from './agent-runtime-host'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
@@ -209,6 +209,8 @@ export function createRuntimeEntryQuery(
   const providerInput = {
     ...(options.persister ? withNativeSessionCallbacks(undefined, options.persister) : {}),
     ...(options.resumeSessionAt ? { resumeSessionAt: options.resumeSessionAt } : {}),
+    // 手动压缩：与旧编排器、Core 同一判据（共享 parseCompactCommand），支持 `/compact <说明>`。
+    ...(options.runtime === 'pi' ? compactProviderFields(input.userMessage) : {}),
   }
   const hasProviderInput = Object.keys(providerInput).length > 0
 

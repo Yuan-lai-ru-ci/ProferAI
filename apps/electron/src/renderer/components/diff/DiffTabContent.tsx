@@ -880,7 +880,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
     const ok = await persistMarkdownDraft(markdownDraft, filePath, fileAccess)
     setMarkdownSaving(false)
     if (!ok) {
-      window.alert('保存失败：没有写入权限或文件不存在')
+      toast.error('保存失败：没有写入权限或文件不存在')
       return
     }
     setMarkdownSourceMode(false)
@@ -1141,7 +1141,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
         {isMarkdown && !markdownEditing && !tocOpen && !hideToc && (
           <MarkdownTocExpandButton onOpen={() => setTocOpen(true)} />
         )}
-        <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full flex-1 min-w-0 overflow-auto scrollbar-thin relative">
+        <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full flex-1 min-w-0 overflow-auto relative">
           {loading ? (
             <SkeletonGroup label="正在加载文件预览" className="mx-auto max-w-4xl space-y-3 p-6"><Skeleton className="h-7 w-2/5" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-11/12" /><Skeleton className="h-4 w-4/5" /><Skeleton className="mt-5 h-40 w-full rounded-lg" /><Skeleton className="h-4 w-10/12" /><Skeleton className="h-4 w-3/4" /></SkeletonGroup>
           ) : previewOnly ? (
@@ -1246,7 +1246,7 @@ export function DiffTabContent({ filePath, dirPath, sessionId, gitRoot, previewO
                 access={fileAccess}
                 className="h-full"
                 fallback={docxHtml ? (
-                  <div className="prose prose-sm dark:prose-invert max-w-none px-4 py-3" dangerouslySetInnerHTML={{ __html: docxHtml }} />
+                  <div className="prose prose-theme prose-sm max-w-none px-4 py-3" dangerouslySetInnerHTML={{ __html: docxHtml }} />
                 ) : undefined}
               />
             ) : isSpreadsheet ? (

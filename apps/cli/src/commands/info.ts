@@ -6,7 +6,7 @@
  */
 import { register } from '../registry'
 import { resolveSession } from '../sessions'
-import { emitJson, emitText, errorLine, info, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
+import { cliStyle, errStyle, emitJson, emitText, errorLine, info, EXIT_OK, EXIT_ERROR, UsageError } from '../output'
 import { readSessionMessages } from '@profer/session-core/node'
 import { groupIntoTurns, toTranscript } from '@profer/session-core'
 
@@ -46,10 +46,11 @@ register({
       return EXIT_OK
     }
 
-    info(`会话 ${report.id}${report.title ? `  «${report.title}»` : ''}`)
-    emitText(`turns: ${report.turns}  (${Object.entries(byRole).map(([r, n]) => `${r}:${n}`).join(' ')})`)
-    emitText(`估算 tokens: ~${totalTokens}`)
-    if (report.bytes != null) emitText(`原始 JSONL: ${(report.bytes / 1024).toFixed(0)} KB`)
+    info(`${errStyle.accent(errStyle.bold('◆ 会话'))} ${errStyle.cyan(report.id)}${report.title ? `  ${errStyle.bold(`«${report.title}»`)}` : ''}`)
+    emitText(`${cliStyle.dim('turns:')} ${cliStyle.bold(String(report.turns))}  (${Object.entries(byRole).map(([r, n]) => `${r === 'user' ? cliStyle.magenta(r) : cliStyle.accent(r)}:${n}`).join(' ')})`)
+    emitText(`${cliStyle.dim('估算 tokens:')} ${cliStyle.cyan(`~${totalTokens}`)}`)
+    if (report.bytes != null) emitText(`${cliStyle.dim('原始 JSONL:')} ${(report.bytes / 1024).toFixed(0)} KB`)
+    if (report.model) emitText(`${cliStyle.dim('模型:')} ${report.model}`)
     return EXIT_OK
   },
 })

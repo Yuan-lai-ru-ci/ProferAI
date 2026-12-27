@@ -53,6 +53,8 @@ export interface AgentRuntimePreparedContext {
   skills?: readonly string[]
   allowedTools?: readonly string[]
   disallowedTools?: readonly string[]
+  /** 宿主明确要求按 Pi 内建与自定义工具提供统一权限门。 */
+  enforceToolPermissions?: boolean
 }
 
 export interface AgentRuntimeQueryPreparationPort {

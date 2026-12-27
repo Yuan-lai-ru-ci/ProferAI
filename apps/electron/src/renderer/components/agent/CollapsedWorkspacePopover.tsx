@@ -139,7 +139,7 @@ export function CollapsedWorkspacePopover({
         </div>
 
         {/* 项目列表 */}
-        <div className="flex flex-col p-1 max-h-[320px] overflow-y-auto scrollbar-thin">
+        <div className="flex flex-col p-1 max-h-[320px] overflow-y-auto">
           {workspaces.map((ws) => (
             <button
               key={ws.id}

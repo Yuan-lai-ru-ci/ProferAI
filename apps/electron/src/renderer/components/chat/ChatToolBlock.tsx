@@ -88,7 +88,7 @@ export function ChatToolBlock({
       </button>
 
       {expanded && result && (
-        <div className="ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30 animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60 animate-in fade-in slide-in-from-top-1 duration-150">
           <ToolResultRenderer
             toolName={toolName}
             input={input}

@@ -97,3 +97,37 @@ describe('verify-build-target：纯 ESM 顶层 require', () => {
     expect(result.stderr).toContain('bundle 源码扫描')
   })
 })
+
+test('按需依赖缺失和旧引擎引用不能被可选 external 规则放行', async () => {
+  const { mkdirSync } = await import('node:fs')
+  const { dirname } = await import('node:path')
+  const path = writeFixture(ossBundle(''), metaWith([{ path: './lazy/pdf.cjs', kind: 'require-call', external: true }]))
+  expect(runVerify(['oss', path]).status).not.toBe(0)
+  const lazy = join(dirname(path), 'lazy')
+  mkdirSync(lazy)
+  writeFileSync(join(lazy, 'pdf.cjs'), "module.exports = require('@profer/agent-provider-claude')")
+  expect(runVerify(['oss', path]).stderr).toContain('Claude Code')
+  writeFileSync(join(lazy, 'pdf.cjs'), 'module.exports = () => 1')
+  expect(runVerify(['oss', path]).status).toBe(0)
+})
+
+test('单一主入口共享运行时状态，延迟依赖单独出包并受校验', async () => {
+  const { readFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'desktop-win-entry-'))
+  roots.push(root)
+  const buildScript = join(import.meta.dir, 'build-desktop-main.cjs')
+  const run = spawnSync('node', ['-e', 'require(process.argv[1]).build("oss",process.argv[2])', buildScript, root], { encoding: 'utf8' })
+  expect(run.status).toBe(0)
+  const meta = JSON.parse(readFileSync(join(root, 'main.meta.json'), 'utf8')) as {
+    outputs: Record<string, {inputs: Record<string, unknown>}>
+  }
+  const keys = (file: string) => Object.keys(Object.entries(meta.outputs).find(([key]) => key.endsWith('/' + file))![1].inputs)
+  for (const name of ['core-local-bootstrap', 'windows-startup-env', 'runtime-init']) {
+    expect(keys('main.cjs')).toContain(`src/main/lib/${name}.ts`)
+  }
+  const bundle = join(root, 'main.cjs')
+  expect(runVerify(['oss', bundle]).status).toBe(0)
+  for (const file of ['pdf', 'office', 'feishu']) expect(keys(`lazy/${file}.cjs`).length).toBeGreaterThan(0)
+  rmSync(join(root, 'lazy/office.cjs'))
+  expect(runVerify(['oss', bundle]).status).not.toBe(0)
+}, 30000)

@@ -56,7 +56,7 @@
 - `apps/electron/src/renderer/index.html`：首帧防闪烁脚本（读 `profer-skin-tone` 推断 dark）
 - `apps/electron/src/main/lib/titlebar-overlay.ts`：读 manifest.titlebar；平台差异见 §7
 - `apps/electron/src/main/ipc.ts`：SKIN_IPC_CHANNELS handler 与 `skins:changed` 广播
-- 至少对比一个浅色、一个深色的既有皮肤包（如 `forest-light` / `forest-dark`）看真实层级差异；注意所有内置皮肤的 v2 段都是把 v2 映射到既有 v1 色板的兼容写法（`--shell-surface: var(--background)`），不要当契约模板抄；直接赋值 v2 表面的只有 `resources/skin-template/skin.css`
+- 至少对比一个浅色、一个深色的既有皮肤包（如 `ocean-light` / `forest-dark`）看真实层级差异；注意所有内置皮肤的 v2 段都是把 v2 映射到既有 v1 色板的兼容写法（`--shell-surface: var(--background)`），不要当契约模板抄；直接赋值 v2 表面的只有 `resources/skin-template/skin.css`
 - 完整架构与踩坑：工作区记忆 `workspace-files/.context/memory-archive/theme-token-plumbing.md`（注意：早期引用的 `skin-engine.md` 不存在）
 
 把“已有皮肤现在碰巧工作”当作待验证事实，不当作自动保证。

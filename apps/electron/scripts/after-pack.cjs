@@ -18,11 +18,7 @@ function pruneWindowsRuntimeMetadata(rootDir) {
       }
       if (!stat.isFile()) continue
 
-      const extension = name.endsWith('.d.ts') ? '.d.ts'
-        : name.endsWith('.d.cts') ? '.d.cts'
-          : name.endsWith('.d.mts') ? '.d.mts' : ''
-      const removableMap = extname(name) === '.map' && isSourceMap(path)
-      if (REMOVABLE_EXTENSIONS.has(extension) || removableMap) {
+      if (isWindowsRuntimeMetadata(path, name)) {
         unlinkSync(path)
         removed += 1
       }
@@ -31,6 +27,15 @@ function pruneWindowsRuntimeMetadata(rootDir) {
 
   visit(rootDir)
   return removed
+}
+
+// 打包暂存前与最终 afterPack 共用同一判定，避免先写入数千份声明文件再删除。
+function isWindowsRuntimeMetadata(path, name) {
+  const extension = name.endsWith('.d.ts') ? '.d.ts'
+    : name.endsWith('.d.cts') ? '.d.cts'
+      : name.endsWith('.d.mts') ? '.d.mts' : ''
+  const removableMap = extname(name) === '.map' && isSourceMap(path)
+  return REMOVABLE_EXTENSIONS.has(extension) || removableMap
 }
 
 function isSourceMap(path) {
@@ -146,3 +151,4 @@ async function afterPack(context) {
 
 module.exports = afterPack
 module.exports.pruneWindowsRuntimeMetadata = pruneWindowsRuntimeMetadata
+module.exports.isWindowsRuntimeMetadata = isWindowsRuntimeMetadata

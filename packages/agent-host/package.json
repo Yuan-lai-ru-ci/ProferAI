@@ -1,0 +1,24 @@
+{
+  "name": "@profer/agent-host",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "宿主无关的运行服务：注入式端口、运行准入与事件投影（app.runs 的实现）",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./terminal-bridge": "./node/terminal-bridge.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@profer/agent-runtime": "workspace:*",
+    "@profer/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

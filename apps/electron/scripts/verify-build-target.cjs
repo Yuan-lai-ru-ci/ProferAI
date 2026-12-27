@@ -37,6 +37,7 @@ const hasUpdateFeed = bundle.includes(updateFeed)
  */
 const nodeBuiltins = new Set(builtinModules)
 const appRequire = createRequire(__filename)
+const bundleRequire = createRequire(resolve(bundlePath))
 
 function readBundleExternalRequires(resolvedBundlePath) {
   const metaPath = resolvedBundlePath.replace(/\.cjs$/, '.meta.json')
@@ -67,6 +68,11 @@ const unresolvedOptional = []
 for (const specifier of specifiers) {
   if (specifier === 'electron' || specifier.startsWith('node:')) continue
   if (nodeBuiltins.has(specifier)) continue
+  if (specifier.startsWith('./lazy/')) {
+    const file = bundleRequire.resolve(specifier)
+    assertNoEngineImport(readFileSync(file, 'utf8'), file)
+    continue
+  }
   try {
     appRequire.resolve(specifier)
   } catch (error) {

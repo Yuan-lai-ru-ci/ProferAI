@@ -15,7 +15,7 @@ const setterFor = (target: WriteTarget) => {
   if (!setter) { setter = (value) => { store.set(target, value) }; setters.set(target, setter) }
   return setter
 }
-mock.module('jotai', () => ({ atom, getDefaultStore: () => store, useAtom: (target: WriteTarget) => [store.get(target), setterFor(target)], useAtomValue: (target: ReadTarget) => store.get(target), useSetAtom: setterFor }))
+mock.module('jotai', () => ({ atom, useStore: () => store, getDefaultStore: () => store, useAtom: (target: WriteTarget) => [store.get(target), setterFor(target)], useAtomValue: (target: ReadTarget) => store.get(target), useSetAtom: setterFor }))
 for (const name of ['GeneralSettings', 'UsageSettings', 'ChannelSettings', 'AccountSettings', 'AppearanceSettings', 'AboutSettings', 'AgentSettings', 'PromptSettings', 'ToolSettings', 'BotHubSettings', 'ShortcutSettings', 'DataManagementSettings', 'CreditsSettings', 'SubscriptionSettings', 'OpenApiSettings', 'ProxySettings', 'PluginSettings', 'DeveloperSettings', 'DevicesSettings', 'ComposerToolbarSettings']) {
   mock.module(`./${name}`, () => ({ [name]: () => null }))
 }

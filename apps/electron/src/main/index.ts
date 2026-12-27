@@ -1,4 +1,7 @@
 import './lib/core-local-bootstrap'
+import { getConfigDir } from './lib/config-root'
+import { agentEventBus } from './lib/agent-service'
+import { windowsStartupRuntime } from './lib/windows-startup-env'
 import { runCoreWindow } from './lib/core-window-scope'
 import './lib/core-ipc-scope'
 import { currentCoreId, listCoreTargets, parseCoreSessionId, setWindowCoreChangedHandler, windowUsesLocalCore } from './lib/core-target-service'
@@ -158,15 +161,6 @@ process.stderr?.on?.('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE') return
   throw err
 })
-
-// 清理本地环境中的 ANTHROPIC_* 变量，防止干扰应用的认证流程
-// Electron 桌面应用通过渠道系统管理 API Key，不应受终端环境变量影响
-// 注意：此操作必须在 initializeRuntime()（loadShellEnv）之前执行
-for (const key of Object.keys(process.env)) {
-  if (key.startsWith('ANTHROPIC_')) {
-    delete process.env[key]
-  }
-}
 
 import { createApplicationMenu, installTextContextMenus } from './menu'
 import { registerIpcHandlers, setRendererReadyHandler, stopAllGoalsForProcessExit } from './ipc'
@@ -1097,7 +1091,7 @@ async function bootstrap(): Promise<void> {
 
   // 初始化运行时环境（Shell 环境 + Bun + Git 检测）
   // 热启动时从磁盘缓存恢复，耗时 < 10ms
-  await safeAwait('initializeRuntime', () => initializeRuntime())
+  await safeAwait('initializeRuntime', () => windowsStartupRuntime ?? initializeRuntime())
 
   // 空闲 MCP 连接回收：长时间不用的子进程自动关闭，避免「改了配置还在用旧进程」和进程堆积。
   // 重复调用幂等；定时器已 unref，不影响应用退出。
@@ -1191,6 +1185,33 @@ async function bootstrap(): Promise<void> {
 
   // ─── 窗口 + 托盘：用户看到界面的临界点 ───
   createWindow()
+
+  // 只接受本机管道，每次连接都由桌面用户核对短码。运行依旧由主进程独占。
+  let terminalHost: import('@profer/agent-host').TerminalHost | undefined
+  terminalServer = import('@profer/agent-host/terminal-bridge').then(({ serveTerminal }) => serveTerminal({
+    configDir: getConfigDir(),
+    async approve(code) {
+      const response = await showPairLinkDialog({
+        type: 'warning', title: 'Profer 终端', message: `允许连接终端 ${code}？`,
+        detail: '只在终端显示相同的验证码时允许。此连接可读取本地会话、切换模型与预设、调用工具并使用桌面模型额度。也可回答当前会话的审批请求。断开后授权失效，已提交的任务继续运行。',
+        buttons: ['拒绝', '允许本次连接'], defaultId: 0, cancelId: 0,
+      })
+      return response === 1
+    },
+    open() {
+      // 运行归主进程持有，断开只撤销本次授权及订阅；主进程退出时统一停机。
+      terminalHost ??= (require('./lib/terminal-host') as typeof import('./lib/terminal-host')).createDesktopTerminalHost()
+      return { ...terminalHost, async close() {} }
+    },
+    subscribe: notify => agentEventBus.on((id, payload) => {
+      if (payload.kind === 'session_projection' || payload.kind === 'run_complete' || payload.kind === 'run_error') notify(id)
+      if (payload.kind === 'sdk_message' && !(payload.message as { _partial?: boolean })._partial) notify(id)
+      if (payload.kind === 'profer_event' && ['session_updated', 'session_deleted', 'complete', 'error', 'session_persistence'].includes(payload.event.type)) notify(id)
+    }),
+  })).then(stop => async () => {
+    await stop()
+    await terminalHost?.close()
+  }).catch(error => console.warn('[终端] 本地共享无法启动：', error))
 
   // Skill / 预设迁移可能涉及目录扫描、复制和原子替换；必须在主窗口实际显示后才开始，
   // 避免与 Renderer 首屏加载竞争。首次 Agent 运行前的幂等 ready gate 仍会兜底一致性。
@@ -1406,6 +1427,7 @@ app.on('window-all-closed', () => {
   }
 })
 
+let terminalServer: Promise<(() => Promise<void>) | void> | undefined
 let remoteExitComplete = false
 let remoteExitPending = false
 let persistenceExitComplete = false
@@ -1419,7 +1441,7 @@ app.on('before-quit', (event) => {
     const timeoutMs = resolveQuitCleanupTimeoutMs()
     // SSH 环境的端口转发是桌面侧子进程；退出前必须显式释放（远端 Core 保持 detached 运行）。
     try { stopAllSshEnvironments() } catch (error) { console.warn('[退出] SSH 环境转发释放失败：', error) }
-    const cleanup = Promise.all([stopRemoteService(), piBackgroundTaskManager.disposeCommands()])
+    const cleanup = Promise.all([stopRemoteService(), piBackgroundTaskManager.disposeCommands(), terminalServer?.then(stop => stop?.())])
     void awaitQuitCleanup(cleanup, timeoutMs).then(remote => {
       remoteExitPending = false
       remoteExitComplete = true

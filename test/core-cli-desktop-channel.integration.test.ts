@@ -16,6 +16,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('CLI 配置与轮�
   let expectedKey = initial
   const modelRequests: Array<{ keyMatches: boolean; prompt: string }> = []
   const provider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    if (new URL(req.url).pathname === '/v1/models') return Response.json({ data: [{ id: model }] })
     if (new URL(req.url).pathname !== '/v1/messages') return new Response(null, { status: 404 })
     const body = await req.json() as { model?: string; messages?: Array<{ content?: unknown }>; stream?: boolean }
     const keyMatches = req.headers.get('x-api-key') === expectedKey || req.headers.get('authorization') === `Bearer ${expectedKey}`

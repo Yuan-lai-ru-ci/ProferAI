@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { acquireCoreExecutionLock, publishLocalCoreOwner } from '@profer/session-store/execution-lock'
@@ -42,6 +42,7 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
       case '/ws': if (server.upgrade(req)) return; return new Response(null, { status: 400 })
       case '/identity': return Response.json({ coreId: 'fixture', protocolVersion: 1 })
       case '/workspaces': return Response.json({ workspaces: [{ id: 'project', slug: 'project', rootPath: realpathSync(project) }] })
+      case '/channels': return Response.json({ channels: [{ id: 'chosen', provider: 'deepseek', models: [{ id: 'flash', enabled: true }] }] })
       case '/sessions': return Response.json({ sessions: [session] })
       case '/sessions/configured': {
         const body = await req.json() as { workspaceId?: string }
@@ -229,5 +230,11 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('终端在当前项
       }
       expect(messages).toBe(9)
     } finally { session.agentRuntime = 'pi' }
+    const selection = { channelId: 'chosen', modelId: 'flash' }
+    writeFileSync(join(root, 'tui-prefs.json'), JSON.stringify({ selection }))
+    expect((await run('-p', '复用偏好')).code).toBe(0)
+    expect(createdBodies.at(-1)).toMatchObject(selection)
+    expect((await run('-p', '单参覆盖', '--channel', 'other')).code).toBe(0)
+    expect(createdBodies.at(-1)).toEqual({ workspaceId: 'project', runtime: 'pi', channelId: 'other' })
   } finally { server.stop(true); remove(); release(); rmSync(root, { recursive: true, force: true }) }
 }, 10000)

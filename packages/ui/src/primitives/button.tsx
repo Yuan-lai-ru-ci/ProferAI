@@ -12,9 +12,9 @@ const buttonVariants = cva(
       variant: {
         // default：顶部 1px 内高光（白色 8% 透明）+ 底部柔阴影 + 1px 暗描边，模拟 Linear/Vercel/Conductor 的"立体片状"按钮质感
         default:
-          "bg-primary text-primary-foreground shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.10),0_1px_2px_0_rgb(0_0_0/0.18),0_0_0_1px_rgb(0_0_0/0.06)] hover:bg-primary/92 hover:shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.14),0_2px_4px_-1px_rgb(0_0_0/0.22),0_0_0_1px_rgb(0_0_0/0.08)] active:shadow-[inset_0_1px_2px_0_rgb(0_0_0/0.18)]",
+          "bg-primary text-primary-foreground shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.12),0_1px_2px_0_rgb(0_0_0/0.18),0_0_0_1px_rgb(0_0_0/0.06)] hover:bg-primary/90 hover:shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.16),0_2px_4px_-1px_rgb(0_0_0/0.22),0_0_0_1px_rgb(0_0_0/0.08)] active:shadow-[inset_0_1px_2px_0_rgb(0_0_0/0.18)]",
         destructive:
-          "bg-destructive text-destructive-foreground shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.12),0_1px_2px_0_rgb(0_0_0/0.18)] hover:bg-destructive/92 hover:shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.16),0_2px_4px_-1px_rgb(0_0_0/0.22)]",
+          "bg-destructive text-destructive-foreground shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.12),0_1px_2px_0_rgb(0_0_0/0.18)] hover:bg-destructive/90 hover:shadow-[inset_0_1px_0_0_hsl(0_0%_100%/0.16),0_2px_4px_-1px_rgb(0_0_0/0.22)]",
         // outline：背景半透明 + hairline 边框 + 极浅阴影，hover 时边框与背景同时加深
         outline:
           "border border-surface-border/60 bg-control/60 backdrop-blur-[2px] text-foreground shadow-xs hover:bg-control-hover/70 hover:border-surface-border-strong hover:text-accent-foreground hover:shadow-sm",

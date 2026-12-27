@@ -5,6 +5,8 @@ import type { LocalCoreOwnerEndpoint } from './execution-lock'
 
 const HELPER_NAME = 'profer-core-owner.exe'
 const MAX_FRAME_BYTES = 16_384
+// 新启动的 .NET helper 在 Windows 实机上可能需要 10 秒以上；与构建时协议探测保持一致。
+export const OWNER_STARTUP_TIMEOUT_MS = 30_000
 const HELPER_TIMEOUT_MS = 5_000
 const failureCodes = new Set(['ENOENT', 'ESRCH', 'BUSY', 'UNSAFE', 'PROTOCOL', 'IO'])
 
@@ -69,7 +71,7 @@ export function verifyWindowsOwnerBinary(bytes: Buffer): void {
 function verifiedHelper(runtimeDir: string): string {
   const path = resolveWindowsOwnerHelper(runtimeDir)
   verifyWindowsOwnerBinary(readFileSync(path))
-  const result = spawnSync(path, ['--protocol-version'], { encoding: 'utf8', windowsHide: true, timeout: HELPER_TIMEOUT_MS, maxBuffer: MAX_FRAME_BYTES })
+  const result = spawnSync(path, ['--protocol-version'], { encoding: 'utf8', windowsHide: true, timeout: OWNER_STARTUP_TIMEOUT_MS, maxBuffer: MAX_FRAME_BYTES })
   if (result.error || result.status !== 0 || result.stdout.trim() !== 'profer-core-owner/1') throw failure('EHELPER', 'Windows Core helper 无法运行或协议不匹配')
   return path
 }
@@ -79,7 +81,7 @@ export function requestWindowsOwner(runtimeDir: string, op: 'read' | 'released',
   const helper = verifiedHelper(runtimeDir)
   const result = spawnSync(helper, [], {
     input: frame({ version: 1, op, root: resolve(root), ...(pid === undefined ? {} : { pid }) }),
-    encoding: 'utf8', windowsHide: true, timeout: HELPER_TIMEOUT_MS, maxBuffer: MAX_FRAME_BYTES,
+    encoding: 'utf8', windowsHide: true, timeout: OWNER_STARTUP_TIMEOUT_MS, maxBuffer: MAX_FRAME_BYTES,
   })
   if (result.error || result.signal || !result.stdout.trim()) throw failure('EHELPER', 'Windows Core helper 未完成操作')
   const lines = result.stdout.trim().split('\n')
@@ -148,7 +150,7 @@ export async function holdWindowsCoreOwner(runtimeDir: string, root: string, onL
       let input: string
       try { input = frame({ version: 1, op, root: resolve(root), pid: process.pid, ...(endpoint ? { endpoint } : {}) }) }
       catch (error) { reject(error); return }
-      pending = { op, resolve: resolveRequest, reject, timer: setTimeout(() => fail(failure('EHELPER', 'Windows Core helper 操作超时')), HELPER_TIMEOUT_MS) }
+      pending = { op, resolve: resolveRequest, reject, timer: setTimeout(() => fail(failure('EHELPER', 'Windows Core helper 操作超时')), op === 'hold' ? OWNER_STARTUP_TIMEOUT_MS : HELPER_TIMEOUT_MS) }
       child.stdin.write(input)
     }))
     queue = operation.catch(() => undefined)

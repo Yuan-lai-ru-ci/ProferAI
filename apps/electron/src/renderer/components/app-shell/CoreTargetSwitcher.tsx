@@ -1,155 +1,261 @@
+/**
+ * 侧栏执行环境切换器（D1）：按「执行环境」列举，不再按 Core 目标/线路列举。
+ *
+ * - 列表、当前选择、连接状态、正在打开与错误来自共享状态 useExecutionEnvironments（主进程权威快照）。
+ * - 本机环境是本地进程，状态只在当前时显示为已连接；远端未探测（states 缺失）显示“未连接”，不显示在线。
+ * - 管理入口跳到设置「执行环境」（environments），不再跳「远程连接」（bots）。
+ * - 切换失败不乐观改选中；失败原因来自动作或主进程状态，绝不把本应在远端执行的任务显示为本机。
+ */
 import * as React from 'react'
-import { useAtomValue, useSetAtom } from 'jotai'
+import { useAtomValue, useStore } from 'jotai'
+import type { createStore } from 'jotai/vanilla'
+import { House, Laptop, RotateCw, Server, Terminal } from 'lucide-react'
+import type { EnvironmentListSnapshot, ProferEnvironment } from '@profer/shared'
 import { settingsOpenAtom, settingsTabAtom } from '@/atoms/settings-tab'
-import { CoreSystemIcon } from './CoreSystemIcon'
+import { executionEnvironmentPendingAtom, LOCAL_ENVIRONMENT_PENDING, useExecutionEnvironments } from '@/atoms/execution-environment-atoms'
 import { Popover, PopoverContent, PopoverTrigger } from '@profer/ui/primitives/popover'
-import { ScrollRegion } from '@/components/ai-elements/scroll-region'
 import { cn } from '@/lib/utils'
-import { coreTargetsAtom } from '@/atoms/core-target-atoms'
-import type { CoreTargetsSnapshot, CoreTargetSummary } from '@/types/settings'
+import { ENVIRONMENT_KIND_LABELS } from '@/lib/execution-environment-form'
+import { CoreSystemIcon } from './CoreSystemIcon'
 
-export function getCoreSwitcherTargets({ targets }: CoreTargetsSnapshot): CoreTargetSummary[] {
-  const verifiedRemotes = targets.filter(target => target.kind === 'remote' && target.coreId)
-  return verifiedRemotes.length ? [...targets.filter(target => target.kind === 'local'), ...verifiedRemotes] : []
+/** 连接状态与展示文案：状态与「当前」分离，未探测不显示在线。 */
+import { environmentDisplayStatus, needsRetry, resolveEnvironmentAction } from '@/lib/execution-environment-display'
+export { environmentDisplayStatus, resolveEnvironmentAction }
+
+const TONE_DOT: Record<'online' | 'pending' | 'idle' | 'error', string> = {
+  online: 'bg-green-500',
+  pending: 'bg-foreground/40',
+  idle: 'bg-foreground/25',
+  error: 'bg-destructive',
 }
 
-function canSelectTarget(target: CoreTargetSummary, currentId: string): boolean {
-  return target.id !== currentId || (target.kind === 'remote' && target.status !== 'connected')
+function EnvironmentIcon({ environment, className }: { environment: ProferEnvironment; className?: string }): React.ReactElement {
+  if (environment.kind === 'local') return <CoreSystemIcon local className={className} />
+  if (environment.kind === 'ssh') return <Terminal className={className} aria-hidden="true" />
+  return <Server className={className} aria-hidden="true" />
 }
 
-interface CoreTargetPanelProps {
-  targets: CoreTargetSummary[]
-  current: CoreTargetSummary
+/** 面板内键盘导航：上下/左右循环，Home/End 到首尾。 */
+export function nextEnvironmentFocusIndex(key: string, index: number, count: number): number | undefined {
+  if (count <= 0) return undefined
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  if (key === 'ArrowDown' || key === 'ArrowRight') return index < 0 ? 0 : (index + 1) % count
+  if (key === 'ArrowUp' || key === 'ArrowLeft') return index <= 0 ? count - 1 : index - 1
+  return undefined
+}
+
+/** 管理入口跳到设置「执行环境」，不再跳到远程连接（bots）。 */
+export function openEnvironmentManagement(store: ReturnType<typeof createStore>): void {
+  store.set(settingsTabAtom, 'environments')
+  store.set(settingsOpenAtom, true)
+}
+
+export interface EnvironmentPanelProps {
+  snapshot: EnvironmentListSnapshot
   busy: boolean
-  restoring: boolean
   error?: string
-  onSelect: (target: CoreTargetSummary) => void
+  onSelect: (environment: ProferEnvironment) => void
+  onRetry: (environment: ProferEnvironment) => void
+  onOpenLocal: () => void
   onManage?: () => void
 }
 
-export function CoreTargetSegments({ targets, current, busy, restoring, onSelect, onManage }: CoreTargetPanelProps): React.ReactElement {
-  const [hovered, setHovered] = React.useState<string>()
-  const [focused, setFocused] = React.useState<string>()
-  const expandedId = hovered ?? focused ?? current.id
-  const items = [...targets.map(target => ({ id: target.id, name: target.name, target })), { id: 'core-settings', name: '设置内核', target: undefined }]
-  const expandedIndex = items.findIndex(item => item.id === expandedId)
+export function EnvironmentPanel({ snapshot, busy, error, onSelect, onRetry, onOpenLocal, onManage }: EnvironmentPanelProps): React.ReactElement {
+  const { environments, currentId, states, openingId } = snapshot
+  const current = environments.find(environment => environment.id === currentId)
+  const currentState = current ? states[current.id] : undefined
+  const restoring = busy || openingId !== undefined
+  const pendingText = restoring
+    ? (openingId ? `正在打开「${environments.find(environment => environment.id === openingId)?.name ?? '执行环境'}」…` : '正在切换执行环境…')
+    : undefined
+  const currentStatus = current ? environmentDisplayStatus(current, currentState, { current: true, opening: restoring || current.id === openingId }) : undefined
+  const currentError = error ?? (currentState?.status === 'error' ? currentState.error : undefined)
+  const canRetryCurrent = Boolean(current && needsRetry(current, currentState))
+  const canOpenLocal = !current || current.kind !== 'local'
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-environment-item]:not([aria-disabled="true"])'))
+    const next = nextEnvironmentFocusIndex(event.key, buttons.indexOf(document.activeElement as HTMLButtonElement), buttons.length)
+    if (next === undefined) return
+    event.preventDefault()
+    buttons[next]?.focus()
+  }
 
   return (
-    <ScrollRegion role="group" aria-label="切换 Core" aria-busy={busy || restoring} className="scrollbar-none overflow-x-auto overflow-y-hidden px-2">
-      <div className="mx-auto flex w-max items-center gap-0.5 rounded-full bg-primary/5 px-1 py-0.5" onMouseLeave={() => { setHovered(undefined); setFocused(undefined) }} onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-        const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
-        const index = buttons.indexOf(event.target as HTMLButtonElement)
-        if (index < 0) return
-        event.preventDefault()
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length
-        setHovered(undefined)
-        setFocused(items[next]?.id)
-        buttons[next]?.focus()
-      }}>
-        {items.map((item, index) => {
-          const { target } = item
-          const selected = target?.id === current.id
-          const available = !target || !busy && (target.kind === 'local' && restoring || !restoring && canSelectTarget(target, current.id))
-          const retry = selected && target?.kind === 'remote' && target.status !== 'connected' && !target.reconnecting
-          const label = retry ? `重试连接 ${item.name}` : item.name
-          const expanded = item.id === expandedId
-          const distance = expandedIndex < 0 ? Infinity : Math.abs(index - expandedIndex)
+    <div className="space-y-1.5">
+      <div className="px-2 py-2" role="group" aria-label="当前执行环境">
+        {current ? (
+          <div className="flex items-center gap-3">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <EnvironmentIcon environment={current} className="size-[18px]" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium" title={current.name}>{current.name}</div>
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span>{ENVIRONMENT_KIND_LABELS[current.kind]}</span>
+                <span aria-hidden="true">·</span>
+                <span role="status">{currentStatus?.label}</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <Laptop className="size-[18px]" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">未选择执行环境</div>
+              <div role="status" className="text-xs text-muted-foreground">{pendingText ?? '选择环境后再开始任务，或回到本机'}</div>
+            </div>
+          </div>
+        )}
+        {current && pendingText && <p role="status" className="mt-1.5 text-xs text-muted-foreground">{pendingText}</p>}
+      </div>
+
+      {currentError && <p role="alert" className="mx-2 rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive-text">{currentError}</p>}
+
+      {(canRetryCurrent || canOpenLocal) && (
+        <div className="flex gap-1.5 px-2 pb-1">
+          {canRetryCurrent && current && (
+            <button
+              type="button"
+              aria-label={`重试 ${current.name}`}
+              aria-disabled={restoring}
+              onClick={() => { if (!restoring) onRetry(current) }}
+              className={cn('flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', restoring ? 'opacity-50' : 'hover:opacity-90')}
+            >
+              <RotateCw className={cn('size-3.5', restoring && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />重试
+            </button>
+          )}
+          {canOpenLocal && (
+            <button
+              type="button"
+              aria-label="回到本机"
+              onClick={onOpenLocal}
+              className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-surface-border/70 px-2 text-xs font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <House className="size-3.5" aria-hidden="true" />回到本机
+            </button>
+          )}
+        </div>
+      )}
+
+      <div role="group" aria-label="切换执行环境" aria-busy={restoring} onKeyDown={handleKeyDown} className="max-h-64 space-y-0.5 overflow-y-auto px-1">
+        {environments.length === 0 && (
+          <p className="px-2 py-1.5 text-xs text-muted-foreground">还没有执行环境。</p>
+        )}
+        {environments.map(environment => {
+          const isCurrent = environment.id === currentId
+          const state = states[environment.id]
+          const opening = openingId === environment.id
+          const status = environmentDisplayStatus(environment, state, { current: isCurrent, opening })
+          const action = resolveEnvironmentAction(environment, state, { current: isCurrent, restoring: opening || busy })
+          const label = action === 'retry' ? `重试连接 ${environment.name}` : environment.name
+          const available = action !== 'noop'
           return (
             <button
-              key={item.id}
+              key={environment.id}
               type="button"
+              data-environment-item={environment.id}
               aria-label={label}
-              aria-pressed={selected}
+              aria-pressed={isCurrent}
               aria-disabled={!available}
-              data-expanded={expanded}
-              onMouseEnter={() => setHovered(item.id)}
-              onFocus={() => { setHovered(undefined); setFocused(item.id) }}
-              onBlur={() => setFocused(undefined)}
-              onClick={() => { if (available) { if (target) onSelect(target); else onManage?.() } }}
-              className={cn('relative flex h-5 shrink-0 items-center justify-center rounded-full transition-[width,background-color,color] duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', expanded ? 'w-24 bg-primary text-primary-foreground' : 'w-10 text-muted-foreground')}
+              onClick={() => { if (action === 'retry') onRetry(environment); else if (action === 'open') onSelect(environment) }}
+              className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', isCurrent ? 'bg-foreground/[0.06]' : 'hover:bg-foreground/[0.035]', !available && 'opacity-60')}
             >
-              <span aria-hidden="true" className={cn('absolute rounded-full transition-[width,height,opacity,background-color] duration-200 motion-reduce:transition-none', expanded ? 'w-1 h-4 opacity-0' : selected ? 'w-8 h-3.5 bg-primary' : distance === 1 ? 'w-8 h-3.5 bg-primary/60' : distance === 2 ? 'w-6 h-3 bg-primary/40' : 'w-4 h-2.5 bg-primary/25')} />
-              <span aria-hidden="true" className={cn('truncate px-2 text-xs font-medium transition-[opacity,filter] duration-200 motion-reduce:transition-none', expanded ? 'opacity-100 blur-none' : 'opacity-0 blur-sm')}>{item.name}</span>
+              <EnvironmentIcon environment={environment} className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate text-xs font-medium">{environment.name}</span>
+              <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />
+              <span className="shrink-0 text-[11px] text-muted-foreground">{status.label}</span>
             </button>
           )
         })}
       </div>
-    </ScrollRegion>
-  )
-}
 
-export function CoreTargetPanel({ targets, current, busy, restoring, onSelect, onManage, error }: CoreTargetPanelProps): React.ReactElement {
-  const isRemote = current.kind === 'remote'
-  const status = !isRemote ? '桌面直接运行' : restoring ? '正在恢复连接' : current.status === 'connected' ? '已连接' : '未连接'
-  const latency = current.latencyMs
-  const showLatency = !restoring && isRemote && current.status === 'connected' && latency !== undefined && Number.isFinite(latency) && latency >= 0
+      {currentState?.status === 'error' && currentState.error && current && (
+        <p className="sr-only">{current.name}：{currentState.error}</p>
+      )}
 
-  return (
-    <>
-      <div>
-        <div className="flex items-center gap-3 px-2 py-2.5">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-            <CoreSystemIcon platform={current.platform} osId={current.osId} local={!isRemote} className="size-[18px]" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium" title={current.name}>{current.name}</div>
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span>{isRemote ? '远程' : '本机'}</span>
-              <span aria-hidden="true">·</span>
-              <span role="status">{status}</span>
-              {showLatency && <span className="ml-auto tabular-nums" aria-label={`WebSocket 延迟 ${Math.round(latency)} 毫秒`}>{Math.round(latency)} ms</span>}
-            </div>
-          </div>
-        </div>
-        <CoreTargetSegments targets={targets} current={current} busy={busy} restoring={restoring} onSelect={onSelect} onManage={onManage} />
+      <div className="border-t border-surface-border/60 pt-1">
+        <button
+          type="button"
+          aria-label="管理执行环境"
+          onClick={onManage}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.035] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <Server className="size-3.5" aria-hidden="true" />
+          管理执行环境
+        </button>
       </div>
-      {error && <p role="alert" className="px-3 py-2 text-xs text-destructive-text">{error}</p>}
-    </>
+    </div>
   )
 }
 
-export function CoreTargetSwitcher(): React.ReactElement | null {
-  const state = useAtomValue(coreTargetsAtom)
-  const setSettingsOpen = useSetAtom(settingsOpenAtom)
-  const setSettingsTab = useSetAtom(settingsTabAtom)
-  const [open, setOpen] = React.useState(false)
-  const [error, setError] = React.useState<string>()
-  const [busy, setBusy] = React.useState(false)
-  const inFlight = React.useRef(false)
-  const targets = getCoreSwitcherTargets(state)
-  const current = targets.find(target => target.id === state.currentId)
-  const restoring = state.startup === 'restoring'
+export function CoreTargetSwitcher(): React.ReactElement {
+  const { snapshot, error, open, retry, openLocal } = useExecutionEnvironments()
+  const store = useStore()
+  const [openState, setOpenState] = React.useState(false)
+  const [localError, setLocalError] = React.useState<string>()
+  const pending = useAtomValue(executionEnvironmentPendingAtom)
 
-  const select = async (target: CoreTargetSummary): Promise<void> => {
-    const explicitLocal = target.kind === 'local' && restoring
-    if (inFlight.current || (!explicitLocal && (restoring || !canSelectTarget(target, state.currentId)))) return
-    inFlight.current = true
-    setBusy(true)
-    setError(undefined)
+  const current = snapshot?.environments.find(environment => environment.id === snapshot.currentId)
+  const currentState = current && snapshot ? snapshot.states[current.id] : undefined
+  const restoring = pending !== null || Boolean(snapshot?.openingId)
+  const status = current && snapshot
+    ? environmentDisplayStatus(current, currentState, { current: true, opening: restoring })
+    : { label: '未选择', tone: 'idle' as const }
+  const triggerLabel = current ? `当前执行环境：${current.name}` : '执行环境'
+
+  const run = async (action: () => Promise<void>): Promise<boolean> => {
+    setLocalError(undefined)
     try {
-      // 切换提交后由顶层 IPC 订阅更新快照，等待期间不乐观切换选中点。
-      await window.electronAPI.selectCoreTarget(target.id)
+      await action()
+      return true
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '连接未完成，请重试。')
-    } finally {
-      inFlight.current = false
-      setBusy(false)
+      setLocalError(cause instanceof Error ? cause.message : '执行环境操作未完成，请重试。')
+      return false
     }
   }
 
-  if (!current) return null
+  const manage = (): void => {
+    openEnvironmentManagement(store)
+    setOpenState(false)
+  }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={openState} onOpenChange={setOpenState}>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`当前内核：${current.name}`} title={`内核：${current.name}`} className="relative flex size-[36px] flex-none items-center justify-center rounded-[9px] text-foreground/[0.58] transition-colors hover:bg-foreground/[0.045] hover:text-foreground/[0.82] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 titlebar-no-drag">
-          <CoreSystemIcon platform={current.platform} osId={current.osId} local={current.kind === 'local'} className="size-[18px]" />
-          <span aria-hidden="true" className={cn('absolute right-[6px] top-[6px] size-[6px] rounded-full', restoring ? 'bg-foreground/25' : current.status === 'connected' ? 'bg-green-500' : current.status === 'error' ? 'bg-destructive' : 'bg-foreground/25')} />
+        <button
+          type="button"
+          aria-label={triggerLabel}
+          title={current ? `执行环境：${current.name}` : '执行环境'}
+          className="relative flex size-[36px] flex-none items-center justify-center rounded-[9px] text-foreground/[0.58] transition-colors hover:bg-foreground/[0.045] hover:text-foreground/[0.82] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 titlebar-no-drag"
+        >
+          {current
+            ? <EnvironmentIcon environment={current} className="size-[18px]" />
+            : <Laptop className="size-[18px]" aria-hidden="true" />}
+          <span aria-hidden="true" data-environment-status={status.tone} className={cn('absolute right-[6px] top-[6px] size-[6px] rounded-full', TONE_DOT[status.tone])} />
         </button>
       </PopoverTrigger>
-      <PopoverContent aria-label="切换内核" side="right" align="end" className="w-64 max-w-[var(--radix-popover-content-available-width)] p-1.5" sideOffset={8}>
-        <CoreTargetPanel targets={targets} current={current} busy={busy} restoring={restoring} error={error} onManage={() => { setSettingsTab('bots'); setSettingsOpen(true); setOpen(false) }} onSelect={target => void select(target)} />
+      <PopoverContent aria-label="切换执行环境" side="right" align="end" className="w-72 max-w-[var(--radix-popover-content-available-width)] p-1.5" sideOffset={8}>
+        {snapshot ? (
+          <EnvironmentPanel
+            snapshot={snapshot}
+            busy={restoring}
+            error={localError ?? error ?? undefined}
+            onManage={manage}
+            onOpenLocal={() => void run(openLocal)}
+            onRetry={environment => void run(() => retry(environment.id))}
+            onSelect={environment => {
+              void run(() => open(environment.id)).then(ok => { if (ok) setOpenState(false) })
+            }}
+          />
+        ) : (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground" role="status">
+            {error ?? '正在读取执行环境…'}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   )

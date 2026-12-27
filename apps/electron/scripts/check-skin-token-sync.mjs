@@ -16,7 +16,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url)) // 指向 apps/electr
 const GLOBALS = `${ROOT}src/renderer/styles/globals.css`
 const SKINS = `${ROOT}resources/skins`
 
-const THEMES = ['ocean-light', 'ocean-dark', 'forest-light', 'forest-dark', 'slate-light', 'slate-dark', 'terminal-dark', 'mist-paper-dark']
+const THEMES = ['ocean-light', 'ocean-dark', 'construct-light', 'forest-dark', 'slate-light', 'slate-dark', 'terminal-dark', 'mist-paper-dark']
 
 function parseTokens(css) {
   const tokens = {}
@@ -24,21 +24,30 @@ function parseTokens(css) {
   return tokens
 }
 
-/** 提取 .theme-NAME 顶层块（按花括号深度扫描，容忍嵌套） */
+/** 提取 .theme-NAME 包含 CSS 自定义属性的顶层块（跳过仅声明字体的块，按花括号深度扫描） */
 function themeBlock(css, name) {
-  const start = css.indexOf(`.theme-${name} {`)
-  if (start === -1) return null
-  let depth = 0
-  let i = start
-  for (; i < css.length; i++) {
-    const ch = css[i]
-    if (ch === '{') depth++
-    else if (ch === '}') {
-      depth--
-      if (depth === 0) break
+  const needle = `.theme-${name} {`
+  let offset = 0
+  let fallback = null
+  while (offset < css.length) {
+    const start = css.indexOf(needle, offset)
+    if (start === -1) break
+    let depth = 0
+    let i = start
+    for (; i < css.length; i++) {
+      const ch = css[i]
+      if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) break
+      }
     }
+    const block = css.slice(start, i + 1)
+    if (!fallback) fallback = block
+    if (/--[a-z0-9-]+\s*:/.test(block)) return block
+    offset = i + 1
   }
-  return css.slice(start, i + 1)
+  return fallback
 }
 
 let failures = 0
@@ -60,7 +69,7 @@ for (const t of THEMES) {
   const onlyGlobals = Object.keys(g).filter((k) => !(k in s))
   if (drift.length > 0 || onlyGlobals.length > 0) {
     console.error(`✗ ${t}: 双写漂移`)
-    for (const [k, gv, sv] of drift.slice(0, 8)) console.error(`    --${k}: globals=${gv} | skin=${sv}`)
+    for (const [k, gv] of drift.slice(0, 8)) console.error(`    --${k}: globals=${gv} | skin=${s[k]}`)
     for (const k of onlyGlobals.slice(0, 8)) console.error(`    --${k}: 仅 globals 定义，skin 缺失`)
     failures++
   } else {

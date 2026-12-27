@@ -282,7 +282,7 @@ function PromptRow({ prompt, dimmed = false }: { prompt: string; dimmed?: boolea
       </button>
 
       {expanded && (
-        <div className="ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30 animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60 animate-in fade-in slide-in-from-top-1 duration-150">
           <p className="text-[13px] text-foreground/70 leading-relaxed whitespace-pre-wrap break-words">
             {prompt}
           </p>
@@ -586,13 +586,13 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
         )}>{displayLabel}</span>
 
         {phrase.diffStats && (isCompleted || !isStreaming) && (
-          <span className="shrink-0 text-[14px] tabular-nums">
+          <span className="shrink-0 text-[13px] tabular-nums">
             {phrase.diffStats.additions > 0 && (
-              <span className="text-green-500">+{phrase.diffStats.additions}</span>
+              <span className="text-[hsl(var(--diff-addition-fg))]">+{phrase.diffStats.additions}</span>
             )}
             {phrase.diffStats.additions > 0 && phrase.diffStats.deletions > 0 && ' '}
             {phrase.diffStats.deletions > 0 && (
-              <span className="text-red-500">-{phrase.diffStats.deletions}</span>
+              <span className="text-[hsl(var(--diff-deletion-fg))]">-{phrase.diffStats.deletions}</span>
             )}
           </span>
         )}
@@ -635,7 +635,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
           命令完成后由 Bash 结果块内的 `$ command` 回显，故此处不重复渲染。 */}
       {expanded && commandText && !shouldShowResult && (
         <div className={cn(
-          'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+          'ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60',
           animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
         )}>
           <div className={cn(
@@ -644,7 +644,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
             'whitespace-pre-wrap break-all',
           )}>
             <span className="select-none text-muted-foreground">
-              <span className="text-success">$</span> {commandText}
+              <span className="text-success-text">$</span> {commandText}
             </span>
           </div>
         </div>
@@ -652,7 +652,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
 
       {contextImages && contextImages.length > 0 && (
         <div className={cn(
-          'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+          'ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60',
           animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
         )}>
           <div className="flex flex-wrap items-start gap-3">
@@ -665,7 +665,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
 
       {imageAttachments && imageAttachments.length > 0 && (
         <div className={cn(
-          'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+          'ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60',
           animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
         )}>
           <AgentTurnImageOutput images={imageAttachments} />
@@ -674,7 +674,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
 
       {shouldShowResult && expanded && (
         <div className={cn(
-          'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+          'ml-[7px] mt-1 mb-2 pl-3 border-l-2 border-surface-border/60',
           animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
         )}>
           <ToolResultRenderer
@@ -721,8 +721,8 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
         aria-expanded={isExpanded}
         onClick={toggleExpand}
         className={cn(
-          'group flex max-w-full items-center gap-2 py-0.5 text-left text-[14px] transition-opacity hover:opacity-70',
-          dimmed ? 'text-muted-foreground/70' : 'text-muted-foreground',
+          'group flex max-w-full items-center gap-2 py-0.5 text-left text-[13px] transition-opacity hover:opacity-80',
+          dimmed ? 'text-muted-foreground/75' : 'text-muted-foreground',
         )}
       >
         <Brain className="size-3.5 shrink-0" />
@@ -731,7 +731,7 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
         </span>
         <ChevronRight
           className={cn(
-            'size-3 shrink-0 text-muted-foreground/40 transition-transform duration-150 group-hover:text-muted-foreground',
+            'size-3 shrink-0 text-muted-foreground/50 transition-transform duration-150 group-hover:text-muted-foreground',
             isExpanded && 'rotate-90',
           )}
         />
@@ -739,18 +739,14 @@ function ThinkingBlock({ block, dimmed = false, streaming = false, forceExpanded
       {isExpanded && (
         <div
           className={cn(
-            'relative mt-1.5 rounded-lg px-3.5 py-2.5',
-            dimmed ? 'bg-muted/30' : 'bg-muted/50',
+            'relative ml-[7px] mt-1.5 border-l-2 border-surface-border/80 pl-3.5 pr-1 py-1',
+            dimmed ? 'opacity-80' : undefined,
           )}
-          style={{
-            border: 'none',
-            backgroundImage: `url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='8' ry='8' stroke='${dimmed ? 'rgba(128,128,128,0.3)' : 'rgba(128,128,128,0.5)'}' stroke-width='1.5' stroke-dasharray='8%2c 6' stroke-dashoffset='0' stroke-linecap='round'/%3e%3c/svg%3e")`,
-          }}
         >
           <div
             className={cn(
-              'prose prose-sm dark:prose-invert max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 text-[14px] leading-relaxed [&_.prose]:text-[14px] [&_.prose_strong]:font-medium',
-              dimmed ? 'text-muted-foreground' : 'text-foreground/90',
+              'prose prose-theme prose-sm max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 text-[13px] leading-[1.68] [&_.prose]:text-[13px] [&_.prose_strong]:font-medium',
+              dimmed ? 'text-muted-foreground' : 'text-foreground/80',
             )}
           >
             <MessageResponse enableBlockCopy={!streaming}>{block.thinking}</MessageResponse>

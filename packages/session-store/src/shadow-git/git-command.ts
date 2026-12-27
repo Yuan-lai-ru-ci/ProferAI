@@ -25,8 +25,8 @@ export interface GitCommandOptions {
   workTree?: string
   /** 通过 GIT_INDEX_FILE 传入，让同仓库的多个根目录可以并行构建各自的索引。 */
   indexFile?: string
-  /** 写入子进程 stdin 的内容（paths 走 stdin 可绕开命令行长度限制）。 */
-  input?: string
+  /** 写入子进程 stdin 的内容（paths 或二进制对象走 stdin，避免命令行长度限制与临时文件落盘）。 */
+  input?: string | Uint8Array
   /**
    * 把 stdout 直接写到文件。
    *

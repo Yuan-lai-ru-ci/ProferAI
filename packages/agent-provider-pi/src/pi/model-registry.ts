@@ -39,6 +39,8 @@ type PiRequestHeaders = Record<string, string>
 type PiCatalogModelPatch = Pick<PiCatalogModel, 'id'> & Partial<PiCatalogModel>
 
 export interface PiModelRegistryHost {
+  /** 宿主按渠道串行化 Pi 的过期复查、刷新和落盘。 */
+  modifyCodex?: (channelId: string, modify: (current: CodexOAuthCredentials) => Promise<CodexOAuthCredentials | undefined>) => Promise<CodexOAuthCredentials>
   isOfficialManagedChannel?: (channel: { id: string }) => boolean
   rememberXaiOAuthCredentials?: (channelId: string, credentials: XaiOAuthCredentials) => XaiOAuthCredentials
   refreshXaiOAuthCredentialsSerial?: (
@@ -67,6 +69,8 @@ export interface PiModelRegistryInput {
 }
 
 export interface CodexModelInput {
+  channelId?: string
+  modifyCodex?: PiModelRegistryHost['modifyCodex']
   model?: string
   codexOAuthCredentials?: CodexOAuthCredentials
   onCodexOAuthCredentialsRefreshed?: (credentials: CodexOAuthCredentials) => void | Promise<void>
@@ -947,6 +951,7 @@ export async function buildModel(
   if (input.provider === 'openai-codex') {
     return input.codexOAuthCredentials
       ? buildCodexModel(sdk, {
+          channelId: input.channelId, modifyCodex: host.modifyCodex,
           model: input.model,
           codexOAuthCredentials: input.codexOAuthCredentials,
           onCodexOAuthCredentialsRefreshed: input.onCodexOAuthCredentialsRefreshed,
@@ -1025,7 +1030,7 @@ type CodexRuntimeCredential = CodexOAuthCredentials & {
   [key: string]: unknown
 }
 
-function createCodexRuntimeCredentialStore(initial: CodexOAuthCredentials, onRefreshed?: CodexModelInput['onCodexOAuthCredentialsRefreshed']) {
+function createCodexRuntimeCredentialStore(initial: CodexOAuthCredentials, { channelId, modifyCodex, onCodexOAuthCredentialsRefreshed: onRefreshed }: CodexModelInput) {
   let credential: CodexRuntimeCredential | undefined = {
     type: 'oauth',
     ...initial,
@@ -1043,8 +1048,13 @@ function createCodexRuntimeCredentialStore(initial: CodexOAuthCredentials, onRef
       fn: (current: CodexRuntimeCredential | undefined) => Promise<CodexRuntimeCredential | undefined>,
     ): Promise<CodexRuntimeCredential | undefined> {
       if (providerId !== 'openai-codex') return undefined
+      if (modifyCodex && channelId) {
+        const next = await modifyCodex(channelId, current => fn({ ...current, type: 'oauth' }))
+        credential = { ...next, type: 'oauth' }
+        return credential
+      }
       const previous = credential
-      credential = await fn(credential)
+      credential = await fn(credential) ?? previous
 
       if (
         credential &&
@@ -1080,7 +1090,7 @@ export async function buildCodexModel(sdk: PiSdk, input: CodexModelInput) {
   }
 
   const modelRuntime = await sdk.ModelRuntime.create(createIsolatedModelRuntimeOptions(
-    createCodexRuntimeCredentialStore(input.codexOAuthCredentials, input.onCodexOAuthCredentialsRefreshed),
+    createCodexRuntimeCredentialStore(input.codexOAuthCredentials, input),
   ))
 
   const resolvedModelId = stripAgentSdkContextSuffix(input.model)

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { cpSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 async function terminateRuntime(processHandle: ReturnType<typeof Bun.spawn>): Promise<void> {
   if (process.platform !== 'win32') { processHandle.kill('SIGTERM'); return }
@@ -23,21 +24,39 @@ const deadline = <T>(promise: Promise<T>, ms = 10000): Promise<T> => new Promise
 })
 try {
   const runtime = join(root, 'runtime')
-  cpSync(resolve(process.argv[2] ?? join(import.meta.dir, '../dist')), runtime, { recursive: true })
+  const source = resolve(process.argv[2] ?? join(import.meta.dir, '../dist'))
+  if (process.platform === 'darwin') execFileSync('/bin/cp', ['-cR', source, runtime])
+  else cpSync(source, runtime, { recursive: true })
   const cwd = join(root, 'cwd'); mkdirSync(cwd)
-  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
-  const port = listener.port; listener.stop(true)
   const executable = join(runtime, process.platform === 'win32' ? 'profer-core.exe' : 'profer-core')
   const env = { PATH: '/nonexistent', HOME: root, PROFER_CORE_API_KEY: 'local-smoke-token', PROFER_CORE_WORKSPACE_ROOT: cwd }
-  child = Bun.spawn([executable, '--mock-agent', '--config-dir', join(root, 'config'), '--listen', `127.0.0.1:${port}`], { cwd, env, stdout: 'inherit', stderr: 'inherit' })
+  const server = Bun.spawn([executable, '--mock-agent', '--config-dir', join(root, 'config'), '--listen', '127.0.0.1:0'], { cwd, env, stdout: 'pipe', stderr: 'inherit' })
+  child = server
+  // 持续排空 stdout。只让 listen 回调发出的完整监听行触发一次 HTTP 校验。
+  const port = await deadline(new Promise<number>((ready, fail) => {
+    const reader = server.stdout.getReader()
+    const decoder = new TextDecoder()
+    let tail = ''
+    async function drain() {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) { fail(new Error('Core 在监听前关闭了 stdout')); return }
+        const text = decoder.decode(value, { stream: true })
+        process.stdout.write(text)
+        const lines = (tail + text).split('\n')
+        tail = lines.pop() ?? ''
+        for (const line of lines) {
+          const match = /^\[Core\] listening on http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\r?$/.exec(line)
+          if (match && Number(match[1]) <= 65535) ready(Number(match[1]))
+        }
+      }
+    }
+    drain().catch(fail)
+    server.exited.then(code => fail(new Error(`Core 在监听前退出: ${code}`)), fail)
+  }), 15000)
   const url = `http://127.0.0.1:${port}`
   const request = (path: string, headers?: Record<string, string>) => fetch(url + path, { headers, signal: AbortSignal.timeout(3000) })
-  let ready = false
-  for (let i = 0; i < 150; i++) {
-    try { if ((await request('/health')).ok) { ready = true; break } } catch {}
-    await Bun.sleep(100)
-  }
-  assert(ready)
+  assert((await request('/health')).ok, 'Core 监听后健康检查未通过')
   assert.equal((await request('/identity')).status, 401)
   const headers = { Authorization: 'Bearer local-smoke-token' }
   assert.equal((await request('/identity', headers)).status, 200)
@@ -76,17 +95,8 @@ console.log('Pi/WASM exports', Object.keys(pi).length, Object.keys(ai).length, O
   const exitCode = await deadline(child.exited)
   if (process.platform === 'win32') {
     assert.notEqual(exitCode, 0, 'Windows /F 是强制终止，不应冒充优雅退出')
-    let stopped = false
-    for (let attempt = 0; attempt < 30; attempt++) {
-      try {
-        const released = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } })
-        released.stop(true)
-        stopped = true
-        break
-      } catch {}
-      await Bun.sleep(100)
-    }
-    assert(stopped, 'Core launcher 已退出但监听进程仍存活')
+    const released = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } })
+    released.stop(true)
     console.log('[Core smoke] 通过：HTTP/WS 鉴权、事件恢复、Pi/native/WASM、Windows 进程树强制终止及端口释放（非优雅退出）')
   } else {
     assert.equal(exitCode, 0)

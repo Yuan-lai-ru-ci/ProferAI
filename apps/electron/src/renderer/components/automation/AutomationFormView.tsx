@@ -642,7 +642,7 @@ export function AutomationFormView(): React.ReactElement | null {
               <AutomationPromptEmptyGuide />
               <div
                 id="automation-prompt"
-                className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-foreground/[0.03] shadow-inner scrollbar-thin"
+                className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-foreground/[0.03] shadow-inner"
               >
                 <MarkdownRichEditor
                   value={form.prompt}
@@ -704,7 +704,7 @@ export function AutomationFormView(): React.ReactElement | null {
                 </span>
               </div>
               {live?.dispatchBlockReason && !live.pendingTriggers?.length && (
-                <div className="mt-1 rounded-md bg-warning/10 px-2 py-1.5 text-warning-foreground">
+                <div className="mt-1 rounded-md bg-warning/10 px-2 py-1.5 text-warning-text">
                   目标会话暂不可用，任务已保留待处理：{live.dispatchBlockReason}
                 </div>
               )}
@@ -1045,7 +1045,7 @@ export function AutomationFormView(): React.ReactElement | null {
           <div className="flex flex-col gap-2">
             <Label>工作区</Label>
             {workspaces.length === 0 ? (
-              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-foreground">
+              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-text">
                 <Settings size={14} className="shrink-0" />
                 <span>尚未创建任何工作区</span>
                 <button
@@ -1318,7 +1318,7 @@ export function AutomationFormView(): React.ReactElement | null {
           </div>
 
           {form.permissionMode === 'bypassPermissions' && (
-            <div className="flex gap-2 rounded-lg bg-warning/10 p-3 text-xs text-warning-foreground">
+            <div className="flex gap-2 rounded-lg bg-warning/10 p-3 text-xs text-warning-text">
               <AlertTriangle className="size-4 shrink-0 mt-0.5" />
               <span>此任务将以「完全权限」无人值守运行，可自主读写文件、执行命令。请确认任务内容安全可信。</span>
             </div>

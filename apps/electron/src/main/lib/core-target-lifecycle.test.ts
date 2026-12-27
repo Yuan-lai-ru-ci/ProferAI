@@ -169,6 +169,19 @@ describe('远程内核生命周期', () => {
     expect(connected.targets.find(value => value.id === target.id)?.coreId).toBe('paired-core')
     const client = service.getActiveCoreClient() as unknown as FixtureCoreClient
     expect(client.reconnect).toBe(false)
+    // 同一设备的另一窗使用 SSH，原窗口的快照和自动重连必须仍是配对身份。
+    const sshUrl = 'http://127.0.0.1:29017'
+    network.set(sshUrl, 'paired-core')
+    await service.saveCoreEndpoint(target.id, { baseUrl: sshUrl, label: 'ssh:fixture', token: 'fixture-owner', plainOwnerEndpoint: true })
+    const sshLine = service.listCoreTargets().targets.find(t => t.id === target.id)!.endpoints!.find(e => e.label === 'ssh:fixture')!
+    const { runCoreWindow } = await import('./core-window-scope')
+    await service.initializeWindowCore(7061)
+    try {
+      await runCoreWindow(7061, () => service.selectCoreEndpoint(target.id, sshLine.id))
+      expect(runCoreWindow(7061, service.currentCorePrincipal)).toBe('owner')
+      expect(service.currentCorePrincipal()).toBe('paired')
+      expect(service.listCoreTargets().targets.find(t => t.id === target.id)?.baseUrl).toBe(moved)
+    } finally { service.disposeWindowCore(7061) }
     rejectedEndpoints.add(moved)
     const calls = identityCalls.length
     client.disconnect()
@@ -737,4 +750,85 @@ test('local status subscriptions: active windows reopen once; inactive remote, r
     service.disposeWindowCore(localWindowId); service.disposeWindowCore(remoteWindowId)
     service.clearLocalCoreTargetClient(); windows.mockRestore(); localWindow.destroy(); remoteWindow.destroy(); updateLocalCoreStatus('starting')
   }
+})
+
+describe('删除 SSH 环境（真实环境服务、窗口路由和目标存储）', () => {
+  const baseUrl = 'http://127.0.0.1:29317'
+  const coreId = 'ssh-delete-core'
+  network.set(baseUrl, coreId)
+  mock.module('./ssh-environment', () => ({
+    openSshEnvironment: async () => ({
+      endpoint: { baseUrl, coreId, token: 'fixture-only' }, stop() {}, onExit() {},
+    }),
+  }))
+
+  test('删除唯一 SSH 线路：同步释放两窗引用，重读无临时目标，显式恢复前禁止新任务', async () => {
+    const env = await import('./execution-environment-service')
+    const { runCoreWindow } = await import('./core-window-scope')
+    const { readCoreTargetStore } = await import('./core-target-store')
+    const ssh = await env.createEnvironment({ name: '纯 SSH', kind: 'ssh', sshHost: 'fixture' })
+    const { targetId } = await env.openEnvironment(ssh.id)
+    const endpointId = service.getEnvironmentRoute().endpointId!
+    await expect(service.removeCoreEndpoint(targetId, endpointId)).rejects.toThrow('请先选用另一条地址')
+    // 建窗握手持有旧文件快照，若删除不等它提交，迟到的写入将复活已删线路。
+    let release!: () => void
+    identityGate = new Promise<void>(resolve => { release = resolve })
+    const ready = service.initializeWindowCore(7091)
+    try {
+      await Bun.sleep(0)
+      const deleting = env.deleteEnvironment(ssh.id)
+      await Bun.sleep(0)
+      release()
+      await ready
+      expect((await deleting).currentId).toBeUndefined()
+      const saved = readCoreTargetStore(storePath)
+      expect(saved.targets.some(t => t.id === targetId)).toBe(false)
+      expect(saved.preferredId).not.toBe(targetId)
+      for (const win of [undefined, 7091]) {
+        runCoreWindow(win, () => {
+          expect(service.getEnvironmentRoute().endpointId).toBeUndefined()
+          expect(env.listEnvironments().currentId).toBeUndefined()
+          expect(() => env.assertExecutionEnvironment()).toThrow('不可用')
+        })
+      }
+      const calls = identityCalls.length
+      await runCoreWindow(7091, service.activateSavedCoreTarget)
+      expect(identityCalls.slice(calls)).not.toContain(baseUrl)
+    } finally {
+      release()
+      identityGate = undefined
+      service.disposeWindowCore(7091)
+      await env.openLocalEnvironment()
+    }
+  })
+
+  test('同机配对和 SSH：只移除 SSH，不接管另一窗口的配对连接，不到网络探活', async () => {
+    const env = await import('./execution-environment-service')
+    const { runCoreWindow } = await import('./core-window-scope')
+    const { readCoreTargetStore } = await import('./core-target-store')
+    const lan = 'https://ssh-delete.example.test'
+    network.set(lan, coreId)
+    const target = await service.savePairedCoreTarget({ name: '配对设备', coreId, endpoints: [lan],
+      identityPin: `sha256/${Buffer.alloc(32, 1).toString('base64')}`, bindingId: 'keep', credential: 'fixture' })
+    const savedTarget = () => readCoreTargetStore(storePath).targets.find(t => t.id === target.id)!
+    const paired = savedTarget().endpoints.find(ep => ep.bindingId === 'keep')!
+    const ssh = await env.createEnvironment({ name: '混合 SSH', kind: 'ssh', sshHost: 'fixture' })
+    await service.selectCoreTarget(target.id)
+    const client = service.getActiveCoreClient()
+    await service.initializeWindowCore(7092)
+    try {
+      await runCoreWindow(7092, () => env.openEnvironment(ssh.id))
+      expect(savedTarget().selectedEndpointId).not.toBe(paired.id)
+      const calls = identityCalls.length
+      await env.deleteEnvironment(ssh.id)
+      expect(savedTarget().endpoints).toEqual([paired])
+      expect(savedTarget().selectedEndpointId).toBe(paired.id)
+      expect(service.getActiveCoreClient()).toBe(client)
+      expect(service.currentCorePrincipal()).toBe('paired')
+      expect(runCoreWindow(7092, service.getActiveCoreClient)).toBeNull()
+      expect(runCoreWindow(7092, service.getEnvironmentRoute).endpointId).toBeUndefined()
+      expect(runCoreWindow(7092, env.listEnvironments).currentId).toBeUndefined()
+      expect(identityCalls.length).toBe(calls)
+    } finally { service.disposeWindowCore(7092); await env.openLocalEnvironment() }
+  })
 })

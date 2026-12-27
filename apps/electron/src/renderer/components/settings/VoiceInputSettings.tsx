@@ -318,7 +318,7 @@ export function VoiceInputSettings(): React.ReactElement {
                 description="每行或逗号分隔一个词，会在本次识别请求中直传给豆包，用于改善产品名、技术词和人名识别。"
                 value={settings.customHotwords}
                 onChange={(customHotwords) => update({ customHotwords })}
-                placeholder={"Profer\nJotai\nShadcnUI\nClaude Code"}
+                placeholder={"Profer\nJotai\nShadcnUI\nPi Agent"}
                 minHeight={112}
               />
               <SettingsSelect

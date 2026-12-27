@@ -66,12 +66,12 @@ export function SidebarBalanceBar({ collapsed = false }: SidebarBalanceBarProps)
     : '本周期额度同步中…'
 
   const tone = isOverdraft
-    ? { text: 'text-red-500', bar: 'bg-red-500', track: 'bg-red-500/15', ring: 'border-red-500/30 bg-red-500/5 hover:bg-red-500/10' }
+    ? { text: 'text-destructive-text', bar: 'bg-destructive', track: 'bg-destructive/15', ring: 'border-destructive/40 bg-destructive/10 hover:bg-destructive/15' }
     : isExhausted
-      ? { text: 'text-destructive', bar: 'bg-destructive', track: 'bg-destructive/15', ring: 'border-destructive/30 bg-destructive/5 hover:bg-destructive/10' }
+      ? { text: 'text-destructive-text', bar: 'bg-destructive', track: 'bg-destructive/15', ring: 'border-destructive/30 bg-destructive/5 hover:bg-destructive/10' }
       : isLow
-        ? { text: 'text-yellow-600 dark:text-yellow-400', bar: 'bg-yellow-500', track: 'bg-yellow-500/15', ring: 'border-yellow-500/30 bg-yellow-500/5 hover:bg-yellow-500/10' }
-        : { text: 'text-foreground/80', bar: 'bg-primary', track: 'bg-primary/15', ring: 'border-border bg-foreground/[0.02] hover:bg-foreground/[0.05]' }
+        ? { text: 'text-warning-text', bar: 'bg-warning', track: 'bg-warning/15', ring: 'border-warning/30 bg-warning/5 hover:bg-warning/10' }
+        : { text: 'text-foreground/85', bar: 'bg-primary', track: 'bg-primary/15', ring: 'border-surface-border/70 bg-foreground/[0.02] hover:bg-foreground/[0.05]' }
 
   const bucketTooltip = `套餐: ${pkgPts} | 返利: ${refPts} | 充值: ${purPts}`
 
@@ -82,7 +82,7 @@ export function SidebarBalanceBar({ collapsed = false }: SidebarBalanceBarProps)
         onClick={openCredits}
         aria-label={`我的积分 ${formatPoints(points)}`}
         title={`我的积分 ${formatPoints(points)}\n${cycleTooltip}\n${bucketTooltip}${isOverdraft ? '\n已透支！' : isExhausted ? '（已耗尽）' : isLow ? '（偏低）' : ''}`}
-        className="flex size-[36px] flex-none items-center justify-center rounded-[9px] transition-colors titlebar-no-drag hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex size-[36px] flex-none items-center justify-center rounded-lg transition-colors titlebar-no-drag hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40"
       >
         <Coins className={cn('size-[18px]', tone.text)} />
       </button>
@@ -96,16 +96,16 @@ export function SidebarBalanceBar({ collapsed = false }: SidebarBalanceBarProps)
       aria-label={`我的积分 ${formatPoints(points)}，点击查看`}
       title={`我的积分 ${formatPoints(points)}\n${cycleTooltip}\n${bucketTooltip}${isOverdraft ? '\n已透支！请尽快充值' : ''}`}
       className={cn(
-        'w-full flex flex-col gap-1.5 px-3 py-2 rounded-[10px] border transition-colors titlebar-no-drag text-left',
+        'w-full flex flex-col gap-1.5 px-3 py-2 rounded-lg border transition-colors titlebar-no-drag text-left',
         tone.ring,
       )}
     >
       <div className="flex items-center gap-2">
         <Coins className={cn('size-3.5 shrink-0', tone.text)} />
-        <span className="text-[12px] text-foreground/50 flex-1">
+        <span className="text-xs text-muted-foreground flex-1">
           {isOverdraft ? '积分已透支' : isExhausted ? '积分已耗尽' : isLow ? '积分偏低' : '我的积分'}
         </span>
-        <span className={cn('text-[13px] font-semibold tabular-nums', tone.text)}>
+        <span className={cn('text-[13px] font-medium tabular-nums', tone.text)}>
           {formatPoints(points)}
         </span>
       </div>

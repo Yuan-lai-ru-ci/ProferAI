@@ -156,6 +156,9 @@ describe('本地 Core Pi 路由', () => {
 test('Pi exact compact command survives both bridge preparations without changing ordinary messages', async () => {
   const deps = dependencies({ async resolve() { return { ok: true, credentials: { apiKey: 'fixture-only', provider: 'anthropic', baseUrl: undefined, forceBearerAuth: false } } } })
   expect(await prepareLocalCoreMessage({ ...input, userMessage: '/compact' }, deps)).toMatchObject({ compactRequest: true })
+  // 带自定义摘要指令：与 Core / 新链同一判据，说明一并传给 provider
+  expect(await prepareLocalCoreMessage({ ...input, userMessage: '/compact 只保留部署决定' }, deps))
+    .toMatchObject({ compactRequest: true, compactInstructions: '只保留部署决定' })
   expect((await prepareLocalCoreMessage(input, deps)).compactRequest).toBeUndefined()
   const core = { getSessionDetail: async () => ({ session: { ...session, agentRuntime: 'pi' }, active: false }), listChannels: async () => [channel] }
   expect(await prepareIndependentCoreMessage({ ...input, userMessage: '/compact' }, core, () => {})).toMatchObject({ compactRequest: true })

@@ -11,6 +11,8 @@ export function noop(): void {
 export { isGoalTransitionAllowed, getGoalActions, normalizeGoalReason, isGoalResumableByMessage, createGoalLifecycleEvent, applyGoalTransition, capGoalLifecycle, GOAL_LIFECYCLE_LIMIT, GOAL_STATUSES, GOAL_REASON_CODES, GOAL_REASON_LABELS } from './goal-lifecycle'
 export { resolvePiThinkingLevel, resolveGlobalThinkingLevel } from './agent-thinking-level'
 export type { ThinkingLevelSettings } from './agent-thinking-level'
+export { parseCompactCommand, compactProviderFields } from './compact-command'
+export type { CompactCommand } from './compact-command'
 export { buildAgentSessionUiProjection } from './agent-session-ui-projection'
 export { parseAgentSessionUiAction, buildAgentSessionUiUpdates } from './agent-session-ui-action'
 export type { AgentSessionUiAction } from './agent-session-ui-action'

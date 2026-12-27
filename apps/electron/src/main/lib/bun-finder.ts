@@ -11,6 +11,7 @@
  * 2. 开发仓库 apps/electron/vendor/bun/{platform-arch}/（dev 用）
  */
 
+import { windowsPathExe, probeVersion } from './runtime-tool-probe'
 import { existsSync } from 'fs'
 import { join, dirname } from 'path'
 import { execSync, spawnSync } from 'child_process'
@@ -159,7 +160,7 @@ export async function detectBunRuntime(): Promise<BunRuntimeStatus> {
     getPath: () => string | null
     source: 'bundled' | 'system' | 'vendor'
   }> = [
-    { getPath: getSystemBunPath, source: 'system' },
+    { getPath: () => windowsPathExe('bun') ?? getSystemBunPath(), source: 'system' },
     { getPath: getVendorBunPath, source: 'vendor' },
   ]
 
@@ -167,7 +168,7 @@ export async function detectBunRuntime(): Promise<BunRuntimeStatus> {
     const bunPath = getPath()
     if (!bunPath) continue
 
-    const version = validateBunExecutable(bunPath)
+    const version = process.platform === 'win32' ? await probeVersion(bunPath) : validateBunExecutable(bunPath)
     if (!version) {
       console.warn(`[Bun 检测] ${source} 位置的 Bun 无法执行: ${bunPath}`)
       continue

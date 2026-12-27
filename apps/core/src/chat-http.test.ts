@@ -67,7 +67,7 @@ describe('Core Chat HTTP / WS', () => {
       const huge = await fetch(`${base}/chat/operations`, { method: 'POST', headers: { authorization: 'Bearer secret', 'content-type': 'application/json' }, body: JSON.stringify({ operation: C.CREATE_CONVERSATION, args: ['x'.repeat(15 * 1024 * 1024)] }) })
       expect(huge.status).toBe(413)
       const unauthorized = await new Promise<number | undefined>((resolve, reject) => {
-        const request = get(`http://127.0.0.1:${port}/ws?token=wrong`, { headers: {
+        const request = get(`http://127.0.0.1:${port}/ws?token=wrong`, { agent: false, signal: AbortSignal.timeout(5000), headers: {
           Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': Buffer.alloc(16).toString('base64'),
         } }, response => { response.resume(); resolve(response.statusCode) })
         request.on('upgrade', (_response, socket) => { socket.destroy(); reject(new Error('unexpected upgrade')) })

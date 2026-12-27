@@ -25,6 +25,7 @@ import { notifySessionStoreWrite, type SessionStoreWriteObserver } from './write
 const nowMs = (): number => globalThis.performance.now()
 
 interface FileSignature {
+  ino: number
   mtimeMs: number
   size: number
 }
@@ -95,6 +96,8 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
   /** 上次真正写入 pi-state 的时间；0 表示尚未写过，首次必须落盘。 */
   let lastPiStateWriteAt = 0
   let piStateTimer: ReturnType<typeof setTimeout> | undefined
+  // 轻量索引可以先刷完，此时仍需在退出前补写被节流的 Pi 绑定。
+  let piStatePending = false
   /** 索引损坏时的稳定错误；非 null 时 read 返回空索引、write 拒绝，修复后清除。 */
   let corruption: string | null = null
 
@@ -103,7 +106,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
   const statSignature = (filePath: string): FileSignature | null => {
     try {
       const info = statSync(filePath)
-      return { mtimeMs: info.mtimeMs, size: info.size }
+      return { ino: info.ino, mtimeMs: info.mtimeMs, size: info.size }
     } catch {
       return null
     }
@@ -111,7 +114,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
 
   const signatureEquals = (a: FileSignature | null, b: FileSignature | null): boolean => {
     if (a === null || b === null) return a === b
-    return a.mtimeMs === b.mtimeMs && a.size === b.size
+    return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size
   }
 
   const cacheIndex = (data: AgentSessionsIndex): void => {
@@ -321,39 +324,45 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     return merged
   }
 
+  const persistPi = (data: AgentSessionsIndex, pi = splitSessionIndex(data).pi): void => {
+    writePiState(pi)
+    lastPiStateWriteAt = Date.now()
+    piReferences = snapshotPiReferences(data)
+    piStatePending = false
+    if (piStateTimer) { clearTimeout(piStateTimer); piStateTimer = undefined }
+  }
+
+  const flushPendingPi = (): void => {
+    if (!piStatePending || !cache) return
+    persistPi(cache.data)
+    cache.piSignature = statSignature(getPiStatePath())
+  }
+
   const persist = (index: AgentSessionsIndex, forcePi: boolean): void => {
     const { light, pi } = splitSessionIndex(index)
-    const piChanged = piStateChanged(index)
+    const piChanged = piStatePending || piStateChanged(index)
     const now = Date.now()
     // Pi 旁路文件可能几十 MB：只有首次、到期或 flushSync（结构性变更/退出）才重写。
     const piDue = piChanged && (forcePi || piStateMinIntervalMs === 0
       || lastPiStateWriteAt === 0 || now - lastPiStateWriteAt >= piStateMinIntervalMs)
     // 先写旁路状态、再写索引：任一步失败都不会出现「索引已更新、状态没写」的单向丢失。
     // 反过来（先索引后状态）在多 store 实例交错时会让旧状态覆盖新状态。
-    if (piDue) {
-      writePiState(pi)
-      lastPiStateWriteAt = now
-      piReferences = snapshotPiReferences(index)
-    }
+    if (piDue) persistPi(index, pi)
     writeAtomic(getPath(), light)
     cacheIndex(index)
     // 被节流的 Pi 状态在窗口到期后补一次：否则没有后续写入时会永远停在旧状态。
-    if (piChanged && !piDue) schedulePiStateFlush(piStateMinIntervalMs - (now - lastPiStateWriteAt))
+    if (piChanged && !piDue) {
+      piStatePending = true
+      schedulePiStateFlush(piStateMinIntervalMs - (now - lastPiStateWriteAt))
+    }
   }
 
   const schedulePiStateFlush = (delayMs: number): void => {
     if (piStateTimer || delayMs <= 0) return
     piStateTimer = setTimeout(() => {
       piStateTimer = undefined
-      const data = cache?.data
-      if (!data) return
       try {
-        // 只补 Pi 旁路文件；索引已在节流窗口内写过，不必重写。
-        const { pi } = splitSessionIndex(data)
-        writePiState(pi)
-        lastPiStateWriteAt = Date.now()
-        piReferences = snapshotPiReferences(data)
-        cacheIndex(data)
+        flushPendingPi()
       } catch (error) {
         console.error('[session-store] Pi 状态延迟落盘失败：', error)
       }
@@ -363,7 +372,11 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
 
   const flushInternal = (forcePi: boolean): void => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
-    if (!dirty) return
+    if (!dirty) {
+      // 仅补写 Pi 时不重写索引、不通知项目镜像；失败保留待写状态。
+      if (forcePi) flushPendingPi()
+      return
+    }
     const data = cache?.data
     if (!data) { dirty = false; return }
     dirty = false
@@ -377,8 +390,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
       throw new Error('写入 Agent 会话索引失败', { cause: error })
     }
     retryDelayMs = flushDelayMs
-    // 物化失败不回滚权威索引：派生物下一次 flush 会按最新索引重建。
-    try { options.onFlushed?.(data) } catch (error) { console.error('[session-store] 物化回调失败：', error) }
+    notifyFlushed(data)
   }
 
   /** 显式落盘：结构性变更 / 退出前调用，Pi 旁路文件也强制写。 */
@@ -424,6 +436,12 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
       cache = null
       throw new Error('写入 Agent 会话索引失败', { cause: error })
     }
+    notifyFlushed(index)
+  }
+
+  // 物化失败不回滚权威索引：派生物下一次 flush 会按最新索引重建。
+  const notifyFlushed = (index: AgentSessionsIndex): void => {
+    try { options.onFlushed?.(index) } catch (error) { console.error('[session-store] 物化回调失败：', error) }
   }
 
   /** 扫描同目录下可作为恢复源的备份（含迁移备份），按修改时间倒序。 */
@@ -578,6 +596,7 @@ export function createSyncSessionIndexStore(getPath: () => string, options: Sync
     dirty = false
     piReferences = null
     lastPiStateWriteAt = 0
+    piStatePending = false
     if (piStateTimer) { clearTimeout(piStateTimer); piStateTimer = undefined }
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
     return { status: 'ok', sessions: data.sessions.length, source }

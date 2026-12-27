@@ -9,7 +9,7 @@ import { validateAgentSendBinding } from './agent-send-binding'
 import { resolveCredentialPreflightTypedError } from './agent-preflight-typed-errors'
 import type { CoreAgentEvent, CoreMessageOptions } from './core-client'
 import { CoreClient } from './core-client'
-import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, turnResourceOptions } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, turnResourceOptions, compactProviderFields } from '@profer/shared'
 import { invalidatesAgentActivity, isAgentCatalogPayload } from './agent-window-delivery'
 import { projectRemoteRunEvent } from './core-run-projection'
 import { invalidateWorkspaceLocation } from './workspace-locator'
@@ -163,7 +163,7 @@ export async function prepareLocalCoreMessage(input: AgentSendInput, deps: {
     uuid,
     rawUserMessage: input.rawUserMessage ?? input.userMessage,
     ...turnResourceOptions(input),
-    ...((input.agentRuntime ?? session?.agentRuntime) === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
+    ...((input.agentRuntime ?? session?.agentRuntime) === 'pi' ? compactProviderFields(input.userMessage) : {}),
     ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
     context: createAgentRunContext({ ...input, uuid }, randomUUID),
     credentials: result.credentials,
@@ -182,7 +182,7 @@ export async function prepareIndependentCoreMessage(input: AgentSendInput, core:
   const uuid = input.uuid ?? randomUUID()
   return { channelId: input.channelId, modelId: input.modelId, uuid, rawUserMessage: input.rawUserMessage ?? input.userMessage,
     ...turnResourceOptions(input),
-    ...(session.agentRuntime === 'pi' && input.userMessage.trim() === '/compact' ? { compactRequest: true } : {}),
+    ...(session.agentRuntime === 'pi' ? compactProviderFields(input.userMessage) : {}),
     startedAt: input.startedAt, context: createAgentRunContext({ ...input, uuid }, randomUUID) }
 }
 

@@ -9,11 +9,12 @@ import { BotHubSettings } from './BotHubSettings'
 describe('远程连接导航', () => {
   test('按设备、消息平台、偏好分组，默认进入移动端连接', () => {
     const html = renderToStaticMarkup(<BotHubSettings />)
-    expect(html).toContain('设备与内核')
+    expect(html).toContain('设备与连接')
     expect(html).toContain('消息平台')
     expect(html).toContain('连接偏好')
     expect(html).toContain('移动端连接')
-    expect(html).toContain('内核连接')
+    expect(html).not.toContain('内核连接')
+    expect(html).toContain('执行环境与设备授权')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).toContain('aria-controls="bot-settings-panel-pocket"')
     expect(html).toContain('aria-labelledby="bot-settings-tab-pocket"')
@@ -24,7 +25,7 @@ describe('远程连接导航', () => {
     expect(html).not.toContain('168px_minmax')
   })
 
-  test('设备卡片显示移动服务与当前内核的实时状态，不只依赖进入面板后才刷新', () => {
+  test('保留移动端状态，设备页不再渲染第二份执行目标', () => {
     const store = createStore()
     store.set(coreTargetsAtom, {
       currentId: 'local', generation: 1,
@@ -36,6 +37,6 @@ describe('远程连接导航', () => {
     store.set(pocketPairedDevicesAtom, [{ id: 'p1', name: 'Pixel', createdAt: 1 }])
     const html = renderToStaticMarkup(<Provider store={store}><BotHubSettings /></Provider>)
     expect(html).toContain('可供移动端连接 · 1 台已配对')
-    expect(html).toContain('本机 · 桌面直接运行 · 1 个远程内核')
+    expect(html).not.toContain('本机 · 桌面直接运行 · 1 个远程内核')
   })
 })

@@ -22,6 +22,7 @@ function handler(channel: string, dependencies: Record<string, unknown>) {
     getCurrentCoreTargetId: () => 'local',
     getCoreTargetGeneration: () => 1,
     assertSensitiveAgentIpcSender: () => {},
+    assertExecutionEnvironment: () => {},
     assertLocalCoreTarget: () => {},
     localCoreNotReadyMessage: () => '本机Core尚未就绪',
     catalogCacheTarget: () => ({ id: 'local' }),
@@ -547,7 +548,7 @@ describe('本机 Core 会话 IPC 归属', () => {
     // 与 IPC fixture 一样执行生产代码，只替换依赖；不在测试中重写归属/代次校验。
     const routeSource = readFileSync(new URL('./core-native-routing.ts', import.meta.url), 'utf8')
     const routeCode = new Bun.Transpiler({ loader: 'ts' }).transformSync(routeSource
-      .slice(routeSource.indexOf('export function captureCoreNativeRoute('), routeSource.indexOf('export interface CoreNativeSnapshot'))
+      .slice(routeSource.indexOf('export function captureCoreNativeRoute('), routeSource.indexOf('export type { CoreNativeSnapshot }'))
       .replace('export function', 'function'))
 
     const payloadSource = readFileSync(new URL('./core-payload-routing.ts', import.meta.url), 'utf8')
@@ -916,4 +917,12 @@ test('预设列表有缓存时立即返回，过期缓存仅后台刷新', async
   await Bun.sleep(20)
   expect(routed).toBe(1)
   expect(saved).toBe(1)
+})
+
+test.each(['CREATE_SESSION', 'SEND_MESSAGE'])('失效环境在 %s 访问客户端或桌面存储前拒绝', async channel => {
+  const invoke = handler(channel, {
+    assertExecutionEnvironment: () => { throw new Error('环境不可用') },
+    getCurrentCoreTargetId: noDesktop,
+  })
+  await expect(invoke()).rejects.toThrow('环境不可用')
 })

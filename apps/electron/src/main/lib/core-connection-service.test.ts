@@ -14,7 +14,7 @@ function harness(fail = false) {
     consumeCoreInvitation: async () => ({ bindingId: 'binding', credential: 'secret', expiresAt: 9999999999999 }),
     savePairedCoreTarget: async (input: { endpoints: string[] }) => { saved.push(input); calls.push('save'); return { id: 'exact-paired-id' } },
     listCoreTargets: () => ({ currentId: 'old', targets: [{ id: 'unrelated-first' }] }),
-    selectCoreTarget: async (id: string, options?: { reconnect?: boolean }) => { forcedReconnect = options?.reconnect === true; calls.push(id); if (fail) throw new Error('secret transport details'); return { currentId: id } },
+    syncPairedEnvironment: async (id: string, select: boolean) => { if (!select) return { currentId: 'old' }; forcedReconnect = select; calls.push(id); if (fail) throw new Error('secret transport details'); return { currentId: id } },
   }
   const api = new Function(...Object.keys(deps), `${script}; return { pairCoreInvitation, pairAndSelectCoreInvitation, projectCoreConnectionState }`)(...Object.values(deps))
   return { api, calls, saved, forcedReconnect: () => forcedReconnect }

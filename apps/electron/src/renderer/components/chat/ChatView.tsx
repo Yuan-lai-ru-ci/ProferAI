@@ -950,13 +950,13 @@ function ChatViewInner({ conversationId, standalone = false, sideChat = false }:
           {delivery && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{delivery.label}</div>}
           {chatError && (
             <div className="mx-auto w-full px-2.5 md:px-[18px] mb-2" style={parallelMode ? undefined : contentWidthStyle}>
-            <div className={`px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400' : 'bg-destructive/10 text-destructive'}`}>
-              {isInsufficientCredits ? <Wallet className="size-4 shrink-0" /> : <AlertCircle className="size-4 shrink-0" />}
+            <div role="alert" className={`px-4 py-2.5 rounded-lg text-sm flex items-center gap-2 ${isInsufficientCredits ? 'bg-warning/15 text-foreground' : 'bg-destructive/10 text-destructive-text'}`}>
+              {isInsufficientCredits ? <Wallet className="size-4 shrink-0 text-warning" aria-hidden="true" /> : <AlertCircle className="size-4 shrink-0" aria-hidden="true" />}
               <span className="flex-1 break-all">{chatError}</span>
               {isInsufficientCredits && (
                 <button
                   type="button"
-                  className="shrink-0 px-2.5 py-1 rounded-md bg-yellow-500/15 hover:bg-yellow-500/25 text-yellow-700 dark:text-yellow-400 font-medium transition-colors"
+                  className="shrink-0 px-2.5 py-1 rounded-md bg-warning/20 hover:bg-warning/30 text-foreground font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   onClick={() => {
                     setSettingsTab('credits')
                     setSettingsOpen(true)
@@ -967,7 +967,9 @@ function ChatViewInner({ conversationId, standalone = false, sideChat = false }:
               )}
               <button
                 type="button"
-                className="shrink-0 p-0.5 rounded hover:bg-foreground/10 transition-colors"
+                aria-label="关闭错误提示"
+                title="关闭错误提示"
+                className="shrink-0 p-0.5 rounded hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors"
                 onClick={() => {
                   setChatStreamErrors((prev) => {
                     const map = new Map(prev)
@@ -976,7 +978,7 @@ function ChatViewInner({ conversationId, standalone = false, sideChat = false }:
                   })
                 }}
               >
-                <X className="size-3.5" />
+                <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
             </div>

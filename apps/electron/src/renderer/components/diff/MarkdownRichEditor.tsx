@@ -110,7 +110,7 @@ export function MarkdownRichEditor({
     editorProps: {
       attributes: {
         class: cn(
-          'prose prose-sm dark:prose-invert max-w-none min-h-full cursor-text focus:outline-none',
+          'prose prose-theme prose-sm max-w-none min-h-full cursor-text focus:outline-none',
           'px-4 py-3 text-[length:var(--md-preview-font-size,15px)] leading-relaxed',
           '[&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
           '[&_pre]:rounded-md [&_pre]:p-3',

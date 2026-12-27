@@ -347,6 +347,7 @@ export function GoalStatusBar({ sessionId }: Props): React.ReactElement | null {
     } catch (cause) { toast.error('Goal 操作失败', { description: cause instanceof Error ? cause.message : String(cause) }) }
     finally { setPending(false) }
   }
+  const [confirmClear, setConfirmClear] = React.useState(false)
   const actions = goal ? getGoalActions(goal) : null
   const reasons = goal ? getGoalBudgetExhaustedReasons(goal) : []
 
@@ -359,13 +360,22 @@ export function GoalStatusBar({ sessionId }: Props): React.ReactElement | null {
           <span className={cn('shrink-0 text-[11px] font-medium', statusTone[goal.status])} role="status">{statusLabel}</span>
           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" title="轮次 · 累计净运行时长 · token 用量">第 {goal.iteration} 轮 · {formatElapsed(elapsed)}{goal.usage || goal.limits.maxTokens !== undefined ? ` · ${formatTokens(goal.usage?.totalTokens ?? 0)}${goal.limits.maxTokens === undefined ? '' : ` / ${formatTokens(goal.limits.maxTokens)}`} tokens` : ''}</span>
         </> : <><History className="size-3.5 text-muted-foreground" /><span className="flex-1 text-xs">已归档 Goal（{archives.length}）</span></>}
-        <Button size="icon" variant="ghost" className="size-6 text-muted-foreground" aria-label={expanded ? '收起 Goal 详情' : '查看 Goal 契约与历史'} title={expanded ? '收起详情' : '查看契约、最近轮次与归档 Goal'} onClick={() => setExpanded((value) => !value)}>{expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}</Button>
+        <Button size="icon" variant="ghost" className="size-6 text-muted-foreground" aria-expanded={expanded} aria-label={expanded ? '收起 Goal 详情' : '查看 Goal 契约与历史'} title={expanded ? '收起详情' : '查看契约、最近轮次与归档 Goal'} onClick={() => setExpanded((value) => !value)}>{expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}</Button>
         {goal && actions?.canEdit && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground" title="编辑目标、契约与预算" aria-label="编辑目标、契约与预算" disabled={pending} onClick={() => setEditor(goal)}><Pencil className="size-3" /></Button>}
         {actions?.canPause && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground" title="暂停 Goal" aria-label="暂停 Goal" disabled={pending} onClick={() => { void invoke('pause') }}><Pause className="size-3" /></Button>}
         {actions?.canResume && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground" title="恢复 Goal" aria-label="恢复 Goal" disabled={pending} onClick={() => { void invoke('resume') }}><Play className="size-3" /></Button>}
         {actions?.canStop && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground hover:text-destructive" title="停止 Goal" aria-label="停止 Goal" disabled={pending} onClick={() => { void invoke('stop') }}><Square className="size-3" /></Button>}
-        {goal && actions?.canClear && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground hover:text-destructive" title="清除 Goal 状态" aria-label="清除 Goal 状态" disabled={pending} onClick={() => { void invoke('clear') }}><CircleX className="size-3" /></Button>}
+        {goal && actions?.canClear && <Button size="icon" variant="ghost" className="size-6 text-muted-foreground hover:text-destructive" title="清除 Goal 状态" aria-label="清除 Goal 状态" disabled={pending} onClick={() => setConfirmClear(true)}><CircleX className="size-3" /></Button>}
       </div>
+      {goal && actions?.canClear && confirmClear && (
+        <div role="alertdialog" aria-label="确认清除 Goal 状态" className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-2 text-xs">
+          <span className="text-muted-foreground">确定清除当前 Goal 状态？已归档记录不会受到影响。</span>
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={pending} onClick={() => setConfirmClear(false)}>取消</Button>
+            <Button size="sm" variant="destructive" className="h-6 px-2 text-xs" disabled={pending} onClick={() => { setConfirmClear(false); void invoke('clear') }}>确认清除</Button>
+          </div>
+        </div>
+      )}
       {goal && actions?.budgetEditRequired && goal.status !== 'completed' && goal.status !== 'active' && goal.status !== 'stopping' && <div className="flex items-center gap-2 px-3 pb-2 text-[11px]">
         <span className="min-w-0 flex-1 text-warning break-words">{reasons.join('；') || goal.stopReason || '预算已耗尽'}。增加预算后才能继续。</span>
         <Button variant="outline" size="sm" className="h-6 text-[11px]" disabled={pending || !actions.canEdit} onClick={() => setEditor(goal)}>{actions.canEdit ? '修改预算后恢复' : '等待本轮停止'}</Button>

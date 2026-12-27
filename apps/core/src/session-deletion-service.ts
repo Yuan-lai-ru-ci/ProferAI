@@ -86,8 +86,10 @@ export class CoreSessionDeletionService {
     renameSync(temp, this.path)
     this.records.splice(0, this.records.length, ...next)
   }
-  bindRuntime(runtime: CoreAgentRuntime): void {
+  /** `deferRecovery`：一次性可编程实例不自动推进待办删除事务（不代用户清理历史）。 */
+  bindRuntime(runtime: CoreAgentRuntime, options: { deferRecovery?: boolean } = {}): void {
     this.runtime = runtime
+    if (options.deferRecovery) return
     void this.drain().catch(error => console.error('[Core] 删除恢复失败：', error))
   }
   private commitSnapshot(sessionId: string, order: AgentSessionMeta[], sourceRequestId?: string, sourceFingerprint?: string, source?: { requestedAt?: number; reason?: 'user' | 'workspace' | 'resume' }, requestId: string = randomUUID()): { requestId: string; sessionIds: string[] } {

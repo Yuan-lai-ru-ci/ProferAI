@@ -18,12 +18,13 @@
  */
 
 import { spawn } from 'node:child_process'
+import { createServer, type Socket } from 'node:net'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const DEFAULT_TIMEOUT_MS = 45_000
-const POLL_INTERVAL_MS = 250
 
 /**
  * 默认启动耗时预算：spawn → desktop-runtime-ready。
@@ -69,7 +70,7 @@ export interface StageTiming {
   stage: string
   /** 相对上一阶段的耗时（ms）。 */
   deltaMs: number | null
-  /** 相对 spawn 的墙钟耗时（ms，精度受轮询间隔限制）。 */
+  /** 相对 spawn 的墙钟耗时（ms）。 */
   sinceSpawnMs: number | null
 }
 
@@ -233,7 +234,7 @@ export function computeStartupTimings(records: readonly ProbeRecord[], spawnAtMs
  * - spawn → ready 与 main-loaded → ready 两个口径都在预算内才算通过；
  *   前者覆盖 Electron 冷启动/壳层加载，后者覆盖我们自己的 bundle 与 bootstrap。
  * - main-loaded → ready 先判：它只累加探针 elapsedMs，不会被轮询间隔/事件循环卡顿
- *   放大；spawn → ready 包含轮询误差（最多一个 POLL_INTERVAL_MS）与启动器开销，作为兜底撞顶。
+ *   放大；spawn → ready 包含进程创建与启动器开销，作为兜底撞顶。
  */
 export function evaluateStartupBudget(input: {
   records: readonly ProbeRecord[]
@@ -358,34 +359,52 @@ function tail(text: string, lines = 40): string {
   return all.slice(-lines).join('\n')
 }
 
-function killTree(pid: number): void {
+async function terminate(child: ReturnType<typeof spawn>): Promise<void> {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+  const pid = child.pid
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
-    return
+    await new Promise<void>((resolve, reject) => {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+      killer.once('error', reject)
+      killer.once('close', code => code === 0 ? resolve() : reject(new Error(`taskkill 失败: ${code}`)))
+    })
+  } else {
+    // 只关闭本次冒烟创建的独立进程组，不影响正在运行的正式版。
+    try { process.kill(-pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
   }
-  try {
-    process.kill(-pid, 'SIGTERM')
-  } catch {
-    try {
-      process.kill(pid, 'SIGTERM')
-    } catch {
-      /* 已经退出 */
+  const force = setTimeout(() => {
+    if (process.platform !== 'win32') {
+      try { process.kill(-pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
     }
-  }
+  }, 5000)
+  try { await exited } finally { clearTimeout(force) }
 }
 
-async function waitForExit(child: ReturnType<typeof spawn>, timeoutMs = 5_000): Promise<void> {
-  if (child.exitCode !== null) return
-  await new Promise<void>((resolvePromise) => {
-    const timer = setTimeout(() => {
-      if (child.pid) killTree(child.pid)
-      resolvePromise()
-    }, timeoutMs)
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolvePromise()
+export async function listenForProbe(notify: (pid: number) => void) {
+  // Unix socket 的路径长度有限，不能拼接任意深的 TMPDIR。
+  const id = `pf-start-${randomUUID()}`
+  const address = process.platform === 'win32' ? `\\\\.\\pipe\\${id}` : `/tmp/${id}.sock`
+  const active = new Set<Socket>()
+  const server = createServer(socket => {
+    active.add(socket)
+    socket.on('close', () => active.delete(socket))
+    socket.on('error', () => socket.destroy())
+    let frame = ''
+    socket.on('data', chunk => {
+      frame += String(chunk)
+      if (/^\d{1,10}\n$/.test(frame)) notify(Number(frame))
+      if (frame.includes('\n') || frame.length > 10) socket.destroy()
     })
   })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(address, resolve)
+  })
+  return { address, close() {
+    for (const socket of active) socket.destroy()
+    server.close()
+  } }
 }
 
 /** 探针记录是否已集齐「启动完成」所需的阶段。 */
@@ -410,6 +429,20 @@ async function main(): Promise<void> {
   console.log(`[启动冒烟] 隔离目录: ${profileRoot}`)
   console.log(`[启动冒烟] 启动耗时预算: ${options.maxRuntimeReadyMs > 0 ? `${options.maxRuntimeReadyMs}ms（spawn → desktop-runtime-ready）` : '已关闭'}`)
 
+  let stdout = ''
+  let stderr = ''
+  let timedOut = false
+  let stages: string[] = []
+  let records: ProbeRecord[] = []
+  let finish!: () => void
+  const completed = new Promise<void>(resolve => { finish = resolve })
+  const listener = await listenForProbe(pid => {
+    if (pid !== child.pid || !existsSync(probeFile)) return
+    records = parseProbeRecords(readFileSync(probeFile, 'utf8'))
+    stages = records.map(record => record.stage)
+    if (hasReadyStages(stages) || stages.includes('bootstrap-failed')) finish()
+  })
+  const startedAt = Date.now()
   const child = spawn(artifact.binary, [`--user-data-dir=${userDataDir}`], {
     stdio: ['ignore', 'pipe', 'pipe'],
     // 独立进程组：应用会派生 GPU / renderer 等子进程，超时后要一起收掉。
@@ -418,36 +451,27 @@ async function main(): Promise<void> {
       ...process.env,
       // 探针开关：只有这里设置的路径会写入，正常启动不产生文件。
       PROFER_STARTUP_PROBE_FILE: probeFile,
+      PROFER_STARTUP_PROBE_SOCKET: listener.address,
       // 隔离配置根，冒烟绝不碰用户真实的 ~/.profer/。
       PROFER_CONFIG_DIR: configDir,
     },
   })
 
-  let stdout = ''
-  let stderr = ''
+  const deadline = setTimeout(() => { timedOut = true; finish() }, options.timeoutMs)
   child.stdout?.on('data', chunk => { stdout += String(chunk) })
-  child.stderr?.on('data', chunk => { stderr += String(chunk) })
-
-  let exitCode: number | null = null
-  child.once('exit', (code) => { exitCode = code })
-
-  const startedAt = Date.now()
-  let timedOut = false
-  let stages: string[] = []
-  let records: ProbeRecord[] = []
-  while (Date.now() - startedAt < options.timeoutMs) {
-    if (existsSync(probeFile)) {
-      records = parseProbeRecords(readFileSync(probeFile, 'utf8'))
-      stages = records.map(record => record.stage)
-      if (hasReadyStages(stages) || stages.includes('bootstrap-failed')) break
-    }
-    if (exitCode !== null) break
-    // 加载阶段崩溃时 Electron 会弹模态对话框并一直挂着：命中特征串就端掉，不等超时。
-    if (FATAL_STDERR_PATTERNS.some(pattern => stderr.includes(pattern))) break
-    await new Promise(resolvePromise => setTimeout(resolvePromise, POLL_INTERVAL_MS))
-  }
-  if (!hasReadyStages(stages) && exitCode === null) timedOut = true
-
+  child.stderr?.on('data', chunk => {
+    stderr += String(chunk)
+    if (FATAL_STDERR_PATTERNS.some(pattern => stderr.includes(pattern))) finish()
+  })
+  child.once('exit', () => finish())
+  child.once('error', error => { stderr += error.message; finish() })
+  await completed
+  clearTimeout(deadline)
+  listener.close()
+  const entry = /\[启动拆分\] bundle-entry (\d+)/.exec(stdout)
+  const loaded = records.find(record => record.stage === 'main-loaded')?.timestampMs
+  if (entry && loaded) console.log(`[启动拆分] spawn → 入口 ${Number(entry[1]) - startedAt}ms，入口 → main-loaded ${loaded - Number(entry[1])}ms`)
+  const exitCode = child.exitCode
   const evaluation = evaluateStartup({ stages, stderr, exitCode, timedOut })
   // 预算只在阶段已到达时判定；阶段没到的失败原因由 evaluateStartup 给出，
   // 不把「超时没起来」误报成「启动慢」。
@@ -462,10 +486,7 @@ async function main(): Promise<void> {
   const budgetFailed = evaluation.ok && !budget.ok
   const ok = evaluation.ok && budget.ok
   const timings = budget.timings
-  if (child.pid) {
-    killTree(child.pid)
-    await waitForExit(child)
-  }
+  await terminate(child)
 
   // 各阶段耗时无条件打印：失败时看得到慢在哪一段，成功时也能积累基线。
   console.log(`[启动冒烟] 阶段耗时: ${formatTimings(timings)}`)

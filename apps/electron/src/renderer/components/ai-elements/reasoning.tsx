@@ -215,7 +215,7 @@ export const ReasoningContent = React.memo(
         )}
         {...props}
       >
-        <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <div className="prose prose-theme prose-sm max-w-none prose-p:my-1 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
           <Markdown
             remarkPlugins={[remarkGfm, remarkMath]}
             rehypePlugins={[[rehypeKatex, { strict: 'ignore' }]]}

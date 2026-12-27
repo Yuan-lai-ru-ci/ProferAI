@@ -125,13 +125,13 @@ export function ModeSwitcher(): React.ReactElement {
       <div
         className={cn(
           'relative flex min-w-0 overflow-hidden rounded-xl p-1 titlebar-drag-region mode-switcher-track',
-          isClassic ? 'bg-muted' : 'bg-primary/5'
+          isClassic ? 'bg-muted' : 'bg-foreground/[0.045]'
         )}
       >
         {/* 滑动背景指示器 */}
         <div
           className={cn(
-            'mode-slider pointer-events-none absolute top-1 bottom-1 w-[calc(50%-4px)] rounded-lg bg-background shadow-sm transition-transform duration-300 ease-in-out',
+            'mode-slider pointer-events-none absolute top-1 bottom-1 w-[calc(50%-4px)] rounded-lg bg-surface-raised shadow-xs transition-transform duration-300 ease-out-quint',
             mode === 'agent' ? 'translate-x-0' : 'translate-x-full'
           )}
         />
@@ -151,7 +151,7 @@ export function ModeSwitcher(): React.ReactElement {
               }}
               className={cn(
                 // min-w-0 + 文字 truncate：列表被拖窄时按钮收缩而不是把整条轨道撑出去
-                'mode-btn titlebar-no-drag relative z-[1] flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-1.5 py-0 text-[15px] leading-5 font-medium transition-colors duration-200 select-none',
+                'mode-btn titlebar-no-drag relative z-[1] flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-1.5 py-0 text-[13.5px] leading-5 font-medium transition-colors duration-200 select-none',
                 isActive
                   ? 'mode-btn-selected text-foreground'
                   : isPreview

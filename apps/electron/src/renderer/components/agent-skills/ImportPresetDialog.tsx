@@ -84,7 +84,7 @@ export function ImportPresetDialog({ open, onOpenChange, workspaceSlug, onImport
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto scrollbar-thin sm:max-w-[520px]">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle>从其他工作区导入预设</DialogTitle>
           <DialogDescription>

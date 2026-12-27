@@ -200,7 +200,7 @@ function UpdateCard(): React.ReactElement | null {
 
           {showReleaseNotes && (
             <div className="mt-2">
-              <div className="prose dark:prose-invert max-w-none text-xs prose-sm prose-p:my-1.5 prose-p:leading-[1.6] prose-li:leading-[1.6] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+              <div className="prose prose-theme max-w-none text-xs prose-p:my-1.5 prose-p:leading-[1.6] prose-li:leading-[1.6] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
                 {latestNotes ? (
                   <Markdown remarkPlugins={[remarkGfm]}>
                     {latestNotes}
@@ -655,10 +655,10 @@ export function AboutSettings(): React.ReactElement {
 // ==================== 意见反馈 Section ====================
 
 const FEEDBACK_CATEGORIES = [
-  { value: 'general', label: '💬 通用反馈' },
-  { value: 'feature', label: '💡 功能建议' },
-  { value: 'bug', label: '🐛 BUG 报告' },
-  { value: 'other', label: '📝 其他' },
+  { value: 'general', label: '通用反馈' },
+  { value: 'feature', label: '功能建议' },
+  { value: 'bug', label: 'BUG 报告' },
+  { value: 'other', label: '其他' },
 ]
 
 type SubmitState = 'idle' | 'submitting' | 'success' | 'error'
@@ -687,7 +687,7 @@ function FeedbackSection(): React.ReactElement {
     try {
       const auth = await getAuth()
       if (!auth?.baseUrl) {
-        setErrorMsg('未连接到 Profer 服务端，请先在账户设置中登录团队账号。')
+        setErrorMsg('未连接到 Profer 服务端，请先在账户设置中登录 Profer 账号。')
         setSubmitState('error')
         return
       }

@@ -341,7 +341,7 @@ export function ScratchPadView(): React.ReactElement {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <ScrollRegion className="flex-1 overflow-auto scrollbar-thin px-8 pt-6 pb-20">
+      <ScrollRegion className="flex-1 overflow-auto px-8 pt-6 pb-20">
         <div className="max-w-3xl mx-auto">
           <div className="mb-5 flex flex-col gap-3">
             <div className="flex items-start justify-between gap-4">
@@ -380,7 +380,7 @@ export function ScratchPadView(): React.ReactElement {
               <div className="relative">
                 <EditorContent
                   editor={editor}
-                  className="prose prose-sm dark:prose-invert max-w-none px-5 py-4 [&_.ProseMirror]:min-h-[42vh] [&_.ProseMirror]:outline-none [&_.ProseMirror]:text-sm [&_.ProseMirror_p.is-editor-empty:first-child::before]:text-muted-foreground/50 [&_.ProseMirror_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_.ProseMirror_p.is-editor-empty:first-child::before]:float-left [&_.ProseMirror_p.is-editor-empty:first-child::before]:pointer-events-none [&_.ProseMirror_p.is-editor-empty:first-child::before]:h-0"
+                  className="prose prose-theme prose-sm max-w-none px-5 py-4 [&_.ProseMirror]:min-h-[42vh] [&_.ProseMirror]:outline-none [&_.ProseMirror]:text-sm [&_.ProseMirror_p.is-editor-empty:first-child::before]:text-muted-foreground/50 [&_.ProseMirror_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_.ProseMirror_p.is-editor-empty:first-child::before]:float-left [&_.ProseMirror_p.is-editor-empty:first-child::before]:pointer-events-none [&_.ProseMirror_p.is-editor-empty:first-child::before]:h-0"
                 />
                 {isDragging && (
                   <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-md border-2 border-dashed border-primary bg-primary/5 text-sm font-medium text-primary">

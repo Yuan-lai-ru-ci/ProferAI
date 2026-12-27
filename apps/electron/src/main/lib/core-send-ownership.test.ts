@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, turnResourceOptions } from '@profer/shared'
+import { AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, compactProviderFields, turnResourceOptions } from '@profer/shared'
 
 const source = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
 
@@ -32,13 +32,14 @@ test('远端发送完整转发本轮渠道模型，list迟到目标切换时不�
     }
     let invoke: ((event: object, input: object) => Promise<void>) | undefined
     const dependencies = {
-      AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
+      AGENT_IPC_CHANNELS, assertPiExecution, classifyAgentHistory, compactProviderFields, turnResourceOptions, assertSensitiveAgentIpcSender() {}, getCurrentCoreTargetId: () => 'remote',
       getActiveCoreClient: () => client, getCoreTargetGeneration: () => generation, currentCoreId: () => 'linux',
       parseCoreSessionId: () => ({ coreId: 'linux', sessionId: 'session' }),
       registerWebContents() {}, randomUUID: () => 'fixture-uuid',
       startCoreSessionMirror: async () => {},
       createAgentRunContext: () => ({ traceId: 'fixture' }),
       logLifecycle() {},
+      assertExecutionEnvironment: () => undefined,
       ipcMain: { handle: (_channel: string, callback: typeof invoke) => { invoke = callback } },
     }
     new Function(...Object.keys(dependencies), js)(...Object.values(dependencies))
@@ -92,6 +93,7 @@ test('本机直跑发送保留本机会话 ID，走桌面协调链而非 Core', 
       expect((value as { goalProposal?: unknown }).goalProposal).toBeUndefined()
       expect(owner).toBe(sender)
     },
+    assertExecutionEnvironment: () => undefined,
     ipcMain: { handle: (_name: string, callback: typeof invoke) => { invoke = callback } },
   }
   new Function(...Object.keys(deps), js)(...Object.values(deps))
