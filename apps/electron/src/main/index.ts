@@ -140,7 +140,15 @@ function registerProtocolsAndHandlers(): void {
 
 import { getSettings, updateSettings } from './lib/settings-service'
 import { resolveAppThemeIsDark } from './lib/app-theme-service'
-import { createCenteredStartupSplashBounds, createStartupSplashHtml, SPLASH_READY_TITLE, SPLASH_REVEAL_FALLBACK_MS } from './lib/startup-splash'
+import {
+  createCenteredStartupSplashBounds,
+  createStartupSplashHandoff,
+  createStartupSplashHtml,
+  shouldFallbackSplashOnLoadFailure,
+  SPLASH_CLOSE_FALLBACK_MS,
+  SPLASH_READY_TITLE,
+  SPLASH_REVEAL_FALLBACK_MS,
+} from './lib/startup-splash'
 import { readSplashMedia } from './lib/splash-media'
 import { resolveWindowsAngleBackend, summarizeGpuFeatureStatus } from './lib/windows-graphics'
 import { installGpuWatchdog } from './lib/gpu-watchdog'
@@ -423,6 +431,15 @@ function showAndFocusMainWindow(): void {
     app.show()
   }
 
+  // 冷启动 Splash 仍在等待交接时，不要把尚未就绪的主窗口提前露在 Splash 下方。
+  if (startupSplashWindow && !startupSplashWindow.isDestroyed()) {
+    if (startupSplashWindow.isVisible()) {
+      ensureWindowOnScreen(startupSplashWindow)
+      startupSplashWindow.focus()
+    }
+    return
+  }
+
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow()
     return
@@ -599,6 +616,143 @@ function createWindow(): void {
     }
     console.info(`[图形] ${diagnostics.summary}`)
   })
+  // 冷启动目标显示器的完整工作区；主窗口首次显示前同步到此区域，避免旧 bounds 闪现。
+  let startupDisplayWorkArea: { x: number; y: number; width: number; height: number } | null = null
+  // Ctrl/Cmd+R 热刷新时置 true：刷新只重载 renderer，不应改变窗口几何状态（修复刷新后被强制最大化）
+  let isRefreshReload = false
+  // 刷新前是否处于全屏：Windows 上全屏窗口 hide/show 会退出全屏导致位置/尺寸偏移，show 前需恢复
+  let refreshWasFullScreen = false
+  // 刷新前是否处于最大化（无边框最大化视觉上等同全屏，splash 也应按整个显示器处理）
+  let refreshWasMaximized = false
+
+  const splashHandoff = createStartupSplashHandoff({
+    minMs: STARTUP_SPLASH_MIN_MS,
+    closeFallbackMs: SPLASH_CLOSE_FALLBACK_MS,
+    onHandoff: (reason, state) => {
+      if (createdWindow?.isDestroyed()) return
+      // 冷启动时主窗口按「上次退出的状态」呈现，不再无条件最大化：
+      // 用户明确要求「上次怎么退出这次就还在哪里」。
+      // 注意：savedState 是 createWindow 时读的快照，整次启动内不会变；
+      // 热刷新（isRefreshReload）走 refreshWasMaximized / refreshWasFullScreen 分支。
+      const restoreFullScreen = !isRefreshReload && savedState?.isFullScreen === true
+      const restoreMaximized = !isRefreshReload
+        && savedState?.isMaximized === true
+        && !restoreFullScreen
+
+      if (!isRefreshReload && createdWindow && startupDisplayWorkArea && restoreFullScreen) {
+        // 全屏恢复必须让窗口先覆盖完整工作区，否则会在普通尺寸上 setFullScreen，
+        // 页面内容容器跟着从左上角扩展，出现顶边对齐、底边/右侧偏移的现象。
+        createdWindow.setBounds(startupDisplayWorkArea)
+      }
+      if (process.platform === 'darwin' && app.dock) app.dock.show()
+      // 全屏刷新：窗口可见前先恢复全屏。若先以普通尺寸 show 再 setFullScreen，窗口从左上角
+      // 扩展到全屏，页面内组件（初始化动画等）容器会随之在底边/右侧偏移（顶边/左侧不动）。
+      // 隐藏窗口上 setFullScreen 在 Windows 有效，主窗口 show 时直接就是全屏，无扩展过程。
+      if (isRefreshReload && refreshWasFullScreen) createdWindow?.setFullScreen(true)
+      if (restoreFullScreen) createdWindow?.setFullScreen(true)
+
+      // 正常就绪保持 showInactive，异常兜底直接 show + focus，确保用户立刻看到恢复后的主窗口。
+      if (reason === 'renderer-ready') {
+        createdWindow?.showInactive()
+      } else {
+        createdWindow?.show()
+        if (!isRefreshReload) createdWindow?.focus()
+      }
+      // 仅当上次退出时确实是最大化才最大化；普通窗口保持 savedState 的 bounds。
+      if (!isRefreshReload && restoreMaximized && createdWindow && !createdWindow.isMaximized()) {
+        createdWindow.maximize()
+      }
+      // 交接：主窗口已在后面完整可见，直接隐藏再关窗，避免窗口消失瞬间露出桌面。
+      const splashWindow = startupSplashWindow
+      startupSplashWindow = null
+      if (reason === 'renderer-ready') {
+        console.info('[启动] 交接', {
+          elapsedMs: state.elapsedMs,
+          restoreFullScreen,
+          restoreMaximized,
+          isRefreshReload,
+          savedState: savedState ? { isMaximized: savedState.isMaximized, isFullScreen: savedState.isFullScreen } : null,
+        })
+      } else {
+        console.warn('[启动] Splash 兜底交接', {
+          reason,
+          elapsedMs: state.elapsedMs,
+          rendererReady: state.rendererReady,
+          splashShown: state.splashShown,
+          closeFallbackMs: SPLASH_CLOSE_FALLBACK_MS,
+        })
+        logLifecycle('startup.splash-fallback', {
+          reason,
+          elapsedMs: state.elapsedMs,
+          rendererReady: state.rendererReady,
+          splashShown: state.splashShown,
+          closeFallbackMs: SPLASH_CLOSE_FALLBACK_MS,
+        })
+      }
+      if (splashWindow && !splashWindow.isDestroyed()) {
+        // 不做透明度淡出：不透明窗口淡出会留下一张空白卡。主窗口已经在下面画好，
+        // 先隐藏再关闭，避免关窗瞬间内容被丢弃后露出的纯色底。
+        splashWindow.hide()
+        setTimeout(() => {
+          if (!splashWindow.isDestroyed()) splashWindow.close()
+        }, STARTUP_SPLASH_HANDOFF_MS)
+      }
+      // 兜底：隐藏窗口阶段 setFullScreen 未生效时（个别平台），show 后立即再恢复一次全屏
+      if (isRefreshReload && refreshWasFullScreen && createdWindow && !createdWindow.isFullScreen()) {
+        createdWindow.setFullScreen(true)
+      }
+    },
+  })
+
+  // 打包态也记录主窗口加载失败 / 渲染进程崩溃 / 启动期 console error，并在异常时立刻撤掉 Splash，
+  // 避免「日志全空 + 置顶动画永远不关」。
+  let startupConsoleErrorCount = 0
+  if (app.isPackaged) {
+    createdWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+      if (level !== 3 || splashHandoff.isRendererReady() || startupConsoleErrorCount >= 5) return
+      startupConsoleErrorCount += 1
+      logLifecycle('renderer.console-error', {
+        sourceId,
+        line,
+        message: message.slice(0, 1000),
+      })
+    })
+  }
+  let devServerLoadRetries = 0
+  createdWindow.webContents.on('did-finish-load', () => {
+    devServerLoadRetries = 0
+  })
+  createdWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    console.error(`[renderer:did-fail-load] mainFrame=${isMainFrame} code=${errorCode} ${errorDescription}: ${validatedURL}`)
+    logLifecycle('renderer.did-fail-load', {
+      mainFrame: isMainFrame,
+      errorCode,
+      errorDescription,
+      validatedURL: validatedURL.slice(0, 500),
+    })
+    if (shouldFallbackSplashOnLoadFailure(isMainFrame, errorCode)) {
+      splashHandoff.forceHandoff('did-fail-load')
+    }
+    // 兜底重试：dev server 端口抖动 / 刚重启时（-102 CONNECTION_REFUSED、-105 NAME_NOT_RESOLVED），
+    // 有限次退避重试，避免主窗口永久停在加载态。仅限开发模式。
+    const shouldRetry = !app.isPackaged && isMainFrame && (errorCode === -102 || errorCode === -105) && devServerLoadRetries < DEV_SERVER_LOAD_MAX_RETRIES
+    if (!shouldRetry) return
+    devServerLoadRetries += 1
+    const delay = 500 * devServerLoadRetries
+    console.warn(`[renderer] dev server 未就绪，${delay}ms 后重试第 ${devServerLoadRetries}/${DEV_SERVER_LOAD_MAX_RETRIES} 次`)
+    setTimeout(() => {
+      if (createdWindow && !createdWindow.isDestroyed()) loadRenderer()
+    }, delay)
+  })
+  createdWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[renderer:process-gone] reason=${details.reason} exitCode=${details.exitCode}`)
+    logLifecycle('renderer.process-gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    })
+    splashHandoff.forceHandoff('render-process-gone')
+  })
+
   // 开发版将 renderer Console 直接镜像到 supervisor 日志，白屏/模块加载失败可无需手动打开 DevTools 即定位。
   // 对话 resize 调试日志额外落盘（异步写入）。终端 scrollback（例如 Ghostty）不可由自动化稳定回放，
   // 只持久化带专用前缀的结构化诊断，避免把正常 renderer 日志无限写入用户目录。
@@ -646,26 +800,6 @@ function createWindow(): void {
     }
     createdWindow.on('resize', logWindowGeometry)
     createdWindow.on('resized', logWindowGeometry)
-    let devServerLoadRetries = 0
-    createdWindow.webContents.on('did-finish-load', () => {
-      devServerLoadRetries = 0
-    })
-    createdWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      console.error(`[renderer:did-fail-load] mainFrame=${isMainFrame} code=${errorCode} ${errorDescription}: ${validatedURL}`)
-      // 兜底重试：dev server 端口抖动 / 刚重启时（-102 CONNECTION_REFUSED、-105 NAME_NOT_RESOLVED），
-      // 有限次退避重试，避免主窗口永久停在加载态。仅限开发模式（外层已是 !app.isPackaged）。
-      const shouldRetry = isMainFrame && (errorCode === -102 || errorCode === -105) && devServerLoadRetries < DEV_SERVER_LOAD_MAX_RETRIES
-      if (!shouldRetry) return
-      devServerLoadRetries += 1
-      const delay = 500 * devServerLoadRetries
-      console.warn(`[renderer] dev server 未就绪，${delay}ms 后重试第 ${devServerLoadRetries}/${DEV_SERVER_LOAD_MAX_RETRIES} 次`)
-      setTimeout(() => {
-        if (createdWindow && !createdWindow.isDestroyed()) loadRenderer()
-      }, delay)
-    })
-    createdWindow.webContents.on('render-process-gone', (_event, details) => {
-      console.error(`[renderer:process-gone] reason=${details.reason} exitCode=${details.exitCode}`)
-    })
   }
   // 原生 traffic lights 不支持调整尺寸，改由 renderer 中的可控按钮替代。
   if (isMac) createdWindow.setWindowButtonVisibility(false)
@@ -691,87 +825,18 @@ function createWindow(): void {
   const isDev = !app.isPackaged
   const rendererUrl = isDev ? VITE_DEV_SERVER_URL : null
   const rendererFile = join(__dirname, 'renderer', 'index.html')
-  let splashStartedAt = Date.now()
-  let splashShown = false
-  let rendererReady = false
-  let showTimer: ReturnType<typeof setTimeout> | null = null
-  // 冷启动目标显示器的完整工作区；主窗口首次显示前同步到此区域，避免旧 bounds 闪现。
-  let startupDisplayWorkArea: { x: number; y: number; width: number; height: number } | null = null
-  // Ctrl/Cmd+R 热刷新时置 true：刷新只重载 renderer，不应改变窗口几何状态（修复刷新后被强制最大化）
-  let isRefreshReload = false
-  // 刷新前是否处于全屏：Windows 上全屏窗口 hide/show 会退出全屏导致位置/尺寸偏移，show 前需恢复
-  let refreshWasFullScreen = false
-  // 刷新前是否处于最大化（无边框最大化视觉上等同全屏，splash 也应按整个显示器处理）
-  let refreshWasMaximized = false
-
-  const showWhenReady = (): void => {
-    if (!rendererReady || !splashShown || createdWindow?.isDestroyed()) return
-    if (showTimer) clearTimeout(showTimer)
-    const remaining = Math.max(0, STARTUP_SPLASH_MIN_MS - (Date.now() - splashStartedAt))
-    showTimer = setTimeout(() => {
-      // 冷启动时主窗口按「上次退出的状态」呈现，不再无条件最大化：
-      // 用户明确要求「上次怎么退出这次就还在哪里」。
-      // 注意：savedState 是 createWindow 时读的快照，整次启动内不会变；
-      // 热刷新（isRefreshReload）走 refreshWasMaximized / refreshWasFullScreen 分支。
-      const restoreFullScreen = !isRefreshReload && savedState?.isFullScreen === true
-      const restoreMaximized = !isRefreshReload
-        && savedState?.isMaximized === true
-        && !restoreFullScreen
-
-      if (!isRefreshReload && createdWindow && startupDisplayWorkArea && restoreFullScreen) {
-        // 全屏恢复必须让窗口先覆盖完整工作区，否则会在普通尺寸上 setFullScreen，
-        // 页面内容容器跟着从左上角扩展，出现顶边对齐、底边/右侧偏移的现象。
-        createdWindow.setBounds(startupDisplayWorkArea)
-      }
-      if (process.platform === 'darwin' && app.dock) app.dock.show()
-      // 全屏刷新：窗口可见前先恢复全屏。若先以普通尺寸 show 再 setFullScreen，窗口从左上角
-      // 扩展到全屏，页面内组件（初始化动画等）容器会随之在底边/右侧偏移（顶边/左侧不动）。
-      // 隐藏窗口上 setFullScreen 在 Windows 有效，主窗口 show 时直接就是全屏，无扩展过程。
-      if (isRefreshReload && refreshWasFullScreen) createdWindow?.setFullScreen(true)
-      if (restoreFullScreen) createdWindow?.setFullScreen(true)
-
-      // renderer 已经 ready：先显示主窗口（保持隐藏阶段已设好的尺寸/全屏状态），
-      // 再同步原生最大化，最后隐藏并关闭 Splash。
-      createdWindow?.showInactive()
-      // 仅当上次退出时确实是最大化才最大化；普通窗口保持 savedState 的 bounds。
-      if (!isRefreshReload && restoreMaximized && createdWindow && !createdWindow.isMaximized()) {
-        createdWindow.maximize()
-      }
-      // 交接：主窗口已在后面完整可见，直接隐藏再关窗，避免窗口消失瞬间露出桌面。
-      const splashWindow = startupSplashWindow
-      startupSplashWindow = null
-      console.info('[启动] 交接', {
-        elapsedMs: Date.now() - splashStartedAt,
-        restoreFullScreen,
-        restoreMaximized,
-        isRefreshReload,
-        savedState: savedState ? { isMaximized: savedState.isMaximized, isFullScreen: savedState.isFullScreen } : null,
-      })
-      if (splashWindow && !splashWindow.isDestroyed()) {
-        // 不做透明度淡出：不透明窗口淡出会留下一张空白卡。主窗口已经在下面画好，
-        // 先隐藏再关闭，避免关窗瞬间内容被丢弃后露出的纯色底。
-        splashWindow.hide()
-        setTimeout(() => {
-          if (!splashWindow.isDestroyed()) splashWindow.close()
-        }, STARTUP_SPLASH_HANDOFF_MS)
-      }
-      // 兜底：隐藏窗口阶段 setFullScreen 未生效时（个别平台），show 后立即再恢复一次全屏
-      if (isRefreshReload && refreshWasFullScreen && createdWindow && !createdWindow.isFullScreen()) {
-        createdWindow.setFullScreen(true)
-      }
-    }, remaining)
-  }
 
   setRendererReadyHandler((sender) => {
     // 只有主窗口的首次 ready 才驱动启动闪屏/最大化；
     // 次级窗口也会发送同一个信号，不能让它重复 show/maximize 主窗口。
     if (!createdWindow || createdWindow.isDestroyed() || sender !== createdWindow.webContents) return
-    rendererReady = true
-    showWhenReady()
+    splashHandoff.markRendererReady()
   })
 
   const createSplashWindow = (splashBounds?: { width: number; height: number; x: number; y: number }): void => {
-    if (startupSplashWindow && !startupSplashWindow.isDestroyed()) startupSplashWindow.close()
+    const previousSplash = startupSplashWindow
+    startupSplashWindow = null
+    if (previousSplash && !previousSplash.isDestroyed()) previousSplash.close()
     // 以保存位置/刷新前窗口选择目标显示器，但冷启动 Splash 始终使用该屏工作区的四分之一尺寸并居中。
     const displayTarget = splashBounds
       ? { x: splashBounds.x, y: splashBounds.y, width: splashBounds.width, height: splashBounds.height }
@@ -807,10 +872,17 @@ function createWindow(): void {
     splashWindow.setMenuBarVisibility(false)
     // 主窗口完成首次最大化前保持 Splash 置顶，避免 showInactive / maximize 的异步重绘露出空白主窗口。
     splashWindow.setAlwaysOnTop(true, 'floating')
+    splashWindow.once('closed', () => {
+      const isCurrent = startupSplashWindow === splashWindow
+      if (isCurrent) startupSplashWindow = null
+      if (isCurrent && !splashHandoff.isHandedOff() && !getIsQuitting()) {
+        splashHandoff.forceHandoff('splash-closed')
+      }
+    })
 
     // 首帧信号：暖纸是纯 CSS 绘制，通常一帧内就绪；但仍等页面主动回报再 show，
     // 避免 did-finish-load 与首次合成之间的纯色帧。信号缺失时由兜底定时器强制显示，
-    // 否则 splashShown 一直为 false 会把主窗口的 showWhenReady 一起卡死。
+    // 否则 splashShown 一直为 false 会把主窗口的交接一起卡死。
     let splashRevealed = false
     let revealFallback: ReturnType<typeof setTimeout> | null = null
     const revealSplash = (): void => {
@@ -820,11 +892,16 @@ function createWindow(): void {
         clearTimeout(revealFallback)
         revealFallback = null
       }
-      splashShown = true
       splashWindow.show()
-      showWhenReady()
+      splashHandoff.markSplashShown()
     }
     revealFallback = setTimeout(revealSplash, SPLASH_REVEAL_FALLBACK_MS)
+    splashWindow.once('closed', () => {
+      if (revealFallback) {
+        clearTimeout(revealFallback)
+        revealFallback = null
+      }
+    })
     splashWindow.webContents.on('page-title-updated', (_event, title) => {
       if (title === SPLASH_READY_TITLE) revealSplash()
     })
@@ -832,6 +909,8 @@ function createWindow(): void {
       // 首帧可能在 load 完成前就已提交，此时 page-title-updated 已经错过，补一次状态检查。
       if (splashWindow.webContents.getTitle() === SPLASH_READY_TITLE) revealSplash()
     })
+    // 启动关闭兜底计时：即使 reveal 或 renderer-ready 任一环卡死，也不会永久停在 Splash。
+    splashHandoff.beginColdStart()
     void splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(createStartupSplashHtml(splashDark, readSplashMedia(resolveSplashResourceDir(), splashDark)))}`)
   }
 
@@ -871,22 +950,20 @@ function createWindow(): void {
 
   const replayStartupSplash = (): void => {
     if (!createdWindow || createdWindow.isDestroyed()) return
-    if (showTimer) clearTimeout(showTimer)
-    // 标记为热刷新，showWhenReady 据此跳过恢复最大化，保持刷新前窗口状态
+    // 标记为热刷新，交接时据此跳过恢复最大化，保持刷新前窗口状态
     isRefreshReload = true
     // 在 hide 之前记录窗口状态，show 前恢复（全屏 hide/show 会丢失全屏状态）
     refreshWasFullScreen = createdWindow.isFullScreen()
     refreshWasMaximized = createdWindow.isMaximized()
-    splashStartedAt = Date.now()
     // 热刷新不再创建覆盖整个窗口的独立 splash。独立窗口一旦与 renderer-ready 通知竞态，
     // 就会一直压在主窗口上，表现为浏览器标签栏和其他页面全部无法点击。
     // 刷新期间保持主窗口可见，只隐藏原生网页 View，待新 renderer 重新发布布局即可恢复。
-    splashShown = true
-    rendererReady = false
+    splashHandoff.resetForReplay()
     browserWindows.forWindow(createdWindow.webContents).hideAll()
     pluginViewManager.hideAll()
-    if (startupSplashWindow && !startupSplashWindow.isDestroyed()) startupSplashWindow.close()
+    const previousSplash = startupSplashWindow
     startupSplashWindow = null
+    if (previousSplash && !previousSplash.isDestroyed()) previousSplash.close()
     createdWindow.show()
     loadRenderer()
   }
@@ -972,6 +1049,7 @@ function createWindow(): void {
 
   createdWindow.on('closed', () => {
     if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer)
+    splashHandoff.dispose()
   })
   mainWindow = createdWindow
 

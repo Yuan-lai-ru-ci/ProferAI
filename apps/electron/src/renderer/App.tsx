@@ -32,6 +32,19 @@ const onboardingChat = {
   createConversation: () => window.electronAPI.createConversation(),
 }
 
+const STARTUP_IPC_TIMEOUT_MS = 10_000
+
+/** 启动首屏 IPC 防挂起：任一初始化请求无响应时按超时降级，避免 Splash/Loading 永久卡死。 */
+function withStartupTimeout<T>(promise: Promise<T>, label: string, timeoutMs = STARTUP_IPC_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时（${timeoutMs}ms）`)), timeoutMs)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
 export default function App(): React.ReactElement {
   const store = useStore()
   const [isLoading, setIsLoading] = React.useState(true)
@@ -46,10 +59,13 @@ export default function App(): React.ReactElement {
   React.useEffect(() => {
     if (!StartupLogin || accountStep !== 'checking') return
     let disposed = false
-    void getWindowBootstrap().then(({ isPrimary }) => {
-      if (disposed || !isPrimary) return null
-      return readStartupAccount(getBuildTarget(), window.electronAPI.auth)
-    }).then(status => {
+    void withStartupTimeout(
+      getWindowBootstrap().then(({ isPrimary }) => {
+        if (disposed || !isPrimary) return null
+        return readStartupAccount(getBuildTarget(), window.electronAPI.auth)
+      }),
+      '读取登录状态',
+    ).then(status => {
       if (disposed) return
       if (status) store.set(authStatusAtom, status)
       setAccountStep(status && !status.isLoggedIn ? 'login' : 'done')
@@ -66,7 +82,7 @@ export default function App(): React.ReactElement {
   const [needsCoach, setNeedsCoach] = React.useState(false)
   React.useEffect(() => {
     let disposed = false
-    void window.electronAPI.getSettings().then(settings => {
+    void withStartupTimeout(window.electronAPI.getSettings(), '读取设置').then(settings => {
       if (disposed) return
       setShowOnboarding(!settings.onboardingCompleted)
       setNeedsCoach(!!settings.onboardingCompleted && (settings.coachTourVersion ?? 0) < CURRENT_COACH_TOUR_VERSION)

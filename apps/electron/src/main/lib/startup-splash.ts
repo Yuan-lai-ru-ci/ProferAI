@@ -41,6 +41,150 @@ export const SPLASH_READY_TITLE = 'profer-splash-ready'
  */
 export const SPLASH_REVEAL_FALLBACK_MS = 600
 
+/**
+ * 等主窗口回报 renderer-ready 的兜底上限（ms）。
+ *
+ * 渲染进程若卡在首屏 IPC 或抛未捕获异常，settings:renderer-ready 可能永远不到；
+ * 若不兜底，独立置顶 Splash 窗会无限循环播放开屏动效，把应用锁死在启动画面。
+ */
+export const SPLASH_CLOSE_FALLBACK_MS = 15_000
+
+export type StartupSplashHandoffReason =
+  | 'renderer-ready'
+  | 'timeout'
+  | 'did-fail-load'
+  | 'render-process-gone'
+  | 'splash-closed'
+
+/** 主帧非主动取消（-3 ERR_ABORTED）的加载失败才应立即撤掉 Splash 暴露主窗口。 */
+export function shouldFallbackSplashOnLoadFailure(isMainFrame: boolean, errorCode: number): boolean {
+  return isMainFrame && errorCode !== -3
+}
+
+export interface StartupSplashHandoffOptions {
+  minMs: number
+  closeFallbackMs?: number
+  onHandoff: (reason: StartupSplashHandoffReason, state: { elapsedMs: number; rendererReady: boolean; splashShown: boolean }) => void
+  now?: () => number
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
+}
+
+export interface StartupSplashHandoff {
+  beginColdStart: () => void
+  markSplashShown: () => void
+  markRendererReady: () => void
+  forceHandoff: (reason: Exclude<StartupSplashHandoffReason, 'renderer-ready'>) => void
+  resetForReplay: () => void
+  isRendererReady: () => boolean
+  isHandedOff: () => boolean
+  dispose: () => void
+}
+
+/**
+ * 协调冷启动 Splash 与主窗口交接的状态机。
+ *
+ * 保证交接回调在每次启动/热刷新周期内至多执行一次：
+ * - 正常路径：splashShown 与 rendererReady 都满足后按 minMs 防闪烁延迟交接；
+ * - 异常路径：超时、主帧加载失败、渲染进程崩溃或 Splash 被手动关闭时立即交接，
+ *   且之后迟到的 renderer-ready 不再重复触发。
+ */
+export function createStartupSplashHandoff(options: StartupSplashHandoffOptions): StartupSplashHandoff {
+  const closeFallbackMs = options.closeFallbackMs ?? SPLASH_CLOSE_FALLBACK_MS
+  const now = options.now ?? (() => Date.now())
+  const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
+  const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer))
+
+  let startedAt = now()
+  let splashShown = false
+  let rendererReady = false
+  let handedOff = false
+  let showTimer: ReturnType<typeof setTimeout> | null = null
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearShowTimer = (): void => {
+    if (showTimer !== null) {
+      clearTimer(showTimer)
+      showTimer = null
+    }
+  }
+
+  const clearFallbackTimer = (): void => {
+    if (fallbackTimer !== null) {
+      clearTimer(fallbackTimer)
+      fallbackTimer = null
+    }
+  }
+
+  const clearTimers = (): void => {
+    clearShowTimer()
+    clearFallbackTimer()
+  }
+
+  const emitHandoff = (reason: StartupSplashHandoffReason): void => {
+    if (handedOff) return
+    handedOff = true
+    clearTimers()
+    options.onHandoff(reason, {
+      elapsedMs: now() - startedAt,
+      rendererReady,
+      splashShown,
+    })
+  }
+
+  const scheduleCloseFallback = (): void => {
+    if (handedOff || fallbackTimer !== null || showTimer !== null) return
+    fallbackTimer = setTimer(() => {
+      fallbackTimer = null
+      emitHandoff('timeout')
+    }, closeFallbackMs)
+  }
+
+  const tryNormalHandoff = (): void => {
+    if (handedOff || !rendererReady || !splashShown) return
+    clearTimers()
+    const remaining = Math.max(0, options.minMs - (now() - startedAt))
+    showTimer = setTimer(() => {
+      showTimer = null
+      emitHandoff('renderer-ready')
+    }, remaining)
+  }
+
+  return {
+    beginColdStart: () => {
+      if (handedOff) return
+      scheduleCloseFallback()
+    },
+    markSplashShown: () => {
+      if (handedOff) return
+      splashShown = true
+      scheduleCloseFallback()
+      tryNormalHandoff()
+    },
+    markRendererReady: () => {
+      if (handedOff) return
+      rendererReady = true
+      tryNormalHandoff()
+    },
+    forceHandoff: (reason) => {
+      emitHandoff(reason)
+    },
+    resetForReplay: () => {
+      clearTimers()
+      startedAt = now()
+      // 热刷新不再创建独立 Splash 窗口，保持主窗口可见等待新 renderer 就绪即可。
+      splashShown = true
+      rendererReady = false
+      handedOff = false
+    },
+    isRendererReady: () => rendererReady,
+    isHandedOff: () => handedOff,
+    dispose: () => {
+      clearTimers()
+    },
+  }
+}
+
 /** 开屏前景：透明字标动效视频 + 减少动态效果时的静态首帧（均为 data URL） */
 export interface SplashMediaSources {
   video: string

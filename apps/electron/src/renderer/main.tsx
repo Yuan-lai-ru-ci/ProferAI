@@ -23,6 +23,7 @@ import { coreTargetsAtom, coreTargetsLoadedAtom, coreCatalogCacheWorkspacesAtom,
 import { useSetAtom, useAtomValue, useStore } from 'jotai'
 import App from './App'
 import { CoreStartupGate } from './components/app-shell/CoreStartupGate'
+import { StartupErrorBoundary } from './components/app-shell/StartupErrorBoundary'
 import { SessionIndexGuard } from './components/app-shell/SessionIndexRepairDialog'
 import { SmoothWheelInitializer } from './hooks/useSmoothWheel'
 import {
@@ -1280,10 +1281,11 @@ if (isQuickTaskWindow) {
   installReactProfile()
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <ThemeInitializer />
-      <CoreCatalogCacheInitializer />
-      <SessionIndexGuard />
-      <CoreStartupGate>
+      <StartupErrorBoundary>
+        <ThemeInitializer />
+        <CoreCatalogCacheInitializer />
+        <SessionIndexGuard />
+        <CoreStartupGate>
         <AgentSettingsInitializer />
       <NotificationsInitializer />
       <AgentUnreadSettingsInitializer />
@@ -1319,6 +1321,7 @@ if (isQuickTaskWindow) {
       <GlobalConfirmDialog />
       <ProferToaster position="top-right" offset={96} />
       </CoreStartupGate>
+      </StartupErrorBoundary>
     </React.StrictMode>
   )
 }

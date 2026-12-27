@@ -73,7 +73,7 @@
     },
     "apps/electron": {
       "name": "@profer/electron",
-      "version": "0.17.53",
+      "version": "0.17.54",
       "dependencies": {
         "@anthropic-ai/sdk": "^0.93.0",
         "@earendil-works/pi-agent-core": "0.86.1",
