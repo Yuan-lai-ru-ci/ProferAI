@@ -9,6 +9,9 @@ const { options, checkAssets, checkTime, verifyMac } = require('./package-deskto
 test('必须给出独立绝对路径和 SSH 主机，不能传入 SSH 选项', () => {
   const parse = (host: string, output: string) => options(['--host', host, '--output', output])
   expect(parse('wsl-local', '/tmp/batch').host).toBe('wsl-local')
+  expect(parse('wsl-local', '/tmp/batch').startupBudgetMs).toBeUndefined()
+  expect(options(['--host', 'wsl-local', '--output', '/tmp/batch', '--startup-budget-ms', '6000']).startupBudgetMs).toBe(6000)
+  expect(() => options(['--host', 'wsl-local', '--output', '/tmp/batch', '--startup-budget-ms', '0'])).toThrow()
   expect(() => parse('wsl-local', 'batch')).toThrow()
   expect(() => parse('-V', '/tmp/batch')).toThrow()
 })

@@ -13,11 +13,13 @@ const worker = 'package-desktop-host.cjs'
 const { cleanStaging } = require('./package-desktop-host.cjs')
 
 function options(args) {
-  const { values } = parseArgs({ args, options: { fresh: { type: 'boolean' }, host: { type: 'string' }, output: { type: 'string' } } })
+  const { values } = parseArgs({ args, options: { fresh: { type: 'boolean' }, host: { type: 'string' }, output: { type: 'string' }, 'startup-budget-ms': { type: 'string' } } })
   if (!values.host || !/^[\w][\w.@-]*$/.test(values.host) || !path.isAbsolute(values.output || '')) {
-    throw new Error('用法: bun run dist:desktop --host <SSH 主机> --output <新批次绝对路径> [--fresh]')
+    throw new Error('用法: bun run dist:desktop --host <SSH 主机> --output <新批次绝对路径> [--fresh] [--startup-budget-ms <毫秒>]')
   }
-  return values
+  const budget = values['startup-budget-ms']
+  if (budget !== undefined && !/^[1-9]\d{0,5}$/.test(budget)) throw new Error('--startup-budget-ms 必须是 1–999999 的整数')
+  return { ...values, ...(budget !== undefined && { startupBudgetMs: Number(budget) }) }
 }
 
 function checkAssets(dir, platform, edition, version, signing) {
@@ -144,13 +146,13 @@ function inputs(host) {
   return { commit, version, scripts, tools: toolchains(host), cacheDir: git('rev-parse', '--path-format=absolute', '--git-path', 'profer-desktop-v1') }
 }
 
-function windowsTransport(host, remote, mac, dir, fresh, signed) {
+function windowsTransport(host, remote, mac, dir, fresh, signed, startupBudgetMs) {
   // remote 只由本次随机 ID 生成，edition 只接受已计划的两个枚举值。
   const pipe = (script, command) => run(dir, '/bin/bash', ['-o', 'pipefail', '-c', script, 'dist', host, command, mac, worker])
   const remoteRun = (command, onReady) => run(dir, 'ssh', [...ssh, host, command], onReady)
   return {
     upload: () => pipe('tar -C "$3" -cf - source.tar "$4" | ssh -T -o BatchMode=yes "$1" "$2"', `mkdir ${remote} && cd ${remote} && tar -xf -`),
-    build: (missing, ready) => remoteRun(`cd ${remote} && exec ${cmd} node ${worker} --editions ${missing.join(',')}${fresh ? ' --fresh' : ''}${signed ? ' --signed' : ''}`, ready),
+    build: (missing, ready) => remoteRun(`cd ${remote} && exec ${cmd} node ${worker} --editions ${missing.join(',')}${fresh ? ' --fresh' : ''}${signed ? ' --signed' : ''}${startupBudgetMs ? ` --startup-budget-ms ${startupBudgetMs}` : ''}`, ready),
     renderer: edition => {
       const name = `renderer-${edition}`
       const command = `cd ${remote} && mkdir .${name} && tar -C .${name} -xf - && mv .${name} ${name}`
@@ -184,7 +186,7 @@ async function dispatch({ missing, build, accept }) {
   if (errors.length) throw new Error(errors.join('\n'))
 }
 
-async function packageDesktop({ host, output, fresh, signed = false }, services = {}) {
+async function packageDesktop({ host, output, fresh, signed = false, startupBudgetMs }, services = {}) {
   const started = performance.now()
   const elapsed = () => (performance.now() - started) / 1000
   const batch = randomBytes(6).toString('hex')
@@ -205,7 +207,7 @@ async function packageDesktop({ host, output, fresh, signed = false }, services 
   fs.mkdirSync(output)
   const mac = path.join(output, 'mac')
   const windows = path.join(output, 'windows')
-  const transport = services.transport ?? windowsTransport(host, remote, mac, windows, fresh, signed)
+  const transport = services.transport ?? windowsTransport(host, remote, mac, windows, fresh, signed, startupBudgetMs)
   let cache, localWork
   async function cleanLocal() {
     try {
@@ -220,12 +222,13 @@ async function packageDesktop({ host, output, fresh, signed = false }, services 
   }
   try {
     const { commit, version, scripts, tools, cacheDir } = await stage('preflight', () => (services.inputs ?? inputs)(host))
-    Object.assign(report, { commit, version, tools, fresh: !!fresh })
+    Object.assign(report, { commit, version, tools, fresh: !!fresh, ...(startupBudgetMs && { windowsStartupBudgetMs: Number(startupBudgetMs) }) })
     console.log(`源码: git archive ${commit} (${version})，不含业务 WIP；编排脚本取自工作树。\n本机: ${output}`)
     // 外部签名配置不可仅凭版本识别，不缓存这类构建。
     if (!signed && !process.env.CSC_LINK && !process.env.WIN_CSC_LINK) cache = openCache(cacheDir)
     const missing = { mac: [], windows: [] }
     const targetFor = (platform, edition) => ({ commit, version, platform, edition, scripts, tools: platform === 'windows' ? [tools.windows, tools.mac] : tools.mac,
+      ...(platform === 'windows' && startupBudgetMs && { startupBudgetMs: Number(startupBudgetMs) }),
       signing: platform === 'mac' ? process.env.PROFER_EXPECT_MAC_SIGNATURE_MODE || 'ad-hoc' : signed ? 'authenticode' : 'unsigned' })
     for (const platform of platforms) {
       const result = path.join(output, platform, 'result')

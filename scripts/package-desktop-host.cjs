@@ -6,6 +6,15 @@ const fs = require('node:fs')
 const { join } = require('node:path')
 const { performance } = require('node:perf_hooks')
 
+function parseStartupBudget(args, win) {
+  if (args.at(-2) !== '--startup-budget-ms') return undefined
+  const raw = args.pop()
+  args.pop()
+  const ms = Number(raw)
+  if (!win || !Number.isSafeInteger(ms) || ms < 1 || ms > 999999) throw new Error('无效的 Windows 启动预算')
+  return ms
+}
+
 function parseEditions(args) {
   if (!args.length) return ['oss', 'commercial']
   const list = args[1]?.split(',') ?? []
@@ -166,6 +175,7 @@ async function main() {
   if (signed) args.pop()
   const fresh = args.at(-1) === '--fresh'
   if (fresh) args.pop()
+  const startupBudgetMs = parseStartupBudget(args, win)
   const prepared = parseEditions(args).map((edition, index) => {
     const repo = join(root, edition)
     const app = join(repo, 'apps', 'electron')
@@ -280,7 +290,7 @@ async function main() {
         const args = name === 'verify:packaged-core' ? ['run', name, '--target', edition] : ['run', name]
         await stage(edition, name, log => run('bun', args, app, env, log))
       }
-      await startup(() => stage(edition, 'verify:startup', log => run('bun', ['run', 'verify:startup', '--app', join(output, 'win-unpacked', 'Profer.exe')], app, env, log, line => captureStartup(timings[edition], line))))
+      await startup(() => stage(edition, 'verify:startup', log => run('bun', ['run', 'verify:startup', '--app', join(output, 'win-unpacked', 'Profer.exe'), ...(startupBudgetMs ? ['--max-runtime-ready-ms', String(startupBudgetMs)] : [])], app, env, log, line => captureStartup(timings[edition], line))))
     } else {
       const script = edition === 'oss' ? 'dist:mac' : 'dist:mac-commercial'
       await stage(edition, script, log => run('bun', ['run', script], app, env, log, line => captureStartup(timings[edition], line)))
@@ -303,7 +313,7 @@ async function main() {
   }
 }
 
-module.exports = { collectAssets, cleanStaging, parseEditions, pipeline, assets, rendererDigest, validateRenderer, nativeSteps, captureStartup }
+module.exports = { collectAssets, cleanStaging, parseEditions, parseStartupBudget, pipeline, assets, rendererDigest, validateRenderer, nativeSteps, captureStartup }
 if (require.main === module) main().catch(error => {
   console.error(error)
   process.exitCode = 1

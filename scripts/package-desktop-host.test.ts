@@ -3,7 +3,19 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, statSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { parseEditions, pipeline, assets } = require('./package-desktop-host.cjs')
+const { parseEditions, parseStartupBudget, pipeline, assets } = require('./package-desktop-host.cjs')
+
+test('仅 Windows 接受显式启动预算；默认由验收器决定且不改变版别参数', () => {
+  const args = (extra: string[]) => ['--editions', 'oss,commercial', ...extra]
+  expect(parseStartupBudget(args([]), true)).toBeUndefined()
+  const custom = args(['--startup-budget-ms', '6000'])
+  expect(parseStartupBudget(custom, true)).toBe(6000)
+  expect(parseEditions(custom)).toEqual(['oss', 'commercial'])
+  expect(() => parseStartupBudget(args(['--startup-budget-ms', '6000']), false)).toThrow('启动预算')
+  for (const value of ['0', '-1', '1.5', 'abc', '9000000']) {
+    expect(() => parseStartupBudget(args(['--startup-budget-ms', value]), true)).toThrow('启动预算')
+  }
+})
 
 test('目标严格限定为两个独立版别', () => {
   expect(parseEditions([])).toEqual(['oss', 'commercial'])
