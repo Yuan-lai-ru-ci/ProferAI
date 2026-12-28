@@ -1,14 +1,18 @@
 name: CLI Cross-Platform Matrix
 
-# Profer CLI 跨平台验证与独立产物构建。
+# Profer CLI 跨平台验证与独立发行包构建。
 #
-# 覆盖矩阵：
-# - macOS arm64（原生测试 + 打包）
+# 覆盖矩阵（每个平台产出带版本号的归档 profer-cli-<version>-<target>.tar.gz|zip）：
+# - macOS arm64（原生测试 + 原生打包，解压后实际安装验证）
 # - macOS x64（交叉编译启动器 + 依赖闭包）
-# - Linux x64 glibc（原生测试 + 打包 + install.sh 冒烟）
+# - Linux x64 glibc（原生测试 + 原生打包 + install.sh 安装验证）
 # - Linux arm64 glibc（交叉编译启动器 + 依赖闭包）
 # - Linux x64 musl（交叉编译 + Alpine 容器冒烟）
-# - Windows x64（原生单元测试 + 打包 + install.ps1 冒烟）
+# - Windows x64（原生单元测试 + 原生打包 + install.ps1 安装验证）
+#
+# 默认只构建并上传 Actions Artifact，不发布。发布需要显式勾选 publish=true，
+# 且目标 Release（cli-v<version>）必须已存在；publish job 下载全部归档，
+# 生成 SHA256SUMS.txt 与 manifest.json 后一并上传到该 Release。
 #
 # 注意：Windows 独立宿主写锁（packages/sdk/src/embedded.ts:278）与独立 Core 门禁
 # （packages/session-store/src/execution-lock.ts:112）以及 win32-arm64 仍保持关闭，
@@ -21,6 +25,14 @@ on:
         description: '要构建的分支、tag 或 commit SHA'
         required: true
         default: main
+      publish:
+        description: '是否把发行包上传到已存在的 GitHub Release（cli-v<version>）'
+        required: true
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
   push:
     branches:
       - 'ci-*'
@@ -76,22 +88,23 @@ jobs:
           apps/cli/src/commands/export.test.ts
           apps/cli/scripts/runtime-deps.test.ts
           apps/cli/scripts/install.test.ts
+          apps/cli/scripts/package-release.test.ts
       - name: Build and verify programmatic CLI (darwin-arm64)
         env:
           PROFER_PROGRAMMATIC_E2E: '1'
-        run: |
-          bun test apps/cli/scripts/build-programmatic.test.ts
-          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-darwin-arm64" --edition oss
-      - name: Cross-build darwin-x64 launcher
-        run: bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-darwin-x64" --edition oss --target darwin-x64
+        run: bun test apps/cli/scripts/build-programmatic.test.ts
+      - name: Package darwin-arm64 release (extract + install + version check)
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/darwin-arm64" --edition oss
+      - name: Cross-package darwin-x64 release
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/darwin-x64" --edition oss --target darwin-x64
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-darwin-arm64
-          path: ${{ runner.temp }}/profer-cli-darwin-arm64
+          path: ${{ runner.temp }}/release/darwin-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-darwin-x64
-          path: ${{ runner.temp }}/profer-cli-darwin-x64
+          path: ${{ runner.temp }}/release/darwin-x64
 
   linux:
     name: cli (linux-x64 / arm64 / musl)
@@ -124,27 +137,25 @@ jobs:
             apps/cli/src/commands/profile.test.ts \
             apps/cli/src/commands/export.test.ts \
             apps/cli/scripts/runtime-deps.test.ts \
-            apps/cli/scripts/install.test.ts
+            apps/cli/scripts/install.test.ts \
+            apps/cli/scripts/package-release.test.ts
           TERM=dumb bun apps/cli/src/index.ts --help > /dev/null
       - name: Build and verify programmatic CLI (linux-x64)
         env:
           PROFER_PROGRAMMATIC_E2E: '1'
+        run: bun test apps/cli/scripts/build-programmatic.test.ts
+      - name: Package linux-x64 release (extract + install.sh + version check)
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-x64" --edition oss
+      - name: Cross-package linux-arm64 and linux-x64-musl releases
         run: |
-          bun test apps/cli/scripts/build-programmatic.test.ts
-          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-x64" --edition oss
-      - name: Smoke test install.sh
+          bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-arm64" --edition oss --target linux-arm64
+          bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-x64-musl" --edition oss --target linux-x64-musl
+      - name: Smoke test musl release archive in Alpine container
         run: |
-          tmp_home="$(mktemp -d)"
-          HOME="$tmp_home" sh "$RUNNER_TEMP/profer-cli-linux-x64/install.sh"
-          "$tmp_home/.local/bin/profer" --version
-          rm -rf "$tmp_home"
-      - name: Cross-build linux-arm64 and linux-x64-musl
-        run: |
-          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-arm64" --edition oss --target linux-arm64
-          bun apps/cli/scripts/build-programmatic.ts --out "$RUNNER_TEMP/profer-cli-linux-x64-musl" --edition oss --target linux-x64-musl
-      - name: Smoke test musl build in Alpine container
-        run: |
-          docker run --rm -v "$RUNNER_TEMP/profer-cli-linux-x64-musl:/cli:ro" alpine:3.21 sh -ec '
+          mkdir -p "$RUNNER_TEMP/musl-extract"
+          tar -xzf "$RUNNER_TEMP/release/linux-x64-musl"/profer-cli-*.tar.gz -C "$RUNNER_TEMP/musl-extract"
+          cli_dir="$(find "$RUNNER_TEMP/musl-extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          docker run --rm -v "$cli_dir:/cli:ro" alpine:3.21 sh -ec '
             /cli/profer --version
             /cli/profer --help > /dev/null 2>&1
             /cli/profer channel list --config-dir /tmp/cfg --json
@@ -152,15 +163,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-linux-x64
-          path: ${{ runner.temp }}/profer-cli-linux-x64
+          path: ${{ runner.temp }}/release/linux-x64
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-linux-arm64
-          path: ${{ runner.temp }}/profer-cli-linux-arm64
+          path: ${{ runner.temp }}/release/linux-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-linux-x64-musl
-          path: ${{ runner.temp }}/profer-cli-linux-x64-musl
+          path: ${{ runner.temp }}/release/linux-x64-musl
 
   windows-x64:
     name: cli (win32-x64)
@@ -194,28 +205,36 @@ jobs:
           apps/cli/src/commands/export.test.ts
           apps/cli/scripts/runtime-deps.test.ts
           apps/cli/scripts/install.test.ts
+          apps/cli/scripts/package-release.test.ts
           apps/cli/src/commands/channel-list.test.ts
       - name: Build and verify programmatic CLI (win32-x64)
         env:
           PROFER_PROGRAMMATIC_E2E: '1'
-        run: |
-          bun test apps/cli/scripts/build-programmatic.test.ts
-          bun apps/cli/scripts/build-programmatic.ts --out "$env:RUNNER_TEMP\profer-cli-win32-x64" --edition oss
-      - name: Smoke test install.ps1
+        run: bun test apps/cli/scripts/build-programmatic.test.ts
+      - name: Package win32-x64 release (extract + install.ps1 + version check)
+        run: bun apps/cli/scripts/package-release.ts --out "$env:RUNNER_TEMP\release\win32-x64" --edition oss
+      - name: Smoke test install.ps1 upgrade and conflict guard from release archive
         shell: pwsh
         run: |
-          $bundle = Join-Path $env:RUNNER_TEMP 'profer-cli-win32-x64'
+          $archive = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'release\win32-x64') -Filter *.zip | Select-Object -First 1
+          if (-not $archive) { throw 'missing win32-x64 release archive' }
+          $extract = Join-Path $env:RUNNER_TEMP 'profer-win-extract'
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          tar.exe -xf $archive.FullName -C $extract
+          if ($LASTEXITCODE -ne 0) { throw 'failed to extract win32-x64 release archive' }
+          $bundle = Get-ChildItem $extract -Directory | Select-Object -First 1
+          if (-not $bundle) { throw 'release archive is empty' }
           $testRoot = Join-Path $env:RUNNER_TEMP 'profer-win-install-test'
           $installRoot = Join-Path $testRoot 'cli'
           $binDir = Join-Path $testRoot 'bin'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle.FullName 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 initial install failed" }
           $cmd = Join-Path $binDir 'profer.cmd'
           $ver = & $cmd --version
           if ($LASTEXITCODE -ne 0 -or -not $ver) { throw "profer.cmd --version failed" }
           Write-Output "Installed version: $ver"
           # Upgrade should succeed cleanly
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle.FullName 'install.ps1') -InstallRoot $installRoot -BinDir $binDir
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 upgrade failed" }
           # Unrelated profer.cmd must not be overwritten
           $otherBin = Join-Path $testRoot 'other-bin'
@@ -223,7 +242,7 @@ jobs:
           Set-Content -Path (Join-Path $otherBin 'profer.cmd') -Value 'echo unrelated'
           $failed = $false
           try {
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle 'install.ps1') -InstallRoot $installRoot -BinDir $otherBin
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle.FullName 'install.ps1') -InstallRoot $installRoot -BinDir $otherBin
           } catch { $failed = $true }
           if (-not $failed -and $LASTEXITCODE -ne 0) { $failed = $true }
           if (-not $failed) { throw "install.ps1 overwrote unrelated profer.cmd" }
@@ -231,4 +250,56 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-win32-x64
-          path: ${{ runner.temp }}/profer-cli-win32-x64
+          path: ${{ runner.temp }}/release/win32-x64
+
+  publish:
+    name: publish CLI release packages
+    if: inputs.publish == 'true'
+    needs:
+      - macos-arm64
+      - linux
+      - windows-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Verify tag matches CLI version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./apps/cli/package.json').version")
+          case "$BUILD_REF" in
+            cli-v*)
+              if [ "${BUILD_REF#cli-v}" != "$version" ]; then
+                echo "::error::ref ${BUILD_REF} 与 apps/cli/package.json 版本 ${version} 不一致"
+                exit 1
+              fi
+              ;;
+          esac
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: profer-cli-*
+          path: artifacts
+          merge-multiple: true
+      - name: Assemble SHA256SUMS and manifest
+        env:
+          COMMIT: ${{ github.sha }}
+        run: bun apps/cli/scripts/assemble-release.ts --dir artifacts --edition oss --commit "$COMMIT"
+      - name: Upload assets to existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./apps/cli/package.json').version")
+          tag="cli-v${version}"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $tag 不存在；本工作流不创建 Release，请先建好 release 再重跑 publish。"
+            exit 1
+          fi
+          gh release upload "$tag" artifacts/* --clobber --repo "$GITHUB_REPOSITORY"

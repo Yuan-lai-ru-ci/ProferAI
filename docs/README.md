@@ -9,7 +9,7 @@
 | 用手机连接桌面 | [Pocket 与桌面远程服务](./guides/profer-remote-service.md) | [Remote Service](../apps/electron/src/main/lib/remote-service.ts)，区别于独立 Core |
 | 会话和附件如何随项目迁移？ | [客户端教程](../apps/electron/resources/tutorial.md)中的「工作区两态」及备份说明 | [会话路径](../packages/session-store/src/paths.ts) · [项目复制验收](../apps/electron/src/main/lib/project-session-copy-acceptance.test.ts) |
 | 开发插件、配置 Skill | [插件 API](./guides/plugins.md) · [Skill 路由与门禁](./guides/skill-routing.md) | [公开类型](../packages/plugin-api/src/index.ts) · [示例](../examples/plugins/) |
-| 验收与打包 | [Windows 执行验收](./guides/windows-execution-acceptance-guide.md) · [主进程打包约束](./guides/main-process-bundle-constraints.md) · [开源版 CI 与签名](./guides/oss-ci-packaging-and-signing.md) | [桌面构建命令](../apps/electron/package.json) · [工作流](../.github/workflows/) |
+| 验收与打包 | [Windows 执行验收](./guides/windows-execution-acceptance-guide.md) · [主进程打包约束](./guides/main-process-bundle-constraints.md) · [开源版 CI 与签名](./guides/oss-ci-packaging-and-signing.md) · [CLI 发行包](./guides/cli-release.md) | [桌面构建命令](../apps/electron/package.json) · [工作流](../.github/workflows/) |
 | 查版本或准备发布说明 | [发布说明维护](../release-notes/README.md) · [GitHub Releases](https://github.com/Yuan-lai-ru-ci/ProferAI/releases) | 开发版本查 [Electron](../apps/electron/package.json) / [Core](../apps/core/package.json)；下载查对应平台已发布的资产 |
 | 开发与协作 | [项目约定](../AGENTS.md) · [Claude Code 约定](../CLAUDE.md) | 命令与依赖查 [根清单](../package.json) 和各工作区清单，不沿用说明里的版本快照 |
 
