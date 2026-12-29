@@ -19,6 +19,11 @@ export function terminalFeatures(configDir: string, channels: EmbeddedChannels, 
   }
   const history = createHistory(configDir, store, assertIdle)
   const available = () => channels.read().filter(supportedChannel)
+  const models = (rows = channels.read()) => rows.filter(supportedChannel).flatMap(c => (c.models ?? []).filter(m => m.enabled).map(m => ({ channelId: c.id, channelName: c.name, modelId: m.id, name: m.name })))
+  function saveModel(id: string, selection: { channelId: string; modelId: string }) {
+    if (!models().some(row => row.channelId === selection.channelId && row.modelId === selection.modelId)) throw new Error('选项已失效，请重新选择')
+    store.port.updateMeta(id, { channelId: selection.channelId, modelId: selection.modelId, openAIThinkingLevel: null })
+  }
   async function catalog(id: string): Promise<TerminalCatalog> {
     assertOpen()
     const { session, workspace, policy, mode, presets } = store.context(id)
@@ -31,7 +36,7 @@ export function terminalFeatures(configDir: string, channels: EmbeddedChannels, 
           : ['auto', 'plan', 'bypassPermissions']
     return {
       presets,
-      models: available().flatMap(c => (c.models ?? []).filter(m => m.enabled).map(m => ({ channelId: c.id, channelName: c.name, modelId: m.id, name: m.name }))),
+      models: models(),
       thinking: { level: session.openAIThinkingLevel ?? null, options: [...(capability?.levels ?? [])] },
       permission: { mode, options: permissionOptions },
       ...(mode === 'plan' ? { skills: [], mcp: [] } : await resources.catalog(workspace, policy)),
@@ -56,8 +61,8 @@ export function terminalFeatures(configDir: string, channels: EmbeddedChannels, 
             : 'auto'
           patch.permissionMode = resolveEffectivePermissionMode(policy.permissionMode, requested)
         }
-        if ('modelId' in selection) patch.openAIThinkingLevel = null
-        store.port.updateMeta(id, patch)
+        if ('modelId' in selection) saveModel(id, selection)
+        else store.port.updateMeta(id, patch)
         return (await store.sessions.get(id))!
       })
     },
@@ -70,7 +75,7 @@ export function terminalFeatures(configDir: string, channels: EmbeddedChannels, 
     fork: history.fork, rewind: history.rewind,
   }
   return {
-    sessions, assertIdle, editing: history.editing,
+    sessions, models, saveModel, assertIdle, editing: history.editing,
     channels: {
       discover: discoverModels,
       async list() {

@@ -173,14 +173,14 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
     const choice = resolveSessionModelPreference({ channelId, modelId }, pref, rows, supportedChannel)
     return selectModel(rows, choice.channelId, choice.modelId)
   }
-  function createSession(input: ProgrammaticSessionInput, layout?: 'managed', selected = newSessionModel(input)) {
+  function createSession(input: ProgrammaticSessionInput, layout?: 'managed', selected = newSessionModel(input), acpOrigin?: { id: string; configRoot: string; cwd: string }) {
     const { workspaceId, title, presetReference } = input
     cwdFor(workspaceId)
     const workspace = workspaceFor(workspaceId)
     const { reference, policy } = resolveEmbeddedPreset(configDir, workspace, { presetReference })
     const { channel, model } = selected
     const now = Date.now()
-    const meta: AgentSessionMeta = { id: randomUUID(), workspaceId, title: title?.trim() || '新会话',
+    const meta: AgentSessionMeta & { acpOrigin?: typeof acpOrigin } = { id: acpOrigin?.id ?? randomUUID(), ...(acpOrigin && { acpOrigin }), workspaceId, title: title?.trim() || '新会话',
       agentRuntime: 'pi', agentRuntimeLocked: false, storageLayout: layout ?? workspace.storageMode ?? 'managed',
       presetId: reference.presetId, presetReference: reference,
       channelId: channel.id, modelId: model.id, permissionMode: resolveEffectivePermissionMode(policy.permissionMode, 'auto'), createdAt: now, updatedAt: now }
@@ -216,5 +216,27 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
     messages.replace(meta.id, retained)
     try { indexed(() => save(meta)) } catch (error) { messages.replace(meta.id, original); throw error }
   }
-  return { workspaces, sessions, port, context, list, messages, commitHistory, flush: () => index.flushSync() }
+  // 来源只由本机 ACP 入口生成，与会话在同一次索引写入中提交，不接受调用方传入的标记。
+  function createAcp(cwd: string, input: Pick<ProgrammaticSessionInput, 'channelId' | 'modelId'>) {
+    const selected = newSessionModel(input)
+    const workspace = updateCatalog(() => directoryWorkspace(cwd))
+    const origin = { id: randomUUID(), configRoot: realpathSync(configDir), cwd: realpathSync(cwd) }
+    return createSession({ workspaceId: workspace.id }, 'managed', selected, origin)
+  }
+  function acpContext(id: string, cwd: string) {
+    if (!id || !id.trim() || id.length > 128) throw new Error('会话 ID 无效')
+    catalog = readCatalog()
+    const current = context(id)
+    const meta = current.session
+    const origin = 'acpOrigin' in meta ? meta.acpOrigin : undefined
+    if (!origin || typeof origin !== 'object' || !('id' in origin) || origin.id !== id || !meta.channelId || !meta.modelId
+      || !('configRoot' in origin) || origin.configRoot !== realpathSync(configDir)
+      || !('cwd' in origin) || origin.cwd !== current.cwd || current.cwd !== realpathSync(cwd)
+      || !statSync(current.cwd).isDirectory() || current.workspace.storageMode !== 'project'
+      || meta.storageLayout !== 'managed' || meta.agentRuntime !== 'pi' || meta.sourceDelegationId || meta.parentSessionId) {
+      throw new Error('无法确认 ACP 会话归属')
+    }
+    return current
+  }
+  return { workspaces, sessions, port, context, createAcp, acpContext, list, messages, commitHistory, flush: () => index.flushSync() }
 }

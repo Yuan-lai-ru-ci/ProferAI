@@ -46,6 +46,8 @@ export interface OpenPiSessionFileInput {
   cwd: string
   /** 已解析到的既有 transcript；缺省表示新会话。 */
   existingFile?: string
+  /** 由宿主保管用户图片。原生历史只保存引用，载入时再还原。 */
+  images?: { save(data: string): string; load(ref: string): string }
 }
 
 export interface PiSessionFileStore {
@@ -85,7 +87,13 @@ function fileNameFor(sessionId: string, now: Date): string {
  *   迁移后的内存态必须回写文件，否则下一轮重新解析会生成另一套 id、祖先链直接断掉。
  */
 export function openPiSessionFile(input: OpenPiSessionFileInput): PiSessionFileStore {
-  const { sdk, sessionDir, cwd } = input
+  const { sdk, sessionDir, cwd, images } = input
+  function serialize(entry: FileEntry) {
+    if (!images || entry.type !== 'message' || entry.message.role !== 'user' || !Array.isArray(entry.message.content)) return JSON.stringify(entry)
+    const content = entry.message.content.map(block => block.type === 'image'
+      ? { type: 'image', mimeType: block.mimeType, proferImageRef: images.save(block.data) } : block)
+    return JSON.stringify({ ...entry, message: { ...entry.message, content } })
+  }
   let file = input.existingFile
   let entries: FileEntry[] = []
   /** 迁移前的版本号：SDK 会在内存里把旧文件升级，必须据此决定是否回写。 */
@@ -99,6 +107,15 @@ export function openPiSessionFile(input: OpenPiSessionFileInput): PiSessionFileS
       throw new Error(`读取 Pi session 失败: ${error instanceof Error ? error.message : String(error)}`)
     }
     entries = raw.trim() ? sdk.parseSessionEntries(raw) : []
+    for (const entry of entries) {
+      if (entry.type !== 'message' || entry.message.role !== 'user' || !Array.isArray(entry.message.content)) continue
+      for (const block of entry.message.content) {
+        if (block.type !== 'image' || !('proferImageRef' in block)) continue
+        if (!images || typeof block.proferImageRef !== 'string') throw new Error('缺少图片存储或引用无效')
+        block.data = images.load(block.proferImageRef)
+        Reflect.deleteProperty(block, 'proferImageRef')
+      }
+    }
     storedVersion = (entries[0] as { version?: number } | undefined)?.version
     if (entries.length > 0 && entries[0]?.type !== 'session') {
       // 与 SDK `_setSessionFile` 同义：非 Pi session 的文件不能当成 resume 目标。
@@ -121,7 +138,7 @@ export function openPiSessionFile(input: OpenPiSessionFileInput): PiSessionFileS
   } else if (storedVersion !== undefined && storedVersion !== sdk.CURRENT_SESSION_VERSION) {
     // 迁移只在内存里发生（persist=false 不会回写）：立刻把迁移结果落盘，
     // 否则下一次 parse 会再生成一套随机 id，祖先链断裂。
-    rewriteFile(file, header, sessionManager.getEntries())
+    rewriteFile(file, header, sessionManager.getEntries(), serialize)
   }
 
   let written = sessionManager.getEntries().length
@@ -136,17 +153,17 @@ export function openPiSessionFile(input: OpenPiSessionFileInput): PiSessionFileS
       if (!current.some(isAssistantEntry)) return 0
       if (current.length <= written) return 0
       const pending = current.slice(written)
-      appendFileSync(file!, pending.map((entry) => `${JSON.stringify(entry)}\n`).join(''), { mode: 0o600 })
+      appendFileSync(file!, pending.map((entry) => `${serialize(entry)}\n`).join(''), { mode: 0o600 })
       written = current.length
       return pending.length
     },
   }
 }
 
-function rewriteFile(file: string, header: SessionHeader, entries: readonly FileEntry[]): void {
+function rewriteFile(file: string, header: SessionHeader, entries: readonly FileEntry[], serialize: (entry: FileEntry) => string): void {
   writeFileSync(
     file,
-    `${headerLine(header)}${entries.map((entry) => `${JSON.stringify(entry)}\n`).join('')}`,
+    `${headerLine(header)}${entries.map((entry) => `${serialize(entry)}\n`).join('')}`,
     { encoding: 'utf8', mode: 0o600 },
   )
 }

@@ -173,10 +173,10 @@ const TARGET_TOOL_RESULT_TEXT_CHARS = MAX_TOTAL_TOOL_RESULT_TEXT_CHARS / 2
 const PERSISTED_PREVIEW_CHARS = 2_000
 /** 落盘预览的固定前缀，用于幂等判断。 */
 export const PERSISTED_TOOL_RESULT_PREFIX = '[Profer context budget: 完整输出'
-const MAX_CONTEXT_IMAGES = 6
+export const MAX_CONTEXT_IMAGES = 6
 const TARGET_CONTEXT_IMAGES = MAX_CONTEXT_IMAGES / 2
 /** 请求中所有工具图片 base64 字符数的总预算（约 4.5MB 原始字节）。 */
-const MAX_CONTEXT_IMAGE_BASE64_BYTES = 6 * 1024 * 1024
+export const MAX_CONTEXT_IMAGE_BASE64_BYTES = 6 * 1024 * 1024
 const TARGET_CONTEXT_IMAGE_BASE64_BYTES = MAX_CONTEXT_IMAGE_BASE64_BYTES / 2
 /** 新图统一用高清；仅在总量超限时整理旧图。 */
 const HIGH_RES_IMAGE_OPTIONS: PiImageTranscodeOptions = {

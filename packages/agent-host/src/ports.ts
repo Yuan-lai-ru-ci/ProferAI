@@ -90,9 +90,13 @@ export interface AgentHostRun {
   result(): Promise<RunResult>
 }
 
+export type RunInputBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
+
 export interface StartRunInput {
   sessionId: string
   prompt: string
+  /** 仅图文输入提供。prompt 保留文本投影；顺序以 blocks 为准。 */
+  blocks?: readonly RunInputBlock[]
   /** 调用请求标识（去重键）。来源由受信宿主生成。 */
   requestId: string
 }
@@ -166,6 +170,8 @@ export interface AgentHostPorts {
   sessions?: {
     get(sessionId: string): { id: string } | undefined
   }
+  /** 只有支持有序图文的执行器才能接收图片，其他调用方保留纯文字行为。 */
+  supportsImages?: boolean
   /**
    * 去重之后、建 record 之前调用：宿主校验本轮是否允许启动。
    * 典型用途：检查历史触发 ID（重放）、准入前的业务校验。

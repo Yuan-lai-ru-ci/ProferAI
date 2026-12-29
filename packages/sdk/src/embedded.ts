@@ -18,6 +18,25 @@ import { nativeFile } from './embedded-history'
 import { terminalFeatures } from './embedded-terminal'
 import { createEmbeddedStore, selectModel, supportedChannel } from './embedded-store'
 
+import { acpSessions } from './embedded-acp'
+import { ClientToolScope, type ClientServer, type ResourceApproval, validateClientServers } from './acp-resources'
+import { authorizeDirectories } from './acp-directories'
+import { sessionImages, validateImages } from './embedded-images'
+import { supportsPiImages } from '@profer/agent-provider-pi/pi/model-registry'
+export { validateClientServers, validateImages }
+export type { ClientServer }
+export { directoryCandidates } from './acp-directories'
+
+type AcpTurn = {
+  cwd: string; servers: ClientServer[]; directories: string[]; approve: ResourceApproval
+  expected: { channelId?: string; modelId?: string }
+  fileChanged?: (toolCallId: string, path: string) => void
+}
+type ClientRun = AcpTurn & {
+  tools: ClientToolScope
+  access?: Awaited<ReturnType<typeof authorizeDirectories>>
+}
+
 export { createRequestId, ProferSdkError } from './api'
 export type * from './api'
 export { loginCodex } from './codex-auth'
@@ -42,6 +61,7 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
   const channels = embeddedChannels(channelDir, options.channels, !terminal && options.channels !== undefined)
   let closing: Promise<void> | undefined
   const assertOpen = () => { if (closing) throw new Error('本地 SDK 已关闭') }
+  const clientRuns = new Map<string, ClientRun>()
   const resources = createEmbeddedResources(configDir)
   const store = createEmbeddedStore(configDir, channels, options.preferredModel)
   const pi = new PiAgentAdapter({ host: { modelRegistry: { modifyCodex: channels.modifyCodex } } })
@@ -69,16 +89,38 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
           const additions = mode === 'plan' || input.providerInput?.compactRequest || workspace.storageMode === 'project'
             ? { system: '', prompt: input.prompt, tools: [] }
             : await resources.prepare(workspace, policy, input.prompt, signal)
+          const client = input.runId ? clientRuns.get(input.runId) : undefined
+          const tools = [...additions.tools, ...memoryTools]
+          if (client) {
+            // 即使计划模式、压缩或没有额外目录，也不能让文件工具失去主目录约束。
+            const requested = mode === 'plan' || input.providerInput?.compactRequest ? [] : client.directories
+            client.access = await authorizeDirectories(client.cwd, requested, client.approve, signal)
+          }
+          if (client && mode !== 'plan' && !input.providerInput?.compactRequest) {
+            const external = await client.tools.prepare(configDir, input.sessionId, policy, signal)
+            const names = new Set(tools.map(t => t.name))
+            for (const tool of external) if (!names.has(tool.name)) tools.push(tool)
+          }
           signal.throwIfAborted()
-          prepared.tools = [...additions.tools, ...memoryTools]
+          prepared.tools = tools
           prepared.prompt = additions.prompt
           const identity = memoryEnabled ? buildUserContext({ userName: readUserProfile(configDir).userName,
             memoryIndex: readGlobalMemoryFile(configDir, GLOBAL_MEMORY_INDEX_FILE).content }) : ''
           prepared.systemPrompt = [input.providerInput?.systemPrompt, identity, system, additions.system,
             mode === 'plan' ? '计划模式：只可读取、分析和提出计划。' : ''].filter(Boolean).join('\n\n')
+          const access = client?.access
+          const observe: PiAgentQueryOptions['onFileChangeObserved'] = (id, fact) => {
+            if (!access || signal.aborted) return
+            try { client?.fileChanged?.(id, access.target(fact.path, true)) }
+            catch { /* 路径已失效或不在授权范围，不上报。 */ }
+          }
           const providerInput = {
             ...input.providerInput,
-            customTools: memoryTools,
+            ...(access && access.additional.length > 0 && {
+              additionalDirectories: access.additional,
+              onFileWrite: observe, onFileChangeObserved: observe,
+            }),
+            customTools: tools,
             disallowedTools: disabled,
             enforceToolPermissions: true,
           }
@@ -108,6 +150,16 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
               if (toolName !== 'mcp__global-memory__append_global_memory') return { behavior: 'allow', updatedInput: toolInput }
               if (!options.interactive || mode === 'plan') return denied
             }
+            const client = clientRuns.get(runId)
+            const fileTool = client && ['Read', 'Write', 'Edit', 'MultiEdit', 'Grep', 'Glob', 'LS'].includes(toolName)
+            const originalPath = toolInput.path ?? '.'
+            const guardedInput = () => {
+              if (!fileTool) return toolInput
+              if (!client.access || typeof originalPath !== 'string' || stop.aborted) throw new Error('未授权')
+              const file = client.access.target(originalPath, toolName === 'Write')
+              return { ...toolInput, path: file, file_path: file }
+            }
+            try { toolInput = guardedInput() } catch { return denied }
             if (!ask && mode === 'bypassPermissions') {
               return { behavior: 'allow', updatedInput: toolInput }
             }
@@ -131,7 +183,15 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
                 sendAskUserRequest({ requestId, sessionId, runId, questions: toolInput.questions, toolInput })
               } else sendPermissionRequest({ requestId, sessionId, runId, toolName, toolInput, toolUseID: tool.toolUseID,
                 description: tool.description ?? toolName, dangerLevel: toolName === 'Bash' ? 'dangerous' : 'normal' })
-              return await answer.promise
+              const result = await answer.promise
+              if (result.behavior === 'allow' && fileTool) {
+                try {
+                  const checked = guardedInput()
+                  if (checked.path !== toolInput.path) return denied
+                  return { behavior: 'allow', updatedInput: checked }
+                } catch { return denied }
+              }
+              return result
             } finally {
               pending.delete(requestId)
               stop.removeEventListener('abort', abort)
@@ -176,17 +236,22 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
     }
     return { controls, onInputQueue(queue: NonNullable<typeof native>) { native = queue }, onQueuedInputStarted: delivered }
   }
+  const incoming = new Map<string, AcpTurn>()
   const service = createRunService({
+    supportsImages: !terminal,
     sessions: { get: store.port.getMeta },
     interactivity: options.interactive ? 'supported' : 'unsupported',
     interactionTimeoutMs: options.interactionTimeoutMs,
-    validateStart({ requestId, sessionId }) {
+    validateStart({ requestId, sessionId, blocks }) {
+      if (blocks) validateImages(blocks)
       if (features.editing.has(sessionId)) throw new AgentHostStartRejectedError('invalid_input', '会话历史正在更新')
       if (runLedger.findByTrigger(triggerFor(requestId))) throw new AgentHostStartRejectedError('request_replayed', '此请求已执行，不能重复提交')
     },
-    async execute({ sessionId, runId, requestId, prompt }, callbacks) {
+    async execute({ sessionId, runId, requestId, prompt, blocks }, callbacks) {
+      const turn = incoming.get(requestId)
       return withSession(configDir, sessionId, async () => {
-        const { session: meta, workspace, cwd, policy, mode } = store.context(sessionId)
+        const { session: meta, workspace, cwd, policy, mode } = turn ? store.acpContext(sessionId, turn.cwd) : store.context(sessionId)
+        if (turn && (meta.channelId !== turn.expected.channelId || meta.modelId !== turn.expected.modelId)) throw new Error('会话模型已变更，请重新加载')
         if (meta.sourceDelegationId || meta.parentSessionId) throw new Error('请在原宿主中续接子会话')
         assertPiExecution('pi', classifyAgentHistory(meta.agentRuntime))
         const rows = channels.read()
@@ -194,6 +259,11 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
           throw new Error('原渠道在本机终端不可用，请用 /model 确认要使用的渠道，或连接桌面后续聊。')
         }
         const { channel, model } = selectModel(rows, meta.channelId, meta.modelId)
+        if (blocks && !turn && !await supportsPiImages(channel.provider, model.id)) throw new Error('模型不支持图片')
+        const images = sessionImages(configDir, sessionId)
+        const content = blocks?.map(block => block.type === 'text' ? block : {
+          type: 'image', mimeType: block.mimeType, proferImageRef: images.save(block.data),
+        }) ?? [{ type: 'text', text: prompt }]
         const source = { type: 'request' as const, id: requestId }
         const context = terminal ? createAgentRunContext({ sessionId, initiator: 'user', uuid: requestId, triggerId: triggerFor(requestId) }, randomUUID)
           : createAgentRunContext({ sessionId, initiator: 'external', triggerId: triggerFor(requestId),
@@ -208,7 +278,8 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
           apiKey: channel.apiKey, baseUrl: channel.baseUrl, provider: channel.provider, channelId: channel.id,
           codexOAuthCredentials: codexCredential(channel),
           channelName: channel.name, context1m: model.context1m, xaiApiProtocol: channel.apiProtocol,
-          permissionMode: mode, getPermissionMode: () => store.context(sessionId).mode, skillSlugs: [], ...compactProviderFields(prompt),
+          permissionMode: mode, getPermissionMode: () => store.context(sessionId).mode, skillSlugs: [], ...(blocks ? {} : compactProviderFields(prompt)),
+          orderedInput: blocks, imageStore: images, refreshToolSelection: !!turn,
           thinkingLevel: resolvePiThinkingLevel(meta.openAIThinkingLevel, { agentThinking: true, agentEffort: policy.effort }, channel.provider),
           ...(meta.openAIThinkingLevel != null && { openAIThinkingLevel: meta.openAIThinkingLevel }),
           runtimeEnv: { env: {}, shellKind: 'posix', shellPath: '/bin/bash' },
@@ -220,16 +291,22 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
         } satisfies Omit<PiAgentQueryOptions, 'sessionId' | 'prompt'>
         if (terminal && meta.title === '新会话' && !meta.sdkSessionId) store.port.updateMeta(sessionId, { title: prompt.trim().split('\n')[0]!.slice(0, 56) || '新会话' })
         const releaseResources = resources.beginRun(workspace)
+        if (turn) clientRuns.set(runId, { ...turn, tools: new ClientToolScope(turn.servers, turn.approve) })
         active.set(runId, { sessionId, callbacks, readRoot: !options.interactive && workspace.storageMode !== 'project' ? cwd : undefined })
         try {
           const handle = coordinator.run({ sessionId, runId, context, initiator: terminal ? 'user' : 'external', prompt, runtime: 'pi', cwd,
             channelId: channel.id, modelId: model.id, workspaceId: meta.workspaceId, providerInput,
-            persistedUserMessage: { type: 'user', uuid: terminal ? requestId : randomUUID(), parent_tool_use_id: null, message: { content: [{ type: 'text', text: prompt }] } },
+            persistedUserMessage: { type: 'user', uuid: terminal ? requestId : randomUUID(), parent_tool_use_id: null, message: { content } },
           }, {
             onEvent() {}, onRunStarted: callbacks.onAdmitted, onMessage: callbacks.onMessage,
           })
           return await handle.promise
-        } finally { active.delete(runId); await releaseResources() }
+        } finally {
+          active.delete(runId)
+          const client = clientRuns.get(runId)
+          clientRuns.delete(runId)
+          await Promise.all([client?.tools.close(), releaseResources()])
+        }
       })
     },
     async stop(runId) {
@@ -254,6 +331,21 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
     }
   }
   return {
+    acp: {
+      ...acpSessions(configDir, store, channels, features),
+      async start(input: StartRunInput, turn: AcpTurn) {
+        assertOpen()
+        if (!options.interactive || terminal) throw new Error('ACP 需要独立交互宿主')
+        validateClientServers(turn.servers)
+        const { session } = store.acpContext(input.sessionId, turn.cwd)
+        if (input.blocks) {
+          const { channel, model } = selectModel(channels.read(), session.channelId, session.modelId)
+          if (!await supportsPiImages(channel.provider, model.id)) throw new Error('模型不支持图片')
+        }
+        incoming.set(input.requestId, turn)
+        try { return await service.start(input) } finally { incoming.delete(input.requestId) }
+      },
+    },
     channels: features.channels, workspaces: store.workspaces, sessions: features.sessions,
     runs: {
       async start(input: StartRunInput) {
@@ -290,8 +382,14 @@ export function listSavedChannels(configDir: string) {
 }
 
 /** 终端入口与程序调用共享同一执行/持久化，不把 SDK 请求冒充成人类消息。 */
-export function openTerminal(options: Pick<ProferOpenOptions, 'configDir' | 'channels' | 'channelDir'>) {
-  return open({ ...options, mode: 'local', interactive: true }, true)
+export async function openTerminal(options: Pick<ProferOpenOptions, 'configDir' | 'channels' | 'channelDir'>) {
+  const { acp: _acp, ...host } = await open({ ...options, mode: 'local', interactive: true }, true)
+  return host
+}
+/** ACP 使用独立、非终端宿主，禁止借此入口获取渠道编辑及全局会话管理能力。 */
+export async function openAcp(options: Pick<ProferOpenOptions, 'configDir' | 'channels' | 'channelDir' | 'preferredModel'>) {
+  const { acp, close } = await open({ ...options, mode: 'local', interactive: true, askUser: false }, false)
+  return { ...acp, close }
 }
 export const Profer = createProfer(options => open(options, false))
 export default Profer

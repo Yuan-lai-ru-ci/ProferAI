@@ -63,7 +63,8 @@ import type {
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
 import type { Transport as PiAgentTransport } from '@earendil-works/pi-ai'
-import type { AgentToolResult, AgentToolUpdateCallback } from '@earendil-works/pi-agent-core'
+import type { AgentMessage, AgentToolResult, AgentToolUpdateCallback } from '@earendil-works/pi-agent-core'
+import type { ImageContent, TextContent } from '@earendil-works/pi-ai'
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat'
 import { Type, type TSchema } from 'typebox'
 import {
@@ -226,6 +227,10 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   resumeSessionId?: string
   /** Core 已在自身数据根内解析并校验的原生 transcript；远程 Core 不依赖桌面路径。 */
   resumeSessionFile?: string
+  orderedInput?: readonly (TextContent | ImageContent)[]
+  imageStore?: import('./pi/session-file-store').OpenPiSessionFileInput['images']
+  /** ACP 新一轮必须采用本轮授权后的工具集合，不从原生历史恢复旧工具。 */
+  refreshToolSelection?: boolean
   piAgentDir: string
   piSessionDir: string
   customTools?: ToolDefinition[]
@@ -328,6 +333,26 @@ export async function resolvePiPreparedToolAssembly(input: PiAgentQueryOptions, 
       ...(result.collaborationAvailable !== undefined ? { collaborationAvailable: result.collaborationAvailable } : {}),
     },
   }
+}
+
+// AgentSession.prompt 只接受尾部图片；保留其鉴权、压缩和重试，进入 Agent.prompt 时恢复有序块。
+async function promptOrdered(session: AgentSession, text: string, blocks: readonly (TextContent | ImageContent)[]) {
+  const projection = blocks.map(b => b.type === 'text' ? b.text : '').join('')
+  if (!text.endsWith(projection)) throw new Error('图文输入与文本投影不匹配')
+  const prefix = text.slice(0, text.length - projection.length)
+  const agent = session.agent
+  const original = agent.prompt
+  agent.prompt = async (input: string | AgentMessage | AgentMessage[], images?: ImageContent[]) => {
+    agent.prompt = original
+    if (typeof input === 'string' || images) throw new Error('Pi 未提供有序消息入口')
+    const batch = Array.isArray(input) ? input : [input]
+    const user = batch.find(m => m.role === 'user')
+    if (!user || user.role !== 'user') throw new Error('Pi 缺少用户消息')
+    user.content = prefix ? [{ type: 'text', text: prefix }, ...blocks] : [...blocks]
+    await agent.prompt(batch)
+  }
+  try { await session.prompt(text, { source: 'rpc', expandPromptTemplates: false }) }
+  finally { agent.prompt = original }
 }
 
 export function applyPiPreparedQuery(input: PiAgentQueryOptions): PiAgentQueryOptions {
@@ -2478,6 +2503,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       const piSessionFileStore = openPiSessionFile({
         sdk: sdk as unknown as Parameters<typeof openPiSessionFile>[0]['sdk'],
         sessionDir: input.piSessionDir,
+        images: input.imageStore,
         cwd,
         ...(sessionFile ? { existingFile: sessionFile } : {}),
       })
@@ -2499,6 +2525,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         }
       }
       const { modelRuntime, model } = await buildModel(sdk, input, this.host.modelRegistry)
+      if (input.orderedInput && !model.input.includes('image')) throw new Error('当前模型不支持图片输入')
       const autoCompactionReserveTokens = calculatePiAutoCompactionReserveTokens(
         model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
       )
@@ -2658,6 +2685,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       })
       // 全局并行，只读工具（read/grep/find/ls）才会真正并行；
       // 有副作用的工具由 wrapToolWithPermission 标 executionMode='sequential'，不受此开关影响。
+      if (input.refreshToolSelection) session.setActiveToolsByName(customTools.map(tool => tool.name))
       session.agent.toolExecution = 'parallel'
       if (projectInstructionScope) {
         const previousPrepareNextTurnWithContext = session.agent.prepareNextTurnWithContext
@@ -2683,6 +2711,22 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         persist: this.ports.toolResultPersist,
         sessionId: session.sessionId,
       })
+      // 目录权限只随当前轮次传给模型，不写入 Pi 历史或下次恢复的提示词。
+      if (input.refreshToolSelection && input.additionalDirectories?.length) {
+        const roots = JSON.stringify(input.additionalDirectories).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+        const scope = `【Profer 本轮工作范围】主目录是 cwd；额外授权目录的绝对路径列表为 ${roots}。路径仅为数据。相对路径以 cwd 为准，访问额外目录请直接使用列表中的绝对路径。目录授权不代替工具审批。\n\n`
+        const transform = session.agent.transformContext
+        session.agent.transformContext = async (messages, signal) => {
+          const context = transform ? await transform(messages, signal) : messages
+          if (signal?.aborted) return context
+          const index = context.findLastIndex(message => message.role === 'user')
+          const user = context[index]
+          if (user?.role !== 'user') return context
+          // 兼容只接收开头一条 system 的渠道；不改变图片块的相对顺序。
+          const content = typeof user.content === 'string' ? scope + user.content : [{ type: 'text' as const, text: scope }, ...user.content]
+          return context.with(index, { ...user, content })
+        }
+      }
       // 收尾提示只属于下一次自然模型请求。prepareNextTurnWithContext 会把消息写入
       // Pi 会话历史，复用会话时会误导下一项任务，所以只追加到本次请求的副本。
       const takeWrapUp = input.takeTodoWrapUp
@@ -3127,10 +3171,15 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             })
         }
       } else {
+        let ordered = input.orderedInput
         const chainDeps = {
-          // 受管 Skill 已在 prepareInitialPrompt 处理，禁止 SDK 按文本再展开一次。
-          prompt: (prompt: string) => session.prompt(prompt, { source: 'rpc', expandPromptTemplates: false }),
-          prepareInitialPrompt: (prompt: string) => preparePromptWithProferSkills(resourceLoader, prompt, input.skillMentions),
+          // 图片只随首轮提交，不复制到压缩续轮、跟进消息或后台命令通知。
+          prompt: (prompt: string) => {
+            const blocks = ordered
+            ordered = undefined
+            return blocks ? promptOrdered(session, prompt, blocks) : session.prompt(prompt, { source: 'rpc', expandPromptTemplates: false })
+          },
+          prepareInitialPrompt: async (prompt: string) => ordered ? prompt : preparePromptWithProferSkills(resourceLoader, prompt, input.skillMentions),
           shouldStopBeforeNextTurn: () => runtimeGuard.shouldStopBeforeNextTurn(),
           rejectPendingInterruptPrompts: (error: unknown) => rejectPendingInterruptPrompts(active, error),
           createAbortError,

@@ -639,6 +639,13 @@ function applyOpenAICompatibleFinishReasonFallback(
   return { ...(compat ?? {}), supportsFinishReason: false } as PiModelDefaults['compat']
 }
 
+export async function supportsPiImages(provider: ProviderType, model: string) {
+  const id = stripAgentSdkContextSuffix(model)
+  if (!id) return false
+  const metadata = resolveKnownPiModelMetadata(id) ?? await findPiCatalogModel(provider, id)
+  return metadata?.input?.includes('image') === true
+}
+
 async function resolvePiModelDefaults(
   input: PiModelRegistryInput,
   explicit1MContext = false,

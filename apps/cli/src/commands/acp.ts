@@ -9,7 +9,7 @@ register({
   summary: '编辑器 ACP v1 接入（stdio，默认使用独立会话根 ~/.profer-tui，不暴露桌面历史）',
   async run({ args, pathOpts }) {
     if (args.flags.help === true || args.positionals[0] === '-h') {
-      info(`用法: profer ${usage}\n使用 profer tui 或 profer auth login 配置模型。ACP 由编辑器启动，stdout 仅发送协议帧。`)
+      info(`用法: profer ${usage}\n使用 profer tui 或 profer auth login 配置模型。ACP 由编辑器启动，stdout 仅发送协议帧。\n支持纯图片和图文混合输入，请选择支持视觉的模型。\n客户端 MCP 和额外目录逐轮分别审批，拒绝后仍可对话。相对路径以 cwd 为准。\n普通文件工具检查授权目录；终端命令沿用原权限规则，不提供操作系统级沙箱。`)
       return EXIT_OK
     }
     if (args.positionals.length) throw new UsageError('acp 不接受位置参数')

@@ -40,6 +40,7 @@ const DEFAULT_MCP_CONNECTION_TTL_MS = 10 * 60_000
 const MCP_CONNECTION_REAPER_INTERVAL_MS = 60_000
 
 interface PiMcpServerConfig {
+  clientScoped?: boolean
   type?: unknown
   command?: unknown
   args?: unknown
@@ -124,8 +125,21 @@ function createTransport(name: string, config: PiMcpServerConfig): Transport | u
       command: config.command,
       args: Array.isArray(config.args) ? config.args.filter((arg): arg is string => typeof arg === 'string') : undefined,
       env,
-      stderr: 'inherit',
+      stderr: config.clientScoped ? 'ignore' : 'inherit',
     })
+  }
+
+  // 审批只覆盖已展示的目标，不能携带请求头跟随跳转。
+  if (config.clientScoped && (type === 'http' || type === 'sse') && typeof config.url === 'string') {
+    const target = new URL(config.url)
+    const headers = getHeaders(config)
+    const options = { requestInit: { headers }, fetch: (url: string | URL, init?: RequestInit) => {
+      if (new URL(url).origin !== target.origin) throw new Error('MCP 请求目标发生变化')
+      const merged = new Headers(init?.headers)
+      for (const [name, value] of Object.entries(headers ?? {})) merged.set(name, value)
+      return fetch(url, { ...init, headers: merged, redirect: 'error' })
+    } }
+    return type === 'http' ? new StreamableHTTPClientTransport(target, options) : new SSEClientTransport(target, options)
   }
 
   if (type === 'http') {
@@ -592,6 +606,9 @@ export class PiMcpClientManager {
     let lastError: unknown
     for (let attempt = 0; attempt <= MCP_MAX_RETRIES; attempt++) {
       try {
+        if (config.clientScoped && !this.connections.get(connectionKey(serverName, config, options?.workspaceSlug))?.connection) {
+          throw new Error('本轮客户端连接已释放')
+        }
         const connection = await this.getConnection(serverName, config, { ...options, signal })
         signal?.throwIfAborted()
         connection.lastUsedAt = Date.now()
@@ -896,7 +913,7 @@ export async function buildPiMcpTools(mcpServers: PiMcpServers, policy?: Effecti
     tools.push(definition)
   }
 
-  if (tools.length > 0) {
+  if (tools.length > 0 && !Object.values(mcpServers).some(server => server.clientScoped)) {
     console.log(`[Pi MCP] 已桥接 ${tools.length} 个用户 MCP 工具到 Pi customTools`)
   }
 

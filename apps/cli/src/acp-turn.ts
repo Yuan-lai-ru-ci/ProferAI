@@ -6,7 +6,7 @@ import type { ProferRun } from '@profer/sdk'
 const kinds: Record<string, ToolKind> = { read: 'read', edit: 'edit', write: 'edit', bash: 'execute', grep: 'search', find: 'search', ls: 'search' }
 
 /** 一轮内只发增量正文；审批和结束状态沿用 SDK 的工具调用 ID。 */
-export async function forwardTurn(client: AgentContext, run: ProferRun, signal: AbortSignal): Promise<PromptResponse> {
+export async function forwardTurn(client: AgentContext, run: ProferRun, signal: AbortSignal, changes?: Map<string, Set<string>>): Promise<PromptResponse> {
   const { sessionId } = run
   const send = (update: SessionUpdate) => client.notify(methods.client.session.update, { sessionId, update })
   const open = new Set<string>()
@@ -22,7 +22,11 @@ export async function forwardTurn(client: AgentContext, run: ProferRun, signal: 
     await send({ sessionUpdate: 'tool_call', toolCallId: id, title: name, name, kind: kinds[name.toLowerCase()] ?? 'other', status: 'pending', rawInput: input })
   }
   async function finish(id: string, failed: boolean) {
-    if (open.delete(id)) await send({ sessionUpdate: 'tool_call_update', toolCallId: id, status: failed ? 'failed' : 'completed' })
+    if (!open.delete(id)) return
+    const paths = changes?.get(id)
+    changes?.delete(id)
+    await send({ sessionUpdate: 'tool_call_update', toolCallId: id, status: failed ? 'failed' : 'completed',
+      ...(paths?.size && { locations: Array.from(paths, path => ({ path })) }) })
   }
   for await (const event of run.events) {
     if (event.type === 'message') {
@@ -46,9 +50,11 @@ export async function forwardTurn(client: AgentContext, run: ProferRun, signal: 
       await start(id, request.toolName, request.toolInput)
       if (cancellationSignal.aborted) continue
       const target = request.toolInput.file_path ?? request.toolInput.command ?? request.toolInput.entry
-      const title = typeof target === 'string' ? `${request.toolName}: ${target}` : request.description
+      // 外部 MCP 的描述由服务提供，审批卡片必须显示真实工具名，不能仅用描述代替身份。
+      const title = request.toolName.startsWith('mcp__') ? request.toolName
+        : typeof target === 'string' ? `${request.toolName}: ${target}` : request.description
       const response = await client.request(methods.client.session.requestPermission, {
-        sessionId, toolCall: { toolCallId: id, title, rawInput: request.toolInput, status: 'pending' },
+        sessionId, toolCall: { toolCallId: id, name: request.toolName, title, rawInput: request.toolInput, status: 'pending' },
         options: [{ optionId: 'allow', name: '仅允许本次', kind: 'allow_once' }, { optionId: 'deny', name: '拒绝本次', kind: 'reject_once' }],
       }, { cancellationSignal, stopWaitingOnCancel: true }).catch(() => undefined)
       if (cancellationSignal.aborted) continue

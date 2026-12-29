@@ -85,6 +85,22 @@ async function collect(run: { events: AsyncIterable<RunEvent> }, limit = 200): P
   return events
 }
 
+test('图文输入：纯图传递、同一请求复用、不同图片冲突，旧执行器不静默丢图', async () => {
+  const input = { sessionId: 's', requestId: 'r', prompt: '', blocks: [{ type: 'image' as const, data: 'AQ==', mimeType: 'image/png' }] }
+  const received: unknown[] = []
+  const service = createRunService(basePorts({ supportsImages: true, async execute(turn) {
+    received.push(turn.blocks)
+    return { status: 'completed' }
+  } }))
+  const first = await service.start(input)
+  await first.result()
+  expect((await service.start(input)).runId).toBe(first.runId)
+  expect(received).toEqual([input.blocks])
+  await expect(service.start({ ...input, blocks: [{ ...input.blocks[0]!, data: 'Ag==' }] })).rejects.toMatchObject({ code: 'duplicate_conflict' })
+  await expect(createRunService(basePorts()).start(input)).rejects.toMatchObject({ code: 'admission_denied' })
+  await service.shutdown()
+})
+
 describe('T04 交互', () => {
   test('无交互能力时，交互请求不悬挂、不自动批准：直接以需交互原因停止', async () => {
     const executor = createFakeExecutor()
