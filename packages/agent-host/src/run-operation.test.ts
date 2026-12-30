@@ -101,6 +101,38 @@ test('图文输入：纯图传递、同一请求复用、不同图片冲突，�
   await service.shutdown()
 })
 
+test('图文并发：先占用会话，同 ID 只执行一次，顺序和图片类型均参与去重', async () => {
+  const image = { type: 'image' as const, data: 'AQ==', mimeType: 'image/png' }
+  const text = { type: 'text' as const, text: '看图' }
+  const input = { sessionId: 's', requestId: 'r', prompt: text.text, blocks: [text, image] }
+  const executor = createFakeExecutor()
+  let release!: () => void
+  executor.setGate(new Promise<void>(resolve => { release = resolve }))
+  const service = createRunService(basePorts({ supportsImages: true, execute: executor.execute }))
+  try {
+    const first = service.start(input)
+    const retry = service.start(structuredClone(input))
+    await expect(service.start({ ...input, blocks: undefined, requestId: 'other' })).rejects.toMatchObject({ code: 'session_busy' })
+    expect((await retry).runId).toBe((await first).runId)
+    for (const blocks of [[image, text], [text, { ...image, mimeType: 'image/jpeg' }], undefined]) {
+      await expect(service.start({ ...input, blocks })).rejects.toMatchObject({ code: 'duplicate_conflict' })
+    }
+    release()
+    await (await first).result()
+    expect(executor.calls).toHaveLength(1)
+  } finally {
+    release()
+    await service.shutdown()
+  }
+})
+
+test('图文启动后立即关闭：不会在关闭后补发请求', async () => {
+  const service = createRunService(basePorts({ supportsImages: true }))
+  const pending = service.start({ sessionId: 's', requestId: 'r', prompt: '', blocks: [{ type: 'image', data: 'AQ==', mimeType: 'image/png' }] })
+  await service.shutdown()
+  expect((await (await pending).result()).status).toBe('stopped')
+})
+
 describe('T04 交互', () => {
   test('无交互能力时，交互请求不悬挂、不自动批准：直接以需交互原因停止', async () => {
     const executor = createFakeExecutor()

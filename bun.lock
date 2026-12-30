@@ -9,6 +9,7 @@
         "source-map": "^0.7.6",
       },
       "devDependencies": {
+        "@profer/sdk": "workspace:*",
         "@types/bun": "latest",
         "@types/dompurify": "^3.2.0",
         "@types/node": "^20.0.0",

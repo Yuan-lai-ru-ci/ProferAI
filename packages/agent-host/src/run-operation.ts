@@ -5,7 +5,6 @@
  * 真实 runtime 操作全部经 {@link AgentHostPorts} 注入；本文件不启动任何执行链。
  */
 
-import { createHash } from 'node:crypto'
 import type { AgentRunOutcome } from '@profer/agent-runtime'
 import { REQUIRED_ANSWER_KIND } from './ports'
 import type {
@@ -48,6 +47,13 @@ export class AgentHostRunStartError extends Error {
   }
 }
 
+async function fingerprint(blocks: NonNullable<StartRunInput['blocks']>): Promise<string> {
+  const content = JSON.stringify(blocks.map(b => b.type === 'text'
+    ? ['text', b.text] : ['image', b.mimeType, b.data]))
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 /** 内部 run 状态（不对外暴露）。 */
 interface RunRecord {
   runId: string
@@ -55,7 +61,7 @@ interface RunRecord {
   requestId: string
   prompt: string
   blocks?: StartRunInput['blocks']
-  blockKey?: string
+  blockKey?: Promise<string>
   /** 事件缓冲（seq 已编号，有上限，超出丢旧）。 */
   events: RunEvent[]
   /** 下一个 seq（始终单调递增，不受丢旧影响）。 */
@@ -356,7 +362,7 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
     }
   }
 
-  function createRecord(runId: string, input: StartRunInput, blockKey?: string): RunRecord {
+  function createRecord(runId: string, input: StartRunInput): RunRecord {
     let resolveResult!: (value: RunResult) => void
     const resultPromise = new Promise<RunResult>((resolve) => { resolveResult = resolve })
     return {
@@ -364,8 +370,7 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
       sessionId: input.sessionId,
       requestId: input.requestId,
       prompt: input.prompt,
-      blockKey,
-      ...(input.blocks && { blocks: structuredClone(input.blocks) }),
+      ...(input.blocks && { blocks: structuredClone(input.blocks), blockKey: fingerprint(input.blocks) }),
       events: [],
       nextSeq: 1,
       waiters: [],
@@ -410,7 +415,9 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
     let outcome: AgentRunOutcome
     let reportedError: string | undefined
     try {
-      if (ports.prepare) await ports.prepare(input, record.abort.signal)
+      // 先同步占用会话，再等待图文指纹；等待期间取消或关闭时不再准备、执行。
+      if (record.blockKey) await record.blockKey
+      if (ports.prepare && !record.stopRequested) await ports.prepare(input, record.abort.signal)
       if (record.stopRequested) {
         outcome = { status: 'stopped' }
       } else {
@@ -471,14 +478,11 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
     if (!input.sessionId?.trim() || !input.requestId?.trim()) {
       throw new AgentHostRunStartError('admission_denied', 'sessionId 与 requestId 必填')
     }
-    let blockKey: string | undefined
     if (input.blocks) {
       if (!ports.supportsImages || !input.blocks.some(b => b.type === 'image' && b.data && b.mimeType)
         || input.blocks.filter(b => b.type === 'text').map(b => b.text).join('') !== input.prompt) {
         throw new AgentHostRunStartError('admission_denied', '宿主不支持图片或图文输入无效')
       }
-      blockKey = createHash('sha256').update(JSON.stringify(input.blocks.map(b => b.type === 'text'
-        ? ['text', b.text] : ['image', b.mimeType, b.data]))).digest('hex')
     } else if (!input.prompt?.trim()) {
       throw new AgentHostRunStartError('admission_denied', 'prompt 不得为空')
     }
@@ -486,7 +490,9 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
     // 去重：同 requestId 已存在 => 内容一致复用，内容不符拒绝。
     const existing = runsByRequest.get(input.requestId)
     if (existing) {
-      if (existing.sessionId !== input.sessionId || existing.prompt !== input.prompt || existing.blockKey !== blockKey) {
+      if (existing.sessionId !== input.sessionId || existing.prompt !== input.prompt
+        || Boolean(existing.blockKey) !== Boolean(input.blocks)
+        || (input.blocks && await fingerprint(input.blocks) !== await existing.blockKey)) {
         throw new AgentHostRunStartError('duplicate_conflict', `requestId ${input.requestId} 已被不同请求占用`)
       }
       return toHandle(existing)
@@ -517,7 +523,7 @@ export function createRunService(ports: AgentHostPorts, options: CreateRunServic
       throw new AgentHostRunStartError('session_busy', `会话 ${input.sessionId} 已有运行中的请求`)
     }
 
-    const record = createRecord(createRunId(), input, blockKey)
+    const record = createRecord(createRunId(), input)
     // 注册（去重键 + 会话占位 + 事件接收）在任何 await 之前：
     // 先注册接收再启动，首帧不丢。
     runsByRequest.set(input.requestId, record)

@@ -239,13 +239,21 @@ jobs:
           # Unrelated profer.cmd must not be overwritten
           $otherBin = Join-Path $testRoot 'other-bin'
           New-Item -ItemType Directory -Force -Path $otherBin | Out-Null
-          Set-Content -Path (Join-Path $otherBin 'profer.cmd') -Value 'echo unrelated'
-          $failed = $false
-          try {
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bundle.FullName 'install.ps1') -InstallRoot $installRoot -BinDir $otherBin
-          } catch { $failed = $true }
-          if (-not $failed -and $LASTEXITCODE -ne 0) { $failed = $true }
-          if (-not $failed) { throw "install.ps1 overwrote unrelated profer.cmd" }
+          $otherCmd = Join-Path $otherBin 'profer.cmd'
+          Set-Content -LiteralPath $otherCmd -Value 'echo unrelated'
+          $before = [IO.File]::ReadAllBytes($otherCmd)
+          # 单独读取负例进程的退出码，不把预期拒绝留给 Actions 的 $LASTEXITCODE。
+          $installer = Join-Path $bundle.FullName 'install.ps1'
+          $errorLog = Join-Path $testRoot 'conflict.log'
+          $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$installer`" -InstallRoot `"$installRoot`" -BinDir `"$otherBin`""
+          $conflict = Start-Process powershell.exe -ArgumentList $arguments -RedirectStandardError $errorLog -NoNewWindow -Wait -PassThru
+          $reason = Get-Content -LiteralPath $errorLog -Raw
+          if ($conflict.ExitCode -ne 1 -or $reason -notmatch 'Existing file is not managed by Profer CLI, refusing to overwrite') {
+            throw "Unexpected conflict result ($($conflict.ExitCode)): $reason"
+          }
+          if (![Linq.Enumerable]::SequenceEqual($before, [IO.File]::ReadAllBytes($otherCmd))) {
+            throw 'install.ps1 changed unrelated profer.cmd'
+          }
           Remove-Item -Recurse -Force $testRoot
       - uses: actions/upload-artifact@v4
         with:

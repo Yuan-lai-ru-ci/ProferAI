@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { assertSafeOutput, buildProgrammaticCli, parseBuildTarget, PROGRAMMATIC_BANNER, programmaticBuildPlan, programmaticDefines } from './build-programmatic'
+import { assertSafeOutput, parseBuildTarget, PROGRAMMATIC_BANNER, programmaticBuildPlan, programmaticDefines } from './build-programmatic'
 
 const repoRoot = join(import.meta.dir, '../../..')
 
@@ -126,13 +126,16 @@ describe('build-programmatic 与 Core / 桌面构建解耦', () => {
 })
 
 // 真实产物构建较重（编译启动器 + 复制依赖闭包），默认跳过；设置 PROFER_PROGRAMMATIC_E2E=1 运行。
-test.skipIf(process.env.PROFER_PROGRAMMATIC_E2E !== '1')('仓库外空目录构建产物可执行且不携带桌面专属资源', async () => {
+test.skipIf(process.env.PROFER_PROGRAMMATIC_E2E !== '1')('仓库外空目录构建产物可执行且不携带桌面专属资源', () => {
   const root = mkdtempSync(join(tmpdir(), 'profer-programmatic-e2e-'))
   try {
     const out = join(root, 'out')
-    const result = await buildProgrammaticCli({ out })
-    expect(existsSync(result.executable)).toBe(true)
-    expect(existsSync(result.bundle)).toBe(true)
+    // Bun 1.3.14 按文件名搜索测试后，同进程 Bun.build 会漏解析工作区依赖。用独立进程运行真实构建入口。
+    const build = Bun.spawnSync([process.execPath, join(import.meta.dir, 'build-programmatic.ts'), '--out', out, '--edition', 'oss'], { cwd: repoRoot })
+    expect(build.exitCode, build.stderr.toString()).toBe(0)
+    const executable = join(out, process.platform === 'win32' ? 'profer.exe' : 'profer')
+    expect(existsSync(executable)).toBe(true)
+    expect(existsSync(join(out, 'programmatic.js'))).toBe(true)
     expect(existsSync(join(out, 'programmatic-runtime.json'))).toBe(true)
     expect(existsSync(join(out, 'default-skills'))).toBe(false)
     // external 包与其闭包都在产物目录内。
@@ -143,15 +146,15 @@ test.skipIf(process.env.PROFER_PROGRAMMATIC_E2E !== '1')('仓库外空目录构�
     expect(existsSync(join(out, 'node_modules', '@earendil-works', 'pi-tui', 'native', 'darwin', 'prebuilds', 'darwin-arm64', 'darwin-platform.node'))).toBe(true)
     const marker = JSON.parse(readFileSync(join(out, 'programmatic-runtime.json'), 'utf8')) as Record<string, unknown>
     expect(marker).toMatchObject({ format: 1, kind: 'programmatic-cli', edition: 'oss', bundle: 'programmatic.js' })
-    expect(result.copiedPackageCount).toBeGreaterThan(100)
-    const child = Bun.spawnSync([result.executable, '--help'], { cwd: root, env: { ...process.env } })
+    expect(marker.copiedPackageCount).toBeGreaterThan(100)
+    const child = Bun.spawnSync([executable, '--help'], { cwd: root, env: { ...process.env } })
     expect(child.exitCode).toBe(0)
     // 人读帮助走 stderr（output.ts 约定），stdout 保持纯数据。
     expect(child.stderr.toString()).toContain('Profer 命令行与交互终端')
     expect(child.stdout.toString()).toBe('')
     // 与源码运行对比：产物里的渠道列表（走 external 的 zod／session-store）能真实执行。
     const configDir = join(root, 'config')
-    const channels = Bun.spawnSync([result.executable, 'channel', 'list', '--config-dir', configDir, '--json'], { cwd: root, env: { ...process.env } })
+    const channels = Bun.spawnSync([executable, 'channel', 'list', '--config-dir', configDir, '--json'], { cwd: root, env: { ...process.env } })
     expect(channels.exitCode).toBe(0)
     expect(channels.stdout.toString()).toBe('[]\n')
     // 独立模式不携带桌面/无头 Core 的内置技能资源。
