@@ -90,21 +90,27 @@ jobs:
           apps/cli/scripts/install.test.ts
           apps/cli/scripts/package-release.test.ts
       - name: Build and verify programmatic CLI (darwin-arm64)
+        id: verify_cli
         env:
           PROFER_PROGRAMMATIC_E2E: '1'
         run: bun test apps/cli/scripts/build-programmatic.test.ts
       - name: Package darwin-arm64 release (extract + install + version check)
         run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/darwin-arm64" --edition oss
-      - name: Cross-package darwin-x64 release
-        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/darwin-x64" --edition oss --target darwin-x64
       - uses: actions/upload-artifact@v4
         with:
           name: profer-cli-darwin-arm64
           path: ${{ runner.temp }}/release/darwin-arm64
+          if-no-files-found: error
+      - name: Cross-package darwin-x64 release
+        id: package_x64
+        if: ${{ !cancelled() && steps.verify_cli.outcome == 'success' }}
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/darwin-x64" --edition oss --target darwin-x64
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.package_x64.outcome == 'success' }}
         with:
           name: profer-cli-darwin-x64
           path: ${{ runner.temp }}/release/darwin-x64
+          if-no-files-found: error
 
   linux:
     name: cli (linux-x64 / arm64 / musl)
@@ -141,37 +147,51 @@ jobs:
             apps/cli/scripts/package-release.test.ts
           TERM=dumb bun apps/cli/src/index.ts --help > /dev/null
       - name: Build and verify programmatic CLI (linux-x64)
+        id: verify_cli
         env:
           PROFER_PROGRAMMATIC_E2E: '1'
         run: bun test apps/cli/scripts/build-programmatic.test.ts
       - name: Package linux-x64 release (extract + install.sh + version check)
         run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-x64" --edition oss
-      - name: Cross-package linux-arm64 and linux-x64-musl releases
-        run: |
-          bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-arm64" --edition oss --target linux-arm64
-          bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-x64-musl" --edition oss --target linux-x64-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profer-cli-linux-x64
+          path: ${{ runner.temp }}/release/linux-x64
+          if-no-files-found: error
+      # 交叉包只依赖公共检查；单个目标失败仍保留其他产物，整个 job 仍报失败。
+      - name: Cross-package linux-arm64 release
+        id: package_arm64
+        if: ${{ !cancelled() && steps.verify_cli.outcome == 'success' }}
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-arm64" --edition oss --target linux-arm64
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.package_arm64.outcome == 'success' }}
+        with:
+          name: profer-cli-linux-arm64
+          path: ${{ runner.temp }}/release/linux-arm64
+          if-no-files-found: error
+      - name: Cross-package linux-x64-musl release
+        id: package_musl
+        if: ${{ !cancelled() && steps.verify_cli.outcome == 'success' }}
+        run: bun apps/cli/scripts/package-release.ts --out "$RUNNER_TEMP/release/linux-x64-musl" --edition oss --target linux-x64-musl
       - name: Smoke test musl release archive in Alpine container
+        id: smoke_musl
+        if: ${{ !cancelled() && steps.package_musl.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/musl-extract"
           tar -xzf "$RUNNER_TEMP/release/linux-x64-musl"/profer-cli-*.tar.gz -C "$RUNNER_TEMP/musl-extract"
           cli_dir="$(find "$RUNNER_TEMP/musl-extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           docker run --rm -v "$cli_dir:/cli:ro" alpine:3.21 sh -ec '
+            apk add --no-cache libgcc libstdc++
             /cli/profer --version
             /cli/profer --help > /dev/null 2>&1
             /cli/profer channel list --config-dir /tmp/cfg --json
           '
       - uses: actions/upload-artifact@v4
-        with:
-          name: profer-cli-linux-x64
-          path: ${{ runner.temp }}/release/linux-x64
-      - uses: actions/upload-artifact@v4
-        with:
-          name: profer-cli-linux-arm64
-          path: ${{ runner.temp }}/release/linux-arm64
-      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.smoke_musl.outcome == 'success' }}
         with:
           name: profer-cli-linux-x64-musl
           path: ${{ runner.temp }}/release/linux-x64-musl
+          if-no-files-found: error
 
   windows-x64:
     name: cli (win32-x64)
