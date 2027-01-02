@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { AgentHostStartRejectedError, createRunService, type AgentHostRun, type StartRunInput, type RunAnswer, type RunExecuteCallbacks } from '@profer/agent-host'
+import { AgentHostStartRejectedError, createRunService, type AgentHostRun, type TerminalCatalog, type StartRunInput, type RunAnswer, type RunExecuteCallbacks } from '@profer/agent-host'
 import { AgentRuntimeCoordinator, createAgentRunContext, createAgentRuntimeProviderAdapter, type RuntimePermissionResult } from '@profer/agent-runtime'
 import { PiAgentAdapter, type PiAgentQueryOptions } from '@profer/agent-provider-pi/pi-agent-adapter'
 import { sharedLedger, withSession } from './embedded-concurrency'
@@ -18,6 +18,7 @@ import { nativeFile } from './embedded-history'
 import { terminalFeatures } from './embedded-terminal'
 import { createEmbeddedStore, selectModel, supportedChannel } from './embedded-store'
 
+import { createAcpFileRecorder } from './acp-file-rewind'
 import { acpSessions } from './embedded-acp'
 import { ClientToolScope, type ClientServer, type ResourceApproval, validateClientServers } from './acp-resources'
 import { authorizeDirectories } from './acp-directories'
@@ -29,10 +30,11 @@ export { directoryCandidates } from './acp-directories'
 
 type AcpTurn = {
   cwd: string; servers: ClientServer[]; directories: string[]; approve: ResourceApproval
-  expected: { channelId?: string; modelId?: string }
+  expected: { channelId?: string; modelId?: string; permission: TerminalCatalog['permission'] }
   fileChanged?: (toolCallId: string, path: string) => void
 }
 type ClientRun = AcpTurn & {
+  recorder?: ReturnType<typeof createAcpFileRecorder>
   tools: ClientToolScope
   access?: Awaited<ReturnType<typeof authorizeDirectories>>
 }
@@ -110,14 +112,17 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
             mode === 'plan' ? '计划模式：只可读取、分析和提出计划。' : ''].filter(Boolean).join('\n\n')
           const access = client?.access
           const observe: PiAgentQueryOptions['onFileChangeObserved'] = (id, fact) => {
-            if (!access || signal.aborted) return
+            if (!access) return
+            client?.recorder?.observe(id, fact)
+            if (signal.aborted) return
             try { client?.fileChanged?.(id, access.target(fact.path, true)) }
             catch { /* 路径已失效或不在授权范围，不上报。 */ }
           }
           const providerInput = {
             ...input.providerInput,
-            ...(access && access.additional.length > 0 && {
-              additionalDirectories: access.additional,
+            ...(access && {
+              ...(access.additional.length > 0 && { additionalDirectories: access.additional }),
+              onFileMutation: client?.recorder?.observe,
               onFileWrite: observe, onFileChangeObserved: observe,
             }),
             customTools: tools,
@@ -203,8 +208,15 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
     },
   })
   const features = terminalFeatures(configDir, channels, store, resources, id => !!coordinator.ownership.getOwner(id), assertOpen)
-  const inputs = new Map<string, ReturnType<typeof terminalQueue>>()
-  function terminalQueue(sessionId: string) {
+  const inputs = new Map<string, ReturnType<typeof inputQueueFor>>()
+  function inputContext(sessionId: string, uuid: string, triggerId?: string) {
+    if (terminal) return createAgentRunContext({ sessionId, initiator: 'user', uuid, triggerId }, randomUUID)
+    const source = { type: 'request' as const, id: uuid }
+    return createAgentRunContext({ sessionId, initiator: 'external', triggerId,
+      taskOrigin: { actor: { type: 'external', id: 'programmatic' }, source },
+      taskAuthorization: { kind: 'external', sourceRef: source } }, randomUUID)
+  }
+  function inputQueueFor(sessionId: string) {
     let native: Parameters<NonNullable<PiAgentQueryOptions['onInputQueue']>>[0] | undefined
     const waiting: string[] = []
     // 只有 Pi 真正消费后才向 Coordinator 记账；取回或停止的输入不进入会话历史。
@@ -213,11 +225,11 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
       if (index === -1) return
       waiting.splice(index, 1)
       const uuid = randomUUID()
-      const context = createAgentRunContext({ sessionId, uuid, initiator: 'user' }, randomUUID)
+      const context = inputContext(sessionId, uuid)
       const message = { type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: [{ type: 'text', text }] }, _createdAt: Date.now() } as SDKMessage
       void coordinator.queueMessage({ sessionId, context, message, receive: async () => {} })
-        .catch(error => console.warn('[终端] 追加输入已交付，未能同步记录', error))
+        .catch(error => console.warn('[SDK] 追加输入已交付，未能同步记录', error))
     }
     const controls: NonNullable<AgentHostRun['inputQueue']> = {
       async send(text, mode) {
@@ -236,7 +248,7 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
     }
     return { controls, onInputQueue(queue: NonNullable<typeof native>) { native = queue }, onQueuedInputStarted: delivered }
   }
-  const incoming = new Map<string, AcpTurn>()
+  const incoming = new Map<string, AcpTurn & { userUuid?: string; queue: ReturnType<typeof inputQueueFor> }>()
   const service = createRunService({
     supportsImages: !terminal,
     sessions: { get: store.port.getMeta },
@@ -252,6 +264,7 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
       return withSession(configDir, sessionId, async () => {
         const { session: meta, workspace, cwd, policy, mode } = turn ? store.acpContext(sessionId, turn.cwd) : store.context(sessionId)
         if (turn && (meta.channelId !== turn.expected.channelId || meta.modelId !== turn.expected.modelId)) throw new Error('会话模型已变更，请重新加载')
+        if (turn && mode !== turn.expected.permission.mode) throw new Error('会话权限已变更，请重新加载')
         if (meta.sourceDelegationId || meta.parentSessionId) throw new Error('请在原宿主中续接子会话')
         assertPiExecution('pi', classifyAgentHistory(meta.agentRuntime))
         const rows = channels.read()
@@ -264,15 +277,11 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
         const content = blocks?.map(block => block.type === 'text' ? block : {
           type: 'image', mimeType: block.mimeType, proferImageRef: images.save(block.data),
         }) ?? [{ type: 'text', text: prompt }]
-        const source = { type: 'request' as const, id: requestId }
-        const context = terminal ? createAgentRunContext({ sessionId, initiator: 'user', uuid: requestId, triggerId: triggerFor(requestId) }, randomUUID)
-          : createAgentRunContext({ sessionId, initiator: 'external', triggerId: triggerFor(requestId),
-          taskOrigin: { actor: { type: 'external', id: 'programmatic' }, source },
-          taskAuthorization: { kind: 'external', sourceRef: source } }, randomUUID)
+        const context = inputContext(sessionId, requestId, triggerFor(requestId))
         const layout = getSessionStorageLayout(sessionId)
         const piSessionDir = layout?.kind === 'project' && layout.dataDir ? join(layout.dataDir, 'pi')
           : terminal ? join(configDir, 'sdk-config', 'sessions', 'pi') : join(configDir, 'pi-sessions')
-        const inputQueue = inputs.get(requestId)
+        const inputQueue = turn?.queue ?? inputs.get(requestId)
         const providerInput = {
           onInputQueue: inputQueue?.onInputQueue, onQueuedInputStarted: inputQueue?.onQueuedInputStarted,
           apiKey: channel.apiKey, baseUrl: channel.baseUrl, provider: channel.provider, channelId: channel.id,
@@ -290,13 +299,16 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
           onPiEntryBindings: bindings => store.port.updateMeta(sessionId, { piEntryBindings: { ...store.port.getMeta(sessionId)?.piEntryBindings, ...bindings } }),
         } satisfies Omit<PiAgentQueryOptions, 'sessionId' | 'prompt'>
         if (terminal && meta.title === '新会话' && !meta.sdkSessionId) store.port.updateMeta(sessionId, { title: prompt.trim().split('\n')[0]!.slice(0, 56) || '新会话' })
+        const userUuid = terminal ? requestId : randomUUID()
+        if (turn) turn.userUuid = userUuid
+        const recorder = turn && mode !== 'plan' ? createAcpFileRecorder(configDir, sessionId, cwd, userUuid) : undefined
         const releaseResources = resources.beginRun(workspace)
-        if (turn) clientRuns.set(runId, { ...turn, tools: new ClientToolScope(turn.servers, turn.approve) })
+        if (turn) clientRuns.set(runId, { ...turn, recorder, tools: new ClientToolScope(turn.servers, turn.approve) })
         active.set(runId, { sessionId, callbacks, readRoot: !options.interactive && workspace.storageMode !== 'project' ? cwd : undefined })
         try {
           const handle = coordinator.run({ sessionId, runId, context, initiator: terminal ? 'user' : 'external', prompt, runtime: 'pi', cwd,
             channelId: channel.id, modelId: model.id, workspaceId: meta.workspaceId, providerInput,
-            persistedUserMessage: { type: 'user', uuid: terminal ? requestId : randomUUID(), parent_tool_use_id: null, message: { content } },
+            persistedUserMessage: { type: 'user', uuid: userUuid, parent_tool_use_id: null, message: { content } },
           }, {
             onEvent() {}, onRunStarted: callbacks.onAdmitted, onMessage: callbacks.onMessage,
           })
@@ -342,15 +354,26 @@ function createEmbeddedHost(configDir: string, options: ProferOpenOptions, relea
           const { channel, model } = selectModel(channels.read(), session.channelId, session.modelId)
           if (!await supportsPiImages(channel.provider, model.id)) throw new Error('模型不支持图片')
         }
-        incoming.set(input.requestId, turn)
-        try { return await service.start(input) } finally { incoming.delete(input.requestId) }
+        const queue = inputQueueFor(input.sessionId)
+        const pendingTurn: AcpTurn & { userUuid?: string; queue: typeof queue } = { ...turn, queue }
+        incoming.set(input.requestId, pendingTurn)
+        try {
+          const run = await service.start(input)
+          const cleanup = () => incoming.delete(input.requestId)
+          void run.result().then(cleanup, cleanup)
+          // 仅供本次 ACP 运行追加入队，不向客户端开放终端的取回、检查或 followUp。
+          return { ...run, get userUuid() { return pendingTurn.userUuid }, steer: (text: string) => queue.controls.send(text, 'steer') }
+        } catch (error) {
+          incoming.delete(input.requestId)
+          throw error
+        }
       },
     },
     channels: features.channels, workspaces: store.workspaces, sessions: features.sessions,
     runs: {
       async start(input: StartRunInput) {
         if (!terminal) return service.start(input)
-        const queue = terminalQueue(input.sessionId)
+        const queue = inputQueueFor(input.sessionId)
         inputs.set(input.requestId, queue)
         try {
           const run = await service.start(input)

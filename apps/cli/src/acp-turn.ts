@@ -1,7 +1,8 @@
-import { methods, RequestError, type AgentContext, type SessionUpdate, type ToolKind, type PromptResponse } from '@agentclientprotocol/sdk'
+import { methods, RequestError, type AgentContext, type SessionUpdate, type ToolKind, type PromptResponse } from '@agentclientprotocol/sdk/unstable'
 import { turnMessageText } from '@profer/agent-host'
-import type { PermissionRequest, SDKToolUseBlock, SDKToolResultBlock } from '@profer/shared'
+import type { SDKMessage, PermissionRequest, SDKToolUseBlock, SDKToolResultBlock } from '@profer/shared'
 import type { ProferRun } from '@profer/sdk'
+import { contextUpdate } from './acp-mapping'
 
 const kinds: Record<string, ToolKind> = { read: 'read', edit: 'edit', write: 'edit', bash: 'execute', grep: 'search', find: 'search', ls: 'search' }
 
@@ -30,14 +31,16 @@ export async function forwardTurn(client: AgentContext, run: ProferRun, signal: 
   }
   for await (const event of run.events) {
     if (event.type === 'message') {
-      const message = event.data as { type: string; _partial?: boolean; message?: { stop_reason?: string; content?: (SDKToolUseBlock | SDKToolResultBlock)[] } }
+      const message = event.data as { type: string; uuid?: string; _partial?: boolean; message?: { stop_reason?: string; content?: (SDKToolUseBlock | SDKToolResultBlock)[] } }
       const text = turnMessageText(message, 'assistant')
       if (text !== undefined) {
         limited = message.message?.stop_reason === 'length'
         const delta = text.startsWith(partial) ? text.slice(partial.length) : text
-        if (delta) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: delta } })
+        if (delta) await send({ sessionUpdate: 'agent_message_chunk', messageId: message.uuid, content: { type: 'text', text: delta } })
         partial = message._partial ? text : ''
       }
+      const context = contextUpdate(event.data as SDKMessage)
+      if (context) await send(context)
       const blocks = message.message?.content
       if (message._partial || !Array.isArray(blocks)) continue
       for (const block of blocks) {

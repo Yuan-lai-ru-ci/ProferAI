@@ -281,6 +281,14 @@ export type SDKUserContentBlock =
   | SDKTextBlock
   | { type: string; [key: string]: unknown }
 
+/** 最近一次主模型请求输入的构成估算；四项非负整数且合计必须等于含缓存读写的 inputTokens。 */
+export interface AgentContextBreakdown {
+  systemInstructions: number
+  toolDefinitions: number
+  messages: number
+  toolResults: number
+}
+
 /** SDK assistant 消息 */
 export interface SDKAssistantMessage {
   type: 'assistant'
@@ -304,6 +312,10 @@ export interface SDKAssistantMessage {
   isReplay?: boolean
   /** 渠道配置的模型 ID，持久化/流式期间注入，用于正确匹配模型显示名 */
   _channelModelId?: string
+  /** 本次请求的输入构成估算（与 usage 同口径）；缺失或来源不完整时只保留总量。 */
+  _contextBreakdown?: AgentContextBreakdown
+  /** 本次请求实际使用的模型窗口，回放时不能套用当前选择的模型。 */
+  _contextWindow?: number
 }
 
 export interface AgentTaskReturnReference {

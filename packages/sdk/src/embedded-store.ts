@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { SessionPort } from '@profer/agent-runtime'
-import { createSessionStorePaths, mirrorProjectSessionIndexes, registerOwnedSessionLayout, createSyncSessionIndexStore, createSyncSessionMessageStore } from '@profer/session-store'
+import { createSessionStorePaths, mirrorProjectSessionIndexes, registerOwnedSessionLayout, sessionMessagesPath, createSyncSessionIndexStore, createSyncSessionMessageStore } from '@profer/session-store'
 import { resolveEffectivePermissionMode, resolveProviderNativeProtocol, resolveSessionModelPreference, type AgentSessionMeta, type AgentWorkspace, type SDKMessage } from '@profer/shared'
 import { codexCredential, type EmbeddedChannels } from './embedded-channels'
 import { transaction } from './embedded-concurrency'
+import type { AcpOrigin } from './embedded-acp-history'
 import { resolveEmbeddedPreset } from './embedded-presets'
 import type { ProferChannelConfig, ProferOpenOptions, ProferSessions, ProferWorkspaces, ProgrammaticSessionInput } from './api'
 
@@ -173,7 +174,7 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
     const choice = resolveSessionModelPreference({ channelId, modelId }, pref, rows, supportedChannel)
     return selectModel(rows, choice.channelId, choice.modelId)
   }
-  function createSession(input: ProgrammaticSessionInput, layout?: 'managed', selected = newSessionModel(input), acpOrigin?: { id: string; configRoot: string; cwd: string }) {
+  function createSession(input: ProgrammaticSessionInput, layout?: 'managed', selected = newSessionModel(input), acpOrigin?: AcpOrigin) {
     const { workspaceId, title, presetReference } = input
     cwdFor(workspaceId)
     const workspace = workspaceFor(workspaceId)
@@ -183,7 +184,7 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
     const meta: AgentSessionMeta & { acpOrigin?: typeof acpOrigin } = { id: acpOrigin?.id ?? randomUUID(), ...(acpOrigin && { acpOrigin }), workspaceId, title: title?.trim() || '新会话',
       agentRuntime: 'pi', agentRuntimeLocked: false, storageLayout: layout ?? workspace.storageMode ?? 'managed',
       presetId: reference.presetId, presetReference: reference,
-      channelId: channel.id, modelId: model.id, permissionMode: resolveEffectivePermissionMode(policy.permissionMode, 'auto'), createdAt: now, updatedAt: now }
+      channelId: channel.id, modelId: model.id, permissionMode: acpOrigin?.side ? 'plan' : resolveEffectivePermissionMode(policy.permissionMode, 'auto'), createdAt: now, updatedAt: now }
     indexed(() => save(meta))
     return structuredClone(meta)
   }
@@ -216,11 +217,34 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
     messages.replace(meta.id, retained)
     try { indexed(() => save(meta)) } catch (error) { messages.replace(meta.id, original); throw error }
   }
+  /** fork 出的新会话：消息与索引一次提交，索引失败时清掉本次写入。 */
+  function insertSession(meta: AgentSessionMeta, rows: SDKMessage[]) {
+    registerOwnedSessionLayout(meta, workspaceFor(meta.workspaceId))
+    messages.replace(meta.id, rows)
+    try { indexed(() => save(meta)) }
+    catch (error) {
+      try { messages.replace(meta.id, []) } catch { /* 保留原始写入错误 */ }
+      throw error
+    }
+  }
+  /** 只删除已通过侧聊归属校验的会话索引与消息文件；原生文件由调用方校验后清理。 */
+  function deleteSession(id: string) {
+    const removed = indexed(() => {
+      const snapshot = index.read()
+      const found = snapshot.sessions.find(session => session.id === id)
+      if (!found) throw new Error('找不到可用会话')
+      index.write({ ...snapshot, sessions: snapshot.sessions.filter(session => session.id !== id) })
+      return found
+    })
+    try { unlinkSync(sessionMessagesPath(paths, id)) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    return removed
+  }
   // 来源只由本机 ACP 入口生成，与会话在同一次索引写入中提交，不接受调用方传入的标记。
-  function createAcp(cwd: string, input: Pick<ProgrammaticSessionInput, 'channelId' | 'modelId'>) {
+  function createAcp(cwd: string, input: Pick<ProgrammaticSessionInput, 'channelId' | 'modelId'>, hidden = false) {
     const selected = newSessionModel(input)
     const workspace = updateCatalog(() => directoryWorkspace(cwd))
-    const origin = { id: randomUUID(), configRoot: realpathSync(configDir), cwd: realpathSync(cwd) }
+    const origin = { id: randomUUID(), ...(hidden && { side: { parentId: 'standalone' } }), configRoot: realpathSync(configDir), cwd: realpathSync(cwd) }
     return createSession({ workspaceId: workspace.id }, 'managed', selected, origin)
   }
   function acpContext(id: string, cwd: string) {
@@ -236,7 +260,12 @@ export function createEmbeddedStore(configDir: string, channels: EmbeddedChannel
       || meta.storageLayout !== 'managed' || meta.agentRuntime !== 'pi' || meta.sourceDelegationId || meta.parentSessionId) {
       throw new Error('无法确认 ACP 会话归属')
     }
+    const side = 'side' in origin ? origin.side : undefined
+    if (side !== undefined && (typeof side !== 'object' || !side || !('parentId' in side)
+      || typeof side.parentId !== 'string' || !side.parentId.trim() || side.parentId.length > 128 || side.parentId === id)) {
+      throw new Error('无法确认 ACP 会话归属')
+    }
     return current
   }
-  return { workspaces, sessions, port, context, createAcp, acpContext, list, messages, commitHistory, flush: () => index.flushSync() }
+  return { workspaces, sessions, port, context, createAcp, acpContext, list, messages, commitHistory, insertSession, deleteSession, flush: () => index.flushSync() }
 }

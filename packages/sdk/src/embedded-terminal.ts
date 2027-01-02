@@ -11,6 +11,12 @@ import { supportedChannel, type createEmbeddedStore } from './embedded-store'
 import { resolveEmbeddedPreset } from './embedded-presets'
 import type { createEmbeddedResources } from './embedded-resources'
 
+export function permissionCatalog(mode: NonNullable<AgentSessionMeta['permissionMode']>, ceiling: NonNullable<AgentSessionMeta['permissionMode']>) {
+  const options: TerminalCatalog['permission']['options'] = ceiling === 'plan' ? ['plan']
+    : ceiling === 'auto' ? ['auto', 'plan'] : ['auto', 'plan', 'bypassPermissions']
+  return { mode, options }
+}
+
 export function terminalFeatures(configDir: string, channels: EmbeddedChannels, store: ReturnType<typeof createEmbeddedStore>,
   resources: ReturnType<typeof createEmbeddedResources>, busy: (id: string) => boolean, assertOpen: () => void) {
   function assertIdle(id: string) {
@@ -30,15 +36,11 @@ export function terminalFeatures(configDir: string, channels: EmbeddedChannels, 
     const channel = available().find(c => c.id === session.channelId)
     const capability = channel && session.modelId
       ? await resolvePiReasoningCapability(channel.provider, session.modelId, channel.baseUrl ?? channel.agentBaseUrl) : undefined
-    const permissionOptions: NonNullable<AgentSessionMeta['permissionMode']>[] =
-      policy.permissionMode === 'plan' ? ['plan']
-        : policy.permissionMode === 'auto' ? ['auto', 'plan']
-          : ['auto', 'plan', 'bypassPermissions']
     return {
       presets,
       models: models(),
       thinking: { level: session.openAIThinkingLevel ?? null, options: [...(capability?.levels ?? [])] },
-      permission: { mode, options: permissionOptions },
+      permission: permissionCatalog(mode, policy.permissionMode),
       ...(mode === 'plan' ? { skills: [], mcp: [] } : await resources.catalog(workspace, policy)),
     }
   }

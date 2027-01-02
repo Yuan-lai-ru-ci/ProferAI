@@ -37,6 +37,7 @@ import type {
   ProviderType,
   RecoveryAction,
   SendQueuedMessageOptions,
+  SDKAssistantMessage,
   SDKMessage,
   SDKUserMessageInput,
   TypedError,
@@ -110,6 +111,13 @@ import {
 } from './pi/request-proxy'
 import { openPiSessionFile } from './pi/session-file-store'
 import { compactPiToolDefinitions } from './pi/tool-definition-compaction'
+import {
+  contextBreakdownForAssistantMessage,
+  estimatePiContextBreakdownWeights,
+  loadPiContextMeter,
+  type PiContextBreakdownWeights,
+  type PiContextMeter,
+} from './pi/context-breakdown'
 import { PiManualCompactionGuard, countPiEffectiveTurns, createPiCompactionSkippedMessage } from './pi/compaction-guard'
 
 type PiSdk = typeof import('@earendil-works/pi-coding-agent')
@@ -2469,6 +2477,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
 
     try {
       const sdk = await import('@earendil-works/pi-coding-agent')
+      // pi-ai 是纯 ESM：运行时计量函数也只能动态 import，失败时只丢明细不阻断请求。
+      let piContextMeter: PiContextMeter | undefined
+      try {
+        piContextMeter = await loadPiContextMeter()
+      } catch (error) {
+        console.warn('[Pi adapter] 加载上下文构成计量模块失败，忽略:', error)
+      }
       input = applyPiPreparedQuery(await resolvePiPreparedToolAssembly(input, sdk))
       const piAi = input.codexFastMode && input.provider === 'openai-codex'
         ? await import('@earendil-works/pi-ai/compat')
@@ -2780,10 +2795,24 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       const timingPath = process.env.PROFER_PI_TIMING_JSONL
       const timing = timingPath ? createPiProviderTiming(timingPath) : undefined
       const providerStreamFn = timing ? timing.wrap(session.agent.streamFunction) : session.agent.streamFunction
-      session.agent.streamFunction = (requestModel, context, options) => runWithPiRequestProxy(
-        requestProxyDispatcher,
-        () => providerStreamFn(requestModel, context, options),
-      )
+      // 最近一次模型请求的上下文权重。Pi agent loop 在同一会话内串行请求，
+      // 由紧随其后的 assistant message_end 取走一次；只保留四个数字，不持有消息或附件。
+      let pendingContextWeights: PiContextBreakdownWeights | undefined
+      session.agent.streamFunction = (requestModel, context, options) => {
+        // 计量只读，不改变发给模型的 Context；估算异常只丢明细，不阻断请求。
+        try {
+          pendingContextWeights = piContextMeter
+            ? estimatePiContextBreakdownWeights(context, piContextMeter)
+            : undefined
+        } catch (error) {
+          pendingContextWeights = undefined
+          console.warn('[Pi adapter] 估算上下文构成失败，忽略:', error)
+        }
+        return runWithPiRequestProxy(
+          requestProxyDispatcher,
+          () => providerStreamFn(requestModel, context, options),
+        )
+      }
 
       if (active.abortRequested) {
         await session.abort().catch(() => {})
@@ -2906,6 +2935,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             }
             case 'message_end': {
               partialAssistantCoalescer?.flush()
+              const isAssistant = isAssistantPiMessage(event.message)
+              const contextWeights = isAssistant ? pendingContextWeights : undefined
+              if (isAssistant) pendingContextWeights = undefined
               if (active.interrupting && isAbortedAssistantMessage(event.message)) {
                 // 被打断的 assistant 仍是真实产出：Pi 会把它写进 transcript，这里也会把
                 // 已展示的 partial 作为 final 推给上层。不登记 uuid 的话，本轮最后这条
@@ -2923,7 +2955,6 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 activeAssistant = {}
                 break
               }
-              const isAssistant = isAssistantPiMessage(event.message)
               const assistantUuid = isAssistant ? assistantUuidFor() : undefined
               const converted = convertPiMessage(event.message, session.sessionId, input.model, {
                 final: true,
@@ -2943,6 +2974,12 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 })
               } else {
                 runtimeGuard.recordMessage(event.message)
+                if (converted?.type === 'assistant' && isAssistant) {
+                  const assistant = converted as SDKAssistantMessage
+                  const breakdown = contextBreakdownForAssistantMessage(assistant, contextWeights)
+                  if (breakdown) assistant._contextBreakdown = breakdown
+                  if (model.contextWindow) assistant._contextWindow = model.contextWindow
+                }
                 if (converted && (converted.type !== 'user' || hasToolResult(converted))) queue.push(converted)
                 if (isAssistant && assistantUuid) {
                   finalAssistantUuids.set(event.message as AssistantMessage, assistantUuid)
